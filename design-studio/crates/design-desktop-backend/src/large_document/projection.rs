@@ -1358,12 +1358,7 @@ pub(super) fn commit_scene_subtree(
         return Err(issue("Source canvas identity is ambiguous"));
     }
     let next_key = format!("{p}:{ordinal}");
-    let mut undo = s.undo.clone();
-    undo.push(s.state.clone());
-    while undo.len() > HISTORY_LIMIT || undo.iter().map(State::retained_bytes).sum::<usize>() > HISTORY_BYTES {
-        undo.remove(0);
-    }
-    let mut receipt = commit(s, next, undo, Vec::new(), Some((p, index)), cancel)?;
+    let mut receipt = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     receipt["key"] = json!(next_key);
     Ok((next_key, receipt))
 }
@@ -1450,12 +1445,7 @@ pub(super) fn commit_scene_page_window(
     let range = super::scene::PageRange {
         offset: window.offset, end, total_roots, next_offset: (end < total_roots).then_some(end),
     };
-    let mut undo = s.undo.clone();
-    undo.push(s.state.clone());
-    while undo.len() > HISTORY_LIMIT || undo.iter().map(State::retained_bytes).sum::<usize>() > HISTORY_BYTES {
-        undo.remove(0);
-    }
-    let mut receipt = commit(s,next,undo,Vec::new(),Some((p,index)),cancel)?;
+    let mut receipt = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     receipt["key"] = json!(key);
     receipt["pageRange"] = json!(range);
     Ok((key, range, receipt))
@@ -1669,12 +1659,7 @@ pub(super) fn commit_canvas(
         return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
     }
     let next_key = format!("{p}:{}", roots[0]);
-    let mut undo = s.undo.clone();
-    undo.push(s.state.clone());
-    if undo.len() > HISTORY_LIMIT {
-        undo.remove(0);
-    }
-    let mut value = commit(s, next, undo, Vec::new(), Some((p, index)), cancel)?;
+    let mut value = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     value["key"] = json!(next_key);
     s.projection = Some(Projection {
         key: next_key,

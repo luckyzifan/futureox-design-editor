@@ -1,5 +1,5 @@
 import { ExportLivePreview } from './ExportLivePreview'
-import { modalKeyDown, modalTabStops, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, modalTabStops, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
 import { exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
@@ -350,22 +350,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         return
       }
       if (event.key === 'Tab') {
-        const controls = modalTabStops(root)
-        const first = controls[0]
-        const last = controls.at(-1)
-        if (!first) {
-          event.preventDefault()
-          root.focus()
-          return
-        }
-        const active = document.activeElement
-        if (event.shiftKey && (active === first || !controls.includes(active as HTMLElement))) {
-          event.preventDefault()
-          last?.focus()
-        } else if (!event.shiftKey && (active === last || !controls.includes(active as HTMLElement))) {
-          event.preventDefault()
-          first.focus()
-        }
+        wrapModalTabFocus(event, root)
       }
     }
     window.addEventListener('keydown', keydown, true)

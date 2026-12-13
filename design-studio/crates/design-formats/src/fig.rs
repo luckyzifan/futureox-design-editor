@@ -244,25 +244,85 @@ fn charge(budget: &mut DecodeBudget, depth: u32) -> Result<(), Error> {
     Ok(())
 }
 
+const FIG_MAX_DENSE_ORDINAL: usize = 4096;
+
+struct TypeLookup {
+    dense: Vec<Option<usize>>,
+    sparse: std::collections::HashMap<u64, usize>,
+}
+
+impl TypeLookup {
+    fn for_type(ty: &TypeDef) -> Self {
+        if ty.kind == 1 {
+            return Self {
+                dense: Vec::new(),
+                sparse: std::collections::HashMap::new(),
+            };
+        }
+        let max_dense = ty
+            .fields
+            .iter()
+            .filter_map(|f| usize::try_from(f.ordinal).ok())
+            .filter(|&ord| ord <= FIG_MAX_DENSE_ORDINAL)
+            .max();
+        let mut dense = max_dense.map_or_else(Vec::new, |max| vec![None; max + 1]);
+        let mut sparse = std::collections::HashMap::new();
+        for (idx, f) in ty.fields.iter().enumerate() {
+            if let Ok(ord) = usize::try_from(f.ordinal)
+                && ord < dense.len()
+            {
+                if dense[ord].is_none() {
+                    dense[ord] = Some(idx);
+                }
+            } else {
+                sparse.entry(f.ordinal).or_insert(idx);
+            }
+        }
+        Self { dense, sparse }
+    }
+
+    #[inline]
+    fn field<'a>(&self, ty: &'a TypeDef, ordinal: u64) -> Option<&'a FieldDef> {
+        let idx = if let Ok(ord) = usize::try_from(ordinal)
+            && ord < self.dense.len()
+        {
+            self.dense[ord]?
+        } else {
+            *self.sparse.get(&ordinal)?
+        };
+        ty.fields.get(idx)
+    }
+}
+
 fn decode_value(
     r: &mut Reader<'_>,
     types: &[TypeDef],
     type_id: i64,
     array: bool,
 ) -> Result<Value, Error> {
-    decode_value_limited(r, types, type_id, array, &mut DecodeBudget { work: 0 }, 0)
+    let lookups: Vec<TypeLookup> = types.iter().map(TypeLookup::for_type).collect();
+    decode_value_limited(
+        r,
+        types,
+        &lookups,
+        type_id,
+        array,
+        &mut DecodeBudget { work: 0 },
+        0,
+    )
 }
 
 fn decode_value_limited(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     type_id: i64,
     array: bool,
     budget: &mut DecodeBudget,
     depth: u32,
 ) -> Result<Value, Error> {
     if array {
-        return decode_array(r, types, type_id, budget, depth);
+        return decode_array(r, types, lookups, type_id, budget, depth);
     }
     charge(budget, depth)?;
     if type_id < 0 {
@@ -280,18 +340,18 @@ fn decode_value_limited(
             _ => return Err(Error::Malformed(format!("bad builtin {type_id}"))),
         });
     }
-    let ty = usize::try_from(type_id)
+    let idx = usize::try_from(type_id)
         .ok()
-        .and_then(|i| types.get(i))
+        .filter(|&i| i < types.len())
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
+    let ty = &types[idx];
+    let lookup = &lookups[idx];
     match ty.kind {
         0 => {
             // enum: uvarint → member name
             let v = r.uint()?;
-            let name = ty
-                .fields
-                .iter()
-                .find(|f| f.ordinal == v)
+            let name = lookup
+                .field(ty, v)
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| format!("{v}"));
             Ok(Value::from(name))
@@ -306,6 +366,7 @@ fn decode_value_limited(
                     decode_value_limited(
                         r,
                         types,
+                        lookups,
                         f.type_id,
                         f.array,
                         budget,
@@ -315,13 +376,14 @@ fn decode_value_limited(
             }
             Ok(Value::Object(map))
         }
-        _ => decode_message(r, types, ty, budget, depth),
+        _ => decode_message(r, types, lookups, ty, lookup, budget, depth),
     }
 }
 
 fn decode_array(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     type_id: i64,
     budget: &mut DecodeBudget,
     element_depth: u32,
@@ -354,6 +416,7 @@ fn decode_array(
             items.push(decode_value_limited(
                 r,
                 types,
+                lookups,
                 type_id,
                 false,
                 budget,
@@ -363,7 +426,7 @@ fn decode_array(
         }
         let at = r.p;
         let spent = budget.work;
-        match decode_value_limited(r, types, type_id, false, budget, element_depth) {
+        match decode_value_limited(r, types, lookups, type_id, false, budget, element_depth) {
             Ok(value) => items.push(value),
             Err(err) if work_budget(&err) && spent > 0 => {
                 r.p = at;
@@ -371,6 +434,7 @@ fn decode_array(
                 items.push(decode_value_limited(
                     r,
                     types,
+                    lookups,
                     type_id,
                     false,
                     budget,
@@ -386,7 +450,9 @@ fn decode_array(
 fn decode_message(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     ty: &TypeDef,
+    lookup: &TypeLookup,
     budget: &mut DecodeBudget,
     depth: u32,
 ) -> Result<Value, Error> {
@@ -398,7 +464,7 @@ fn decode_message(
         if fid == 0 {
             break;
         }
-        let Some(field) = ty.fields.iter().find(|f| f.ordinal == fid) else {
+        let Some(field) = lookup.field(ty, fid) else {
             return Err(Error::Malformed(format!("field {fid} not in {}", ty.name)));
         };
         let child_depth = depth.saturating_add(1);
@@ -420,7 +486,7 @@ fn decode_message(
                 // preserve that one sentinel without accepting infinite spacing.
                 return Ok(json_float(gap));
             }
-            decode_value_limited(r, types, type_id, is_array, budget, child_depth)
+            decode_value_limited(r, types, lookups, type_id, is_array, budget, child_depth)
         };
         match read_field(r, budget) {
             Ok(value) => {

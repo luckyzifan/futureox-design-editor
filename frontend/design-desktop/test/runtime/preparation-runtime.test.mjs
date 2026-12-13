@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 import { NativePreparation } from '../../src/preparation.mjs'
 import { decodeFrameValue } from '../../../design-client/src/kernel/gpu/frame-wire.ts'
 const bindings=process.env.DESIGN_WASM_BINDINGS
@@ -63,6 +64,83 @@ function comparableScene(bytes, lane) {
   return {metadata,nodes,plan:plan.value,geometry:bytes.slice(geometryStart,resourceStart)}
 }
 
+function nonUniformIccPngDataUri() {
+  // Minimal valid ICC v2 RGB matrix+gamma (gamma = 563/256 ≈ 2.19921875, AdobeRGB-like D50-adapted primaries)
+  const tags = [
+    ['desc', (() => { const b = Buffer.alloc(98); b.write('desc', 0, 'ascii'); b.writeUInt32BE(8, 8); b.write('NonUnif\0', 12, 'ascii'); return b })()],
+    ['wtpt', (() => { const b = Buffer.alloc(20); b.write('XYZ ', 0, 'ascii'); b.writeInt32BE(0x0000f6d6, 8); b.writeInt32BE(0x00010000, 12); b.writeInt32BE(0x0000d32d, 16); return b })()],
+    ['rXYZ', (() => { const b = Buffer.alloc(20); b.write('XYZ ', 0, 'ascii'); b.writeInt32BE(0x00009c18, 8); b.writeInt32BE(0x00004fa5, 12); b.writeInt32BE(0x000004fc, 16); return b })()],
+    ['gXYZ', (() => { const b = Buffer.alloc(20); b.write('XYZ ', 0, 'ascii'); b.writeInt32BE(0x0000348d, 8); b.writeInt32BE(0x0000a02c, 12); b.writeInt32BE(0x00000f95, 16); return b })()],
+    ['bXYZ', (() => { const b = Buffer.alloc(20); b.write('XYZ ', 0, 'ascii'); b.writeInt32BE(0x00002631, 8); b.writeInt32BE(0x0000102f, 12); b.writeInt32BE(0x0000be9c, 16); return b })()],
+    ['rTRC', (() => { const b = Buffer.alloc(14); b.write('curv', 0, 'ascii'); b.writeUInt32BE(1, 8); b.writeUInt16BE(563, 12); return b })()],
+  ]
+  const tableSize = 4 + (tags.length + 2) * 12
+  let offset = (128 + tableSize + 3) & ~3
+  const entries = []
+  const payloads = []
+  let trcOffset = 0, trcSize = 0
+  for (const [sig, data] of tags) {
+    const padded = Buffer.alloc((data.length + 3) & ~3)
+    data.copy(padded)
+    entries.push([sig, offset, data.length])
+    if (sig === 'rTRC') { trcOffset = offset; trcSize = data.length }
+    payloads.push(padded)
+    offset += padded.length
+  }
+  entries.push(['gTRC', trcOffset, trcSize], ['bTRC', trcOffset, trcSize])
+  const icc = Buffer.alloc(offset)
+  icc.writeUInt32BE(offset, 0)
+  icc.writeUInt32BE(0x02400000, 8)
+  icc.write('mntr', 12, 'ascii')
+  icc.write('RGB ', 16, 'ascii')
+  icc.write('XYZ ', 20, 'ascii')
+  icc.writeUInt16BE(2026, 24); icc.writeUInt16BE(1, 26); icc.writeUInt16BE(1, 28)
+  icc.write('acsp', 36, 'ascii')
+  icc.writeInt32BE(0x0000f6d6, 68); icc.writeInt32BE(0x00010000, 72); icc.writeInt32BE(0x0000d32d, 76)
+  icc.writeUInt32BE(entries.length, 128)
+  entries.forEach(([sig, off, sz], idx) => {
+    const at = 132 + idx * 12
+    icc.write(sig, at, 'ascii')
+    icc.writeUInt32BE(off, at + 4)
+    icc.writeUInt32BE(sz, at + 8)
+  })
+  let cursor = (128 + tableSize + 3) & ~3
+  for (const p of payloads) { p.copy(icc, cursor); cursor += p.length }
+
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(12 + body.length)
+    out.writeUInt32BE(body.length, 0)
+    out.write(type, 4, 'ascii')
+    body.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)) >>> 0, 8 + body.length)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(4, 0); ihdr.writeUInt32BE(4, 4); ihdr[8] = 8; ihdr[9] = 6 // 4x4 RGBA8
+  const iccpPrefix = Buffer.from('TestICC\0\0', 'latin1')
+  const iccp = Buffer.concat([iccpPrefix, deflateSync(icc)])
+  const raw = Buffer.alloc(4 * (1 + 4 * 4))
+  for (let y = 0; y < 4; y++) {
+    const row = y * 17
+    raw[row] = 0
+    for (let x = 0; x < 4; x++) {
+      const px = row + 1 + x * 4
+      raw[px] = (17 + x * 67 + y * 29) & 255
+      raw[px + 1] = (93 + x * 41 + y * 53) & 255
+      raw[px + 2] = (211 - x * 37 - y * 43) & 255
+      raw[px + 3] = 255
+    }
+  }
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('iCCP', iccp),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+  return `data:image/png;base64,${png.toString('base64')}`
+}
+
 test('native host binary matches WASM packets, edits and pixels; queues and retires owned work',async()=>{
  const host=new NativePreparation(binary,fontPath),reference=new VectorEngine()
  const call=(method,args=[],lane='canvas')=>host.request({lane,method,args})
@@ -111,6 +189,14 @@ test('native host binary matches WASM packets, edits and pixels; queues and reti
   assert.deepEqual(floats.value,reference.render_linear(floatOptions))
   assert.equal(floats.value.byteOffset,0)
   assert.equal(floats.value.buffer.byteLength,128*128*4*4)
+  // Non-uniform embedded-ICC PNG must decode and transform to identical binary32 linear floats on native64 and wasm32.
+  const iccUri=nonUniformIccPngDataUri()
+  const iccDoc=JSON.stringify({...document,schemaVersion:3,colorManagement:{documentSpace:'display-p3',referenceWhiteNits:203,peakLuminanceNits:1000},nodes:{r:{id:'r',kind:'rectangle',width:32,height:32,transform:[1,0,0,1,4,4],fills:[{kind:'image',color:'#ffffff',image:iccUri,fit:'stretch'}]}}})
+  await call('load_document',[iccDoc]);reference.load_document(iccDoc)
+  const iccOptions=JSON.stringify({pageId:'p',width:40,height:40,view:{x:0,y:0,zoom:1},grid:false})
+  const iccFloats=await call('render_linear',[iccOptions])
+  assert.equal(iccFloats.error,undefined)
+  assert.deepEqual(iccFloats.value,reference.render_linear(iccOptions))
   await assert.rejects(call('not-a-method'),/Invalid native preparation/)
  }finally{reference.free();await host.close()}
  await assert.rejects(call('stats'),/closed/)

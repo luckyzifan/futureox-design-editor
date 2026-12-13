@@ -50,17 +50,45 @@ export class PreparationSnapshots {
         // JS must not silently normalize a raw -0/noncanonical source into
         // another kernel source. Ordinary UI JSON.stringify input passes.
         if (!document.nodes || JSON.stringify(document) !== source.json) { this.invalidate('canvas'); return false }
-        const patches = source.patches.map(value => JSON.parse(value) as DocumentPatch)
-        if (patches.some((patch, index) => !patch.nodes || !patch.fields || JSON.stringify(patch) !== source.patches[index])) { this.invalidate('canvas'); return false }
+        const rawEntries = source.patches.map(value => JSON.parse(value) as Record<string, unknown>)
+        if (rawEntries.some((entry, index) => !entry || typeof entry !== 'object' || Array.isArray(entry) ||
+            JSON.stringify(entry) !== source.patches[index])) {
+          this.invalidate('canvas'); return false
+        }
+        const expandCompact = (doc: DesignDocument, entry: Record<string, unknown>): DocumentPatch | null => {
+          const keys = Object.keys(entry)
+          if (keys.length === 1 && keys[0] === 'transforms') {
+            const transforms = entry.transforms
+            if (!transforms || typeof transforms !== 'object' || Array.isArray(transforms)) return null
+            const rows = Object.entries(transforms as Record<string, unknown>)
+            if (!rows.length) return null
+            const nodes = Object.create(null) as DocumentPatch['nodes']
+            for (const [id, matrix] of rows) {
+              if (!Object.hasOwn(doc.nodes, id) || !Array.isArray(matrix) || matrix.length !== 6 ||
+                  !matrix.every(v => typeof v === 'number' && Number.isFinite(v))) return null
+              nodes[id] = { ...doc.nodes[id], transform: matrix as import('../model').Matrix }
+            }
+            return { nodes, fields: {} }
+          }
+          if (!entry.nodes || !entry.fields || keys.some(k => k !== 'nodes' && k !== 'fields')) return null
+          return entry as unknown as DocumentPatch
+        }
         // Existing-node replacements commute except for their last value.
         // Preserve every structural/field edit in order; never coalesce adds,
         // deletes or field removal/reinsertion (JSON property order matters).
-        if (patches.every(patch => Object.keys(patch.fields).length === 0 &&
-          Object.entries(patch.nodes).every(([id, node]) => node !== null && Object.hasOwn(document.nodes, id)))) {
+        if (rawEntries.every(entry => entry.nodes && entry.fields && Object.keys(entry).length <= 2 &&
+          Object.keys(entry.fields as object).length === 0 &&
+          Object.entries(entry.nodes as DocumentPatch['nodes']).every(([id, node]) => node !== null && Object.hasOwn(document.nodes, id)))) {
           const nodes = Object.create(null) as DocumentPatch['nodes']
-          for (const patch of patches) Object.assign(nodes, patch.nodes)
+          for (const entry of rawEntries) Object.assign(nodes, entry.nodes)
           document = applyDocumentPatch(document, { nodes, fields: {} })
-        } else for (const patch of patches) document = applyDocumentPatch(document, patch)
+        } else {
+          for (const entry of rawEntries) {
+            const patch = expandCompact(document, entry)
+            if (!patch) { this.invalidate('canvas'); return false }
+            document = applyDocumentPatch(document, patch)
+          }
+        }
         const current = JSON.stringify(document)
         if (current.length > PreparationSnapshots.maxSourceCodeUnits) { this.invalidate('canvas'); return false }
         // Release the parsed scene and journal after this call. Retain only
