@@ -1,4 +1,4 @@
-import { usePropertyText } from './property-interface-messages'
+import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { AngleDial } from './AngleDial'
@@ -158,12 +158,13 @@ export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: bool
 }
 
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke', blend, onBlend }: {
+export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, leading, channel = 'stroke', blend, onBlend }: {
   label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']; paint?: Paint
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
   imageControls?: ReactNode
+  leading?: ReactNode
   blend?: Blend
   onBlend?: (blend: Blend) => void
 }) {
@@ -175,6 +176,9 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const [error, setError] = useState('')
   const opacityNow = useRef(draft.opacity)
   opacityNow.current = draft.opacity
+  useEffect(() => {
+    if (open) setDraft(value => ({ ...value, color }))
+  }, [color, open])
   const show = (focusOpacity: boolean) => {
     rememberPaintChannel(editor, channel)
     setDraft({ color, opacity: String(opacity * 100) })
@@ -196,7 +200,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
       onClick={() => { if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo} imageControls={imageControls}
-      blend={blend} onBlend={onBlend}
+      leading={leading} blend={blend} onBlend={onBlend}
       onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
       onComposition={() => {}}
       onCommit={() => {
@@ -323,9 +327,10 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
-export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample }: {
+export function InlineColorDialog({ trigger, color, portalContainer, onCommit, onCancel, onSample }: {
   trigger: RefObject<HTMLElement | null>
   color: string
+  portalContainer?: HTMLElement | null
   onCommit: (nextColor: string) => void
   onCancel: () => void
   onSample: () => void
@@ -338,6 +343,7 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
+    portalContainer={portalContainer}
     color={draft.color} opacity={draft.opacity} valid={valid} error={error}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
@@ -350,8 +356,9 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, blend, onBlend, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
+  portalContainer?: HTMLElement | null
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
   bindingKind?: import('./model').Kind
@@ -375,7 +382,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onGestureStart?: () => void
   onGestureEnd?: (action: 'commit' | 'cancel', pointerId?: number) => void
 }) {
-  const { tr } = usePropertyText()
+  const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const liveSolidFill = preview && kind === 'solid'
   const liveColor = liveSolidFill || liveGradient
@@ -518,16 +525,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const system = editor?.state.doc.designSystem
   const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
     bindingPath ? variableVisibleForBinding(variable, bindingPath, bindingNodeKind) : variable.kind === 'color') : []
-  const canBindVariable = preview && kind === 'solid' && !!onBindVariable
-  const canCreateStyle = liveSolidFill && !!onCreateStyle && valid
+  const canBindVariable = !!onBindVariable && (kind === undefined || kind === 'solid' || isEditableGradient(kind))
+  const canCreateStyle = liveColor && !!onCreateStyle && valid
   const savedName = styleName?.trim() ?? ''
   const validStyleName = !!savedName && savedName.length <= 512 && !/[\u0000-\u001f\u007f]/.test(savedName) &&
     !['__proto__', 'constructor', 'prototype'].includes(savedName)
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' || notation === 'OKLCH' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth, heldHue, documentSpace) : null
   const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
-  const backgroundRgb = useMemo(() => uiMode === 'figma' ? pageBackgroundRgb(pageBackground, documentSpace) : null,
-    [uiMode, pageBackground, documentSpace])
+  const backgroundRgb = useMemo(() => pageBackgroundRgb(pageBackground, documentSpace),
+    [pageBackground, documentSpace])
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
   const colorSpace = editable ? parsed?.space : undefined
   const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
@@ -616,17 +623,17 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={uiMode !== 'figma' || !onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+        {uiMode === 'figma' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
       </div>}
-      {uiMode === 'figma' && onBlend && <label className="property-color-blend" data-color-popover-blend="">
+      {onBlend && <label className="property-color-blend" data-color-popover-blend="">
         <span>{tr('混合模式')}</span>
         <select aria-label={tr('填充混合模式')} value={blend ?? 'normal'} onChange={event => onBlend(event.target.value as Blend)}>
-          {popoverBlends.map(item => <option key={item} value={item}>{tr(item)}</option>)}
+          {popoverBlends.map(item => <option key={item} value={item}>{blendModeLabel(item, locale)}</option>)}
         </select>
       </label>}
       {kind === 'image' && imageControls}
@@ -764,7 +771,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>
       <button type="button" onClick={() => onCommit()}>{tr('应用')}</button>
     </div>}
-  </div>, document.body)
+  </div>, portalContainer ?? document.body)
 }
 
 /** Channel fields keep an editable string draft so Backspace can clear a
@@ -832,11 +839,15 @@ function opacityDraft(opacity: number) {
 }
 
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
-export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, onChange, onKind, onVideo, onClose }: {
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onChange, onKind, onVideo, onClose }: {
   trigger: RefObject<HTMLElement | null>
   paint: Paint
   focusOpacity?: boolean
   nodeSize?: { width: number; height: number }
+  blend?: Blend
+  onBlend?: (blend: Blend) => void
+  onCreateStyle?: (name: string) => void
+  onBindVariable?: (variableId: string) => void
   onChange: (paint: Paint) => void
   onKind: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -844,7 +855,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
 }) {
   const { tr, locale } = usePropertyText()
   const sketch = useInterfacePreferences().uiMode === 'sketch'
-  const spread = useSketchStyleOptions(sketch)
+  const spread = useSketchStyleOptions(true)
   const en = locale === 'en'
   const editor = useContext(PendingEditContext)
   const managed = !!editor?.state.doc.colorManagement
@@ -992,6 +1003,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview={false} liveGradient
     color={color} opacity={opacity} valid={validColor(color, managed) && opacityOk(opacity)} error=""
     kind={source.kind}
+    blend={blend}
+    onBlend={onBlend}
+    onCreateStyle={onCreateStyle}
+    onBindVariable={onBindVariable}
     onGestureStart={() => {
       if (!editor || editor.interactionActive) return
       editor.begin('调整渐变')
@@ -1079,13 +1094,13 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           onLostPointerCapture={event => {
             if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) commitStop(index, event.pointerId)
           }}
-          onDoubleClick={sketch ? () => placeStop(index, '=') : undefined}
-          onContextMenu={sketch ? event => {
+          onDoubleClick={() => placeStop(index, '=')}
+          onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
             openStopMenu(index, event.clientX, event.clientY)
-          } : undefined}
-          onKeyDown={sketch ? event => {
+          }}
+          onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
               event.preventDefault()
@@ -1096,7 +1111,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
               event.stopPropagation()
               placeStop(index, event.key)
             }
-          } : undefined} />)}
+          }} />)}
       </div>
       <button type="button" aria-label={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
         title={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}

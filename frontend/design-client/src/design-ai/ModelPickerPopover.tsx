@@ -58,7 +58,8 @@ export function ModelPickerPopover({
   onSelect: (providerId: string, model: string) => void
   onOpenSettings: () => void
 }) {
-  const { tr } = useAgentText()
+  const { locale, tr } = useAgentText()
+  const en = locale === 'en'
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
@@ -98,7 +99,7 @@ export function ModelPickerPopover({
       if (target && popoverRef.current?.contains(target)) return
       updatePosition()
     }
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const target = e.target as Node | null
       if (!target) return
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return
@@ -112,12 +113,14 @@ export function ModelPickerPopover({
     }
     window.addEventListener('resize', onResize)
     document.addEventListener('scroll', onScroll, true)
-    document.addEventListener('mousedown', onDown)
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('mousedown', onDown, true)
     document.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('resize', onResize)
       document.removeEventListener('scroll', onScroll, true)
-      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey)
     }
   }, [open, updatePosition])
@@ -191,7 +194,7 @@ export function ModelPickerPopover({
 
           <div className="nomi-model-popover-list">
             {groups.length === 0 ? (
-              <div className="nomi-model-popover-empty">未找到匹配的模型</div>
+              <div className="nomi-model-popover-empty">{en ? 'No matching models found' : '未找到匹配的模型'}</div>
             ) : (
               groups.map(({ provider, models }) => (
                 <div key={provider.id} className="nomi-model-group">
@@ -219,12 +222,12 @@ export function ModelPickerPopover({
                           {meta?.ctx && <span className="nomi-cap-tag">{formatTokenCount(meta.ctx)}</span>}
                           {meta?.vision && (
                             <span className="nomi-cap-tag is-vision" title={tr("支持图像与画布截图视觉理解")}>
-                              <Eye size={10} /> 视觉
+                              <Eye size={10} /> {en ? 'Vision' : '视觉'}
                             </span>
                           )}
                           {meta?.reasoning && (
                             <span className="nomi-cap-tag is-reason" title={tr("支持深度思考推理链")}>
-                              <Brain size={10} /> 推理
+                              <Brain size={10} /> {en ? 'Reasoning' : '推理'}
                             </span>
                           )}
                           {isCurrent && <Check size={12} className="nomi-model-check" />}
@@ -246,7 +249,7 @@ export function ModelPickerPopover({
             }}
           >
             <Settings2 size={12} />
-            <span>管理模型连接、套餐与路由…</span>
+            <span>{en ? 'Manage providers, plans & routing…' : '管理模型连接、套餐与路由…'}</span>
           </button>
         </div>,
         document.body,

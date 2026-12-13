@@ -94,7 +94,7 @@ function brushSample() {
   const bar = document.querySelector('.pencil-controls')
   const width = bar?.querySelector('input[aria-label="Stroke width"], input[aria-label="笔宽"]') as HTMLInputElement | null
   const smoothing = bar?.querySelector('input[aria-label="Smoothing"], input[aria-label="平滑"]') as HTMLInputElement | null
-  const color = bar?.querySelector('input[type="color"]') as HTMLInputElement | null
+  const color = bar?.querySelector('.color-swatch-trigger') as HTMLButtonElement | null
   const pressure = bar?.querySelector('input[type="checkbox"]') as HTMLInputElement | null
   return {
     width: width?.getAttribute('aria-label') ?? '',
@@ -106,7 +106,7 @@ function brushSample() {
     surface: document.querySelector('svg.stage')?.getAttribute('aria-label') ?? '',
     widthValue: width?.value ?? '',
     smoothingValue: smoothing?.value ?? '',
-    colorValue: color?.value ?? '',
+    colorValue: color?.dataset.color ?? '',
     pressureChecked: pressure?.checked ?? false,
     pressureDisabled: pressure?.disabled ?? true,
     widthInput: width,

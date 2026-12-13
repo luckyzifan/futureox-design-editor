@@ -86,11 +86,12 @@ export function SketchSelectionReplacementDialog({editor,target,onClose}:{
 }) {
   const en=useInterfacePreferences().locale==='en'
   const title=target.kind==='paint' ? (en?'Replace Layer Style':'替换图层样式')
+    : target.kind==='text' ? (en?'Replace Text Style':'替换文字样式')
     : (en?'Replace with Component':'替换为组件')
   return <SketchAssetPicker title={title} searchLabel={en?'Search replacements':'搜索替换项'}
     emptyLabel={en?'No replacements found':'没有匹配的替换项'} confirmLabel={en?'Replace':'替换'}
     candidates={sketchReplacementCandidates(target).map(item=>({...item,
-      keywords:assetDescription(target.base,target.kind==='paint'?'layer':'symbols',item.id),
+      keywords:assetDescription(target.base,target.kind==='paint'?'layer':target.kind==='text'?'text':'symbols',item.id),
     }))}
     onChoose={id=>replaceSketchSelection(editor,target,id)} onClose={onClose}/>
 }

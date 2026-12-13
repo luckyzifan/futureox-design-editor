@@ -43,6 +43,7 @@ import {
 } from './model'
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
 import { kernelNoiseFillPreset } from './kernel/picking'
+import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 
 export const PAINT_BLENDS: Blend[] = [
@@ -145,6 +146,7 @@ export function PaintEditor({
   const videoRead = useRef<AbortController | null>(null)
   const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
   const [stopAt, setStopAtState] = useState(0)
+  const [meshPointIndex, setMeshPointIndex] = useState(0)
   const canvasGradient = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit)
   const setStopAt = (next: number | ((prev: number) => number)) => {
     setStopAtState(prev => {
@@ -326,14 +328,71 @@ export function PaintEditor({
             <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
               blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
           </>}
-        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} paint={p} channel={channel} onKind={changeKind}
-          blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
-          onVideo={chooseVideo} isVideo={!!p.video}
-          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} editor={editor} /> : null}
-          onChange={patch => onChange({ ...p, ...patch })} />}
+        </> : (() => {
+          const mesh = p.kind === 'mesh' ? (p.mesh ?? defaultMeshGradient()) : undefined
+          const selectedMeshIdx = mesh ? Math.min(meshPointIndex, Math.max(0, mesh.points.length - 1)) : 0
+          const selectedMeshPoint = mesh?.points[selectedMeshIdx]
+          const meshLeading = mesh ? (
+            <div className="popover-mesh-points" role="group" aria-label={locale === 'en' ? 'Mesh points' : '网格控制点'}
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 4, gridColumn: '1 / -1' }}>
+              {mesh.points.map((pt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  aria-label={`${locale === 'en' ? 'Mesh point' : '网格点'} ${idx + 1}`}
+                  aria-pressed={idx === selectedMeshIdx}
+                  style={{
+                    width: 20, height: 20, padding: 0, borderRadius: '50%',
+                    border: idx === selectedMeshIdx ? '2px solid var(--workspace-accent)' : '1px solid var(--workspace-border)',
+                    background: pt.color, cursor: 'pointer',
+                  }}
+                  onClick={() => setMeshPointIndex(idx)}
+                />
+              ))}
+            </div>
+          ) : undefined
+          const popoverImageControls = p.kind === 'image' ? (
+            <div className="popover-image-controls" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
+              <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
+                <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
+              </button>
+              <ImageModeControls p={p} onChange={onChange} editor={editor} />
+              {p.image && !p.video && <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />}
+            </div>
+          ) : null
+          return <LoosePaintColor label={tr('颜色')}
+            color={selectedMeshPoint ? selectedMeshPoint.color : p.color}
+            opacity={p.opacity}
+            hex={selectedMeshPoint ? paintReadout(selectedMeshPoint.color) : hex}
+            kind={p.kind} paint={p} channel={channel} onKind={changeKind}
+            blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
+            onVideo={chooseVideo} isVideo={!!p.video}
+            imageControls={popoverImageControls}
+            leading={meshLeading}
+            onChange={patch => {
+              if (p.kind === 'mesh' && mesh) {
+                const points = mesh.points.map((pt, idx) => idx === selectedMeshIdx ? { ...pt, color: patch.color } : pt)
+                onChange({ ...p, opacity: patch.opacity, mesh: { ...mesh, points } })
+              } else {
+                onChange({ ...p, ...patch })
+              }
+            }} />
+        })()}
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
         nodeSize={nodeSize}
+        blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
+        onCreateStyle={editor ? name => {
+          const { page, selection } = editor.state
+          const snapshot = JSON.parse(JSON.stringify(latestPaint.current)) as Paint
+          editor.change('新建本地颜色样式', document => {
+            executeDesignSystemOperation(document, 'style.create', {
+              name,
+              kind: 'paint',
+              value: [snapshot],
+            }, { pageId: page, selection })
+          })
+        } : undefined}
         onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
       {p.kind !== 'solid' && (
         <details>

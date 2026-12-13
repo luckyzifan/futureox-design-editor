@@ -105,7 +105,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     }
     return { groups: [...bySet.values()], singles: ungrouped }
   }, [doc, items])
-  const currentMenu = uiMode === 'figma' && menu && editor.sessionGeneration === menu.session &&
+  const currentMenu = menu && editor.sessionGeneration === menu.session &&
     doc.id === menu.document && editor.state.page === menu.page && doc.nodes[menu.id]?.component ? menu : null
   const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
     cancelComponentPlacement(editor)
@@ -115,8 +115,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     setMenu(null)
     if (!currentMenu) return
     await activateTool(editor, 'select')
-    if (interfacePreference.getSnapshot().uiMode !== 'figma' ||
-        editor.sessionGeneration !== currentMenu.session || editor.state.doc.id !== currentMenu.document ||
+    if (editor.sessionGeneration !== currentMenu.session || editor.state.doc.id !== currentMenu.document ||
         editor.state.page !== currentMenu.page || hasPendingEdits(editor)) return
     if (armComponentPlacement(editor, currentMenu.id)) {
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
@@ -140,16 +139,15 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       draggable
       key={n.id}
       aria-label={n.name}
-      aria-haspopup={uiMode === 'figma' ? 'menu' : undefined}
+      aria-haspopup="menu"
       onContextMenu={event => {
-        if (uiMode !== 'figma') return
         event.preventDefault(); event.stopPropagation()
         const box = event.currentTarget.getBoundingClientRect()
         if (event.clientX || event.clientY) openMenu(n.id, event.currentTarget, event.clientX, event.clientY)
         else openMenu(n.id, event.currentTarget, box.left, box.bottom)
       }}
       onKeyDown={event => {
-        if (uiMode !== 'figma' || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return
+        if (!(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return
         event.preventDefault(); event.stopPropagation()
         const box = event.currentTarget.getBoundingClientRect()
         openMenu(n.id, event.currentTarget, box.left, box.bottom)

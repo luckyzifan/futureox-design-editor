@@ -9,8 +9,8 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { sketchComponentEntries } from './sketch-variants'
 
-export const sketchReplaceCommands = ['sketch-replace-with-component','sketch-replace-layer-style'] as const
-export type SketchReplaceKind = 'component' | 'paint'
+export const sketchReplaceCommands = ['sketch-replace-with-component','sketch-replace-layer-style','sketch-replace-text-style'] as const
+export type SketchReplaceKind = 'component' | 'paint' | 'text'
 export type ReplaceSelection = {
   kind: SketchReplaceKind
   ids: string[]
@@ -29,6 +29,8 @@ function eligible(editor:Editor,kind:SketchReplaceKind) {
     if (n.instanceOrigin || n.kind==='slice' || n.kind==='section' || n.componentSet) return []
     if (kind==='paint') {
       if (n.instance) return []
+    } else if (kind==='text') {
+      if (n.instance || n.kind!=='text') return []
     } else if (!n.instance) {
       const pending=[id]
       while (pending.length) {
@@ -50,8 +52,8 @@ export function replacementSelection(editor:Editor,kind:SketchReplaceKind):Repla
 
 export function sketchReplacementCandidates(target:ReplaceSelection) {
   const {base,kind,ids}=target
-  if (kind==='paint') return Object.entries(base.designSystem?.styles??{})
-    .filter(([,style])=>style.kind==='paint').map(([id,{name}])=>({id,name}))
+  if (kind==='paint' || kind==='text') return Object.entries(base.designSystem?.styles??{})
+    .filter(([,style])=>style.kind===kind).map(([id,{name}])=>({id,name}))
   return sketchComponentEntries(base, ids.length===1 ? base.nodes[ids[0]].instance?.componentId : undefined)
     .filter(source=>!ids.every(id=>base.nodes[id].instance?.componentId===source.id))
 }
@@ -118,11 +120,13 @@ export function replaceSketchSelection(editor:Editor,target:ReplaceSelection,sou
   if (!sketchReplacementCandidates(target).some(item=>item.id===source)) return en
     ? 'This replacement is unavailable.' : '此替换项已不可用。'
   const parents=editor.parentMap(target.base)
-  const result=editor.change(target.kind==='paint'?'替换图层样式':'替换为组件',doc=>{
+  const result=editor.change(target.kind==='paint'?'替换图层样式':target.kind==='text'?'替换文字样式':'替换为组件',doc=>{
     for(const id of target.ids) {
       const n=doc.nodes[id]
       if(target.kind==='component') {
         replaceComponent(doc,target.page,n,source,parents.get(id))
+      } else if(target.kind==='text') {
+        n.styleRefs = { ...n.styleRefs, textStyle: source }
       } else {
         const style=doc.designSystem!.styles[source]
         // Replacing a style also removes effects and borders absent from

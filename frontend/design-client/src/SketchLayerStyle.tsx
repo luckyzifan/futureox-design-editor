@@ -1,6 +1,6 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, unlinkAsset } from './sketch-library-links'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link2Off, Plus, Upload, Paintbrush } from 'lucide-react'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
@@ -16,8 +16,32 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'paint')
   const current = styles.find(([id]) => id === node.styleRefs?.fills)
   const linked=current && assetLink(doc,'layer',current[0])
+  const rootRef = useRef<HTMLDivElement>(null)
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
+  useEffect(() => {
+    if (!creating && !choosingUpdateTarget) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && !rootRef.current?.contains(target)) {
+        setCreating(false)
+        setChoosingUpdateTarget(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      setCreating(false)
+      setChoosingUpdateTarget(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [creating, choosingUpdateTarget])
   const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
     editor.state.selection.length === 1 && editor.state.selection[0] === node.id &&
     !editor.state.busy && !editor.interactionActive && !node.locked && !node.instance && !node.instanceOrigin
@@ -45,7 +69,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   const update = (id: string) => {
     if (canEdit() && updateSketchLayerStyle(editor, id)) setChoosingUpdateTarget(false)
   }
-  return <div className="sketch-layer-style" data-testid="sketch-layer-style">
+  return <div ref={rootRef} className="sketch-layer-style" data-testid="sketch-layer-style">
     <label>{tr('图层样式')}<Paintbrush size={14} className="style-icon" aria-hidden /><select aria-label={tr('图层样式')} value={current?.[0] || ''} disabled={!canEdit()}
       onChange={event => {
         const id = event.target.value
@@ -61,11 +85,13 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     </select></label>
     <div className="sketch-layer-style-actions">
       <button type="button" aria-label={tr('创建图层样式')} title={tr('创建图层样式')} disabled={!canEdit()}
-        aria-expanded={creating} onClick={() => { setCreating(open => !open); setName('') }}>
+        aria-expanded={creating} onClick={() => { setChoosingUpdateTarget(false); setCreating(open => !open); setName('') }}>
         <Plus size={13} />{locale === 'en' ? 'Create' : '创建'}
       </button>
       <button type="button" aria-label={tr('更新图层样式')} title={tr('更新图层样式')} disabled={!!linked || !styles.length || !canEdit()}
+        aria-expanded={choosingUpdateTarget}
         onClick={() => {
+          setCreating(false)
           if (current) update(current[0])
           else setChoosingUpdateTarget(value => !value)
         }}>
@@ -83,13 +109,17 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     </button>}
     {node.kind==='text' && node.styleRefs?.textStyle && <SketchLibraryActions editor={editor}
       category="text" id={node.styleRefs.textStyle}/>}
-    {choosingUpdateTarget && <label>{tr('用所选图层更新样式')}
-      <select aria-label={tr('用所选图层更新样式')} value="" disabled={!canEdit()}
-        onChange={event => { if (event.target.value) update(event.target.value) }}>
-        <option value="" disabled>{tr('图层样式')}</option>
-        {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-      </select>
-    </label>}
+    {choosingUpdateTarget && <div className="sketch-layer-style-update">
+      <label>{tr('用所选图层更新样式')}
+        <select aria-label={tr('用所选图层更新样式')} value="" disabled={!canEdit()}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setChoosingUpdateTarget(false) } }}
+          onChange={event => { if (event.target.value) update(event.target.value) }}>
+          <option value="" disabled>{tr('图层样式')}</option>
+          {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
+        </select>
+      </label>
+      <button type="button" onClick={() => setChoosingUpdateTarget(false)}>{locale === 'en' ? 'Cancel' : '取消'}</button>
+    </div>}
     {creating && <form onSubmit={event => {
       event.preventDefault()
       const title = name.trim()

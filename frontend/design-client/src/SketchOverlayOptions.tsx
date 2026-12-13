@@ -1,4 +1,5 @@
 import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
+import { ColorSwatchPicker } from './ColorInput'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
 import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport } from './export-metadata'
@@ -109,17 +110,19 @@ export function SketchOverlayOptions({ editor, frame, source, english }: {
       <h3>{english ? 'Backdrop' : '遮罩层'}</h3>
       <div className="sketch-overlay-row">
         <div className="overlay-switch">
-          <input type="checkbox" checked={backdrop.enabled} disabled={disabled} aria-label={english ? 'Backdrop color' : '遮罩层颜色'}
-            onChange={e => tint({ enabled: e.currentTarget.checked })} />
-          <input type="color" value={backdrop.color} disabled={disabled} aria-label={english ? 'Color' : '颜色'}
-            onChange={e => tint({ color: e.currentTarget.value, enabled: true })} />
+          <label className="overlay-switch-hit">
+            <input type="checkbox" role="switch" checked={backdrop.enabled} disabled={disabled} aria-label={english ? 'Backdrop color' : '遮罩层颜色'}
+              onChange={e => tint({ enabled: e.currentTarget.checked })} />
+          </label>
+          <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
+            onChange={color => tint({ color, enabled: true })} />
         </div>
         <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
           backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
       </div>
       <div className="sketch-overlay-row">
-        <div className="overlay-switch"><input type="checkbox" disabled={disabled} checked={backdrop.blur}
-          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.currentTarget.checked })} /><Droplet size={17}/></div>
+        <div className="overlay-switch"><label className="overlay-switch-hit"><input type="checkbox" role="switch" disabled={disabled} checked={backdrop.blur}
+          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.currentTarget.checked })} /></label><Droplet size={17}/></div>
         <div className="overlay-pair">
           <div><Blend size={12} />{field(english ? 'Blur saturation' : '模糊饱和度', (backdrop.saturation - 1) * 100,
             -100, 100, value => tint({ saturation: 1 + value / 100, blur: true }), true)}</div>

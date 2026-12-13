@@ -113,8 +113,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const scrollLabel = english ? 'Scrolling' : '滚动方向'
   const triggerLabel = english ? 'Trigger On' : '触发方式'
   const animationLabel = english ? 'Animation Type' : '动画类型'
-  const durationUnit = floating ? 1000 : 1
-  const durationLabel = floating ? english ? 'Duration (s)' : '持续时间（秒）' : english ? 'Duration (ms)' : '时长（毫秒）'
+  const durationUnit = 1
+  const durationLabel = english ? 'Duration (ms)' : '时长（毫秒）'
   const easingLabel = english ? 'Easing' : '缓动'
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
   const maintainScrollLabel = english ? 'Maintain scroll position after click' : '点击后保持滚动位置'
@@ -154,9 +154,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     })
 
   return <>
-    {!inline && layer.kind === 'frame' && <section className="sketch-interaction-panel sketch-prototype-frame" aria-label={frameTitle}>
+    {layer.kind === 'frame' && <section className="sketch-interaction-panel sketch-prototype-frame" aria-label={frameTitle}>
       {!floating && <h3>{frameTitle}</h3>}
-      <label>{floating ? (english ? 'Use as Start Point' : '设为起点') : startLabel}<input type="checkbox" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
+      <label>{floating ? (english ? 'Use as Start Point' : '设为起点') : startLabel}<input type="checkbox" role="switch" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
         checked={doc.prototype?.startNode === layer.id || !!doc.prototype?.flows?.some(flow => flow.startNode === layer.id)} onChange={event => {
           const enabled = event.currentTarget.checked
           update('设置原型起点', draft => {
@@ -164,9 +164,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             setSketchStart(draft, editor.state.page, layer.id, enabled)
           })
         }} /></label>
-      {floating && (canSetPrototypeStart(editor) || overlay) && <>
+      {(canSetPrototypeStart(editor) || overlay) && <>
         <label>{english ? 'Use as Overlay' : '设置为覆盖层'}
-          <input type="checkbox" data-testid="sketch-overlay" disabled={layer.locked} checked={!!overlay}
+          <input type="checkbox" role="switch" data-testid="sketch-overlay" disabled={layer.locked} checked={!!overlay}
             onChange={e => {
               const enabled = e.target.checked
               update('设置画框覆盖层', draft => {
@@ -175,9 +175,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
               })
             }} />
         </label>
-        {overlay && overlayButton(layer.id, undefined, overlay.settings)}
+        {overlay && showOverlay && overlayButton(layer.id, undefined, overlay.settings)}
       </>}
-      {floating ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
+      {floating || inline ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
         onChange={event => {
           const overflow = event.currentTarget.value as PrototypeOverflow
           editor.updateProperties([layer.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
@@ -290,7 +290,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           setSketchTrigger(event, next)
         })
       }}>
-      {triggers.filter(item => !floating || ['click', 'hover', 'mouse-down', trigger].includes(item.value)).map(item =>
+      {triggers.map(item =>
         <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
       {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
     </select></label>
@@ -363,15 +363,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {easings.map(item => <option key={item.value || 'default'} value={item.value}>{english ? item.en : item.zh}</option>)}
     </select></label>
     </>}
-    {floating && <header className="sketch-interaction-header">
+    <header className="sketch-interaction-header">
       <h3>{english ? 'Visibility' : '可见性'}</h3>
       <button type="button" disabled={layer.locked || canSetPrototypeStart(editor)}
         aria-label={visibility ? (english ? 'Remove Visibility' : '移除可见性') : (english ? 'Add Visibility' : '添加可见性')}
         onClick={() => setVisibility(visibility ? undefined : { mode: 'show', trigger: 'hover' })}>
         {visibility ? '−' : '+'}
       </button>
-    </header>}
-    {floating && visibility && <>
+    </header>
+    {visibility && <>
       <label>{english ? 'Action' : '操作'}
         <select aria-label={english ? 'Visibility action' : '可见性操作'} value={visibility.mode}
           onChange={e => setVisibility({ ...visibility, mode: e.currentTarget.value as SketchVisibility['mode'] })}>
@@ -443,7 +443,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </>}
     {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || action?.kind === 'navigate') && <>
-    <label>{maintainScrollLabel}<input type="checkbox" aria-label={maintainScrollLabel}
+    <label>{maintainScrollLabel}<input type="checkbox" role="switch" aria-label={maintainScrollLabel}
       disabled={action?.kind !== 'navigate' || floating && !!destination}
       checked={!!action?.transitionPreserveScroll}
       onChange={change => {
@@ -456,7 +456,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }} /></label>
     </>}
-    <label>{fixedLabel}<input type="checkbox" aria-label={fixedLabel} disabled={layer.locked}
+    <label>{fixedLabel}<input type="checkbox" role="switch" aria-label={fixedLabel} disabled={layer.locked}
       checked={layer.fixedToViewport === true} onChange={change => {
         const pinned = change.currentTarget.checked
         update('设置滚动固定', draft => {
@@ -465,11 +465,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           assignFixedToViewport(node, pinned)
         })
       }} /></label>
-    {floating && destination && <>
+    {destination && <>
       <h3>{english ? 'Target Overlay' : '目标覆盖层'}</h3>
-      {overlayButton(target, layer.id, linkOptions?.settings ?? destination.settings)}
+      {showOverlay && overlayButton(target, layer.id, linkOptions?.settings ?? destination.settings)}
       <label>{english ? 'Close Existing Overlays' : '关闭现有的覆盖层'}
-        <input type="checkbox" checked={linkOptions?.closeExisting === true} disabled={layer.locked}
+        <input type="checkbox" role="switch" checked={linkOptions?.closeExisting === true} disabled={layer.locked}
           onChange={change => {
             const closeExisting = change.currentTarget.checked
             update('设置覆盖层关闭方式', draft => {

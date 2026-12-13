@@ -8,6 +8,7 @@ const glyphs = {
   frame: <>{outline}<path d="M6 9V6h3m6 0h3v3m0 6v3h-3m-6 0H6v-3" /></>,
   graphic: <>{outline}<path d="m5 14 6-8c1.3-1.5 2.5-.6 1.8 1l-4 9c-.8 2 .8 2.5 2 1l4-5c1-1.2 2.4-.9 1.8 1l-1 3q-.7 2 1.3 1l2-1" /></>,
   group: <path d="M4 6v12m2 2h12m2-2V6M18 4H6M2 2h4v4H2zm16 0h4v4h-4zM2 18h4v4H2zm16 0h4v4h-4zM8 10h6v6H8zm2-2h6v6"/>,
+  ungroup: <path d="M2 2h4v4H2zm16 0h4v4h-4zM2 18h4v4H2zm16 0h4v4h-4zM6 9h7v7H6zm5-2h7v7h-7z"/>,
   edit: <><path d="M3 17A10 10 0 0 1 17 3m4 4A10 10 0 0 1 7 21M6 18 18 6" /><circle cx="5" cy="19" r="1.6"/><circle cx="19" cy="5" r="1.6"/></>,
   component: <><path d="M4 8c3-5 7-6 11-5m6 5q2 4 0 8m-6 5q-7 2-11-5"/><circle cx="3" cy="12" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="18" cy="19" r="2"/></>,
   horizontal: stack, vertical: <g transform="rotate(90 12 12)">{stack}</g>,

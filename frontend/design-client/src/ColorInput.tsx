@@ -18,6 +18,82 @@ const hexColor = /^#[0-9a-f]{6}$/i
 function normalizeHexEntry(input: string) {
   return normalizePaintHex(input).toUpperCase()
 }
+export function ColorSwatchPicker({
+  value,
+  onChange,
+  label,
+  title,
+  className,
+  disabled,
+  portalContainer,
+  commitPending = true,
+  onBeforeOpen,
+  onOpenChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+  label: string
+  title?: string
+  className?: string
+  disabled?: boolean
+  portalContainer?: HTMLElement | null
+  commitPending?: boolean
+  onBeforeOpen?: () => void
+  onOpenChange?: (open: boolean) => void
+}) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const { editor, diagnostic, applyColor, sample, setError } = useColorSample(value, onChange)
+  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const hex = displayColorHex(value)?.toLowerCase() ?? value
+  const previewPaint = swatchPaint(value, documentSpace) ?? hex
+  const setPickerOpen = (next: boolean) => {
+    setOpen(next)
+    onOpenChange?.(next)
+  }
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className={className ? `color-swatch-trigger ${className}` : 'color-swatch-trigger'}
+        data-color={hex}
+        aria-label={label}
+        title={title ?? label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        disabled={disabled}
+        style={{ background: previewPaint }}
+        onFocus={() => diagnostic.event(InputPhase.focus)}
+        onBlur={() => diagnostic.event(InputPhase.blur)}
+        onClick={(e) => {
+          e.preventDefault()
+          if (disabled || e.currentTarget.matches(':disabled')) return
+          if (commitPending && editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+          setError('')
+          if (!open) onBeforeOpen?.()
+          setPickerOpen(!open)
+        }}
+      >
+        <span className="sr-only">{label}</span>
+      </button>
+      {open && (
+        <InlineColorDialog
+          trigger={trigger}
+          color={hex}
+          portalContainer={portalContainer}
+          onCommit={(next) => {
+            setPickerOpen(false)
+            applyColor(next.toLowerCase())
+          }}
+          onCancel={() => setPickerOpen(false)}
+          onSample={() => void sample()}
+        />
+      )}
+    </>
+  )
+}
+
 /** Legacy callback controls have no preview authority. Stroke/effect/mixed
  * adapters remain unchanged until their separately reviewed target slice. */
 function LegacyColorInput({
@@ -32,7 +108,7 @@ function LegacyColorInput({
   editableHex?: boolean
 }) {
   const { locale, tr } = usePropertyText()
-  const swatch = useRef<HTMLInputElement>(null)
+  const swatch = useRef<HTMLButtonElement>(null)
   const wideSwatch = useRef<HTMLButtonElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
@@ -58,15 +134,27 @@ function LegacyColorInput({
     >
       {shown ? (
         <>
-          <input ref={swatch} aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label} type="color" value={shown.toLowerCase()}
-            aria-haspopup="dialog" aria-expanded={pickerOpen}
+          <button
+            ref={swatch}
+            type="button"
+            className="color-swatch-trigger"
+            data-color={shown.toLowerCase()}
+            aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
+            aria-haspopup="dialog"
+            aria-expanded={pickerOpen}
+            style={{ background: shown.toLowerCase() }}
             onClick={(e) => {
               e.preventDefault()
+              if (e.currentTarget.matches(':disabled')) return
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
               setError('')
               setPickerOpen(open => !open)
             }}
-            onFocus={() => diagnostic.event(InputPhase.focus)} onBlur={() => diagnostic.event(InputPhase.blur)} onChange={(e) => applyColor(e.target.value)} />
+            onFocus={() => diagnostic.event(InputPhase.focus)}
+            onBlur={() => diagnostic.event(InputPhase.blur)}
+          >
+            <span className="sr-only">{editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}</span>
+          </button>
           {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()}
             onCommit={next => { setPickerOpen(false); applyColor(next.toLowerCase()) }}
             onCancel={() => setPickerOpen(false)}
@@ -79,11 +167,12 @@ function LegacyColorInput({
         </>
       ) : previewPaint ? (
         <>
-          <button ref={wideSwatch} type="button" className="color-swatch-trigger" aria-haspopup="dialog" aria-expanded={pickerOpen}
+          <button ref={wideSwatch} type="button" className="color-swatch-trigger" data-color={value} aria-haspopup="dialog" aria-expanded={pickerOpen}
             aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
             style={{ background: previewPaint }}
             onClick={(e) => {
               e.preventDefault()
+              if (e.currentTarget.matches(':disabled')) return
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
               setError('')
               setPickerOpen(open => !open)

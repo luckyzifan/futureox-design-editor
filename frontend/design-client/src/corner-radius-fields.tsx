@@ -24,16 +24,15 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
   unitScale: number
   leadingField?: ReactNode
 }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-  const expanded = expandedId === nodeId
-  const independent = expanded || !radiiAreUniform(radii)
+  const [toggleState, setToggleState] = useState<{ nodeId: string; open: boolean } | null>(null)
+  const uniform = radiiAreUniform(radii)
+  const independent = toggleState?.nodeId === nodeId ? toggleState.open : !uniform
   const toggleBtn = (
     <button type="button" className="corner-independence" aria-pressed={independent} aria-label={tr('独立圆角')} title={tr('独立圆角')}
-      onClick={() => { if (radiiAreUniform(radii)) setExpandedId(expanded ? null : nodeId) }}>
+      onClick={() => setToggleState({ nodeId, open: !independent })}>
       <span /><span /><span /><span />
     </button>
   )
-  const uniform = radiiAreUniform(radii)
   const uniformInput = uniform ? (
     <UnitNumberField unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2} unitScale={unitScale}
       label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={radii[0]} min={0}

@@ -3,6 +3,7 @@ import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObj
 import { placeSketchTemplate } from './sketch-templates'
 import { sketchSymbolItems } from './sketch-variants'
 import { validColor } from './color'
+import { ColorSwatchPicker } from './ColorInput'
 import { SketchAssetBrowser, type AssetCommandRef } from './SketchAssetBrowser'
 import { assetDescription, type Asset as Item } from './sketch-assets'
 import './sketch-assets.css'
@@ -341,8 +342,14 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         <input autoFocus aria-label={en ? 'Color variable name' : '颜色变量名称'} placeholder={en ? 'Swatch name' : '色板名称'}
           value={colorName} maxLength={120} onChange={event => setColorName(event.target.value)}
           onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingColor(false) } }} />
+        <ColorSwatchPicker
+          label={en ? 'Swatch color' : '色板颜色'}
+          value={validColor(colorValue.trim(), !!document.colorManagement) ? colorValue.trim() : '#000000'}
+          onChange={next => setColorValue(next)}
+        />
         <input aria-label={en ? 'Color hex value' : '颜色值'} value={colorValue} maxLength={64}
-          onChange={event => setColorValue(event.target.value)} />
+          onChange={event => setColorValue(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingColor(false) } }} />
         <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim(),!!document.colorManagement)}>{en ? 'Save' : '保存'}</button>
       </form>
     )}

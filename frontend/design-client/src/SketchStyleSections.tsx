@@ -114,6 +114,7 @@ export function SketchStyleSections({
     shadows: true,
     innerShadows: true,
     blur: true,
+    noiseTexture: true,
     colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
   })
   const toggleSection = (key: keyof typeof openSections) =>
@@ -125,6 +126,7 @@ export function SketchStyleSections({
   const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')
   const innerShadows = indexedEffects.filter(({ fx }) => fx.kind === 'inner-shadow')
   const blurs = indexedEffects.filter(({ fx }) => SKETCH_BLUR_FAMILY.has(fx.kind))
+  const noiseAndTexture = indexedEffects.filter(({ fx }) => fx.kind === 'noise' || fx.kind === 'texture')
   const colorAdjustEntry = indexedEffects.find(({ fx }) => fx.kind === 'color-controls')
   const colorAdjust = colorAdjustEntry?.fx
   const colorControls = colorAdjust?.colorControls ?? defaultColorControls()
@@ -137,6 +139,7 @@ export function SketchStyleSections({
     return (
       <input
         type="checkbox"
+        role="switch"
         className="sketch-style-check"
         aria-label={label}
         title={label}
@@ -153,34 +156,49 @@ export function SketchStyleSections({
     )
   }
 
-  const effectRowActions = (effectIndex: number, inRow = false, labelPrefix = tr('效果'), ordinal = 1) => {
+  const effectRowActions = (
+    effectIndex: number,
+    inRow = false,
+    labelPrefix = tr('效果'),
+    ordinal = 1,
+    groupIds?: readonly string[],
+  ) => {
     const fx = n.effects[effectIndex]
+    const groupPos = fx && groupIds ? groupIds.indexOf(fx.id) : -1
+    const canMoveUp = groupIds ? groupPos > 0 : effectIndex > 0
+    const canMoveDown = groupIds ? groupPos >= 0 && groupPos < groupIds.length - 1 : effectIndex < n.effects.length - 1
+    const swapInGroup = (delta: -1 | 1) => update(target => {
+      const list = target.effects
+      if (fx && groupIds && groupPos >= 0) {
+        const peerId = groupIds[groupPos + delta]
+        const currentIdx = list.findIndex(item => item.id === fx.id)
+        const peerIdx = peerId ? list.findIndex(item => item.id === peerId) : -1
+        if (currentIdx >= 0 && peerIdx >= 0) {
+          ;[list[currentIdx], list[peerIdx]] = [list[peerIdx], list[currentIdx]]
+        }
+        return
+      }
+      const next = effectIndex + delta
+      if (list[effectIndex] && list[next]) {
+        ;[list[next], list[effectIndex]] = [list[effectIndex], list[next]]
+      }
+    })
     return (
       <div className="mini-actions" onClickCapture={() => onEditBlur?.(null)}>
         {!inRow && fx && effectCheck(fx, labelPrefix, ordinal)}
         <button
           type="button"
           title={tr('上移')}
-          disabled={!effectIndex}
-          onClick={() => update(target => {
-            const list = target.effects
-            if (list[effectIndex] && list[effectIndex - 1]) {
-              ;[list[effectIndex - 1], list[effectIndex]] = [list[effectIndex], list[effectIndex - 1]]
-            }
-          })}
+          disabled={!canMoveUp}
+          onClick={() => swapInGroup(-1)}
         >
           <ChevronUp size={13} />
         </button>
         <button
           type="button"
           title={tr('下移')}
-          disabled={effectIndex === n.effects.length - 1}
-          onClick={() => update(target => {
-            const list = target.effects
-            if (list[effectIndex + 1]) {
-              ;[list[effectIndex + 1], list[effectIndex]] = [list[effectIndex], list[effectIndex + 1]]
-            }
-          })}
+          disabled={!canMoveDown}
+          onClick={() => swapInGroup(1)}
         >
           <ChevronDown size={13} />
         </button>
@@ -199,8 +217,9 @@ export function SketchStyleSections({
     )
   }
 
-  const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) =>
-    entries.map(({ fx, index }, ordinal) => (
+  const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) => {
+    const groupIds = entries.map(entry => entry.fx.id)
+    return entries.map(({ fx, index }, ordinal) => (
       <StylePropertyRow
         key={fx.id}
         sketch
@@ -210,7 +229,7 @@ export function SketchStyleSections({
         blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
         effect
         check={effectCheck(fx, kindLabel, ordinal + 1)}
-        actions={effectRowActions(index, true, kindLabel, ordinal + 1)}
+        actions={effectRowActions(index, true, kindLabel, ordinal + 1, groupIds)}
       >
         <div className="field-grid effect-fields">
           {(['x', 'y', 'radius', 'spread', 'opacity'] as const).map(key => {
@@ -251,8 +270,49 @@ export function SketchStyleSections({
             if (current) current.color = color
           })}
         />
+        <label className="labeled-select">
+          {tr('混合模式')}
+          <select
+            aria-label={tr('效果混合模式')}
+            value={fx.blend ?? 'normal'}
+            onChange={event => update(target => {
+              const current = target.effects.find(item => item.id === fx.id)
+              if (current) current.blend = event.target.value as Blend
+            }, '修改效果混合模式')}
+          >
+            {blendModes.map(b => (
+              <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
+            ))}
+          </select>
+        </label>
+        {fx.kind === 'shadow' && (
+          <label className="check-row">
+            <input
+              type="checkbox"
+              role="switch"
+              className="sketch-style-check"
+              aria-label={tr('透明区域后显示')}
+              checked={!fx.shadowKnockout && fx.showShadowBehindNode !== false}
+              onChange={event => {
+                const showBehind = event.currentTarget.checked
+                update(target => {
+                  const current = target.effects.find(item => item.id === fx.id)
+                  if (!current) return
+                  if (current.showShadowBehindNode !== undefined) {
+                    current.showShadowBehindNode = showBehind
+                    delete current.shadowKnockout
+                  } else {
+                    current.shadowKnockout = !showBehind
+                  }
+                }, '修改阴影透背')
+              }}
+            />
+            {tr('透明区域后显示')}
+          </label>
+        )}
       </StylePropertyRow>
     ))
+  }
 
   const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
     if (n.effects.length >= 16 || !canAddSketchEffect(kind, n.effects)) return
@@ -335,6 +395,7 @@ export function SketchStyleSections({
                 check={
                   <input
                     type="checkbox"
+                    role="switch"
                     className="sketch-style-check"
                     aria-label={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1}`}
                     checked={tint.visible}
@@ -472,6 +533,7 @@ export function SketchStyleSections({
           leading={
             <input
               type="checkbox"
+              role="switch"
               className="sketch-style-check"
               aria-label={en ? 'Enable blur' : '启用模糊'}
               checked={!!primaryBlur?.visible}
@@ -528,11 +590,13 @@ export function SketchStyleSections({
                 aria-label={tr('添加效果')}
                 value=""
                 onChange={event => {
-                  const kind = event.currentTarget.value as typeof SKETCH_BLUR_ADD_KINDS[number] | ''
-                  if (event.currentTarget.value === 'fade') {
+                  const value = event.currentTarget.value
+                  if (value === 'fade') {
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加淡化')
                     editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
-                  } else if (kind) addBlurKind(kind)
+                  } else if (value) {
+                    addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
+                  }
                 }}
               >
                 <option value="">{tr('＋ 添加')}</option>
@@ -604,7 +668,7 @@ export function SketchStyleSections({
                     if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18
                     if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
                   }, label)}
-                  actions={effectRowActions(index, false, en ? 'Blur' : '模糊', ordinal + 1)}
+                  actions={effectRowActions(index, false, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
                   fillNotice={backdropFillNotice(fx)}
                 />
               ) : (
@@ -613,7 +677,7 @@ export function SketchStyleSections({
                   label={tr('玻璃')}
                   effect
                   check={effectCheck(fx, en ? 'Blur' : '模糊', ordinal + 1)}
-                  actions={effectRowActions(index, true, en ? 'Blur' : '模糊', ordinal + 1)}
+                  actions={effectRowActions(index, true, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
                   extra={fx.glass && (
                     <GlassEffectPanel
                       effect={fx}
@@ -638,6 +702,162 @@ export function SketchStyleSections({
         )}
       </section>
 
+      <section data-property-section="noise-texture" aria-label={en ? 'Noise & Texture' : '噪声与纹理'}>
+        <CollapsibleHeader
+          open={openSections.noiseTexture}
+          onToggle={() => toggleSection('noiseTexture')}
+          title={en ? 'Noise & Texture' : '噪声与纹理'}
+          trailing={
+            <select
+              aria-label={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
+              value=""
+              disabled={n.effects.length >= 16}
+              onChange={event => {
+                const value = event.currentTarget.value
+                if (value === 'noise' || value === 'texture') {
+                  update(target => {
+                    if (target.effects.length < 16) target.effects.push(effect(value))
+                  }, '添加效果')
+                  setOpenSections(current => ({ ...current, noiseTexture: true }))
+                }
+              }}
+            >
+              <option value="">{tr('＋ 添加')}</option>
+              <option value="noise">{tr('噪声')}</option>
+              <option value="texture">{tr('纹理')}</option>
+            </select>
+          }
+        />
+        {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {
+          const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)
+          return noiseAndTexture.map(({ fx, index }, ordinal) => {
+            const kindLabel = fx.kind === 'noise' ? tr('噪声') : tr('纹理')
+            return (
+              <StylePropertyRow
+                key={fx.id}
+                sketch
+                label={`${kindLabel} ${ordinal + 1}`}
+                effect
+                check={effectCheck(fx, kindLabel, ordinal + 1)}
+                actions={effectRowActions(index, true, kindLabel, ordinal + 1, ntGroupIds)}
+              >
+                <div className="field-grid effect-fields">
+                  {fx.texture ? (
+                    <UnitNumberField
+                      unitDescription={styleDescription}
+                      historyLabel="位移半径"
+                      unit="length"
+                      diagnosticFamily={2}
+                      unitScale={units.style}
+                      label={tr('位移半径')}
+                      value={fx.radius}
+                      min={0}
+                      max={1000}
+                      step={1}
+                      onChange={value => update(target => {
+                        const current = target.effects.find(item => item.id === fx.id)
+                        if (current) current.radius = value
+                      })}
+                    />
+                  ) : (
+                    <>
+                      <UnitNumberField
+                        historyLabel="颗粒密度"
+                        unit="number"
+                        diagnosticFamily={2}
+                        unitScale={1}
+                        label={tr('颗粒密度')}
+                        value={fx.amount}
+                        min={0}
+                        max={1000}
+                        step={0.05}
+                        onChange={value => update(target => {
+                          const current = target.effects.find(item => item.id === fx.id)
+                          if (current) current.amount = value
+                        })}
+                      />
+                      <UnitNumberField
+                        historyLabel="强度 %"
+                        unit="percent"
+                        diagnosticFamily={2}
+                        unitScale={1}
+                        label={tr('强度 %')}
+                        value={fx.opacity * 100}
+                        min={0}
+                        max={100}
+                        step={1}
+                        onChange={value => update(target => {
+                          const current = target.effects.find(item => item.id === fx.id)
+                          if (current) current.opacity = value / 100
+                        })}
+                      />
+                    </>
+                  )}
+                </div>
+                {fx.texture && (
+                  <>
+                    <label className="labeled-select">
+                      {tr('纹理样式')}
+                      <select
+                        aria-label={tr('纹理样式')}
+                        value={fx.texture.noise ?? 'figma'}
+                        onChange={event => {
+                          const noise = event.target.value as 'figma' | 'gabor' | 'perlin'
+                          update(target => {
+                            const t = target.effects.find(item => item.id === fx.id)?.texture
+                            if (t) t.noise = noise
+                          })
+                        }}
+                      >
+                        <option value="figma">{tr('颗粒')}</option>
+                        <option value="gabor">Gabor</option>
+                        <option value="perlin">Perlin</option>
+                      </select>
+                    </label>
+                    <div className="field-grid effect-fields">
+                      {([0, 1] as const).map(axis => (
+                        <UnitNumberField
+                          key={axis}
+                          historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'}
+                          unit="length"
+                          diagnosticFamily={2}
+                          unitScale={axis === 0 ? units.x : units.y}
+                          label={tr(axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y')}
+                          value={fx.texture?.noiseSize[axis] ?? 8}
+                          min={0.001}
+                          max={10000}
+                          step={0.5}
+                          onChange={value => update(target => {
+                            const t = target.effects.find(item => item.id === fx.id)?.texture
+                            if (t) t.noiseSize[axis] = value
+                          })}
+                        />
+                      ))}
+                    </div>
+                    <label className="check-row">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="sketch-style-check"
+                        checked={fx.texture.clipToShape}
+                        onChange={event => {
+                          const checked = event.currentTarget.checked
+                          update(target => {
+                            const t = target.effects.find(item => item.id === fx.id)?.texture
+                            if (t) t.clipToShape = checked
+                          })
+                        }}
+                      />
+                      {tr('裁剪到形状')}
+                    </label>
+                  </>
+                )}
+              </StylePropertyRow>
+            )
+          })
+        })() : <p className="muted">{en ? 'No noise or texture' : '无噪声或纹理'}</p>)}
+      </section>
+
       <section data-property-section="color-adjust" aria-label={en ? 'Color Adjust' : '色彩调整'}>
         <CollapsibleHeader
           open={openSections.colorAdjust}
@@ -646,6 +866,7 @@ export function SketchStyleSections({
           leading={
             <input
               type="checkbox"
+              role="switch"
               className="sketch-style-check"
               aria-label={en ? 'Enable color adjust' : '启用色彩调整'}
               checked={!!colorAdjust?.visible}

@@ -133,12 +133,13 @@ test('#2665-1 & #2665-2: non-frame component options, Sketch locked Unlock outsi
       <MultiSelectionInspector editor={editor!} nodes={[editor!.state.doc.nodes[r1.id], editor!.state.doc.nodes[r2.id]]} />
     </PendingEditContext.Provider>,
   ))
-  const unlockBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '解锁所选图层')!
-  expect(unlockBtn).toBeTruthy()
-  expect(unlockBtn.disabled).toBe(false)
-  expect(unlockBtn.matches(':disabled')).toBe(false)
+  const unlockSwitch = document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="解锁所选图层"]')!
+  expect(unlockSwitch).toBeTruthy()
+  expect(unlockSwitch.checked).toBe(true)
+  expect(unlockSwitch.disabled).toBe(false)
+  expect(unlockSwitch.matches(':disabled')).toBe(false)
   expect(document.querySelector<HTMLInputElement>('input[aria-label="W"]')!.matches(':disabled')).toBe(true)
-  await act(async () => unlockBtn.click())
+  await act(async () => unlockSwitch.click())
   expect(editor.state.doc.nodes[r1.id].locked).toBe(false)
   expect(editor.state.doc.nodes[r2.id].locked).toBe(false)
 })
@@ -226,8 +227,8 @@ test('#2665-4: SelectionColors separates Figma color variables, skips locked chi
   expect(redRows).toHaveLength(3)
   expect(redRows.map(row => row.textContent).join(' ')).toContain('Tokens / Primary')
   expect(redRows.map(row => row.textContent).join(' ')).toContain('Tokens / Danger')
-  // Local fill row keeps an editable color input!
-  expect(redRows.some(row => row.querySelector('input[type="color"]') !== null)).toBe(true)
+  // Local fill row keeps an editable color swatch trigger!
+  expect(redRows.some(row => row.querySelector('.color-swatch-trigger') !== null)).toBe(true)
   // Mesh gradient point color is collected and replaceable.
   expect(selectionColors(editor.state.doc, [meshRect.id], true).some(g => g.color === '#12ab34')).toBe(true)
   const meshGroup = selectionColors(editor.state.doc, [meshRect.id], true).find(g => g.color === '#12ab34')!
@@ -252,9 +253,14 @@ test('#2665-4: SelectionColors separates Figma color variables, skips locked chi
       </PendingEditContext.Provider>,
     )
   })
-  const colorInput = document.querySelector<HTMLInputElement>('.selection-color-row input[type="color"]')!
+  const colorTrigger = document.querySelector<HTMLButtonElement>('.selection-color-row .color-swatch-trigger')!
+  await act(async () => { colorTrigger.click() })
+  const hexInput = document.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
   await act(async () => {
-    setInput(colorInput, '#00aa55')
+    setInput(hexInput, '#00aa55')
+  })
+  await act(async () => {
+    hexInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
   expect(editor.state.doc.nodes[unlockedChild.id].fills[0].color).toBe('#00aa55')

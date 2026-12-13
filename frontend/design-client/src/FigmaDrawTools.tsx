@@ -1,6 +1,7 @@
 import { Clapperboard, CodeXml, Frame, PenLine, Pencil } from 'lucide-react'
 import { PendingEditContext } from './pending-edit-context'
 import { NumberField } from './fields'
+import { ColorSwatchPicker } from './ColorInput'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -46,9 +47,11 @@ export function DrawPencilToolbar({ editor }: { editor: Editor }) {
   return <div className="draw-pencil-tools" role="group" aria-label={label('铅笔工具栏', 'Pencil toolbar')}>
     <Pencil size={15} aria-hidden="true" />
     <label className="draw-pencil-color" title={label('描边颜色', 'Stroke color')}>
-      <input type="color" aria-label={label('描边颜色', 'Stroke color')}
+      <ColorSwatchPicker
+        label={label('描边颜色', 'Stroke color')}
         value={/^#[0-9a-f]{6}$/i.test(pencil.color) ? pencil.color : '#000000'}
-        onChange={event => editor.set({ pencil: { ...editor.state.pencil, color: event.target.value } })} />
+        onChange={color => editor.set({ pencil: { ...editor.state.pencil, color } })}
+      />
     </label>
     <PendingEditContext.Provider value={null}>
       <NumberField label={label('描边粗细', 'Stroke weight')} value={pencil.width} unit="number"

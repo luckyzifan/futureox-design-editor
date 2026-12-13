@@ -67,6 +67,17 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, target, current, fields.rows, fields.columns, fields.gapX, fields.gapY])
 
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [onClose])
+
   return createPortal(<div className="rotate-copies-floating-layer">
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud"
       role="dialog" aria-modal="false" aria-label={title} data-testid="make-grid-dialog" onKeyDown={event => {

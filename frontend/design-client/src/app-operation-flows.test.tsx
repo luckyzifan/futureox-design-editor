@@ -278,19 +278,21 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => { instance.undo(); instance.undo() })
   expect(instance.authoredDocument.colorManagement).toBeUndefined()
 
-  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色 色板"]')!
+  const canvasColor = () => inspector().querySelector<HTMLButtonElement>('button.color-swatch-trigger[aria-label="画布颜色 色板"]')!
   const originalColor = instance.authoredDocument.pages[0].background
+  await act(async () => canvasColor().click())
+  const canvasHex = document.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(canvasColor, '#224466')
-    canvasColor.dispatchEvent(new Event('input', { bubbles: true }))
-    canvasColor.dispatchEvent(new Event('change', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(canvasHex, '#224466')
+    canvasHex.dispatchEvent(new Event('input', { bubbles: true }))
   })
+  await act(async () => canvasHex.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
   expect(instance.authoredDocument.pages.map(page => page.background)).toEqual(['#224466', '#789abc'])
   const toggleColor = () => inspector().querySelector<HTMLInputElement>('.sketch-canvas-switch input')!
   expect(toggleColor().checked).toBe(true)
   await act(async () => toggleColor().click())
   expect(instance.authoredDocument.pages[0].background).toBe('#f5f5f5')
-  expect(canvasColor.value).toBe('#224466')
+  expect(canvasColor().dataset.color).toBe('#224466')
   await act(async () => instance.undo())
   expect(toggleColor().checked).toBe(true)
   await act(async () => instance.undo())
@@ -301,7 +303,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => { views.open = true; views.querySelector<HTMLInputElement>('input[type=checkbox]')!.click() })
   expect(instance.state.grid).toBe(!grid)
   await act(async () => instance.switchPage(second.id))
-  expect(inspector().querySelector<HTMLInputElement>('input[type=color]')!.value).toBe('#789abc')
+  expect(canvasColor().dataset.color).toBe('#789abc')
   await act(async () => instance.switchPage(doc.pages[0].id))
   await act(async () => instance.select([frame.id]))
   expect(profile()).toBeNull()
@@ -310,7 +312,10 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => prototype()!.click())
   await act(async () => instance.select([]))
   expect(inspector().querySelector('[role=tabpanel]')).toBeNull()
+  expect(inspector().querySelector('.sketch-prototype-popup .sketch-interaction-panel')).not.toBeNull()
+  await act(async () => prototype()!.click())
   expect(profile()?.textContent).toContain('sRGB')
+  await act(async () => prototype()!.click())
   await act(async () => instance.select([frame.id]))
   expect(prototype()?.getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('.sketch-prototype-popup .sketch-interaction-panel')).not.toBeNull()
@@ -984,6 +989,8 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, copyBehind, original.id, front.id])
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
+  expect(editor!.state.selection).toEqual([])
+  await act(async () => editor!.select([original.id]))
   await duplicate(false)
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, original.id, editor!.state.selection[0], front.id])
 })
@@ -1024,7 +1031,7 @@ test('Sketch Control+Option+Command+V pastes style while preserving target corne
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
   await key('v', { code: 'KeyV', metaKey: true, altKey: true })
-  expect(pasted(rectangle.id)).toMatchObject({ radii: source.radii, smoothing: source.smoothing })
+  expect(pasted(rectangle.id)).toMatchObject({ radii: [8, 8, 8, 8], smoothing: source.smoothing })
   expect(pasted(polygon.id).cornerRadius).toBe(8)
 })
 
@@ -2186,16 +2193,20 @@ test('Sketch Command-T opens the contextual typeface picker and keeps the edit r
   expect(document.activeElement).toBe(input)
   await act(async () => input.setSelectionRange(0, 6))
   await open(input)
-  const runFont = document.querySelector<HTMLSelectElement>('.rich-text-editor select[aria-label="选中文字字体"]')!
-  expect(document.activeElement).toBe(runFont)
-  await send(runFont, 'Escape')
+  const fontPopoverSearch = document.querySelector<HTMLInputElement>('[data-testid="figma-font-popover"] .figma-font-search input')!
+  expect(fontPopoverSearch).not.toBeNull()
+  expect(document.activeElement).toBe(fontPopoverSearch)
+  await send(fontPopoverSearch, 'Escape')
+  expect(document.querySelector('[data-testid="figma-font-popover"]')).toBeNull()
   expect(document.activeElement).toBe(input)
   expect([input.selectionStart, input.selectionEnd]).toEqual([0, 6])
   expect(editor!.authoredDocument).toEqual(before)
   await open(input)
-  await change(runFont, 'latin')
+  const latinOption = [...document.querySelectorAll<HTMLElement>('[data-testid="figma-font-popover"] button, [data-testid="figma-font-popover"] [role="option"]')].find(el => el.textContent?.includes('Noto Latin Fixture'))!
+  expect(latinOption).toBeDefined()
+  await act(async () => latinOption.click())
   await send(input, 'Enter', { metaKey: true })
-  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, fontId: 'latin' }])
+  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, fontId: 'latin', weight: 400, italic: false }])
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
@@ -2348,29 +2359,25 @@ test.each([
   const menu = document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
   await act(async () => menu.click())
   const manualSave = button('保存设计文件')
-  if (layout === 'sketch') {
-    expect(manualSave.textContent).toContain('Ctrl+S')
-    exportFd.mockClear()
-    await act(async () => manualSave.click())
-    if (desktop) {
-      expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saveAs: false }))
-      save.mockClear()
-    } else {
-      expect(exportFd).toHaveBeenCalledExactlyOnceWith(editor!.authoredDocument)
-    }
-    await act(async () => menu.click())
+  expect(manualSave).toBeDefined()
+  expect(manualSave.textContent).toContain('Ctrl+S')
+  exportFd.mockClear()
+  await act(async () => manualSave.click())
+  if (desktop) {
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ saveAs: false }))
+    save.mockClear()
   } else {
-    expect(manualSave).toBeUndefined()
-    expect(button('导出设计副本 (.fd)…')).toBeDefined()
+    expect(exportFd).toHaveBeenCalledExactlyOnceWith(editor!.authoredDocument)
   }
+  await act(async () => menu.click())
+  expect(button('导出设计副本 (.fd)…')).toBeDefined()
+  expect(button('导出所选图层…')).toBeDefined()
+  expect(button('导出 SVG（保留视觉效果')).toBeDefined()
   const inspect = button('预览原生 Sketch（只读）'), edit = button('编辑原生 Sketch（有限支持）')
   if (layout === 'figma') {
     expect(inspect).toBeUndefined(); expect(edit).toBeUndefined()
-    expect(button('导出 SVG（保留视觉效果')).toBeDefined()
     return
   }
-  expect(button('导出所选图层…')).toBeDefined()
-  expect(button('导出 SVG（保留视觉效果')).toBeUndefined()
   expect(inspect.disabled).toBe(!desktop); expect(edit.disabled).toBe(true)
   if (!desktop) { expect(inspect.title).toContain('当前宿主未提供'); return }
   expect(button('打开本机设计文件').textContent).toContain('Ctrl+O')
@@ -2595,7 +2602,7 @@ test('layout switch keeps style ownership while Sketch and Figma edit it through
   await act(async () => align.click())
   expect(editorInstance.authoredDocument.nodes[text.id].textStyle?.align).toBe('center')
   await act(async () => applyInterfaceLayout('figma'))
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="文字对齐"]')!.value).toBe('center')
+  expect(document.querySelector<HTMLButtonElement>('.figma-text-alignment button[aria-label="居中"]')?.getAttribute('aria-pressed')).toBe('true')
   await act(async () => editorInstance.undo())
   expect(editorInstance.authoredDocument).toEqual(before)
   expect(editorInstance.state.selection).toEqual([text.id])

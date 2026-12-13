@@ -173,6 +173,30 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [property, setProperty] = useState('fills.0.color'), [bindingQuery, setBindingQuery] = useState('')
   const [rows, setRows] = useState<{ collection: string; ids: string[]; anchor: string } | null>(null)
   const [detailsId, setDetailsId] = useState<string | null>(null), [modeMenu, setModeMenu] = useState<string | null>(null)
+  const modeMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!modeMenu) return
+    modeMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && !modeMenuRef.current?.contains(target)) setModeMenu(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setModeMenu(null)
+    }
+    const onBlur = () => setModeMenu(null)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [modeMenu])
   const collectionId = Object.hasOwn(system.collections, selected) ? selected : Object.keys(system.collections)[0]
   const collection = system.collections[collectionId], variables = index.byCollection.get(collectionId) || []
   const filtered = useMemo(() => variables.filter(([, v]) => (kind === 'all' || v.kind === kind) && v.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())), [variables, kind, query])
@@ -346,7 +370,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <DraftInput editor={editor} aria-label={renameModeLabel(mode, locale)} value={mode} normalize={value => value.trim()} validate={value => validVariableName(value) && (value === mode || !collection.modes.includes(value))} onCommit={value => change('重命名变量模式', d => renameVariableMode(d, collectionId, mode, value))} />
             <button type="button" aria-label={exportModeLabel(mode, locale)} onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
             <button type="button" aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>
-            {modeMenu === mode && <div role="menu" aria-label={locale === 'en' ? `Mode menu ${mode}` : `模式菜单 ${mode}`}>
+            {modeMenu === mode && <div ref={modeMenuRef} role="menu" aria-label={locale === 'en' ? `Mode menu ${mode}` : `模式菜单 ${mode}`}>
               <button type="button" role="menuitem" onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
             </div>}
           </th>)}<th>{tr('管理')}</th></tr></thead>

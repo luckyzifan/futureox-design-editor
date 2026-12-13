@@ -192,7 +192,7 @@ test('sketch layout pencil uses the native default on a straight stroke and a co
   let exported: ReturnType<typeof sketchPencilLayers> | string
   try { exported = sketchPencilLayers(editor.state.doc) } catch (error) { exported = String(error) }
   expect({
-    control: host().querySelector<HTMLInputElement>('input[type="color"]')?.value,
+    control: host().querySelector<HTMLButtonElement>('.color-swatch-trigger')?.dataset.color,
     pencil: editor.state.pencil,
     straight: styleOf(straight),
     corner: styleOf(corner),
@@ -230,9 +230,15 @@ test('a hand-set pencil color and width, and a sampled stroke, survive the next 
   source.strokes = [{ ...stroke('#e11d48', 6), cap: 'square', join: 'bevel' }]
   await render([source])
   await pressPencil()
-  const color = host().querySelector<HTMLInputElement>('input[aria-label="画笔颜色"]')!
+  const color = host().querySelector<HTMLButtonElement>('button[aria-label="画笔颜色"]')!
   const width = host().querySelector<HTMLInputElement>('input[aria-label="笔宽"]')!
-  await act(async () => { setInputValue(color, '#112233') })
+  const pickBrushColor = async (hex: string) => {
+    await act(async () => { color.click() })
+    const hexInput = document.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
+    await act(async () => { setInputValue(hexInput, hex) })
+    await act(async () => { hexInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  }
+  await pickBrushColor('#112233')
   await act(async () => {
     width.focus()
     setInputValue(width, '4')
@@ -242,7 +248,7 @@ test('a hand-set pencil color and width, and a sampled stroke, survive the next 
   await act(async () => pointer('pointerdown', 480, 340, { metaKey: true }))
   const sampledMessage = editor.state.message
   const sampled = await draw([[30, 140], [90, 180], [150, 140]])
-  await act(async () => { setInputValue(color, '#00aa00') })
+  await pickBrushColor('#00aa00')
   const recolored = await draw([[30, 240], [120, 240]])
   expect({
     message: sampledMessage,

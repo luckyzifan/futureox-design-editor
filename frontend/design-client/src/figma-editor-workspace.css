@@ -112,12 +112,27 @@
   padding: 4px;
   border-radius: 6px;
 }
-.editor-shell[data-ui-mode="figma"] .workspace-rail button span {
+.editor-shell[data-ui-mode="figma"] .workspace-rail:not([data-property-labels="true"]) button span {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-property-labels="true"] button {
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 5px;
+  font-size: 10px;
+  line-height: 1.1;
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-property-labels="true"] button span {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: nowrap;
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail-divider { display: none; }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
@@ -771,13 +786,16 @@
 
 /* AssetsPanel Component Set grouping & miniature preview cards */
 .component-set-group {
-  border: 1px dashed #9747ff66;
+  border: 1px dashed var(--workspace-border);
   border-radius: 8px;
   background: var(--workspace-panel);
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .component-set-group {
+  border-color: #9747ff66;
 }
 .component-set-header {
   display: flex;
@@ -810,11 +828,15 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #f5edff;
-  color: #7c2ae8;
+  background: var(--workspace-selected);
+  color: var(--workspace-selected-ink, var(--workspace-accent));
   font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+.editor-shell[data-ui-mode="figma"] .component-variant-badge {
+  background: #f5edff;
+  color: #7c2ae8;
 }
 .component-set-variants {
   display: grid;
@@ -1039,14 +1061,39 @@
   padding: 4px;
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
-  background: #1e1e1e;
-  color: #ffffff;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
   box-shadow: var(--workspace-shadow);
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
-.multi-boolean-menu button,
+.multi-boolean-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: left;
+}
+.multi-boolean-menu button:hover {
+  background: var(--workspace-accent);
+  color: #ffffff;
+}
+.multi-boolean-menu[data-ui-mode="figma"],
+.editor-shell[data-ui-mode="figma"] .multi-boolean-menu {
+  background: #1e1e1e;
+  color: #ffffff;
+}
+.multi-boolean-menu[data-ui-mode="figma"] button,
 .editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .multi-boolean-menu button {
   display: flex !important;
   align-items: center;
@@ -1063,7 +1110,7 @@
   line-height: 1.2 !important;
   text-align: left;
 }
-.multi-boolean-menu button:hover,
+.multi-boolean-menu[data-ui-mode="figma"] button:hover,
 .editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .multi-boolean-menu button:hover {
   background: #0d99ff;
   color: #ffffff;
@@ -1525,8 +1572,8 @@
   flex: 0 1 4.5em;
 }
 
-/* Single paint rows: pointer reorder, focus selection and drag landing line. */
-.paint-row-shell {
+/* Single paint rows: pointer reorder, focus selection and drag landing line (Figma only). */
+.editor-shell[data-ui-mode="figma"] .paint-row-shell {
   position: relative;
   margin-left: -14px;
   padding-left: 14px;
@@ -1557,7 +1604,7 @@
 }
 .paint-row-shell[data-paint-drop="before"]::before { top: -1px; }
 .paint-row-shell[data-paint-drop="after"]::after { bottom: -1px; }
-.paint-row-drag-handle {
+.editor-shell[data-ui-mode="figma"] .paint-row-drag-handle {
   position: absolute;
   top: 4px;
   left: 0;
@@ -1574,13 +1621,39 @@
   cursor: grab;
   touch-action: none;
 }
-.paint-row-shell:hover .paint-row-drag-handle,
-.paint-row-shell:focus-within .paint-row-drag-handle,
-.paint-row-shell[data-paint-selected] .paint-row-drag-handle {
+.editor-shell[data-ui-mode="figma"] .paint-row-shell:hover .paint-row-drag-handle,
+.editor-shell[data-ui-mode="figma"] .paint-row-shell:focus-within .paint-row-drag-handle,
+.editor-shell[data-ui-mode="figma"] .paint-row-shell[data-paint-selected] .paint-row-drag-handle {
   opacity: .75;
 }
-.paint-row-drag-handle:active { cursor: grabbing; }
-.paint-row-drag-handle:disabled { visibility: hidden; }
+.editor-shell[data-ui-mode="figma"] .paint-row-drag-handle:active { cursor: grabbing; }
+.editor-shell[data-ui-mode="figma"] .paint-row-drag-handle:disabled { visibility: hidden; }
+.editor-shell[data-ui-mode="sketch"] .paint-row-drag-handle { display: none; }
+
+.figma-restore-ui-button {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--workspace-panel) 92%, transparent);
+  color: var(--workspace-text);
+  box-shadow: var(--workspace-shadow);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.72;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+.figma-restore-ui-button:is(:hover, :focus-visible) {
+  opacity: 1;
+  background: var(--workspace-panel);
+}
 
 .editor-shell[data-ui-mode="figma"] .figma-docked-document .brand {
   flex: none;

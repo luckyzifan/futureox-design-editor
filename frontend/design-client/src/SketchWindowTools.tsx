@@ -31,7 +31,7 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view'
 
-export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
+export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onVariables, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
   editor: Editor
   disabled: boolean
   onPresets: () => void
@@ -42,6 +42,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   onReplaceTemplate?: () => void
   onImages: (files: File[]) => void
   onSystems: () => void
+  onVariables?: () => void
   onShapeBuilder: () => void
   onSection: (section: WorkspaceSection) => void
   onEditText: (id: string) => void
@@ -215,7 +216,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('ungroup', label('取消编组', 'Ungroup'))}
       </>, canGroup || canUngroup || allowed('section-selection'))}
       {action('auto-layout', label('层叠', 'Stack'), <SketchIcon name="horizontal" />, 3)}
-      {action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="group" />, 2)}
+      {action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="ungroup" />, 2)}
       {action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2)}
       {action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, 3)}
       {action('create-component', componentLabel, <SketchIcon name="component" />, 3)}
@@ -230,12 +231,16 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
         onClick={onReplaceTemplate}><Frame size={17} /></button>}
-      {node && node.kind !== 'frame' && <button type="button" aria-haspopup="dialog"
-        disabled={!canReplaceSketchSelection(editor, 'paint')}
-        data-tooltip={label('替换图层样式…', 'Replace Layer Style…')} aria-label={label('替换图层样式…', 'Replace Layer Style…')}
-        onClick={() => invoke('sketch-replace-layer-style')}>
-        {node.kind === 'text' ? <Type size={18}/> : <Paintbrush size={18}/>}
-      </button>}
+      {node && node.kind !== 'frame' && (() => {
+        const isText = node.kind === 'text'
+        const replaceTitle = isText ? label('替换文字样式…', 'Replace Text Style…') : label('替换图层样式…', 'Replace Layer Style…')
+        return <button type="button" aria-haspopup="dialog"
+          disabled={!canReplaceSketchSelection(editor, isText ? 'text' : 'paint')}
+          data-tooltip={replaceTitle} aria-label={replaceTitle}
+          onClick={() => invoke(isText ? 'sketch-replace-text-style' : 'sketch-replace-layer-style')}>
+          {isText ? <Type size={18}/> : <Paintbrush size={18}/>}
+        </button>
+      })()}
     </div>
     <div className="tool-group">
       {menu('tools', label('工具', 'Tools'), <PencilRuler size={17} />, <>
@@ -249,7 +254,6 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('auto-layout', label('层叠', 'Stack'))}
         {menuAction('undo', text.undo)}{menuAction('redo', text.redo)}
         {menuAction('mask-selection', text.maskGroup)}
-        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!selected.length || s.busy}
           onClick={() => { setOpen(null); onShapeBuilder() }}>{text.shapeBuilder}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSection('layers') }}>{label('显示画布', 'Show canvas')}</button>
@@ -257,6 +261,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {onToggleAgents && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onToggleAgents() }}>{label('显示或隐藏代理', 'Show or Hide Agents')}</button>}
         {onStartAgentSession && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onStartAgentSession() }}>{label('开始或恢复会话', 'Start or Resume Session')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); requestCommandSearch() }}>{commandSearchText[locale].label}</button>
+        {onVariables && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onVariables() }}>{label('本地变量', 'Local Variables')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSystems() }}>{label('变量 · 组件库', 'Variables · Libraries')}</button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
         {onDataRefresh && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataRefresh() }}>{label('刷新填充数据', 'Refresh Populated Data')}</button>}

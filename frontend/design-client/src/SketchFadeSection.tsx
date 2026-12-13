@@ -8,6 +8,7 @@ import { NumberField } from './fields'
 import type { DesignDocument, DesignNode, SketchFade } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { usePropertyText } from './property-interface-messages'
+import { useInterfacePreferences } from './interface-preference'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 
 export { canUseSketchFade, defaultSketchFade }
@@ -16,6 +17,7 @@ type Update = (edit: (node: DesignNode, doc: DesignDocument) => void, label?: st
 
 export function SketchFadeSection({ editor, node, doc, update }: { editor: Editor; node: DesignNode; doc: DesignDocument; update: Update }) {
   const { locale } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [sectionOpen, setSectionOpen] = useState(true)
@@ -39,6 +41,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       element.style.top = Math.max(8, Math.min(top, window.innerHeight - element.offsetHeight - 8)) + 'px'
     }
     place()
+    if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
     observer?.observe(element)
     window.addEventListener('resize', place)
@@ -48,12 +51,23 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       if (target instanceof Element && !element.contains(target) && !button.contains(target) &&
           !target.closest('[data-sketch-fade-handles]') && commitPendingEdits(editor)) editor.set({ sketchFadeEdit: undefined })
     }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (commitPendingEdits(editor)) {
+        editor.set({ sketchFadeEdit: undefined })
+        button.focus({ preventScroll: true })
+      }
+    }
     document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('keydown', onKeyDown, true)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', place, true)
       document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open, editor])
   const title = text('淡化', 'Fade')
@@ -95,6 +109,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     <h3 className="sketch-style-section-heading">
       <input
         type="checkbox"
+        role="switch"
         className="sketch-style-check"
         aria-label={text('启用淡化', 'Enable Fade')}
         checked={!!fade?.enabled}
@@ -145,11 +160,11 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       <button type="button" ref={trigger} aria-expanded={!!open} aria-label={text('编辑淡化','Edit Fade')}
         onClick={() => open ? close() : select(0)}><i style={{background:bar}}/>{fade.radial ? text('径向淡化','Radial Fade') : text('线性淡化','Linear Fade')}</button>
     </div>}
-    {open && createPortal(<div ref={popup} className="sketch-fade-popup" role="region" aria-label={title}
+    {open && createPortal(<div ref={popup} className="sketch-fade-popup" data-ui-mode={uiMode} role="dialog" tabIndex={-1} aria-label={title}
       onKeyDown={event => {
         if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-        else if ((event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement) {
+        else if ((event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
           event.preventDefault(); event.stopPropagation(); remove()
         }
       }}>

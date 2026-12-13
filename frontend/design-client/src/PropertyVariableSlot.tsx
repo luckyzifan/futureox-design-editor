@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import type { VariableKind } from './design-system'
 import { usePropertyText } from './property-interface-messages'
@@ -22,8 +22,23 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   children?: ReactNode
 }) {
   const { locale, tr } = usePropertyText()
+  const slotRef = useRef<HTMLDivElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && !slotRef.current?.contains(target)) setOpen(false)
+    }
+    const onBlur = () => setOpen(false)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [open])
   const doc = editor.state.doc
   const node = doc.nodes[nodeId]
   const system = doc.designSystem
@@ -61,7 +76,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const picker = open && <VariablePicker variables={variables} selectedId={boundId || undefined}
     searchLabel={tr(searchLabel)} filterLabel={tr(filterLabel)} allLabel={tr('全部集合')}
     listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
-  return <div className="property-variable-slot" data-variable-path={path}>
+  return <div ref={slotRef} className="property-variable-slot" data-variable-path={path}>
 {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}

@@ -118,6 +118,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const controlRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -173,7 +174,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !popoverRef.current?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false)
+      if (target && !popoverRef.current?.contains(target) && !controlRef.current?.contains(target)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -235,7 +236,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   }
 
   return (
-    <span className="figma-shared-style-control">
+    <span ref={controlRef} className="figma-shared-style-control">
       {(inlineBadge || linkedStyle) &&
         <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />}
       <button

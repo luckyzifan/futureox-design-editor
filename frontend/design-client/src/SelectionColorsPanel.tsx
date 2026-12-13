@@ -2,7 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { parseHex, paintReadout, rgbToHsl } from './color-field'
 import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -19,14 +19,34 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const sketch = uiMode === 'sketch', en = locale === 'en'
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [sort, setSort] = useState('frequency')
+  const settingsRef = useRef<HTMLDetailsElement>(null)
   const clearHover = () => {
     if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
   }
   useEffect(() => {
-    if (!sketch) return
-    window.addEventListener('blur', clearHover)
-    return () => { window.removeEventListener('blur', clearHover); clearHover() }
-  }, [editor, sketch])
+    const dismissSettings = () => { if (settingsRef.current?.open) settingsRef.current.open = false }
+    const onPointerDown = (event: PointerEvent) => {
+      if (settingsRef.current?.open && !settingsRef.current.contains(event.target as Node))
+        settingsRef.current.open = false
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !settingsRef.current?.open) return
+      event.preventDefault()
+      event.stopPropagation()
+      settingsRef.current.open = false
+      settingsRef.current.querySelector<HTMLElement>('summary')?.focus()
+    }
+    const onBlur = () => { clearHover(); dismissSettings() }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+      clearHover()
+    }
+  }, [editor])
   const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
   const selectionLocked = sketch && selection.some(id => isEffectivelyLocked(doc, id, parents))
   const pathOf = (group: SelectionColor) => {
@@ -35,10 +55,9 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   }
   const groups = useMemo(() => {
     const colors = selectionColors(doc, selection, true)
-    if (!sketch) return colors
     // Sketch shows the section for one container with colors inside it, or
     // for several layers. One plain layer edits its own colors in its style list.
-    if (selection.length === 1) {
+    if (sketch && selection.length === 1) {
       const only = doc.nodes[selection[0]]
       if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id)))
         return colors.filter(group => group.variable)
@@ -54,12 +73,12 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       b.uses.length - a.uses.length)
   }, [doc, selection, sketch, sort])
   if (!groups.length) return null
-  const capped = sketch && groups.length > 15
-  const expanded = !sketch || (sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped))
+  const capped = groups.length > 15
+  const expanded = sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped)
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
   return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
-      {sketch && <span className="sketch-color-options">
+      <span className="sketch-color-options">
         <label className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />
           <select value={sort} aria-label={en ? 'Sort colors' : '颜色排序'} onChange={event => { clearHover(); setSort(event.target.value) }}>
@@ -68,7 +87,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             <option value="path">{en ? 'Variable path' : '变量路径'}</option>
           </select>
         </label>
-        <details className="sketch-selection-color-settings">
+        <details ref={settingsRef} className="sketch-selection-color-settings">
           <summary aria-label={en ? 'Selection color settings' : '选区颜色设置'}>
             <Settings size={14} aria-hidden />
           </summary>
@@ -92,9 +111,9 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
           }}>
           {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>
-      </span>}
+      </span>
     </h3>
-    {sketch && !expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
+    {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
       {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable])}
         title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: group.color }} />)}
     </div>}
@@ -103,18 +122,18 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       // When the selected layer itself is locked in Sketch mode, keep Sketch's
       // wholesale lock block. When an unlocked container is selected, skip its
       // locked descendants instead of failing the entire color batch.
-      const editableUses = sketch && !selectionLocked
+      const editableUses = !selectionLocked
         ? group.uses.filter(use => !isEffectivelyLocked(doc, use.id, parents))
         : group.uses
       const editableIds = [...new Set(editableUses.map(use => use.id))]
-      const allLocked = sketch && !selectionLocked && editableIds.length === 0
+      const allLocked = !selectionLocked && editableIds.length === 0
       const editableGroup = editableUses.length === group.uses.length ? group : { ...group, uses: editableUses }
-      const opacity = sketch && !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group) : undefined
+      const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group) : undefined
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       return <div className="selection-color-row" data-selection-color={group.color} key={JSON.stringify([group.color, group.variable])}
-        onPointerEnter={sketch ? () => editor.set({ sketchColorHover: selectionColorLayerIds(group) }) : undefined}
-        onPointerLeave={sketch ? clearHover : undefined}>
+        onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group) })}
+        onPointerLeave={clearHover}>
         {linked ? <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
           {!pathOf(group) && <GamutBadge color={group.color} />}
           {pathOf(group) || paintReadout(group.color)}

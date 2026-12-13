@@ -108,7 +108,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
       onClick={() => popup.current?.matches(':popover-open') ? popup.current.hidePopover() : open()}>
       <SlidersHorizontal size={15} />
     </button>
-    <div ref={popup} id={id} popover="auto" className="glass-settings-popover" role="dialog" aria-label={tr('玻璃设置')}
+    <div ref={popup} id={id} popover="auto" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
       onToggle={event => {
         const isOpen = event.currentTarget.matches(':popover-open')
         setExpanded(isOpen)
@@ -165,7 +165,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
               })}/>
           })}
           <label className="glass-light-toggle">
-            <input type="checkbox" checked={glass.lightIntensity !== 0}
+            <input type="checkbox" role="switch" className="sketch-style-check" checked={glass.lightIntensity !== 0}
               onChange={event => changeGlass('lightIntensity', event.currentTarget.checked ? 0.5 : 0)}/>
             {tr('镜面高光')}
           </label>

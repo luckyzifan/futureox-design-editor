@@ -57,6 +57,10 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
+        { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
+        { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
+        { label: 'Show Pixels on Zoom', click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { type: 'separator' },
       ] : []),
@@ -116,11 +120,14 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+        { label: 'Outlines', click: () => sendCommand('toggle-outlines') },
         { type: 'separator' },
       ] : figmaMenu ? [
         { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: 'Shift+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { type: 'separator' },
+        { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
+        { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
         { label: 'Previous Page', click: () => sendCommand('previous-page') },
         { label: 'Next Page', click: () => sendCommand('next-page') },
         { type: 'separator' },
@@ -542,6 +549,7 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     ...(sketchMenu ? [{
       label: 'Help',
       submenu: [
+        { label: 'Keyboard Shortcuts', accelerator: 'Control+Shift+/', registerAccelerator: false, click: () => sendCommand('shortcut-reference') },
         { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', registerAccelerator: false, click: () => sendCommand('command-search') },
       ],
     }] : figmaMenu ? [{

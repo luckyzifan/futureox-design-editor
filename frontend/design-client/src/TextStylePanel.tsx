@@ -422,22 +422,18 @@ export function TextStylePanel({
         </select>
       </div>
       {unmatchedFonts.length > 0 && <p role="status" aria-label={tr("原字体匹配状态")}>{tr("原字体未匹配：")}{unmatchedFonts.join('、')}{tr("。当前使用回退字体，可选择本机字体或导入字体替换。")}</p>}
-      {uiMode !== 'figma' && <div className="sketch-font-tool-stack">{fontToolsControls}</div>}
-      {uiMode === 'figma' && fontSizeField ? (
-        <>
-          <div className="field-grid figma-type-weight-size">
-            <FigmaFontStyleSelect
-              editor={editor}
-              docFonts={doc.fonts}
-              activeFontId={style.fontId}
-              activeWeight={style.weight}
-              activeItalic={activeItalic}
-              onSelectResolved={applyResolvedFont}
-            />
-            {fontSizeField}
-          </div>
-          {weightField}
-        </>
+      {fontSizeField ? (
+        <div className="field-grid figma-type-weight-size">
+          <FigmaFontStyleSelect
+            editor={editor}
+            docFonts={doc.fonts}
+            activeFontId={style.fontId}
+            activeWeight={style.weight}
+            activeItalic={activeItalic}
+            onSelectResolved={applyResolvedFont}
+          />
+          {fontSizeField}
+        </div>
       ) : (
         <div className="field-grid figma-type-weight-size">
           <FigmaFontStyleSelect
@@ -451,60 +447,48 @@ export function TextStylePanel({
           {weightField}
         </div>
       )}
-      {uiMode === 'figma' ? (
-        <div className="field-grid figma-type-metrics">
-          <div className="figma-line-height-cell">
-            <select aria-label={tr('行高模式')} value={lineHeightMode}
-              onChange={event => {
-                const mode = event.currentTarget.value as LineHeightMode
-                if (commitPendingEdits(editor)) updateLineHeight(mode)
-              }}>
-              <option value="auto">{tr('自动')}</option>
-              <option value="percent">%</option>
-              <option value="pixels">px</option>
-            </select>
-            {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
-              unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
-              label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
-              caption="↕"
-              value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
-              min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
-              onChange={value => updateLineHeight(lineHeightMode, value)} />}
-          </div>
-          {letterSpacingField}
-        </div>
-      ) : <>
-        <NumberField historyLabel="行高倍数" diagnosticFamily={2} unit="number"
-          label={tr("行高倍数")}
-          value={style.lineHeightPixels !== undefined ? Math.max(.1, Math.min(10, style.lineHeightPixels / node.fontSize)) : style.lineHeight}
-          min={0.1}
-          max={10}
-          onChange={(lineHeight) => update({ lineHeight })}
-        />
-        {letterSpacingField}
-      </>}
-      {uiMode === 'figma' && (
-        <div className="figma-type-align-row">
-          <div className="sketch-text-alignment figma-text-alignment" role="group" aria-label={locale === 'en' ? 'Horizontal align' : '水平对齐'}>
-            {([
-              ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],
-              ['end', '末尾', AlignRight], ['justify', '两端对齐', AlignJustify],
-            ] as const).map(([align, label, Icon]) => <button type="button" key={align}
-              aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
-              onClick={() => update({ align })}><Icon size={14} /></button>)}
-          </div>
-          <select
-            aria-label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
-            onChange={e=>update({verticalAlign:e.target.value as TextStyle['verticalAlign']})}>
-            <option value="top">{locale === 'en' ? 'Top' : '顶部'}</option>
-            <option value="center">{locale === 'en' ? 'Center' : '居中'}</option>
-            <option value="bottom">{locale === 'en' ? 'Bottom' : '底部'}</option>
+      <div className="field-grid figma-type-metrics">
+        <div className="figma-line-height-cell">
+          <select aria-label={tr('行高模式')} value={lineHeightMode}
+            onChange={event => {
+              const mode = event.currentTarget.value as LineHeightMode
+              if (commitPendingEdits(editor)) updateLineHeight(mode)
+            }}>
+            <option value="auto">{tr('自动')}</option>
+            <option value="percent">%</option>
+            <option value="pixels">px</option>
           </select>
+          {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
+            unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+            label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
+            caption="↕"
+            value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
+            min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
+            onChange={value => updateLineHeight(lineHeightMode, value)} />}
         </div>
-      )}
+        {letterSpacingField}
+      </div>
+      <div className="figma-type-align-row">
+        <div className="sketch-text-alignment figma-text-alignment" role="group" aria-label={locale === 'en' ? 'Horizontal align' : '水平对齐'}>
+          {([
+            ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],
+            ['end', '末尾', AlignRight], ['justify', '两端对齐', AlignJustify],
+          ] as const).map(([align, label, Icon]) => <button type="button" key={align}
+            aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
+            onClick={() => update({ align })}><Icon size={14} /></button>)}
+        </div>
+        <select
+          aria-label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
+          onChange={e=>update({verticalAlign:e.target.value as TextStyle['verticalAlign']})}>
+          <option value="top">{locale === 'en' ? 'Top' : '顶部'}</option>
+          <option value="center">{locale === 'en' ? 'Center' : '居中'}</option>
+          <option value="bottom">{locale === 'en' ? 'Bottom' : '底部'}</option>
+        </select>
+      </div>
       {(() => {
         const secondaryTypeControls = <>
-          {uiMode === 'figma' && fontToolsControls}
+          {fontSizeField && weightField}
+          {fontToolsControls}
           <label className="check-row">
             <input
               type="checkbox"
@@ -559,23 +543,6 @@ export function TextStylePanel({
               label={tr('最大行数')} value={style.maxLines} min={1} max={10000}
               onChange={(value) => update({ maxLines: Math.max(1, Math.min(10000, Math.round(value))) })} />}
           </>}
-          {uiMode === 'sketch' ? <div className="sketch-text-alignment" role="group" aria-label={tr("文字对齐")}>
-            {([
-              ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],
-              ['end', '末尾', AlignRight], ['justify', '两端对齐', AlignJustify],
-            ] as const).map(([align, label, Icon]) => <button type="button" key={align}
-              aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
-              onClick={() => update({ align })}><Icon size={14} /></button>)}
-          </div> : <label className="labeled-select">{tr("对齐")}<select
-              aria-label={tr("文字对齐")}
-              value={style.align}
-              onChange={(e) => update({ align: e.target.value as TextStyle['align'] })}
-            >
-              <option value="start">{tr("起始")}</option>
-              <option value="center">{tr("居中")}</option>
-              <option value="end">{tr("末尾")}</option><option value="justify">{locale === 'en' ? 'Justify' : tr("两端对齐")}</option>
-            </select>
-          </label>}
           <div className="field-grid">
             <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
@@ -692,13 +659,6 @@ export function TextStylePanel({
             <NumberField label="本段段后间距" value={paragraph.spacing} min={0} max={10000} onChange={spacing=>updateParagraph({spacing})}/>
             <NumberField label="本段首行缩进" value={paragraph.indent} min={-10000} max={10000} onChange={indent=>updateParagraph({indent})}/>
           </details>}
-          {uiMode !== 'figma' && <label>{tr('文本垂直对齐')}<select
-            aria-label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
-            onChange={e=>update({verticalAlign:e.target.value as TextStyle['verticalAlign']})}>
-            <option value="top">{locale === 'en' ? 'Top' : '顶部'}</option>
-            <option value="center">{locale === 'en' ? 'Center' : '居中'}</option>
-            <option value="bottom">{locale === 'en' ? 'Bottom' : '底部'}</option>
-          </select></label>}
           <label className="labeled-select">{tr("方向")}<select
               aria-label={tr("文字方向")}
               value={style.direction}
@@ -859,12 +819,12 @@ export function TextStylePanel({
           </label>
           {hint(fallbacksHint)}
         </>
-        return uiMode === 'figma' ? (
+        return (
           <details className="layout-options figma-type-advanced" open={unmatchedFonts.length > 0 || undefined}>
             <summary>{locale === 'en' ? 'Type settings & fonts' : '更多排版与字体管理'}</summary>
             {secondaryTypeControls}
           </details>
-        ) : secondaryTypeControls
+        )
       })()}
     </div>
   )

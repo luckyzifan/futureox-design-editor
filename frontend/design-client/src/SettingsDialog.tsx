@@ -45,8 +45,11 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
 }) {
   const text = useInterfaceText()
   const { uiMode, locale, sketchFrameOrder } = useInterfacePreferences()
-  const sections: typeof commonSections = uiMode==='sketch'
-    ? [...commonSections.slice(0,2), {id:'layers',label:'layersTab'}, ...commonSections.slice(2)] : commonSections
+  const sections: typeof commonSections = [
+    ...commonSections.slice(0, 2),
+    { id: 'layers', label: 'layersTab' },
+    ...commonSections.slice(2),
+  ]
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
@@ -57,7 +60,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
   const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>('input')
-  const section = tab==='layers' && uiMode!=='sketch' ? 'canvas' : tab
+  const section = tab
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
   close.current = onClose

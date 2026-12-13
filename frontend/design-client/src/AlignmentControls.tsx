@@ -5,7 +5,6 @@ import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
-import { worldMatrix } from './geometry'
 import { decomposeLayerMatrix } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
@@ -13,12 +12,12 @@ export function FlipControls({ editor }: { editor: Editor }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showLabels = uiMode === 'figma' && figmaPropertyLabels
   const ids = editor.topSelection()
-  const disabled = editor.state.busy || editor.interactionActive || !ids.length
-  // The flip buttons are toggles: a mirrored selection shows its pressed state.
-  const parents = editor.parentMap()
+  const disabled = editor.state.busy || editor.interactionActive || !ids.length || editor.selectionSplitsLocked()
+  // The flip buttons are toggles: reflect each layer's own local mirror state
+  // (not inherited parent mirrors) so children inside a flipped group stay accurate.
   const mirrors = ids.flatMap(id => {
     const n = editor.state.doc.nodes[id]
-    return n ? [decomposeLayerMatrix(worldMatrix(editor.state.doc, id, parents))] : []
+    return n ? [decomposeLayerMatrix(n.transform)] : []
   })
   const pressed = {
     'flip-horizontal': mirrors.length > 0 && mirrors.every(mirror => mirror.flipH),

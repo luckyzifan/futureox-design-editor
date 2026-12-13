@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AnimationClip } from './animation'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -182,16 +182,52 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         })
         setSelected(undefined); setMenu(undefined)
       }}>{en ? 'Remove audio' : '移除音频'}</button>
-      {menu === active.id && <div role="menu" aria-label={en ? 'Audio actions' : '音频操作'} className="motion-audio-menu"
-        onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>
-        <button type="button" role="menuitem" onClick={() => { mute(active); setMenu(undefined) }}>
-          {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
-        </button>
-        <button type="button" role="menuitem" disabled={!canSplit(active)} onClick={() => split(active)}>
-          {en ? 'Split audio at playhead' : '在播放头切分音频'}
-        </button>
-      </div>}
+      {menu === active.id && <MotionAudioMenu active={active} en={en} canSplit={canSplit(active)}
+        onMute={() => { mute(active); setMenu(undefined) }}
+        onSplit={() => { split(active); setMenu(undefined) }}
+        onClose={() => setMenu(undefined)} />}
     </>}
     {error && <p role="alert">{error}</p>}
   </fieldset>
+}
+
+function MotionAudioMenu({ active, en, canSplit, onMute, onSplit, onClose }: {
+  active: { muted?: boolean }
+  en: boolean
+  canSplit: boolean
+  onMute: () => void
+  onSplit: () => void
+  onClose: () => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && !menuRef.current?.contains(target)) onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    const onBlur = () => onClose()
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [onClose])
+  return <div ref={menuRef} role="menu" aria-label={en ? 'Audio actions' : '音频操作'} className="motion-audio-menu">
+    <button type="button" role="menuitem" onClick={onMute}>
+      {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
+    </button>
+    <button type="button" role="menuitem" disabled={!canSplit} onClick={onSplit}>
+      {en ? 'Split audio at playhead' : '在播放头切分音频'}
+    </button>
+  </div>
 }

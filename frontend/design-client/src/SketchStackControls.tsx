@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CornerDownLeft, Hexagon, MinusCircle, Square, SquareDashed, X } from 'lucide-react'
 import { SketchIcon } from './SketchIcon'
 import { UnitNumberField } from './UnitNumberField'
@@ -38,7 +38,46 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   const Cross = vertical ? AlignHorizontalJustifyStart : AlignVerticalJustifyStart
   const id = useId()
   const dialog = useRef<HTMLDivElement>(null)
+  const triggerBtn = useRef<HTMLButtonElement>(null)
   const [opened, setOpened] = useState(false)
+  const close = (restoreFocus = false) => {
+    setOpened(false)
+    if (restoreFocus) triggerBtn.current?.focus({ preventScroll: true })
+  }
+  useLayoutEffect(() => {
+    const el = dialog.current, trigger = triggerBtn.current
+    if (!opened || !el || !trigger) return
+    const place = () => {
+      const box = trigger.getBoundingClientRect()
+      const panel = trigger.closest('.inspector')?.getBoundingClientRect()
+      el.style.left = Math.max(8, (panel?.left ?? box.left) - 256) + 'px'
+      el.style.top = Math.max(8, Math.min(box.top - 8, window.innerHeight - 226)) + 'px'
+    }
+    el.showPopover?.()
+    place()
+    const outside = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (el.contains(target) || trigger.contains(target) || target.closest('.property-color-popover')) return
+      setOpened(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('.property-color-popover')) return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
+    document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', place)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', place)
+      try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover() } catch { /* jsdom has no :popover-open */ }
+    }
+  }, [opened])
   const [individual,setIndividual] = useState(false)
   const [link,setLink] = useState(false)
   const [top,right,bottom,left] = layout.padding
@@ -58,22 +97,16 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   const paddingLink = t('成对填充值','Link padding values')
   return <div className="sketch-stack-controls" data-testid="sketch-stack-controls">
     <h4>{t('层叠','Stack')}
-      <button type="button" title={settings} aria-label={settings} popoverTarget={id} onClick={event => {
-        const trigger = event.currentTarget.getBoundingClientRect()
-        const el = dialog.current
-        if (!el) return
-        const panel = event.currentTarget.closest('.inspector')?.getBoundingClientRect()
-        el.style.left = Math.max(8,(panel?.left ?? trigger.left) - 256) + 'px'
-        el.style.top = Math.max(8,Math.min(trigger.top-8,window.innerHeight-226)) + 'px'
-      }}><Hexagon size={15}/></button>
+      <button ref={triggerBtn} type="button" title={settings} aria-label={settings} aria-haspopup="dialog" aria-expanded={opened} aria-controls={id}
+        onClick={() => setOpened(v => !v)}><Hexagon size={15}/></button>
       <button type="button" onClick={remove} aria-label={t('移除层叠','Remove Stack')} title={t('移除层叠 · ⌥⌘L','Remove Stack · ⌥⌘L')}><MinusCircle size={15}/></button>
     </h4>
-    <div popover="auto" id={id} ref={dialog} className="sketch-stack-settings" role={opened ? 'dialog' : undefined}
-      aria-label={opened ? settings : undefined} onToggle={event=>setOpened(event.currentTarget.matches(':popover-open'))}>
-      <h4>{settings}<button type="button" popoverTarget={id} popoverTargetAction="hide" aria-label={t('关闭','Close')}><X size={13}/></button></h4>
+    <div popover="manual" id={id} ref={dialog} className="sketch-stack-settings" data-ui-mode="sketch" role={opened ? 'dialog' : undefined}
+      aria-label={opened ? settings : undefined} hidden={!opened}>
+      <h4>{settings}<button type="button" aria-label={t('关闭','Close')} onClick={() => close(true)}><X size={13}/></button></h4>
       <label className="sketch-stack-borders">
         <span>{tr('边框计入布局')}</span>
-        <input type="checkbox" checked={!!layout.bordersAffectLayout} onChange={e=>update({bordersAffectLayout:e.currentTarget.checked || undefined})}/>
+        <input type="checkbox" role="switch" className="sketch-style-check" checked={!!layout.bordersAffectLayout} onChange={e=>update({bordersAffectLayout:e.currentTarget.checked || undefined})}/>
       </label>
       <label>{t('叠放方式','Stacking')}<select aria-label={tr('重叠顺序')} value={stackOrder(layout)}
         onChange={e=>setOrder(e.currentTarget.value as StackingOrder)}>

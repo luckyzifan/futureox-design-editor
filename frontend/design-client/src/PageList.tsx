@@ -113,7 +113,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     }
   }
   const current = state.doc.pages.find(page => page.id === state.page)
-  const query = uiMode === 'figma' && filterOpen ? search.trim().toLocaleLowerCase() : ''
+  const query = filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = userPages(state.doc).filter(page => page.name.toLocaleLowerCase().includes(query))
   const minimum = uiMode === 'sketch' ? 42 : 60
   const maxPaneHeight = Math.max(minimum, Math.floor(parentHeight * 0.55))
@@ -138,12 +138,11 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         {uiMode === 'figma' && (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
         <span title={open ? text.pages : current?.name || text.pages}>{open ? text.pages : current?.name || text.pages}</span>
       </button>
-      {uiMode === 'figma' && <button type="button" ref={filterToggle} title={text.searchPages} aria-label={text.searchPages}
+      <button type="button" ref={filterToggle} title={text.searchPages} aria-label={text.searchPages}
         aria-expanded={open && filterOpen} onClick={() => {
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
-          else { setCollapsed(value => ({ ...value, figma: false })); setFilterOpen(true) }
-        }}><Search size={15} /></button>}
-      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
+          else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
+        }}><Search size={15} /></button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -151,9 +150,10 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
         {open ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
       </button>}
+      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
-    {uiMode === 'figma' && filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
+    {filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}
       onChange={event => { if (commitPendingEdits(editor)) setSearch(event.target.value) }}
       onKeyDown={event => {
