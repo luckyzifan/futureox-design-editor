@@ -130,6 +130,52 @@ where
     apply_rows(0, pixels)
 }
 
+/// Execute `f(band_index, band, is_caller)` across pre-partitioned disjoint
+/// bands on the persistent bounded `scanline_pool`, keeping the final band on
+/// the calling thread (`is_caller = true`) so thread-local cancellation probes
+/// run without spawning/joining OS threads per call.
+pub fn run_bands<T, E, F>(bands: Vec<T>, parallel: bool, f: F) -> Result<(), E>
+where
+    T: Send,
+    E: Send,
+    F: Fn(usize, T, bool) -> Result<(), E> + Sync + Send,
+{
+    if bands.is_empty() {
+        return Ok(());
+    }
+    if bands.len() == 1 || !parallel {
+        for (index, band) in bands.into_iter().enumerate() {
+            f(index, band, true)?;
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !FORCE_SERIAL.with(|flag| flag.get())
+        && let Some(pool) = scanline_pool()
+    {
+        let mut bands = bands;
+        let caller = bands.pop();
+        let caller_index = bands.len();
+        let mut failures: Vec<Option<E>> = (0..bands.len()).map(|_| None).collect();
+        let f_ref = &f;
+        let caller_failure = pool.in_place_scope(|scope| {
+            for ((index, band), slot) in bands.into_iter().enumerate().zip(&mut failures) {
+                scope.spawn(move |_| {
+                    *slot = f_ref(index, band, false).err();
+                });
+            }
+            caller.and_then(|band| f_ref(caller_index, band, true).err())
+        });
+        return caller_failure
+            .or_else(|| failures.into_iter().flatten().next())
+            .map_or(Ok(()), Err);
+    }
+    for (index, band) in bands.into_iter().enumerate() {
+        f(index, band, true)?;
+    }
+    Ok(())
+}
+
 /// Dedicated helpers leave the application's global Rayon configuration alone.
 /// A host without enough resources for helpers can still render exact rows.
 #[cfg(not(target_arch = "wasm32"))]

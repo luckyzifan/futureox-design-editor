@@ -38,13 +38,27 @@ export async function hashFilesNode(core, files, concurrency = 32) {
 }
 
 export function fastscanBinary() {
-  if (process.env.FUTUREOX_FASTSCAN_BIN) return process.env.FUTUREOX_FASTSCAN_BIN
-  const local = path.join(repo, 'tools/fastscan/fastscan')
-  return existsSync(local) ? local : null
+  if (process.env.FUTUREOX_FASTSCAN_BIN) {
+    return existsSync(process.env.FUTUREOX_FASTSCAN_BIN) ? process.env.FUTUREOX_FASTSCAN_BIN : null
+  }
+  const exe = process.platform === 'win32' ? 'fastscan.exe' : 'fastscan'
+  const local = path.join(repo, 'tools/fastscan', exe)
+  if (existsSync(local)) return local
+  const cacheRoot = process.env.FUTUREOX_BUILD_CACHE_DIR
+  if (cacheRoot !== '0') {
+    const home = process.env.HOME || process.env.USERPROFILE || ''
+    const base = cacheRoot || (home ? path.join(home, '.cache', 'futureox-build') : '')
+    if (base) {
+      const cached = path.join(base, 'tools', `${process.platform}-${process.arch}-${exe}`)
+      if (existsSync(cached)) return cached
+    }
+  }
+  return null
 }
 
 export function goFastscanEnabled() {
-  return process.env.FUTUREOX_FASTSCAN === '1' && !!fastscanBinary()
+  if (process.env.FUTUREOX_FASTSCAN === '0') return false
+  return !!fastscanBinary()
 }
 
 export async function hashFiles(core, files) {

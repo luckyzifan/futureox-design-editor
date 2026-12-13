@@ -1,0 +1,566 @@
+//! Safe Rust & WASM `simd128` wrappers around the C++17 multi-architecture
+//! pixel, compositing, and color-matrix SIMD kernels (`csrc/pixel_simd.cpp`).
+//!
+//! Every SIMD path is verified bit-for-bit (0 ULP / 0 byte difference) against
+//! the exported scalar reference implementations.
+
+use futureox_design_foundation::pixel::Pixel;
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" {
+    fn futureox_cpp_simd_quantize_rgba8_f32x4(rgba_f32: *mut f32, pixel_count: usize);
+    fn futureox_cpp_simd_premul_f32_to_rgba8(
+        src_f32x4: *const f32,
+        dst_rgba8: *mut u8,
+        pixel_count: usize,
+    );
+    fn futureox_cpp_simd_rgba8_to_premul_f32(
+        src_rgba8: *const u8,
+        dst_f32x4: *mut f32,
+        pixel_count: usize,
+    );
+    fn futureox_cpp_simd_composite_over_normal_f32x4(
+        dst_f32x4: *mut f32,
+        src_f32x4: *const f32,
+        pixel_count: usize,
+    );
+    fn futureox_cpp_simd_scale_f32x4(pixels_f32x4: *mut f32, pixel_count: usize, factor: f32);
+    fn futureox_cpp_simd_color_matrix_3x3_f32x4(
+        pixels_f32x4: *mut f32,
+        pixel_count: usize,
+        m: *const f32,
+    );
+}
+
+#[inline(always)]
+fn quantize_unit_scalar(v: f32) -> u8 {
+    let scaled = v.clamp(0.0, 1.0) * 255.0;
+    if scaled >= 0.5 {
+        (scaled + 0.5) as u8
+    } else {
+        0
+    }
+}
+
+/// Scalar reference for `quantize_rgba8_f32x4`.
+pub fn scalar_quantize_rgba8_f32x4(pixels: &mut [[f32; 4]]) {
+    for px in pixels {
+        *px = px.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() / 255.0);
+    }
+}
+
+/// Scalar reference for `premul_f32_to_rgba8` (`Pixel::straight_rgba8`).
+pub fn scalar_premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
+    let count = src.len().min(dst.len() / 4);
+    for (p, out) in src[..count].iter().zip(dst[..count * 4].chunks_exact_mut(4)) {
+        let alpha = quantize_unit_scalar(p[3]);
+        if alpha == 0 {
+            out.copy_from_slice(&[0, 0, 0, 0]);
+        } else if p[3] == 1.0 {
+            out.copy_from_slice(&[
+                quantize_unit_scalar(p[0]),
+                quantize_unit_scalar(p[1]),
+                quantize_unit_scalar(p[2]),
+                255,
+            ]);
+        } else if p[3] <= 1e-10 {
+            out.copy_from_slice(&[0, 0, 0, alpha]);
+        } else {
+            out.copy_from_slice(&[
+                quantize_unit_scalar(p[0] / p[3]),
+                quantize_unit_scalar(p[1] / p[3]),
+                quantize_unit_scalar(p[2] / p[3]),
+                alpha,
+            ]);
+        }
+    }
+}
+
+/// Scalar reference for `rgba8_to_premul_f32`.
+pub fn scalar_rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
+    let count = dst.len().min(src.len() / 4);
+    for (s, d) in src[..count * 4].chunks_exact(4).zip(dst[..count].iter_mut()) {
+        if s[3] == 0 {
+            *d = [0.0, 0.0, 0.0, 0.0];
+        } else if s[3] == 255 {
+            *d = [
+                f32::from(s[0]) / 255.0,
+                f32::from(s[1]) / 255.0,
+                f32::from(s[2]) / 255.0,
+                1.0,
+            ];
+        } else {
+            let a = f32::from(s[3]) / 255.0;
+            *d = [
+                (f32::from(s[0]) / 255.0) * a,
+                (f32::from(s[1]) / 255.0) * a,
+                (f32::from(s[2]) / 255.0) * a,
+                a,
+            ];
+        }
+    }
+}
+
+/// Scalar reference for `composite_over_normal_f32x4`.
+pub fn scalar_composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
+    let count = dst.len().min(src.len());
+    for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
+        if s[3] <= 0.0 {
+            continue;
+        }
+        if s[3] == 1.0 || d[3] <= 0.0 {
+            *d = *s;
+            continue;
+        }
+        let inv = 1.0 - s[3];
+        *d = [
+            s[0] + d[0] * inv,
+            s[1] + d[1] * inv,
+            s[2] + d[2] * inv,
+            s[3] + d[3] * inv,
+        ];
+    }
+}
+
+/// Scalar reference for `scale_f32x4`.
+pub fn scalar_scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
+    for px in pixels {
+        *px = [px[0] * factor, px[1] * factor, px[2] * factor, px[3] * factor];
+    }
+}
+
+/// Scalar reference for `color_matrix_3x3_f32x4`.
+pub fn scalar_color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], m: &[[f32; 3]; 3]) {
+    for px in pixels {
+        let [r, g, b, a] = *px;
+        *px = [
+            (m[0][0] * r + m[0][1] * g) + m[0][2] * b,
+            (m[1][0] * r + m[1][1] * g) + m[1][2] * b,
+            (m[2][0] * r + m[2][1] * g) + m[2][2] * b,
+            a,
+        ];
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_pixel_simd {
+    use core::arch::wasm32::{
+        f32x4, f32x4_add, f32x4_div, f32x4_gt, f32x4_lt, f32x4_mul, f32x4_nearest,
+        f32x4_replace_lane, f32x4_splat, v128_bitselect, v128_load, v128_store,
+    };
+
+    pub fn quantize_rgba8_f32x4(pixels: &mut [[f32; 4]]) {
+        let zero = f32x4_splat(0.0);
+        let one = f32x4_splat(1.0);
+        let c255 = f32x4_splat(255.0);
+        for px in pixels {
+            // SAFETY: `px` is a valid `[f32; 4]` (16 bytes).
+            let v = unsafe { v128_load(px.as_ptr().cast()) };
+            let ge0 = v128_bitselect(zero, v, f32x4_lt(v, zero));
+            let clamped = v128_bitselect(one, ge0, f32x4_gt(ge0, one));
+            let q = f32x4_div(f32x4_nearest(f32x4_mul(clamped, c255)), c255);
+            // SAFETY: `px` is a valid writable `[f32; 4]`.
+            unsafe { v128_store(px.as_mut_ptr().cast(), q) };
+        }
+    }
+
+    pub fn composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
+        let count = dst.len().min(src.len());
+        for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
+            let sa = s[3];
+            if sa <= 0.0 {
+                continue;
+            }
+            if sa == 1.0 || d[3] <= 0.0 {
+                *d = *s;
+                continue;
+            }
+            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+            unsafe {
+                let sv = v128_load(s.as_ptr().cast());
+                let dv = v128_load(d.as_ptr().cast());
+                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
+                v128_store(d.as_mut_ptr().cast(), out);
+            }
+        }
+    }
+
+    pub fn scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
+        let f = f32x4_splat(factor);
+        for px in pixels {
+            // SAFETY: `px` is a valid writable 16-byte `[f32; 4]`.
+            unsafe {
+                let v = v128_load(px.as_ptr().cast());
+                v128_store(px.as_mut_ptr().cast(), f32x4_mul(v, f));
+            }
+        }
+    }
+
+    pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], m: &[[f32; 3]; 3]) {
+        let col0 = f32x4(m[0][0], m[1][0], m[2][0], 0.0);
+        let col1 = f32x4(m[0][1], m[1][1], m[2][1], 0.0);
+        let col2 = f32x4(m[0][2], m[1][2], m[2][2], 0.0);
+        for px in pixels {
+            let [r, g, b, a] = *px;
+            let rgb = f32x4_add(
+                f32x4_add(
+                    f32x4_mul(col0, f32x4_splat(r)),
+                    f32x4_mul(col1, f32x4_splat(g)),
+                ),
+                f32x4_mul(col2, f32x4_splat(b)),
+            );
+            let out = f32x4_replace_lane::<3>(rgb, a);
+            // SAFETY: `px` is a valid writable 16-byte `[f32; 4]`.
+            unsafe { v128_store(px.as_mut_ptr().cast(), out) };
+        }
+    }
+}
+
+/// Vectorized in-place RGBA8 grid quantization `(clamp(v, 0, 1) * 255).round_ties_even() / 255`.
+#[inline]
+pub fn quantize_rgba8_f32x4(pixels: &mut [[f32; 4]]) {
+    if pixels.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if pixels.len() >= 8 {
+            // SAFETY: `[[f32; 4]]` is layout-identical to `4 * pixels.len()` contiguous `f32`s.
+            unsafe {
+                futureox_cpp_simd_quantize_rgba8_f32x4(pixels.as_mut_ptr().cast(), pixels.len());
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if pixels.len() >= 4 {
+            wasm_pixel_simd::quantize_rgba8_f32x4(pixels);
+            return;
+        }
+    }
+    scalar_quantize_rgba8_f32x4(pixels);
+}
+
+/// Vectorized premultiplied `f32x4` scanline conversion into straight `RGBA8` bytes.
+#[inline]
+pub fn premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
+    let count = src.len().min(dst.len() / 4);
+    if count == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if count >= 8 {
+            // SAFETY: `src` has at least `count * 4` contiguous `f32`s and `dst` has `count * 4` `u8`s.
+            unsafe {
+                futureox_cpp_simd_premul_f32_to_rgba8(
+                    src.as_ptr().cast(),
+                    dst.as_mut_ptr(),
+                    count,
+                );
+            }
+            return;
+        }
+    }
+    scalar_premul_f32_to_rgba8(&src[..count], &mut dst[..count * 4]);
+}
+
+/// Vectorized straight `RGBA8` scanline decoding into premultiplied `f32x4` pixels.
+#[inline]
+pub fn rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
+    let count = dst.len().min(src.len() / 4);
+    if count == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if count >= 8 {
+            // SAFETY: `src` has at least `count * 4` `u8`s and `dst` has `count * 4` writable `f32`s.
+            unsafe {
+                futureox_cpp_simd_rgba8_to_premul_f32(
+                    src.as_ptr(),
+                    dst.as_mut_ptr().cast(),
+                    count,
+                );
+            }
+            return;
+        }
+    }
+    scalar_rgba8_to_premul_f32(&src[..count * 4], &mut dst[..count]);
+}
+
+/// Vectorized premultiplied Porter-Duff Source-Over scanline (`BlendMode::Normal`, `opacity == 1.0`).
+#[inline]
+pub fn composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
+    let count = dst.len().min(src.len());
+    if count == 0 {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if count >= 8 {
+            // SAFETY: `dst` and `src` are disjoint slices of at least `count` `[f32; 4]` elements.
+            unsafe {
+                futureox_cpp_simd_composite_over_normal_f32x4(
+                    dst.as_mut_ptr().cast(),
+                    src.as_ptr().cast(),
+                    count,
+                );
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if count >= 4 {
+            wasm_pixel_simd::composite_over_normal_f32x4(&mut dst[..count], &src[..count]);
+            return;
+        }
+    }
+    scalar_composite_over_normal_f32x4(&mut dst[..count], &src[..count]);
+}
+
+/// Vectorized uniform factor multiplication across `[[f32; 4]]` scanlines.
+#[inline]
+pub fn scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
+    if pixels.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if pixels.len() >= 8 {
+            // SAFETY: `pixels` holds `pixels.len() * 4` contiguous writable `f32`s.
+            unsafe {
+                futureox_cpp_simd_scale_f32x4(pixels.as_mut_ptr().cast(), pixels.len(), factor);
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if pixels.len() >= 4 {
+            wasm_pixel_simd::scale_f32x4(pixels, factor);
+            return;
+        }
+    }
+    scalar_scale_f32x4(pixels, factor);
+}
+
+/// Vectorized 3x3 color-space matrix transform across RGB channels (preserving alpha).
+#[inline]
+pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], matrix: &[[f32; 3]; 3]) {
+    if pixels.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if pixels.len() >= 8 {
+            let flat: [f32; 9] = [
+                matrix[0][0],
+                matrix[0][1],
+                matrix[0][2],
+                matrix[1][0],
+                matrix[1][1],
+                matrix[1][2],
+                matrix[2][0],
+                matrix[2][1],
+                matrix[2][2],
+            ];
+            // SAFETY: `pixels` has `pixels.len() * 4` writable `f32`s and `flat` has 9 `f32`s.
+            unsafe {
+                futureox_cpp_simd_color_matrix_3x3_f32x4(
+                    pixels.as_mut_ptr().cast(),
+                    pixels.len(),
+                    flat.as_ptr(),
+                );
+            }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if pixels.len() >= 4 {
+            wasm_pixel_simd::color_matrix_3x3_f32x4(pixels, matrix);
+            return;
+        }
+    }
+    scalar_color_matrix_3x3_f32x4(pixels, matrix);
+}
+
+#[inline]
+fn pixels_as_f32x4(pixels: &[Pixel]) -> &[[f32; 4]] {
+    // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`.
+    unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<[f32; 4]>(), pixels.len()) }
+}
+
+#[inline]
+fn pixels_as_f32x4_mut(pixels: &mut [Pixel]) -> &mut [[f32; 4]] {
+    // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`.
+    unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<[f32; 4]>(), pixels.len()) }
+}
+
+/// Zero-copy `Pixel` slice wrapper around `quantize_rgba8_f32x4`.
+#[inline]
+pub fn quantize_pixels_rgba8(pixels: &mut [Pixel]) {
+    quantize_rgba8_f32x4(pixels_as_f32x4_mut(pixels));
+}
+
+/// Zero-copy `Pixel` slice wrapper around `premul_f32_to_rgba8`.
+#[inline]
+pub fn pixels_to_straight_rgba8(src: &[Pixel], dst: &mut [u8]) {
+    premul_f32_to_rgba8(pixels_as_f32x4(src), dst);
+}
+
+/// Zero-copy `Pixel` slice wrapper around `rgba8_to_premul_f32`.
+#[inline]
+pub fn straight_rgba8_to_pixels(src: &[u8], dst: &mut [Pixel]) {
+    rgba8_to_premul_f32(src, pixels_as_f32x4_mut(dst));
+}
+
+/// Zero-copy `Pixel` slice wrapper around `composite_over_normal_f32x4`.
+#[inline]
+pub fn composite_pixels_over_normal(dst: &mut [Pixel], src: &[Pixel]) {
+    composite_over_normal_f32x4(pixels_as_f32x4_mut(dst), pixels_as_f32x4(src));
+}
+
+/// Zero-copy `Pixel` slice wrapper around `scale_f32x4`.
+#[inline]
+pub fn scale_pixels(pixels: &mut [Pixel], factor: f32) {
+    scale_f32x4(pixels_as_f32x4_mut(pixels), factor);
+}
+
+/// Zero-copy `Pixel` slice wrapper around `color_matrix_3x3_f32x4`.
+#[inline]
+pub fn color_matrix_pixels_3x3(pixels: &mut [Pixel], matrix: &[[f32; 3]; 3]) {
+    color_matrix_3x3_f32x4(pixels_as_f32x4_mut(pixels), matrix);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_f32x4_bits_eq(a: &[[f32; 4]], b: &[[f32; 4]], label: &str) {
+        assert_eq!(a.len(), b.len(), "{label}: len mismatch");
+        for (idx, (pa, pb)) in a.iter().zip(b).enumerate() {
+            for c in 0..4 {
+                if pa[c].is_nan() && pb[c].is_nan() {
+                    continue;
+                }
+                assert_eq!(
+                    pa[c].to_bits(),
+                    pb[c].to_bits(),
+                    "{label}: ULP mismatch at pixel {idx} channel {c}: got {} ({:#010x}) vs expected {} ({:#010x})",
+                    pa[c],
+                    pa[c].to_bits(),
+                    pb[c],
+                    pb[c].to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cpp_simd_quantize_rgba8_matches_scalar_zero_ulp_including_ties_and_nans() {
+        let mut samples = Vec::with_capacity(600);
+        // All 256 exact steps, half-way ties (0.5, 1.5, 2.5, ..., 254.5) / 255, out-of-range, -0.0, NaN, Inf.
+        for step in 0..=255 {
+            let exact = step as f32 / 255.0;
+            let tie = (step as f32 + 0.5) / 255.0;
+            let below = ((step as f32 + 0.5) - 1e-5) / 255.0;
+            let above = ((step as f32 + 0.5) + 1e-5) / 255.0;
+            samples.push([exact, tie, below, above]);
+        }
+        samples.push([-0.5, 1.5, -0.0, f32::INFINITY]);
+        samples.push([f32::NEG_INFINITY, f32::NAN, 0.5 / 255.0, 1.0]);
+
+        let mut simd_buf = samples.clone();
+        let mut scalar_buf = samples;
+        quantize_rgba8_f32x4(&mut simd_buf);
+        scalar_quantize_rgba8_f32x4(&mut scalar_buf);
+        assert_f32x4_bits_eq(&simd_buf, &scalar_buf, "quantize_rgba8_f32x4");
+    }
+
+    #[test]
+    fn cpp_simd_premul_to_rgba8_and_back_match_scalar_across_all_alpha_regimes() {
+        let mut pixels = Vec::new();
+        // Contiguous opaque block (hits 4-pixel NEON / SSE opaque fast lane).
+        for i in 0..33 {
+            pixels.push([
+                (i as f32 * 7.25 / 255.0).clamp(-0.2, 1.2),
+                ((33 - i) as f32 * 5.5 / 255.0),
+                0.5 / 255.0 - 1e-6,
+                1.0,
+            ]);
+        }
+        // Contiguous transparent block (hits 4-pixel transparent fast lane).
+        for i in 0..19 {
+            let a = if i % 3 == 0 {
+                0.0
+            } else if i % 3 == 1 {
+                0.49 / 255.0
+            } else {
+                -0.1
+            };
+            pixels.push([0.2, 0.4, 0.8, a]);
+        }
+        // Mixed translucent, sub-threshold `1e-11`, out-of-gamut HDR, and NaN pixels.
+        for i in 1..64 {
+            let a = (i as f32) / 64.0;
+            pixels.push([0.25 * a, 0.75 * a, 1.15 * a, a]);
+        }
+        pixels.push([1e-12, 1e-12, 1e-12, 1e-11]);
+        pixels.push([f32::NAN, 0.5, -1.0, 1.0]);
+        pixels.push([0.3, 0.4, 0.5, f32::NAN]);
+
+        let mut simd_rgba = vec![0_u8; pixels.len() * 4];
+        let mut scalar_rgba = vec![0_u8; pixels.len() * 4];
+        premul_f32_to_rgba8(&pixels, &mut simd_rgba);
+        scalar_premul_f32_to_rgba8(&pixels, &mut scalar_rgba);
+        assert_eq!(simd_rgba, scalar_rgba);
+
+        let mut simd_premul = vec![[0.0_f32; 4]; pixels.len()];
+        let mut scalar_premul = vec![[0.0_f32; 4]; pixels.len()];
+        rgba8_to_premul_f32(&simd_rgba, &mut simd_premul);
+        scalar_rgba8_to_premul_f32(&scalar_rgba, &mut scalar_premul);
+        assert_f32x4_bits_eq(&simd_premul, &scalar_premul, "rgba8_to_premul_f32");
+    }
+
+    #[test]
+    fn cpp_simd_composite_scale_and_color_matrix_match_scalar_zero_ulp() {
+        let mut dst_simd = Vec::with_capacity(67);
+        let mut src = Vec::with_capacity(67);
+        for i in 0..67 {
+            let da = match i % 4 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => (i as f32 % 17.0) / 17.0,
+            };
+            let sa = match i % 5 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => ((i * 3) as f32 % 19.0) / 19.0,
+            };
+            dst_simd.push([0.2 * da, 0.5 * da, 0.9 * da, da]);
+            src.push([0.8 * sa, 0.3 * sa, 0.4 * sa, sa]);
+        }
+        let mut dst_scalar = dst_simd.clone();
+        composite_over_normal_f32x4(&mut dst_simd, &src);
+        scalar_composite_over_normal_f32x4(&mut dst_scalar, &src);
+        assert_f32x4_bits_eq(&dst_simd, &dst_scalar, "composite_over_normal_f32x4");
+
+        scale_f32x4(&mut dst_simd, 0.7325);
+        scalar_scale_f32x4(&mut dst_scalar, 0.7325);
+        assert_f32x4_bits_eq(&dst_simd, &dst_scalar, "scale_f32x4");
+
+        // Linear sRGB -> Display-P3 3x3 matrix
+        let srgb_to_p3: [[f32; 3]; 3] = [
+            [0.822462, 0.177538, 0.0],
+            [0.033194, 0.966806, 0.0],
+            [0.017083, 0.072397, 0.910520],
+        ];
+        color_matrix_3x3_f32x4(&mut dst_simd, &srgb_to_p3);
+        scalar_color_matrix_3x3_f32x4(&mut dst_scalar, &srgb_to_p3);
+        assert_f32x4_bits_eq(&dst_simd, &dst_scalar, "color_matrix_3x3_f32x4");
+    }
+}

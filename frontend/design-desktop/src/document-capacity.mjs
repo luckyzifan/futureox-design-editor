@@ -63,8 +63,16 @@ export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocument
 export const DOCUMENT_REPRESENTATION_RESERVE = 8
 export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / DOCUMENT_REPRESENTATION_RESERVE)
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
-// Children inherit this exact admission, rather than independently resampling.
-export const documentChildEnvironment = env => ({ ...env, CORE_DOCUMENT_MEMORY_BYTES: String(DOCUMENT_MEMORY_BYTES), CORE_DOCUMENT_MEMORY_INHERITED: '1' })
+// Children inherit this exact admission, rather than independently resampling,
+// and default to the compiled-in SIMD JSON (`sonic-rs`) and zero-copy `rkyv`
+// mapped source snapshot (`mapped`) accelerators unless explicitly overridden.
+export const documentChildEnvironment = env => ({
+  ...env,
+  CORE_NATIVE_JSON_DECODER: env?.CORE_NATIVE_JSON_DECODER || 'sonic',
+  CORE_SOURCE_SNAPSHOT_FORMAT: env?.CORE_SOURCE_SNAPSHOT_FORMAT || 'mapped',
+  CORE_DOCUMENT_MEMORY_BYTES: String(DOCUMENT_MEMORY_BYTES),
+  CORE_DOCUMENT_MEMORY_INHERITED: '1',
+})
 // New Windows launch paths share the pinned allowance. Existing native
 // launchers on other hosts keep their original environment.
 export const windowsDocumentChildEnvironment = (env, platform = process.platform) =>

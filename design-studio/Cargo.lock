@@ -631,6 +631,7 @@ version = "0.1.0"
 dependencies = [
  "futureox-design-foundation",
  "futureox-design-geometry",
+ "futureox-design-native-accel",
  "image",
  "moxcms",
  "png",
@@ -778,6 +779,7 @@ name = "futureox-design-native-accel"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "futureox-design-foundation",
  "memmap2",
 ]
 

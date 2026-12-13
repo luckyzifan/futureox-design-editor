@@ -50,13 +50,18 @@ fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, 
     let (first, second) = bytes.split_at(bytes.len() / 2);
     let boundary = first.len() * 3 / 4;
     let (left, right) = destination.split_at_mut(boundary);
-    let (first_len, second_len) = std::thread::scope(|scope| {
-        let first_job = std::thread::Builder::new()
-            .spawn_scoped(scope, || compress_pose_block(first, left))
-            .ok()?;
-        let second_len = compress_pose_block(second, right);
-        Some((first_job.join().ok()??, second_len?))
-    })?;
+    let mut first_out = None;
+    let mut second_out = None;
+    let jobs: Vec<(&[u8], &mut [u8], &mut Option<usize>)> = vec![
+        (first, left, &mut first_out),
+        (second, right, &mut second_out),
+    ];
+    crate::scanline_parallel::run_bands(jobs, true, |_, (src, dst, out), _| {
+        *out = compress_pose_block(src, dst);
+        Ok::<(), ()>(())
+    })
+    .ok()?;
+    let (first_len, second_len) = (first_out?, second_out?);
     destination.copy_within(boundary..boundary + second_len, first_len);
     Some((first_len, first_len + second_len))
 }

@@ -41,16 +41,25 @@ test('hashFilesNode matches direct sha256 for real repository inputs', async () 
   }
 })
 
-test('default hashFiles is the Node path unless FUTUREOX_FASTSCAN=1', async () => {
+test('goFastscanEnabled auto-activates when a fastscan binary is present and honors FUTUREOX_FASTSCAN=0', async () => {
   const previous = process.env.FUTUREOX_FASTSCAN
-  delete process.env.FUTUREOX_FASTSCAN
+  const previousBin = process.env.FUTUREOX_FASTSCAN_BIN
   try {
+    process.env.FUTUREOX_FASTSCAN_BIN = path.join(repo, 'tools/fastscan/nonexistent-fastscan-binary')
+    delete process.env.FUTUREOX_FASTSCAN
     assert.equal(goFastscanEnabled(), false)
+
+    process.env.FUTUREOX_FASTSCAN = '0'
+    process.env.FUTUREOX_FASTSCAN_BIN = path.join(repo, 'LICENSE')
+    assert.equal(goFastscanEnabled(), false)
+
     const files = ['LICENSE']
     assert.deepEqual(await hashFiles(repo, files), await hashFilesNode(repo, files))
   } finally {
     if (previous === undefined) delete process.env.FUTUREOX_FASTSCAN
     else process.env.FUTUREOX_FASTSCAN = previous
+    if (previousBin === undefined) delete process.env.FUTUREOX_FASTSCAN_BIN
+    else process.env.FUTUREOX_FASTSCAN_BIN = previousBin
   }
 })
 

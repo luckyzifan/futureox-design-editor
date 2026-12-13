@@ -2566,6 +2566,11 @@ impl PlainLinearImage {
         self.sample_axis(self.y, device)
     }
 
+    #[cfg(test)]
+    pub(crate) fn color(&self, x: f64, y: f64) -> Pixel {
+        self.pixel(&self.x_sample(x), &self.y_sample(y))
+    }
+
     fn sample_axis(&self, axis: PlainAxis, device: f64) -> PlainSample {
         let q = axis.q(device);
         let q_bits = q.to_bits();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
-import { installSidecar } from './install-sidecar.mjs'
+import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
@@ -20,10 +20,16 @@ const triple = buildTarget(process.argv.slice(2))
 const targetHost = targetDetails(triple)
 const crtContract = targetCrtContract(triple)
 const profile = buildProfile(process.argv.slice(2))
-// Explicit native-only candidate. WASM/editor semantics keep their normal
-// build; the source wire format remains behind its runtime publication switch.
-const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
-  ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
+// Default to the single multi-call native executable so `sidecar/futureox-design-desktop-backend`,
+// `bin/design-render`, and `bin/design-prepare` share one compiled image and OS code-page mapping
+// (opt out via `--separate-binaries` or `FUTUREOX_SEPARATE_BINARIES=1`).
+const separateBinaries = process.argv.includes('--separate-binaries') || process.env.FUTUREOX_SEPARATE_BINARIES === '1'
+const nativeFeatures = [
+  ...(separateBinaries ? [] : ['futureox-design-desktop-backend/multi-call']),
+  ...(process.argv.includes('--mapped-source-snapshot')
+    ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot']
+    : []),
+]
 const experiments = renderExperiments()
 const ifStale = process.argv.includes('--if-stale')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
@@ -153,14 +159,18 @@ await Promise.all([
       'futureox-design-desktop-backend',
       '--bin',
       'futureox-design-desktop-backend',
-      '-p',
-      'futureox-design-gpu',
-      '--bin',
-      'design-render',
-      '-p',
-      'futureox-design-kernel',
-      '--bin',
-      'design-prepare',
+      ...(separateBinaries
+        ? [
+            '-p',
+            'futureox-design-gpu',
+            '--bin',
+            'design-render',
+            '-p',
+            'futureox-design-kernel',
+            '--bin',
+            'design-prepare',
+          ]
+        : []),
       '-p',
       'futureox-design-agent',
       '--bin',
@@ -182,20 +192,27 @@ const executable = targetHost.windows ? '.exe' : ''
 // that architecture, and the manifest records it rather than the host's.
 const expectedArch = targetHost.windows ? targetHost.arch : null
 const binary = `futureox-design-desktop-backend${executable}`
+const installedSidecar = path.join(output, 'sidecar', binary)
 await mkdir(path.join(output, 'sidecar'), { recursive: true })
-await installSidecar(path.join(nativeDir, binary), path.join(output, 'sidecar', binary), { expectedArch })
+await installSidecar(path.join(nativeDir, binary), installedSidecar, { expectedArch })
 // Native render loop (item ④): the design-render serve-mode binary and the
 // CJK text font land where the main process resolves them (dist in dev,
 // process.resourcesPath when packaged — see src/native-render.mjs).
-// The backend, GPU utilities, and design agent share one Cargo graph above,
-// avoiding a second kernel build with a different union of dependency features.
-// --debug is explicit. The agent is installed beside design-render so the host
-// loads dist/bin (or resources/bin when packaged), not a debug cargo path.
+// In default multi-call mode, design-render and design-prepare are hardlinked
+// to the primary sidecar executable and dispatch by argv[0] (`multi_call.rs`).
 const renderBinary = `design-render${executable}`
 await mkdir(path.join(output, 'bin'), { recursive: true })
-await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), { expectedArch })
+if (separateBinaries) {
+  await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), { expectedArch })
+} else {
+  await installSidecarLink(installedSidecar, path.join(output, 'bin', renderBinary), { expectedArch })
+}
 const prepareBinary = `design-prepare${executable}`
-await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
+if (separateBinaries) {
+  await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
+} else {
+  await installSidecarLink(installedSidecar, path.join(output, 'bin', prepareBinary), { expectedArch })
+}
 // The design-noise build script packages the 11 numeric LUTs into one
 // read-only resource file with a SHA-256 manifest. Every native role maps this
 // single file (shared OS page cache) instead of decompressing private heap

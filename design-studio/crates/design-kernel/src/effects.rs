@@ -1685,38 +1685,33 @@ fn parallel_box_lines<const CHANNELS: usize>(
     worker_count: usize,
 ) -> Result<(), String> {
     use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
     let rect = input.rect;
     let width = rect.w as usize;
     let height = rect.h as usize;
     let line_count = if horizontal { height } else { width };
     let band = line_count.div_ceil(worker_count);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut failure: Option<String> = None;
+    let cancel = AtomicBool::new(false);
     if horizontal {
-        std::thread::scope(|scope| {
-            let mut bands: Vec<_> = input.pixels.chunks_mut(band * width).collect();
-            let caller = bands.pop();
-            let mut joins = Vec::new();
-            for (band_index, band_pixels) in bands.into_iter().enumerate() {
-                let cancel = Arc::clone(&cancel);
-                joins.push(scope.spawn(move || {
-                    horizontal_band::<CHANNELS>(band_pixels, width, (band_index * band) as i32, radius, rect, bounded, solid_core, clamp_edges, kernel, &cancel, false)
-                }));
-            }
-            if let Some(band_pixels) = caller {
-                let start = (joins.len() * band) as i32;
-                if let Err(error) = horizontal_band::<CHANNELS>(band_pixels, width, start, radius, rect, bounded, solid_core, clamp_edges, kernel, &cancel, true) {
-                    failure = Some(error);
-                }
-            }
-            for join in joins {
-                if let Err(error) = join.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
-                    if failure.is_none() { failure = Some(error); }
-                }
-            }
-        });
-        return match failure { Some(error) => Err(error), None => Ok(()) };
+        let bands: Vec<_> = input.pixels.chunks_mut(band * width).collect();
+        return crate::scanline_parallel::run_bands(
+            bands,
+            true,
+            |band_index, band_pixels, is_caller| {
+                horizontal_band::<CHANNELS>(
+                    band_pixels,
+                    width,
+                    (band_index * band) as i32,
+                    radius,
+                    rect,
+                    bounded,
+                    solid_core,
+                    clamp_edges,
+                    kernel,
+                    &cancel,
+                    is_caller,
+                )
+            },
+        );
     }
     // One independent column band per worker. Splitting every row borrows
     // disjoint regions without cloning either the source or the result surface.
@@ -1728,28 +1723,20 @@ fn parallel_box_lines<const CHANNELS: usize>(
             rows.push(block);
         }
     }
-    std::thread::scope(|scope| {
-        let caller = bands.pop();
-        let mut joins = Vec::with_capacity(bands.len());
-        for (index, mut rows) in bands.into_iter().enumerate() {
-            let cancel = Arc::clone(&cancel);
-            joins.push(scope.spawn(move || {
-                vertical_band::<CHANNELS>(&mut rows, index * band, radius, rect, bounded, solid_core, clamp_edges, kernel, &cancel, false)
-            }));
-        }
-        if let Some(mut rows) = caller {
-            let start = joins.len() * band;
-            if let Err(error) = vertical_band::<CHANNELS>(&mut rows, start, radius, rect, bounded, solid_core, clamp_edges, kernel, &cancel, true) {
-                failure = Some(error);
-            }
-        }
-        for join in joins {
-            if let Err(error) = join.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)) {
-                if failure.is_none() { failure = Some(error); }
-            }
-        }
-    });
-    match failure { Some(error) => Err(error), None => Ok(()) }
+    crate::scanline_parallel::run_bands(bands, true, |index, mut rows, is_caller| {
+        vertical_band::<CHANNELS>(
+            &mut rows,
+            index * band,
+            radius,
+            rect,
+            bounded,
+            solid_core,
+            clamp_edges,
+            kernel,
+            &cancel,
+            is_caller,
+        )
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -339,16 +339,18 @@ pub(super) fn build_range(
             check_cancel(cancel).map_err(issue)?;
             Ok::<_, BackendError>((doc, notes))
         };
-        let converted = std::thread::scope(|scope| {
-            let next = batch.get(1).map(|root| scope.spawn(move || convert(*root)));
-            let first = convert(batch[0]);
-            let mut results = vec![first];
-            if let Some(next) = next {
-                results.push(next.join().unwrap_or_else(|_| Err(issue("Source conversion worker failed"))));
-            }
-            results
-        });
-        for converted in converted {
+        let mut slots: Vec<_> = batch.iter().map(|root| (*root, None)).collect();
+        let _ = futureox_design_kernel::scanline_parallel::run_bands(
+            slots.iter_mut().collect(),
+            batch.len() > 1,
+            |_, (root, slot), _| {
+                *slot = Some(convert(*root));
+                Ok::<(), ()>(())
+            },
+        );
+        for (_, slot) in slots {
+            let converted =
+                slot.unwrap_or_else(|| Err(issue("Source conversion worker failed")));
             check_cancel(cancel).map_err(issue)?;
             let (doc, notes) = converted?;
             let window_bytes = serialized_size(&doc)?;

@@ -1,9 +1,26 @@
 //! Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM `simd128`),
-//! in-process macOS CoreText C ABI & Windows DirectWrite C++17 COM glyph
-//! outline bridges, macOS libcompression LZ4 blocks, and audited read-only
-//! file mapping. All `unsafe` FFI boundaries are confined to this crate and
-//! verified against pure-Rust scalar reference implementations.
+//! C++17 multi-architecture SIMD pixel/compositing/color-matrix kernels,
+//! C11 hardware SHA-256 (ARMv8 Crypto / x86_64 SHA-NI), cross-platform `mmap` /
+//! Win32 shared-memory frame slots, in-process macOS CoreText C ABI & Windows
+//! DirectWrite C++17 COM glyph outline bridges, macOS libcompression LZ4 blocks,
+//! and audited read-only file mapping. All `unsafe` FFI boundaries are confined
+//! to this crate and verified against pure-Rust scalar reference implementations.
 #![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod pixel_simd;
+pub mod platform_shm;
+pub mod sha256_hw;
+
+pub use pixel_simd::{
+    color_matrix_3x3_f32x4, color_matrix_pixels_3x3, composite_over_normal_f32x4,
+    composite_pixels_over_normal, pixels_to_straight_rgba8, premul_f32_to_rgba8,
+    quantize_pixels_rgba8, quantize_rgba8_f32x4, rgba8_to_premul_f32, scale_f32x4, scale_pixels,
+    straight_rgba8_to_pixels,
+};
+pub use platform_shm::os_page_size;
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform_shm::MappedFrameBuffer;
+pub use sha256_hw::{digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported};
 
 const B64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

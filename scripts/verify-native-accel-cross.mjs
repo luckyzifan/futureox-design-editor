@@ -1,7 +1,7 @@
 // Cross-platform C11 / C++17 compile verifier for futureox-design-native-accel.
 // Uses `zig cc` and `zig c++` (when installed) to prove zero-warning `-Werror`
 // portability across macOS, Linux, and Windows on both x86_64 and ARM64, plus
-// host `cc` verification for platform-native translation units (e.g. CoreText).
+// host `cc` / `c++` verification for platform-native translation units.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,13 +10,26 @@ import { fileURLToPath } from 'node:url'
 
 const repoRootDefault = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export const SIMD_SCAN_ZIG_TARGETS = Object.freeze([
+export const CROSS_ZIG_TARGETS = Object.freeze([
   'aarch64-macos',
   'x86_64-macos',
   'x86_64-linux-gnu',
   'aarch64-linux-gnu',
   'x86_64-windows-gnu',
   'aarch64-windows-gnu',
+])
+
+// Backwards-compatible alias for callers importing SIMD_SCAN_ZIG_TARGETS.
+export const SIMD_SCAN_ZIG_TARGETS = CROSS_ZIG_TARGETS
+
+export const PORTABLE_C11_UNITS = Object.freeze([
+  'simd_scan.c',
+  'sha256_hw.c',
+  'platform_shm.c',
+])
+
+export const PORTABLE_CPP17_UNITS = Object.freeze([
+  'pixel_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -42,6 +55,15 @@ export function haveHostCc(ccBin = process.env.CC || 'cc') {
   }
 }
 
+export function haveHostCxx(cxxBin = process.env.CXX || 'c++') {
+  try {
+    execFileSync(cxxBin, ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function runCompile(cmd, args, label) {
   const proc = spawnSync(cmd, args, { encoding: 'utf8' })
   if (proc.error) {
@@ -57,16 +79,25 @@ export function verifyNativeAccelCross({
   repoRoot = repoRootDefault,
   zigBin = process.env.ZIG || 'zig',
   ccBin = process.env.CC || 'cc',
+  cxxBin = process.env.CXX || 'c++',
   requireZig = false,
   includeHostCc = true,
   includeZig = true,
 } = {}) {
   const csrcDir = path.join(repoRoot, 'design-studio/crates/design-native-accel/csrc')
-  const simdScan = path.join(csrcDir, 'simd_scan.c')
   const coretextOutline = path.join(csrcDir, 'coretext_outline.c')
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
 
-  for (const unit of [simdScan, coretextOutline, dwriteOutline]) {
+  const requiredFiles = [
+    ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
+    ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
+    path.join(csrcDir, 'pixel_simd.hpp'),
+    path.join(csrcDir, 'sha256_hw.h'),
+    path.join(csrcDir, 'platform_shm.h'),
+    coretextOutline,
+    dwriteOutline,
+  ]
+  for (const unit of requiredFiles) {
     if (!existsSync(unit)) {
       throw new Error(`Missing native-accel source file: ${path.relative(repoRoot, unit)}`)
     }
@@ -79,16 +110,19 @@ export function verifyNativeAccelCross({
   try {
     if (includeHostCc) {
       if (haveHostCc(ccBin)) {
-        const hostSimdObj = path.join(scratch, 'host-simd_scan.o')
-        runCompile(
-          ccBin,
-          ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-c', simdScan, '-o', hostSimdObj],
-          'host cc simd_scan.c',
-        )
-        if (!existsSync(hostSimdObj) || statSync(hostSimdObj).size <= 0) {
-          throw new Error('host cc simd_scan.c produced no object output')
+        for (const unit of PORTABLE_C11_UNITS) {
+          const src = path.join(csrcDir, unit)
+          const outObj = path.join(scratch, `host-${unit}.o`)
+          runCompile(
+            ccBin,
+            ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+            `host cc ${unit}`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`host cc ${unit} produced no object output`)
+          }
+          checked.push({ tool: ccBin, unit, target: 'host' })
         }
-        checked.push({ tool: ccBin, unit: 'simd_scan.c', target: 'host' })
 
         if (process.platform === 'darwin') {
           const hostCoretextObj = path.join(scratch, 'host-coretext_outline.o')
@@ -105,21 +139,58 @@ export function verifyNativeAccelCross({
       } else {
         skipped.push({ tool: ccBin, reason: 'host C compiler unavailable' })
       }
+
+      if (haveHostCxx(cxxBin)) {
+        for (const unit of PORTABLE_CPP17_UNITS) {
+          const src = path.join(csrcDir, unit)
+          const outObj = path.join(scratch, `host-${unit}.o`)
+          runCompile(
+            cxxBin,
+            ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+            `host c++ ${unit}`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`host c++ ${unit} produced no object output`)
+          }
+          checked.push({ tool: cxxBin, unit, target: 'host' })
+        }
+      } else {
+        skipped.push({ tool: cxxBin, reason: 'host C++ compiler unavailable' })
+      }
     }
 
     if (includeZig) {
       if (haveZig(zigBin)) {
-        for (const target of SIMD_SCAN_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `simd_scan-${target}.o`)
-          runCompile(
-            zigBin,
-            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-c', simdScan, '-o', outObj],
-            `zig cc (${target}) simd_scan.c`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig cc (${target}) simd_scan.c produced no object output`)
+        for (const unit of PORTABLE_C11_UNITS) {
+          const src = path.join(csrcDir, unit)
+          for (const target of CROSS_ZIG_TARGETS) {
+            const outObj = path.join(scratch, `${unit}-${target}.o`)
+            runCompile(
+              zigBin,
+              ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+              `zig cc (${target}) ${unit}`,
+            )
+            if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+              throw new Error(`zig cc (${target}) ${unit} produced no object output`)
+            }
+            checked.push({ tool: `${zigBin} cc`, unit, target })
           }
-          checked.push({ tool: `${zigBin} cc`, unit: 'simd_scan.c', target })
+        }
+
+        for (const unit of PORTABLE_CPP17_UNITS) {
+          const src = path.join(csrcDir, unit)
+          for (const target of CROSS_ZIG_TARGETS) {
+            const outObj = path.join(scratch, `${unit}-${target}.o`)
+            runCompile(
+              zigBin,
+              ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+              `zig c++ (${target}) ${unit}`,
+            )
+            if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+              throw new Error(`zig c++ (${target}) ${unit} produced no object output`)
+            }
+            checked.push({ tool: `${zigBin} c++`, unit, target })
+          }
         }
 
         for (const target of DWRITE_ZIG_TARGETS) {

@@ -389,7 +389,7 @@ impl Backend {
 }
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    digest_hex(&Sha256::digest(bytes)[..])
+    futureox_design_kernel::native_accel::sha256_hex(bytes)
 }
 
 pub(crate) fn unique_id() -> String {

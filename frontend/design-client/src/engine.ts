@@ -152,7 +152,7 @@ import {
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { documentForSchema, hasAutoCorners, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
@@ -1667,7 +1667,7 @@ export class Editor {
     if(move && !paused){
       const cached=this.cachedMovePreview(patches,move)
       if(cached){
-        const document=this.posePublication(this.state.doc,cached.patches,reuseOwnedPose)||produceDocumentDraft(this.state.doc,draft=>{for(const id of move.ids)draft.nodes[id].transform=cached.patches[id].transform!})
+        const document=this.posePublication(this.state.doc,cached.patches,reuseOwnedPose)||produceNodeTransformsDraft(this.state.doc,Object.fromEntries(move.ids.map(id=>[id,cached.patches[id].transform!])))
         const published=performance.now();this.set({doc:document})
         if(this.transaction===previewOwner&&previewOwner?.movePreview&&this.state.doc===document){
           previewOwner.movePreview.published=document

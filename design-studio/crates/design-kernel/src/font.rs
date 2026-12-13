@@ -685,7 +685,7 @@ fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
                 ".PingFangUIDisplaySC-Regular",
                 ".PingFangUIDisplaySC-Default",
             )?;
-            let digest = Sha256::digest(&data).into();
+            let digest = futureox_design_native_accel::sha256_digest(&data);
             let bytes = Arc::new(data);
             Some([
                 FontData::new(bytes.clone(), digest, text, None),
@@ -2057,7 +2057,7 @@ impl Fonts {
                     )
                 });
         self.data = Arc::new(data.to_vec());
-        self.data_digest = Sha256::digest(data).into();
+        self.data_digest = futureox_design_native_accel::sha256_digest(data);
         self.default_is_variable = is_variable;
         self.default_is_noto_sans_sc = noto;
         self.default_is_pingfang_sc = pingfang;
@@ -2210,7 +2210,7 @@ impl Fonts {
             (parsed.is_variable(), is_pingfang_sc(&parsed))
         };
         self.local_source_fonts = true;
-        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
             if self.document_face_count() >= MAX_HOST_FONTS {
@@ -2272,7 +2272,7 @@ impl Fonts {
             return Err("Host font has no usable name".into());
         }
         self.local_source_fonts = true;
-        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
         let id = host_font_id(digest, index);
         if self.local.faces.contains_key(&id) {
             for key in keys {
@@ -2314,7 +2314,7 @@ impl Fonts {
             return Err("Host font has no usable name".into());
         }
         self.local_source_fonts = true;
-        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
             // Platform fallbacks have their own face and payload budget and
@@ -3029,7 +3029,7 @@ impl Fonts {
             let font = if let Some(cached) = cached_fast {
                 cached.clone()
             } else {
-                let digest: [u8; 32] = Sha256::digest(resource.data.as_bytes()).into();
+                let digest = futureox_design_native_accel::sha256_digest(resource.data.as_bytes());
                 if let Some(cached) = self
                     .named
                     .get(id)

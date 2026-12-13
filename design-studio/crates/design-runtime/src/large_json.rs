@@ -339,7 +339,6 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     }
     fn value(&mut self, depth: usize, parent: Option<usize>, select: bool, label: &str,
         array_children: bool, member_start: Option<u64>) -> io::Result<Span> {
-        use sha2::{Digest, Sha256};
         self.whitespace()?;
         let start = self.at;
         let string_limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
@@ -409,7 +408,7 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                             let present=object.common_keys&bit!=0;object.common_keys|=bit;present
                         } else {
                             object.keys.try_reserve(1).map_err(io::Error::other)?;
-                            !object.keys.insert(<[u8; 32]>::from(Sha256::digest(key.as_bytes())))
+                            !object.keys.insert(futureox_design_native_accel::sha256_digest(key.as_bytes()))
                         };
                         if duplicate { return Err(invalid("Duplicate indexed JSON object key")); }
                     }
@@ -634,7 +633,6 @@ impl Changes {
     /// Append only new, bounded additions to a host-owned source spool. Old
     /// snapshots retain offsets, not in-memory copies of all edited text.
     pub fn spill_to<T: Read + Write + Seek>(&mut self, file: &mut T) -> io::Result<Vec<Addition>> {
-        use sha2::{Digest, Sha256};
         let mut written = HashMap::new();
         let mut additions = Vec::new();
         if let Some(pieces) = &mut self.pieces {
@@ -653,10 +651,7 @@ impl Changes {
                             start,
                             end: start + text.len() as u64,
                         },
-                        sha256: Sha256::digest(text.as_bytes())
-                            .iter()
-                            .map(|b| format!("{b:02x}"))
-                            .collect::<String>(),
+                        sha256: futureox_design_native_accel::sha256_hex(text.as_bytes()),
                     });
                     written.insert(identity, start);
                     start

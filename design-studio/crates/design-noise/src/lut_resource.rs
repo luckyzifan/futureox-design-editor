@@ -19,8 +19,7 @@
 //! see `ReadOnlyMapping`'s safety contract in design-native-accel.
 
 use crate::{LUT_BYTES, LUT_SHA256, RESIDUAL_ASSETS, clip_weight};
-use futureox_design_native_accel::ReadOnlyMapping;
-use sha2::{Digest, Sha256};
+use futureox_design_native_accel::{ReadOnlyMapping, sha256_digest};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -146,7 +145,7 @@ fn validate(bytes: &[u8]) -> Result<[(usize, usize); ASSET_COUNT], &'static str>
             return Err("manifest layout is not a dense in-bounds concatenation");
         }
         let payload = &bytes[offset..end];
-        let digest = Sha256::digest(payload);
+        let digest = sha256_digest(payload);
         if &digest[..] != manifest_sha {
             return Err("payload does not match the manifest SHA-256");
         }
@@ -172,6 +171,7 @@ fn validate(bytes: &[u8]) -> Result<[(usize, usize); ASSET_COUNT], &'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     /// Raw authored sources, embedded only into the test binary.
     const RAW: [&[u8]; ASSET_COUNT] = [

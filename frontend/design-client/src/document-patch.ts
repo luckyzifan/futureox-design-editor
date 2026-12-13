@@ -232,6 +232,43 @@ export function produceDocumentDraft(before: DesignDocument, recipe: (draft: Des
   if (complete) rememberTransition(before, after, [...ids])
   return after
 }
+/** Copy-on-write batch node transform mutator that bypasses Immer Proxy
+ * wrapping and patch allocation across 20k-node documents while recording the
+ * exact changed-node witness. */
+export function produceNodeTransformsDraft(
+  before: DesignDocument,
+  transforms: Readonly<Record<string, Matrix>>,
+): DesignDocument {
+  const entries = Object.entries(transforms)
+  if (!entries.length) return before
+  const pairs: [string, Matrix][] = []
+  const changed: string[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const [id, transform] = entries[i]
+    if (!Object.hasOwn(before.nodes, id) || !validNodeTransform(transform)) continue
+    const previous = before.nodes[id]
+    if (previous.transform.every((v, j) => Object.is(v, transform[j]))) continue
+    pairs.push([id, transform])
+    changed.push(id)
+  }
+  if (!changed.length) return before
+  if (immutableDocument(before)) {
+    const captured = captureImmutableTransforms(before, pairs)
+    if (captured) {
+      rememberTransition(before, captured, changed)
+      return captured
+    }
+  }
+  const nodes = { ...before.nodes }
+  for (let i = 0; i < pairs.length; i++) {
+    const [id, transform] = pairs[i]
+    nodes[id] = { ...before.nodes[id], transform: [...transform] as Matrix }
+  }
+  const after: DesignDocument = { ...before, nodes }
+  rememberTransition(before, after, changed)
+  return after
+}
+
 /** Publish absolute poses with a complete changed-node witness. Copy the
  * node table once, and own the six numbers supplied by each gesture. */
 export function producePoseDocument(before: DesignDocument, patches: Readonly<Record<string, Partial<DesignNode>>>, owned = false) {

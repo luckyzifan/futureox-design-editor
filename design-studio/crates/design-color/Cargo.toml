@@ -18,6 +18,7 @@ test-support = []
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true

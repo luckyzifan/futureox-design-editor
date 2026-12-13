@@ -138,34 +138,69 @@ export async function replaceMapped({
   return aside
 }
 
+const LINK_FALLBACK_CODES = new Set(['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])
+
+async function finalizeStagedSidecar(staged, sourceLabel, destination, { expectedArch, setExecutableMode = true }) {
+  if (expectedArch) {
+    const arch = await peFileArchitecture(staged)
+    if (!arch && path.extname(destination).toLowerCase() === '.exe') {
+      throw new Error(`${path.basename(sourceLabel)} is not a valid PE image`)
+    }
+    if (arch && arch !== expectedArch) {
+      throw new Error(`${path.basename(sourceLabel)} is a ${arch} image, expected ${expectedArch}`)
+    }
+  }
+  if (process.platform !== 'win32') {
+    if (setExecutableMode) await chmod(staged, 0o755)
+    await renameFile(staged, destination)
+    return
+  }
+  try {
+    await renameWithRetry(staged, destination)
+  } catch (error) {
+    // A mapped executable refuses the overwrite (EPERM). Move it aside and
+    // take its name; anything else is a real failure and is rethrown.
+    if (!isTransientRenameError(error)) throw error
+    await replaceMapped({ destination, staged })
+  }
+}
+
 // macOS caches executable signatures by vnode. Never overwrite an executable
 // that a running or previously launched process may still reference.
 export async function installSidecar(source, destination, { expectedArch = process.platform === 'win32' ? process.arch : null } = {}) {
   const staged = besidePath(destination, 'staging')
   try {
     await copyFile(source, staged, constants.COPYFILE_EXCL)
-    if (expectedArch) {
-      const arch = await peFileArchitecture(staged)
-      if (!arch && path.extname(destination).toLowerCase() === '.exe') {
-        throw new Error(`${path.basename(source)} is not a valid PE image`)
-      }
-      if (arch && arch !== expectedArch) {
-        throw new Error(`${path.basename(source)} is a ${arch} image, expected ${expectedArch}`)
-      }
-    }
-    if (process.platform !== 'win32') {
-      await chmod(staged, 0o755)
-      await renameFile(staged, destination)
-      return
-    }
+    await finalizeStagedSidecar(staged, source, destination, { expectedArch, setExecutableMode: true })
+  } finally {
+    await rm(staged, { force: true })
+  }
+}
+
+// Stage a multi-call role alias (`design-render`, `design-prepare`) as an
+// atomic hardlink to the already-installed primary sidecar binary so all roles
+// share one inode and one physical `.text`/`.rodata` mapping in the OS page
+// cache, falling back to an atomic copy only on filesystems without hardlinks.
+export async function installSidecarLink(
+  installedPrimary,
+  destination,
+  { expectedArch = process.platform === 'win32' ? process.arch : null, linkFile = link } = {},
+) {
+  const staged = besidePath(destination, 'staging')
+  let copied = false
+  try {
     try {
-      await renameWithRetry(staged, destination)
+      await linkFile(installedPrimary, staged)
     } catch (error) {
-      // A mapped executable refuses the overwrite (EPERM). Move it aside and
-      // take its name; anything else is a real failure and is rethrown.
-      if (!isTransientRenameError(error)) throw error
-      await replaceMapped({ destination, staged })
+      if (!LINK_FALLBACK_CODES.has(error?.code)) throw error
+      copied = true
+      await copyFile(installedPrimary, staged, constants.COPYFILE_EXCL)
     }
+    await finalizeStagedSidecar(staged, installedPrimary, destination, {
+      expectedArch,
+      setExecutableMode: copied,
+    })
+    return { linked: !copied }
   } finally {
     await rm(staged, { force: true })
   }

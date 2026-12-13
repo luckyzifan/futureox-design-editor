@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, macosAvailableMemoryBytes } from '../src/document-capacity.mjs'
+import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, documentChildEnvironment, macosAvailableMemoryBytes } from '../src/document-capacity.mjs'
 import { documentFromString } from '../src/security.mjs'
 import { documentFrames, documentWrites, DocumentFrameAssembler, DOCUMENT_CHUNK_BYTES } from '../src/document-transport.mjs'
 const MIB=1024*1024
@@ -75,4 +75,22 @@ test('plain JSON preflight counts escaping/UTF-8 exactly and rejects oversize be
   assert.throws(()=>assertDocumentSerialization(value,expected-1))
  }
  const cyclic={};cyclic.self=cyclic;assert.throws(()=>assertDocumentSerialization(cyclic))
+})
+
+test('documentChildEnvironment activates sonic-rs and mapped source snapshots by default while honoring host overrides',()=>{
+ const defaults=documentChildEnvironment({})
+ assert.equal(defaults.CORE_NATIVE_JSON_DECODER,'sonic')
+ assert.equal(defaults.CORE_SOURCE_SNAPSHOT_FORMAT,'mapped')
+ assert.equal(defaults.CORE_DOCUMENT_MEMORY_BYTES,String(DOCUMENT_MEMORY_BYTES))
+ assert.equal(defaults.CORE_DOCUMENT_MEMORY_INHERITED,'1')
+
+ const overridden=documentChildEnvironment({
+  CORE_NATIVE_JSON_DECODER:'serde',
+  CORE_SOURCE_SNAPSHOT_FORMAT:'legacy',
+  CORE_DOCUMENT_MEMORY_BYTES:'1',
+ })
+ assert.equal(overridden.CORE_NATIVE_JSON_DECODER,'serde')
+ assert.equal(overridden.CORE_SOURCE_SNAPSHOT_FORMAT,'legacy')
+ assert.equal(overridden.CORE_DOCUMENT_MEMORY_BYTES,String(DOCUMENT_MEMORY_BYTES))
+ assert.equal(overridden.CORE_DOCUMENT_MEMORY_INHERITED,'1')
 })

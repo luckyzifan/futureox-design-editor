@@ -1,0 +1,564 @@
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("no-fp-contract")
+#endif
+
+#include "pixel_simd.hpp"
+#include <math.h>
+#include <string.h>
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define FUTUREOX_PIXEL_NEON 1
+#elif defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#include <immintrin.h>
+#if defined(__GNUC__) || defined(__clang__)
+#include <cpuid.h>
+#elif defined(_MSC_VER)
+#include <intrin.h>
+#endif
+#define FUTUREOX_PIXEL_X86_64 1
+#endif
+
+namespace {
+
+[[maybe_unused]] inline float clamp_unit_preserve_nan(float v) noexcept {
+    if (isnan(v)) {
+        return v;
+    }
+    if (v < 0.0f) {
+        return 0.0f;
+    }
+    if (v > 1.0f) {
+        return 1.0f;
+    }
+    return v;
+}
+
+// Exact IEEE-754 round-ties-to-even for values in [-0.0f, 255.0f], preserving -0.0f.
+[[maybe_unused]] inline float round_ties_even_255(float x) noexcept {
+    if (x == 0.0f) {
+        return x;
+    }
+    const float fl = floorf(x);
+    const float diff = x - fl;
+    if (diff < 0.5f) {
+        return fl;
+    }
+    if (diff > 0.5f) {
+        return fl + 1.0f;
+    }
+    const uint32_t iv = static_cast<uint32_t>(fl);
+    return (iv & 1u) != 0u ? (fl + 1.0f) : fl;
+}
+
+// Matches `design_color::blend::quantize_unit` bit-for-bit, including NaN -> 0
+// and the `0.5f` half-step guard before adding `0.5f`.
+inline uint8_t quantize_unit_scalar(float v) noexcept {
+    if (isnan(v) || v <= 0.0f) {
+        return 0u;
+    }
+    const float clamped = v > 1.0f ? 1.0f : v;
+    const float scaled = clamped * 255.0f;
+    if (scaled >= 0.5f) {
+        return static_cast<uint8_t>(scaled + 0.5f);
+    }
+    return 0u;
+}
+
+inline void premul_pixel_to_rgba8_scalar(const float p[4], uint8_t out[4]) noexcept {
+    const uint8_t alpha = quantize_unit_scalar(p[3]);
+    if (alpha == 0u) {
+        out[0] = 0u;
+        out[1] = 0u;
+        out[2] = 0u;
+        out[3] = 0u;
+        return;
+    }
+    if (p[3] == 1.0f) {
+        out[0] = quantize_unit_scalar(p[0]);
+        out[1] = quantize_unit_scalar(p[1]);
+        out[2] = quantize_unit_scalar(p[2]);
+        out[3] = 255u;
+        return;
+    }
+    if (p[3] <= 1e-10f) {
+        out[0] = 0u;
+        out[1] = 0u;
+        out[2] = 0u;
+        out[3] = alpha;
+        return;
+    }
+    const float a = p[3];
+    out[0] = quantize_unit_scalar(p[0] / a);
+    out[1] = quantize_unit_scalar(p[1] / a);
+    out[2] = quantize_unit_scalar(p[2] / a);
+    out[3] = alpha;
+}
+
+#if defined(FUTUREOX_PIXEL_X86_64)
+inline bool cpu_has_avx2_and_sse41() noexcept {
+    static int cached = -1;
+    int state = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (state >= 0) {
+        return state != 0;
+    }
+    bool supported = false;
+#if defined(__GNUC__) || defined(__clang__)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        const bool sse41 = (ecx & (1u << 19)) != 0u;
+        const bool osxsave = (ecx & (1u << 27)) != 0u;
+        const bool avx = (ecx & (1u << 28)) != 0u;
+        if (sse41 && osxsave && avx) {
+            unsigned int xcr0_lo = 0, xcr0_hi = 0;
+            __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+            if ((xcr0_lo & 0x6u) == 0x6u) {
+                unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
+                if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
+                    supported = (ebx7 & (1u << 5)) != 0u;
+                }
+            }
+        }
+    }
+#elif defined(_MSC_VER)
+    int info[4] = {0, 0, 0, 0};
+    __cpuid(info, 0);
+    if (info[0] >= 7) {
+        __cpuid(info, 1);
+        const bool sse41 = (info[2] & (1 << 19)) != 0;
+        const bool osxsave = (info[2] & (1 << 27)) != 0;
+        const bool avx = (info[2] & (1 << 28)) != 0;
+        if (sse41 && osxsave && avx && ((_xgetbv(0) & 0x6) == 0x6)) {
+            int info7[4] = {0, 0, 0, 0};
+            __cpuidex(info7, 7, 0);
+            supported = (info7[1] & (1 << 5)) != 0;
+        }
+    }
+#endif
+    __atomic_store_n(&cached, supported ? 1 : 0, __ATOMIC_RELAXED);
+    return supported;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
+#else
+#define FUTUREOX_TARGET_AVX2
+#endif
+
+FUTUREOX_TARGET_AVX2
+void quantize_rgba8_avx2(float* rgba, size_t pixel_count) noexcept {
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 c255 = _mm256_set1_ps(255.0f);
+    size_t i = 0;
+    for (; i + 2 <= pixel_count; i += 2) {
+        float* ptr = rgba + i * 4;
+        const __m256 v = _mm256_loadu_ps(ptr);
+        // Exact Rust `f32::clamp(0.0, 1.0)` semantics: preserves -0.0f and NaN bits.
+        const __m256 ge0 = _mm256_blendv_ps(v, zero, _mm256_cmp_ps(v, zero, _CMP_LT_OQ));
+        const __m256 clamped = _mm256_blendv_ps(ge0, one, _mm256_cmp_ps(ge0, one, _CMP_GT_OQ));
+        const __m256 scaled = _mm256_mul_ps(clamped, c255);
+        const __m256 rounded =
+            _mm256_round_ps(scaled, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        _mm256_storeu_ps(ptr, _mm256_div_ps(rounded, c255));
+    }
+    for (; i < pixel_count; ++i) {
+        float* p = rgba + i * 4;
+        for (int c = 0; c < 4; ++c) {
+            const float v = clamp_unit_preserve_nan(p[c]);
+            p[c] = isnan(v) ? v : (round_ties_even_255(v * 255.0f) / 255.0f);
+        }
+    }
+}
+
+FUTUREOX_TARGET_AVX2
+void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept {
+    const __m256 f = _mm256_set1_ps(factor);
+    size_t i = 0;
+    for (; i + 2 <= pixel_count; i += 2) {
+        float* ptr = pixels + i * 4;
+        _mm256_storeu_ps(ptr, _mm256_mul_ps(_mm256_loadu_ps(ptr), f));
+    }
+    for (; i < pixel_count; ++i) {
+        float* ptr = pixels + i * 4;
+        const __m128 fv = _mm_set1_ps(factor);
+        _mm_storeu_ps(ptr, _mm_mul_ps(_mm_loadu_ps(ptr), fv));
+    }
+}
+#endif // FUTUREOX_PIXEL_X86_64
+
+} // namespace
+
+extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
+    float* rgba_f32,
+    size_t pixel_count
+) {
+    if (rgba_f32 == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t c255 = vdupq_n_f32(255.0f);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* ptr = rgba_f32 + i * 4;
+        const float32x4_t v = vld1q_f32(ptr);
+        // `vcltq_f32` / `vcgtq_f32` preserve both -0.0f and NaN lanes identically to Rust `f32::clamp`.
+        const float32x4_t ge0 = vbslq_f32(vcltq_f32(v, zero), zero, v);
+        const float32x4_t clamped = vbslq_f32(vcgtq_f32(ge0, one), one, ge0);
+        const float32x4_t rounded = vrndnq_f32(vmulq_f32(clamped, c255));
+        vst1q_f32(ptr, vdivq_f32(rounded, c255));
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    if (cpu_has_avx2_and_sse41()) {
+        quantize_rgba8_avx2(rgba_f32, pixel_count);
+        return;
+    }
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* ptr = rgba_f32 + i * 4;
+        for (int c = 0; c < 4; ++c) {
+            const float cv = clamp_unit_preserve_nan(ptr[c]);
+            ptr[c] = isnan(cv) ? cv : (round_ties_even_255(cv * 255.0f) / 255.0f);
+        }
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* ptr = rgba_f32 + i * 4;
+        for (int c = 0; c < 4; ++c) {
+            const float cv = clamp_unit_preserve_nan(ptr[c]);
+            ptr[c] = isnan(cv) ? cv : (round_ties_even_255(cv * 255.0f) / 255.0f);
+        }
+    }
+#endif
+}
+
+extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
+    const float* src_f32x4,
+    uint8_t* dst_rgba8,
+    size_t pixel_count
+) {
+    if (src_f32x4 == nullptr || dst_rgba8 == nullptr || pixel_count == 0) {
+        return;
+    }
+    size_t i = 0;
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t c255 = vdupq_n_f32(255.0f);
+    const float32x4_t half = vdupq_n_f32(0.5f);
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        uint8_t* dp = dst_rgba8 + i * 4;
+        // De-interleave 4 RGBA pixels into planar R, G, B, A vectors.
+        const float32x4x4_t rgba = vld4q_f32(sp);
+        const float32x4_t a = rgba.val[3];
+
+        // Fast lane 1: all 4 pixels are fully opaque (`a == 1.0f`).
+        const uint32x4_t all_opaque = vceqq_f32(a, one);
+        if (vminvq_u32(all_opaque) != 0u) {
+            uint8x8_t out_channels[3];
+            for (int c = 0; c < 3; ++c) {
+                const float32x4_t ch = rgba.val[c];
+                const uint32x4_t gt0 = vcgtq_f32(ch, zero);
+                const float32x4_t pos = vreinterpretq_f32_u32(
+                    vandq_u32(vreinterpretq_u32_f32(ch), gt0)
+                );
+                const float32x4_t clamped =
+                    vbslq_f32(vcgtq_f32(pos, one), one, pos);
+                const float32x4_t scaled = vmulq_f32(clamped, c255);
+                const uint32x4_t ge_half = vcgeq_f32(scaled, half);
+                const uint32x4_t u32 = vandq_u32(
+                    vcvtq_u32_f32(vaddq_f32(scaled, half)),
+                    ge_half
+                );
+                const uint16x4_t u16 = vmovn_u32(u32);
+                out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
+            }
+            const uint8x8x4_t packed = {
+                out_channels[0],
+                out_channels[1],
+                out_channels[2],
+                vdup_n_u8(255u)
+            };
+            // Store lower 4 pixels (16 bytes) by interleaving 4 lanes.
+            vst4_lane_u8(dp + 0, packed, 0);
+            vst4_lane_u8(dp + 4, packed, 1);
+            vst4_lane_u8(dp + 8, packed, 2);
+            vst4_lane_u8(dp + 12, packed, 3);
+            continue;
+        }
+
+        // Fast lane 2: all 4 pixels quantize to alpha == 0 (`!(a > 0 && a*255 >= 0.5)`).
+        const uint32x4_t a_gt0 = vcgtq_f32(a, zero);
+        const float32x4_t a_pos = vreinterpretq_f32_u32(
+            vandq_u32(vreinterpretq_u32_f32(a), a_gt0)
+        );
+        const float32x4_t a_clamped =
+            vbslq_f32(vcgtq_f32(a_pos, one), one, a_pos);
+        const uint32x4_t a_nonzero = vcgeq_f32(vmulq_f32(a_clamped, c255), half);
+        if (vmaxvq_u32(a_nonzero) == 0u) {
+            vst1q_u8(dp, vdupq_n_u8(0u));
+            continue;
+        }
+
+        for (size_t k = 0; k < 4; ++k) {
+            premul_pixel_to_rgba8_scalar(sp + k * 4, dp + k * 4);
+        }
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 c255 = _mm_set1_ps(255.0f);
+    const __m128 half = _mm_set1_ps(0.5f);
+    for (; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        uint8_t* dp = dst_rgba8 + i * 4;
+        const float a = sp[3];
+        if (a == 1.0f) {
+            const __m128 v = _mm_loadu_ps(sp);
+            const __m128 gt0 = _mm_cmpgt_ps(v, zero);
+            const __m128 pos = _mm_and_ps(v, gt0);
+            const __m128 gt1 = _mm_cmpgt_ps(pos, one);
+            const __m128 clamped =
+                _mm_or_ps(_mm_and_ps(gt1, one), _mm_andnot_ps(gt1, pos));
+            const __m128 scaled = _mm_mul_ps(clamped, c255);
+            const __m128 ge_half = _mm_cmpge_ps(scaled, half);
+            const __m128i ints =
+                _mm_cvttps_epi32(_mm_and_ps(_mm_add_ps(scaled, half), ge_half));
+            alignas(16) int32_t lanes[4];
+            _mm_store_si128(reinterpret_cast<__m128i*>(lanes), ints);
+            dp[0] = static_cast<uint8_t>(lanes[0]);
+            dp[1] = static_cast<uint8_t>(lanes[1]);
+            dp[2] = static_cast<uint8_t>(lanes[2]);
+            dp[3] = 255u;
+        } else {
+            premul_pixel_to_rgba8_scalar(sp, dp);
+        }
+    }
+#endif
+    for (; i < pixel_count; ++i) {
+        premul_pixel_to_rgba8_scalar(src_f32x4 + i * 4, dst_rgba8 + i * 4);
+    }
+}
+
+extern "C" void futureox_cpp_simd_rgba8_to_premul_f32(
+    const uint8_t* src_rgba8,
+    float* dst_f32x4,
+    size_t pixel_count
+) {
+    if (src_rgba8 == nullptr || dst_f32x4 == nullptr || pixel_count == 0) {
+        return;
+    }
+    size_t i = 0;
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t c255 = vdupq_n_f32(255.0f);
+    for (; i < pixel_count; ++i) {
+        const uint8_t* s = src_rgba8 + i * 4;
+        float* d = dst_f32x4 + i * 4;
+        if (s[3] == 0u) {
+            vst1q_f32(d, vdupq_n_f32(0.0f));
+        } else if (s[3] == 255u) {
+            const uint32_t raw[4] = {s[0], s[1], s[2], 255u};
+            const float32x4_t f = vcvtq_f32_u32(vld1q_u32(raw));
+            float32x4_t unit = vdivq_f32(f, c255);
+            unit = vsetq_lane_f32(1.0f, unit, 3);
+            vst1q_f32(d, unit);
+        } else {
+            const float a = static_cast<float>(s[3]) / 255.0f;
+            d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
+            d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
+            d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
+            d[3] = a;
+        }
+    }
+    return;
+#endif
+    for (; i < pixel_count; ++i) {
+        const uint8_t* s = src_rgba8 + i * 4;
+        float* d = dst_f32x4 + i * 4;
+        if (s[3] == 0u) {
+            d[0] = 0.0f;
+            d[1] = 0.0f;
+            d[2] = 0.0f;
+            d[3] = 0.0f;
+        } else if (s[3] == 255u) {
+            d[0] = static_cast<float>(s[0]) / 255.0f;
+            d[1] = static_cast<float>(s[1]) / 255.0f;
+            d[2] = static_cast<float>(s[2]) / 255.0f;
+            d[3] = 1.0f;
+        } else {
+            const float a = static_cast<float>(s[3]) / 255.0f;
+            d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
+            d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
+            d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
+            d[3] = a;
+        }
+    }
+}
+
+extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    size_t pixel_count
+) {
+    if (dst_f32x4 == nullptr || src_f32x4 == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float sa = sp[3];
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (sa == 1.0f || dp[3] <= 0.0f) {
+            vst1q_f32(dp, vld1q_f32(sp));
+            continue;
+        }
+        const float32x4_t s = vld1q_f32(sp);
+        const float32x4_t d = vld1q_f32(dp);
+        const float32x4_t inv = vdupq_n_f32(1.0f - sa);
+        // Separate vmulq_f32 + vaddq_f32 (never vfmaq_f32) matches Rust IEEE-754 rounding.
+        vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float sa = sp[3];
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (sa == 1.0f || dp[3] <= 0.0f) {
+            _mm_storeu_ps(dp, _mm_loadu_ps(sp));
+            continue;
+        }
+        const __m128 s = _mm_loadu_ps(sp);
+        const __m128 d = _mm_loadu_ps(dp);
+        const __m128 inv = _mm_set1_ps(1.0f - sa);
+        _mm_storeu_ps(dp, _mm_add_ps(s, _mm_mul_ps(d, inv)));
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float sa = sp[3];
+        if (sa <= 0.0f) {
+            continue;
+        }
+        if (sa == 1.0f || dp[3] <= 0.0f) {
+            memcpy(dp, sp, 4 * sizeof(float));
+            continue;
+        }
+        const float inv = 1.0f - sa;
+        dp[0] = sp[0] + dp[0] * inv;
+        dp[1] = sp[1] + dp[1] * inv;
+        dp[2] = sp[2] + dp[2] * inv;
+        dp[3] = sp[3] + dp[3] * inv;
+    }
+#endif
+}
+
+extern "C" void futureox_cpp_simd_scale_f32x4(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    float factor
+) {
+    if (pixels_f32x4 == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t f = vdupq_n_f32(factor);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        float* p = pixels_f32x4 + i * 4;
+        vst1q_f32(p + 0, vmulq_f32(vld1q_f32(p + 0), f));
+        vst1q_f32(p + 4, vmulq_f32(vld1q_f32(p + 4), f));
+        vst1q_f32(p + 8, vmulq_f32(vld1q_f32(p + 8), f));
+        vst1q_f32(p + 12, vmulq_f32(vld1q_f32(p + 12), f));
+    }
+    for (; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        vst1q_f32(p, vmulq_f32(vld1q_f32(p), f));
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    if (cpu_has_avx2_and_sse41()) {
+        scale_f32x4_avx2(pixels_f32x4, pixel_count, factor);
+        return;
+    }
+    const __m128 f = _mm_set1_ps(factor);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        _mm_storeu_ps(p, _mm_mul_ps(_mm_loadu_ps(p), f));
+    }
+#else
+    for (size_t i = 0; i < pixel_count * 4; ++i) {
+        pixels_f32x4[i] *= factor;
+    }
+#endif
+}
+
+extern "C" void futureox_cpp_simd_color_matrix_3x3_f32x4(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    const float m[9]
+) {
+    if (pixels_f32x4 == nullptr || m == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    // Column vectors `{m0c, m1c, m2c, 0}` with alpha column `{0, 0, 0, 1}`
+    // compute `(col0 * r + col1 * g) + col2 * b + col3 * a` with exact non-FMA
+    // left-to-right IEEE-754 order.
+    const float c0_arr[4] = {m[0], m[3], m[6], 0.0f};
+    const float c1_arr[4] = {m[1], m[4], m[7], 0.0f};
+    const float c2_arr[4] = {m[2], m[5], m[8], 0.0f};
+    const float32x4_t col0 = vld1q_f32(c0_arr);
+    const float32x4_t col1 = vld1q_f32(c1_arr);
+    const float32x4_t col2 = vld1q_f32(c2_arr);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        const float r = p[0];
+        const float g = p[1];
+        const float b = p[2];
+        const float a = p[3];
+        const float32x4_t t0 = vmulq_n_f32(col0, r);
+        const float32x4_t t1 = vmulq_n_f32(col1, g);
+        const float32x4_t t2 = vmulq_n_f32(col2, b);
+        float32x4_t out = vaddq_f32(vaddq_f32(t0, t1), t2);
+        out = vsetq_lane_f32(a, out, 3);
+        vst1q_f32(p, out);
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    const __m128 col0 = _mm_setr_ps(m[0], m[3], m[6], 0.0f);
+    const __m128 col1 = _mm_setr_ps(m[1], m[4], m[7], 0.0f);
+    const __m128 col2 = _mm_setr_ps(m[2], m[5], m[8], 0.0f);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        const float a = p[3];
+        const __m128 r = _mm_set1_ps(p[0]);
+        const __m128 g = _mm_set1_ps(p[1]);
+        const __m128 b = _mm_set1_ps(p[2]);
+        const __m128 rgb = _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(col0, r), _mm_mul_ps(col1, g)),
+            _mm_mul_ps(col2, b)
+        );
+        _mm_storeu_ps(p, rgb);
+        p[3] = a;
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        const float r = p[0];
+        const float g = p[1];
+        const float b = p[2];
+        p[0] = (m[0] * r + m[1] * g) + m[2] * b;
+        p[1] = (m[3] * r + m[4] * g) + m[5] * b;
+        p[2] = (m[6] * r + m[7] * g) + m[8] * b;
+    }
+#endif
+}

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Hardware SIMD byte scanners (C11 NEON/SSE2), in-process macOS CoreText C ABI glyph outline bridge, and audited read-only file mapping"
+description = "Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM simd128), C++17 SIMD pixel/color kernels, C11 hardware SHA-256, cross-platform mmap frame slots, and CoreText/DirectWrite glyph outline bridges"
+
+[dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
 
 [build-dependencies]
 cc = "1.11.0"

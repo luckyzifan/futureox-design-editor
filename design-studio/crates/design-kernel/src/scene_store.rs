@@ -46,7 +46,7 @@ fn sum(a: u64, b: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid("Scene store offset overflow"))
 }
 fn sha(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+    futureox_design_native_accel::sha256_digest(bytes)
 }
 fn identity_hash(generation: &str, document: &str) -> [u8; 32] {
     // Strings only: exact unambiguous framing, independent of filesystem names.

@@ -1,5 +1,6 @@
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { installSidecarLink } from './install-sidecar.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
 import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
@@ -167,4 +168,18 @@ const outputs = await packager({
   prune: false,
   extraResource: [mcp, path.join(root, 'dist/sidecar'), path.join(root, 'dist/bin'), path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
 })
-for (const output of outputs) console.log(`Unsigned native development bundle: ${output}`)
+const multiCallPackaged = Array.isArray(buildManifest.nativeFeatures) &&
+  buildManifest.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')
+const exeSuffix = process.platform === 'win32' ? '.exe' : ''
+for (const output of outputs) {
+  if (multiCallPackaged) {
+    const resourcesDir = process.platform === 'darwin'
+      ? path.join(output, `${packageName}.app`, 'Contents', 'Resources')
+      : path.join(output, 'resources')
+    const packagedPrimary = path.join(resourcesDir, 'sidecar', `futureox-design-desktop-backend${exeSuffix}`)
+    for (const alias of [`design-render${exeSuffix}`, `design-prepare${exeSuffix}`]) {
+      await installSidecarLink(packagedPrimary, path.join(resourcesDir, 'bin', alias))
+    }
+  }
+  console.log(`Unsigned native development bundle: ${output}`)
+}

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtemp, writeFile, readFile, open, stat, readdir, rm, rename, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { installSidecar, replaceMapped, renameWithRetry } from '../scripts/install-sidecar.mjs'
+import { installSidecar, installSidecarLink, replaceMapped, renameWithRetry } from '../scripts/install-sidecar.mjs'
 
 const WINDOWS = process.platform === 'win32'
 
@@ -204,4 +204,33 @@ test('an aside that cannot be deleted after a successful install is reported, no
   assert.match(warned[0], /\.backend\.old-test/)
   assert.deepEqual((await readdir(root)).sort(), ['.backend.old-test', 'backend'])
   assert.equal(aside, path.join(root, '.backend.old-test'))
+})
+
+test('installSidecarLink hardlinks multi-call role aliases to the primary sidecar and falls back cleanly on EXDEV', async (t) => {
+  const root = await scratch(t)
+  const source = path.join(root, 'source')
+  const primary = path.join(root, 'futureox-design-desktop-backend')
+  const alias = path.join(root, 'design-render')
+  const fallbackAlias = path.join(root, 'design-prepare')
+  await writeFile(source, 'multi-call binary')
+  await installSidecar(source, primary, { expectedArch: null })
+
+  const linked = await installSidecarLink(primary, alias, { expectedArch: null })
+  assert.equal(linked.linked, true)
+  assert.equal(await readFile(alias, 'utf8'), 'multi-call binary')
+  if (!WINDOWS) {
+    assert.equal((await stat(alias)).ino, (await stat(primary)).ino)
+    assert.equal((await stat(alias)).nlink, 2)
+  }
+
+  const copied = await installSidecarLink(primary, fallbackAlias, {
+    expectedArch: null,
+    linkFile: async () => { throw coded('EXDEV', 'cross-device link') },
+  })
+  assert.equal(copied.linked, false)
+  assert.equal(await readFile(fallbackAlias, 'utf8'), 'multi-call binary')
+  if (!WINDOWS) {
+    assert.notEqual((await stat(fallbackAlias)).ino, (await stat(primary)).ino)
+    assert.equal((await stat(fallbackAlias)).mode & 0o777, 0o755)
+  }
 })

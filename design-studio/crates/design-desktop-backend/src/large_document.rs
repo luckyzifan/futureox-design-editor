@@ -119,7 +119,7 @@ impl<R:Read,W:Write> Read for IndexedSpool<'_,R,W>{
     }
 }
 fn digest(bytes: &[u8]) -> String {
-    digest_hex(&Sha256::digest(bytes)[..])
+    futureox_design_kernel::native_accel::sha256_hex(bytes)
 }
 #[cfg(test)]
 fn hash_file(path: &Path, cancel: &AtomicBool) -> io::Result<String> {

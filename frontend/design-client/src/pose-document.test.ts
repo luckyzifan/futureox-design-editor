@@ -117,3 +117,21 @@ test('a Boolean operand can reuse validation only after fresh local kernel resol
   expect(booleanPoseUnchanged(owned,plan.booleanRoots,patch(9))).toBe(true)
   expect(booleanPoseUnchanged(owned,plan.booleanRoots,patch(41))).toBe(false)
 })
+
+test('wide 500-node selection poses bypass Immer Proxy and preserve immutable witnesses',()=>{
+  const doc=blank('Wide 500'),ids:string[]=[]
+  for(let i=0;i<500;i++){
+    const item=node('rectangle',i*4,0,10,10)
+    doc.nodes[item.id]=item
+    doc.pages[0].children.push(item.id)
+    ids.push(item.id)
+  }
+  const owned=takePreparedDocument(prepareDocument(doc))!
+  const patches=Object.fromEntries(ids.map((id,index)=>[id,{transform:[1,0,0,1,index*4+12,8] as Matrix}]))
+  const moved=produceCertifiedPoseDocument(owned,patches,true)!
+  expect(immutableDocument(moved)).toBe(true)
+  expect(moved.pages).toBe(owned.pages)
+  const diff=documentPatch(owned,moved)
+  expect(Object.keys(diff.nodes).length).toBe(500)
+  expect(moved.nodes[ids[499]].transform[4]).toBe(499*4+12)
+})

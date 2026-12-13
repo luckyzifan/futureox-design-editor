@@ -96,7 +96,7 @@ mod geometry_snapshot;
 mod pose_geometry;
 mod read_cache;
 mod text_path_cache;
-pub(crate) use futureox_design_color::scanline_parallel;
+pub use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
 mod display_cull;
 mod geometry_support;

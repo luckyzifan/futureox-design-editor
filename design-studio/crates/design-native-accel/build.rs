@@ -1,9 +1,19 @@
 use std::env;
 
 fn main() {
-    println!("cargo::rerun-if-changed=csrc/simd_scan.c");
-    println!("cargo::rerun-if-changed=csrc/coretext_outline.c");
-    println!("cargo::rerun-if-changed=csrc/dwrite_outline.cpp");
+    for file in [
+        "csrc/simd_scan.c",
+        "csrc/sha256_hw.h",
+        "csrc/sha256_hw.c",
+        "csrc/platform_shm.h",
+        "csrc/platform_shm.c",
+        "csrc/pixel_simd.hpp",
+        "csrc/pixel_simd.cpp",
+        "csrc/coretext_outline.c",
+        "csrc/dwrite_outline.cpp",
+    ] {
+        println!("cargo::rerun-if-changed={file}");
+    }
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_arch == "wasm32" {
@@ -11,11 +21,21 @@ fn main() {
     }
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let mut build = cc::Build::new();
-    build.file("csrc/simd_scan.c").opt_level(3);
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+
+    let mut c_build = cc::Build::new();
+    c_build
+        .include("csrc")
+        .file("csrc/simd_scan.c")
+        .file("csrc/sha256_hw.c")
+        .file("csrc/platform_shm.c")
+        .opt_level(3);
+    if target_env != "msvc" {
+        c_build.flag("-std=c11");
+    }
 
     if target_os == "macos" {
-        build.file("csrc/coretext_outline.c");
+        c_build.file("csrc/coretext_outline.c");
         println!("cargo::rustc-link-lib=framework=CoreText");
         println!("cargo::rustc-link-lib=framework=CoreGraphics");
         println!("cargo::rustc-link-lib=framework=CoreFoundation");
@@ -24,21 +44,31 @@ fn main() {
         println!("cargo::rustc-link-lib=dylib=compression");
     }
 
-    build.compile("futureox_native_accel");
+    c_build.compile("futureox_native_accel");
 
+    let mut cpp_build = cc::Build::new();
+    cpp_build
+        .cpp(true)
+        .cpp_link_stdlib(None)
+        .include("csrc")
+        .file("csrc/pixel_simd.cpp")
+        .opt_level(3);
     if target_os == "windows" {
-        let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-        let mut cpp_build = cc::Build::new();
-        cpp_build
-            .cpp(true)
-            .file("csrc/dwrite_outline.cpp")
-            .opt_level(3);
-        if target_env == "msvc" {
-            cpp_build.flag("/std:c++17");
-        } else {
-            cpp_build.flag("-std=c++17");
-        }
-        cpp_build.compile("futureox_native_accel_dwrite");
+        cpp_build.file("csrc/dwrite_outline.cpp");
         println!("cargo::rustc-link-lib=dylib=dwrite");
     }
+    if target_env == "msvc" {
+        cpp_build
+            .flag("/std:c++17")
+            .flag("/fp:precise")
+            .flag("/GR-")
+            .flag("/EHs-c-");
+    } else {
+        cpp_build
+            .flag("-std=c++17")
+            .flag("-fno-exceptions")
+            .flag("-fno-rtti")
+            .flag("-ffp-contract=off");
+    }
+    cpp_build.compile("futureox_native_accel_cpp");
 }
