@@ -30,6 +30,9 @@ export const UPLOAD_ASSET_DATA_URL_MAX_LENGTH = 700_000
 /** Combined encoded payload ceiling across all inline assets in one request,
  * leaving headroom for the JSON-RPC envelope inside the 1 MiB HTTP body cap. */
 export const UPLOAD_BATCH_ENCODED_BYTES = 896 * 1024
+export const UPLOAD_ASSET_MAX_DIMENSION = 8192
+export const UPLOAD_ASSET_MAX_PIXELS = 16_777_216
+export const SCALE_MODE_TO_FIT = Object.freeze({ FILL: 'cover', FIT: 'contain', STRETCH: 'stretch' })
 export const FIGMA_REMOTE_DOC = 'docs/FIGMA_MCP_FACADE.md#listed-remote-only-tools'
 const COMMENT_SCAN_LIMIT = 2000
 const COMMENT_PAGE_LIMIT = 100
@@ -114,7 +117,7 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
     },
     ttlSeconds: { type: 'integer', minimum: 30, maximum: 604800 },
   }, ['fileKey']),
-  tool('upload_assets', 'Import up to 60 inline assets (at most 512 KiB each, 896 KiB combined encoded payload per call to fit within the 1 MiB loopback HTTP request body limit) into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Every asset in the call is staged in one batch.apply against the revision read before the call, so a revision conflict commits none of them. nodeId or nodeIds select a parent container, not an existing fill. scaleMode and batchCommit are accepted and do not split the upload into separate commits.', {
+  tool('upload_assets', 'Import up to 60 inline assets (at most 512 KiB each, 896 KiB combined encoded payload per call to fit within the 1 MiB loopback HTTP request body limit) into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP with valid image headers and bounded dimensions) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Every asset in the call is staged in one batch.apply against the revision read before the call, so a revision conflict commits none of them. nodeId or nodeIds select a parent container, not an existing fill. scaleMode maps FILL to cover, FIT to contain, and STRETCH to stretch; CROP is rejected with unsupported_scale_mode. batchCommit does not split the upload into separate commits.', {
     count: { type: 'integer', minimum: 1, maximum: UPLOAD_ASSET_LIMIT },
     currentPageId: ID,
     nodeId: ID,
@@ -353,14 +356,14 @@ export function remoteToolArgumentsProblem(name, args) {
   return null
 }
 
-const imageDataUrl = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/
+const imageDataUrl = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]*={0,2})$/
 
 function rasterInfo(dataUrl) {
   const match = imageDataUrl.exec(dataUrl)
-  if (!match) return null
+  if (!match || !match[2] || match[2].length % 4 !== 0) return null
   const mime = `image/${match[1]}`
   const bytes = Buffer.from(match[2], 'base64')
-  const { width, height } = inspectMediaDimensions(bytes, mime)
+  const { width, height } = inspectMediaDimensions(bytes, mime, { strictSignatures: true })
   return { mime, bytes, width, height }
 }
 
@@ -751,13 +754,20 @@ function prepareAsset(asset, index) {
   if (!hasDataUrl || hasContent) return { error: `assets[${index}] is raster and requires a base64 dataUrl, not content` }
   const info = rasterInfo(asset.dataUrl)
   if (!info) return { error: `assets[${index}].dataUrl must be a PNG, JPEG, GIF, or WebP base64 data URL` }
+  if (!info.bytes.byteLength) return { error: `assets[${index}].dataUrl is empty` }
   if (info.bytes.byteLength > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 512 KiB`, code: 'asset_too_large' }
   if (asset.mimeType !== undefined && asset.mimeType !== info.mime) return { error: `assets[${index}].mimeType ${asset.mimeType} does not match ${info.mime}` }
+  if (!Number.isSafeInteger(info.width) || !Number.isSafeInteger(info.height) || info.width < 1 || info.height < 1) {
+    return { error: `assets[${index}].dataUrl does not contain valid ${info.mime} signature bytes and dimensions` }
+  }
+  if (info.width > UPLOAD_ASSET_MAX_DIMENSION || info.height > UPLOAD_ASSET_MAX_DIMENSION || info.width * info.height > UPLOAD_ASSET_MAX_PIXELS) {
+    return { error: `assets[${index}] dimensions ${info.width}x${info.height} exceed the ${UPLOAD_ASSET_MAX_DIMENSION}px side or ${UPLOAD_ASSET_MAX_PIXELS} pixel limit` }
+  }
   return {
     kind: 'raster', name: assetName(asset, index), mime: info.mime, dataUrl: asset.dataUrl,
     encodedBytes: Buffer.byteLength(asset.dataUrl, 'utf8'),
-    width: Number.isFinite(info.width) && info.width > 0 ? info.width : 512,
-    height: Number.isFinite(info.height) && info.height > 0 ? info.height : 512,
+    width: info.width,
+    height: info.height,
   }
 }
 
@@ -765,7 +775,7 @@ const uploadParentId = (args, index) => Array.isArray(args.nodeIds) ? args.nodeI
 
 /** One Design API operation per asset. The caller submits the whole list
  * through batch.apply so the editor either commits every asset or none. */
-function assetOperation(asset, index, args) {
+function assetOperation(asset, index, args, fit) {
   const parentId = uploadParentId(args, index)
   if (asset.kind === 'svg') {
     return {
@@ -784,7 +794,7 @@ function assetOperation(asset, index, args) {
       x: index * 24, y: index * 24, width: asset.width, height: asset.height,
       patch: {
         name: asset.name,
-        fills: [{ kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: asset.dataUrl, fit: 'cover' }],
+        fills: [{ kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: asset.dataUrl, fit }],
       },
     },
   }
@@ -823,6 +833,11 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
   const problem = remoteToolArgumentsProblem('upload_assets', args)
   if (problem) return failure('upload_assets', 'invalid_params', problem)
   if (facade.scope !== 'write') return failure('upload_assets', 'read_only', READ_ONLY)
+  if (args.scaleMode === 'CROP') {
+    return failure('upload_assets', 'unsupported_scale_mode', 'scaleMode CROP is not supported locally because cropping requires an explicit image transform; use FILL, FIT, or STRETCH instead.')
+  }
+  const scaleMode = args.scaleMode ?? 'FILL'
+  const fit = SCALE_MODE_TO_FIT[scaleMode]
   if (!Array.isArray(args.assets) || !args.assets.length)
     return failure('upload_assets', 'inline_assets_required', 'This local server has no upload-URL endpoint. Send up to 60 assets inline with assets[] entries: dataUrl for PNG, JPEG, GIF, or WebP, or content for SVG. Nothing was uploaded.')
   if (args.count !== undefined && args.count !== args.assets.length)
@@ -865,7 +880,7 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
     ...(resolvedNodeIds !== undefined ? { nodeIds: resolvedNodeIds } : {}),
   }
   context.signal?.throwIfAborted()
-  const operations = prepared.map((asset, index) => assetOperation(asset, index, resolvedArgs))
+  const operations = prepared.map((asset, index) => assetOperation(asset, index, resolvedArgs, fit))
   // One expectedRevision for the whole call. batch.apply stages every
   // operation and publishes one undo entry, or publishes nothing. A later
   // item must not observe a revision the previous item already advanced.
@@ -884,9 +899,11 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
     assets: imported,
     imported: imported.length,
     atomic: true,
-    scaleModeIgnored: args.scaleMode !== undefined,
+    scaleMode,
+    fit,
+    scaleModeIgnored: false,
     batchCommitIgnored: args.batchCommit !== undefined,
-    note: 'Inline local import only. SVG content becomes editable vector layers; raster data becomes a rectangle with the exact embedded image bytes. Every asset was submitted in one batch.apply against the revision read before the call. A revision conflict commits none of them. nodeId/nodeIds select a parent container, not an existing fill. No upload URL, temporary URL, or remote storage was created.',
+    note: 'Inline local import only. SVG content becomes editable vector layers; raster data becomes a rectangle with the exact embedded image bytes and mapped scaleMode fit (FILL->cover, FIT->contain, STRETCH->stretch). Every asset was submitted in one batch.apply against the revision read before the call. A revision conflict commits none of them. nodeId/nodeIds select a parent container, not an existing fill. No upload URL, temporary URL, or remote storage was created.',
   })
 }
 

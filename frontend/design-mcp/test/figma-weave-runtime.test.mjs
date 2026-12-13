@@ -439,3 +439,108 @@ test('create_branch fails closed by default (localWeave=false) and when no real 
   assert.equal(oversized.ok, false)
   assert.equal(oversized.error.code, 'invalid_params')
 })
+
+test('caller-supplied local:* IDs never bypass localWeave:false or scope:read, and terminalSignal closes runtime (#2760)', async t => {
+  const pngBytes = encodeRgbaPng(2, 2, Buffer.alloc(2 * 2 * 4, 255))
+  const pngBase64 = pngBytes.toString('base64')
+
+  // 1. localWeave: false MUST fail closed even with local:* IDs in both read and write scopes,
+  // and MUST NOT auto-spawn an unauthenticated HTTP asset server.
+  for (const scope of ['read', 'write']) {
+    const { facade } = createTestFacade({ localWeave: false, scope })
+    t.after(() => facade.close())
+    const checks = [
+      ['weave_list_tools', { search: 'local:png' }],
+      ['weave_get_tool_inputs', { recipeId: 'local:asset-inspect' }],
+      ['weave_upload_asset', { recipeId: 'local:asset-inspect', assetData: pngBase64, mimeType: 'image/png' }],
+      ['weave_run_tool', { recipeId: 'local:asset-inspect', inputs: [] }],
+      ['weave_get_tool_run_output', { recipeId: 'local:asset-inspect' }],
+      ['weave_cancel_tool_run', { recipeId: 'local:asset-inspect' }],
+      ['weave_find_model', { query: 'local:png' }],
+      ['weave_run_model', { id: 'local:png-resize', input: { dataUrl: `data:image/png;base64,${pngBase64}`, width: 1, height: 1 } }],
+      ['weave_request_report', { action: 'request', reportType: 'credit_usage' }],
+    ]
+    for (const [name, args] of checks) {
+      const response = await facade.callTool(name, args)
+      assert.equal(response.ok, false, `${scope} ${name} must fail closed`)
+      assert.equal(response.error.code, 'unsupported_remote_capability', `${scope} ${name}`)
+    }
+    const localDiag = await facade.callTool('weave_request_report', { action: 'request', reportType: 'local_diagnostics' })
+    assert.equal(localDiag.ok, false)
+    assert.equal(localDiag.error.code, 'invalid_params')
+    assert.equal(facade.autoAssetServer, null, `${scope} must not auto-spawn HTTP server`)
+    assert.equal(facade.weaveRuntime.uploadedAssets.size, 0)
+    assert.equal(facade.weaveRuntime.runs.size, 0)
+    assert.equal(facade.weaveRuntime.predictions.size, 0)
+  }
+
+  // 2. localWeave: true with scope: 'read' MUST reject all mutating/executing weave tools fail-closed with read_only
+  const { facade: readWeave } = createTestFacade({ localWeave: true, scope: 'read', withWorkspaceCopy: true })
+  t.after(() => readWeave.close())
+  assert.equal((await readWeave.callTool('weave_list_tools', {})).ok, true)
+  const mutatingCalls = [
+    ['weave_upload_asset', { recipeId: 'local:asset-inspect', assetData: pngBase64, mimeType: 'image/png' }],
+    ['weave_run_tool', { recipeId: 'local:asset-inspect', inputs: [] }],
+    ['weave_cancel_tool_run', { recipeId: 'local:asset-inspect' }],
+    ['weave_run_model', { id: 'local:png-resize', input: { dataUrl: `data:image/png;base64,${pngBase64}`, width: 1, height: 1 } }],
+    ['weave_request_report', { action: 'request', reportType: 'credit_usage' }],
+    ['create_branch', { fileKey: FILE_KEY, branchName: 'read-only-branch' }],
+  ]
+  for (const [name, args] of mutatingCalls) {
+    const response = await readWeave.callTool(name, args)
+    assert.equal(response.ok, false, `read-only ${name} must fail closed`)
+    assert.equal(response.error.code, 'read_only', `read-only ${name}`)
+  }
+  assert.equal(readWeave.autoAssetServer, null)
+  assert.equal(readWeave.weaveRuntime.uploadedAssets.size, 0)
+  assert.equal(readWeave.weaveRuntime.runs.size, 0)
+
+  // 3. terminalSignal abort MUST immediately close weaveRuntime (clearing assets, runs, timers, predictions, reports)
+  const ac = new AbortController()
+  const runtime = new LocalWeaveRuntime()
+  const liveFacade = new FigmaFacade({
+    execute: async request => ({ ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: {} }),
+    methods: ['document.get'].map(name => ({ name })),
+    scope: 'write',
+    localWeave: true,
+    weaveRuntime: runtime,
+    terminalSignal: ac.signal,
+  })
+  t.after(() => liveFacade.close())
+  const up = await liveFacade.callTool('weave_upload_asset', {
+    recipeId: 'local:png-resize',
+    assetData: pngBase64,
+    mimeType: 'image/png',
+  })
+  assert.equal(up.ok, true)
+  const deferredRun = await liveFacade.callTool('weave_run_tool', {
+    toolId: 'local:png-resize',
+    inputs: { assetId: up.result.assetId, width: 4, height: 4 },
+    async: true,
+    deferMs: 1000,
+  })
+  assert.equal(deferredRun.ok, true)
+  const pred = await liveFacade.callTool('weave_run_model', {
+    id: 'local:png-resize',
+    input: { assetId: up.result.assetId, width: 2, height: 2 },
+  })
+  assert.equal(pred.ok, true)
+  const rep = await liveFacade.callTool('weave_request_report', { action: 'request', reportType: 'local_diagnostics' })
+  assert.equal(rep.ok, true)
+  assert.equal(runtime.uploadedAssets.size, 1)
+  assert.equal(runtime.runs.size, 1)
+  assert.equal(runtime.predictions.size, 1)
+  assert.equal(runtime.reports.size, 1)
+
+  ac.abort()
+  assert.equal(runtime.uploadedAssets.size, 0)
+  assert.equal(runtime.uploadedBytes, 0)
+  assert.equal(runtime.runs.size, 0)
+  assert.equal(runtime.predictions.size, 0)
+  assert.equal(runtime.reports.size, 0)
+  assert.equal(runtime.branches.size, 0)
+  // Subsequent calls after abort fail closed
+  const postAbort = await liveFacade.callTool('weave_list_tools', {})
+  assert.equal(postAbort.ok, false)
+  assert.equal(postAbort.error.code, 'backend_session_ended')
+})

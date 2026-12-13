@@ -12,7 +12,8 @@ import {
 import {
   ASSET_BATCH_BYTES, ASSET_MIN_SCALE, ASSET_ONE_X_MAX, EXTENSION_TOOL_NAMES, FIGMA_ASSET_LIMIT,
   FIGMA_EXTENSION_TOOLS, FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FIND_PAGE,
-  FUTUREOX_FIGMA_STRICT_TOOLS_ENV, METADATA_NODE_ERROR, METADATA_NODE_HINT, OUTLINE_LIMIT, RAW_IMAGE_FORMAT,
+  FUTUREOX_FIGMA_STRICT_TOOLS_ENV, METADATA_NODE_ERROR, METADATA_NODE_HINT, NODE_INDEX_MAX_NODES,
+  NODE_INDEX_MAX_PAGES, OUTLINE_LIMIT, RAW_IMAGE_FORMAT,
   RESOLVE_LIMIT, SELECTION_DETAIL, SVG_ASSET_ATTEMPTS, VARIABLE_WALK, asList, bindingRefs,
   bytesFromPreview, clientList, done, downloadNodeIds, exportPlan, failure, identityOf,
   imageConstName, libraryCatalog, libraryFor, modeSensitive, nodesInSubtree, selectSvgAssetNodes,
@@ -57,12 +58,6 @@ export class FigmaFacade {
     this.assetBaseUrl = assetBaseUrl ?? null
     this.assetRequiresBearer = assetRequiresBearer ?? null
     this.autoAssetServer = null
-    this.onTerminalAbort = () => {
-      this.assets.clear?.()
-      void this.close()
-    }
-    if (this.terminalSignal?.aborted) this.assets.clear?.()
-    else this.terminalSignal?.addEventListener('abort', this.onTerminalAbort, { once: true })
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
     this.codeConnectStores = new Map()
@@ -70,6 +65,19 @@ export class FigmaFacade {
     this.localWeave = localWeave === undefined
       ? process.env.FUTUREOX_LOCAL_WEAVE === '1' || process.env.FUTUREOX_LOCAL_WEAVE === 'true'
       : localWeave === true
+    this.onTerminalAbort = () => {
+      this.assets.clear?.()
+      this.weaveRuntime?.close?.()
+      this.codeConnectStores.clear()
+      this.nodeIndex = null
+      void this.close()
+    }
+    if (this.terminalSignal?.aborted) {
+      this.assets.clear?.()
+      this.weaveRuntime?.close?.()
+    } else {
+      this.terminalSignal?.addEventListener('abort', this.onTerminalAbort, { once: true })
+    }
     // Tools/list presentation only. Calls remain available, and the default
     // keeps the existing Futureox extension tools listed.
     this.strictFigmaTools = strictFigmaTools === undefined
@@ -84,7 +92,9 @@ export class FigmaFacade {
   async close() {
     this.terminalSignal?.removeEventListener('abort', this.onTerminalAbort)
     this.assets.clear?.()
+    this.weaveRuntime?.close?.()
     this.codeConnectStores.clear()
+    this.nodeIndex = null
     if (this.autoAssetServer) {
       const server = this.autoAssetServer
       this.autoAssetServer = null
@@ -106,8 +116,9 @@ export class FigmaFacade {
       .map(spec => tool(spec.name, spec.description, spec.properties, spec.required, spec.annotations))
     // Local and unsupported remote write tools stay visible in an editable
     // session; every handler rechecks scope and its own prerequisites.
+    const compatibility = FIGMA_COMPATIBILITY_TOOLS.filter(entry => entry.annotations.readOnlyHint || this.scope === 'write')
     const remote = REMOTE_FIGMA_TOOLS.filter(entry => entry.annotations.readOnlyHint || this.scope === 'write')
-    const catalog = [...base, ...desktop, ...FIGMA_COMPATIBILITY_TOOLS, ...remote]
+    const catalog = [...base, ...desktop, ...compatibility, ...remote]
     const listed = this.strictFigmaTools ? catalog.filter(entry => !EXTENSION_TOOL_NAMES.has(entry.name)) : catalog
     return listed.map(entry => ({ ...entry }))
   }
@@ -222,15 +233,83 @@ export class FigmaFacade {
   async collectNodes(query, context, identity) {
     const nodes = []
     let cursor
+    const seenCursors = new Set()
     for (let page = 0; page < 8 && nodes.length < OUTLINE_LIMIT; page += 1) {
       const found = await this.call('node.find', { ...query, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
       if (!found.ok) return found
       const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
       nodes.push(...batch)
       cursor = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
-      if (!cursor) return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: false, identity: identityOf(found) }
+      if (!cursor) return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: nodes.length > OUTLINE_LIMIT, identity: identityOf(found) }
+      if (!batch.length || seenCursors.has(cursor)) {
+        return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, identity: identityOf(found) }
+      }
+      seenCursors.add(cursor)
     }
     return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, identity }
+  }
+
+  directNodePresent(response, expectedId) {
+    if (response?.ok !== true) return false
+    const returnedId = isRecord(response.result?.node) && typeof response.result.node.id === 'string'
+      ? response.result.node.id
+      : typeof response.result?.id === 'string' ? response.result.id : null
+    return returnedId === expectedId
+  }
+
+  async advanceNodeIndex(index, pages, context, identity, stopWhen) {
+    if (!this.methodNames.has('node.find')) {
+      index.exhausted = true
+      return { ok: true }
+    }
+    while (!index.exhausted && index.pagesFetched < NODE_INDEX_MAX_PAGES && index.localIds.size < NODE_INDEX_MAX_NODES) {
+      if (index.pagesFetched > 0 && stopWhen?.()) return { ok: true }
+      const cursor = index.nextCursor
+      if (index.pagesFetched > 0) {
+        if (!cursor) {
+          index.exhausted = true
+          return { ok: true }
+        }
+        if (index.seenCursors.has(cursor)) {
+          index.truncated = true
+          index.exhausted = true
+          return { ok: true }
+        }
+        index.seenCursors.add(cursor)
+      }
+      const found = await this.call('node.find', { allPages: true, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
+      if (!found.ok && found.error?.code === 'not_found') {
+        index.exhausted = true
+        return { ok: true }
+      }
+      if (!found.ok) return found
+      const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
+      index.pagesFetched += 1
+      for (const node of batch) {
+        if (typeof node?.id !== 'string') continue
+        if (!index.localIds.has(node.id)) {
+          index.localIds.add(node.id)
+          if (index.nodes.length < NODE_INDEX_MAX_NODES) index.nodes.push(node)
+        }
+        const spoken = this.speak(node.id, pages)
+        if (!index.figmaToLocal.has(spoken)) index.figmaToLocal.set(spoken, node.id)
+      }
+      const next = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
+      index.nextCursor = next
+      if (!next) {
+        index.exhausted = true
+        return { ok: true }
+      }
+      if (!batch.length) {
+        index.truncated = true
+        index.exhausted = true
+        return { ok: true }
+      }
+    }
+    if (!index.exhausted && index.nextCursor) {
+      index.truncated = true
+    }
+    return { ok: true }
   }
 
   async resolveNode(figmaId, context, identity, { pattern = 'simple', allowLocalId = false } = {}) {
@@ -265,36 +344,59 @@ export class FigmaFacade {
     }
     const key = `${resolvedIdentity.documentId}:${resolvedIdentity.session}:${resolvedIdentity.revision}`
     if (this.nodeIndex?.key !== key) {
-      let scanned = this.methodNames.has('node.find')
-        ? await this.collectNodes({ allPages: true }, context, resolvedIdentity) : { ok: true, nodes: [] }
-      if (!scanned.ok && scanned.error?.code === 'not_found') scanned = { ok: true, nodes: [] }
-      if (!scanned.ok) return scanned
-      const figmaToLocal = new Map(pages.map.figmaToLocal)
-      for (const node of scanned.nodes ?? []) {
-        if (typeof node?.id !== 'string') continue
-        const spoken = this.speak(node.id, pages.pages)
-        if (!figmaToLocal.has(spoken)) figmaToLocal.set(spoken, node.id)
+      this.nodeIndex = {
+        key,
+        figmaToLocal: new Map(pages.map.figmaToLocal),
+        localIds: new Set(),
+        nodes: [],
+        nextCursor: null,
+        seenCursors: new Set(),
+        pagesFetched: 0,
+        exhausted: !this.methodNames.has('node.find'),
+        truncated: false,
       }
-      this.nodeIndex = { key, figmaToLocal, nodes: scanned.nodes ?? [], truncated: scanned.truncated === true }
     }
     if (!figmaValid) {
-      const foundNode = this.nodeIndex.nodes.find(node => node?.id === figmaId)
-      if (foundNode) {
+      if (this.nodeIndex.localIds.has(figmaId)) {
         return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
       }
-      if (!this.methodNames.has('node.find') && this.methodNames.has('node.get')) {
-        const direct = await this.call('node.get', { id: figmaId }, context, resolvedIdentity)
-        if (direct.ok) {
+      if (!this.nodeIndex.exhausted) {
+        const scanned = await this.advanceNodeIndex(
+          this.nodeIndex, pages.pages, context, resolvedIdentity,
+          () => this.nodeIndex.localIds.has(figmaId),
+        )
+        if (!scanned.ok) return scanned
+        if (this.nodeIndex.localIds.has(figmaId)) {
           return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
+        }
+      }
+      if ((!this.methodNames.has('node.find') || this.nodeIndex.truncated) && this.methodNames.has('node.get')) {
+        const direct = await this.call('node.get', { id: figmaId }, context, resolvedIdentity)
+        if (this.directNodePresent(direct, figmaId)) {
+          const spoken = this.speak(figmaId, pages.pages)
+          this.nodeIndex.localIds.add(figmaId)
+          if (!this.nodeIndex.figmaToLocal.has(spoken)) this.nodeIndex.figmaToLocal.set(spoken, figmaId)
+          return { ok: true, localId: figmaId, figmaId: spoken, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
         }
       }
       return { ok: true, missing: true, figmaId, pages: pages.pages, identity: resolvedIdentity }
     }
-    const localId = this.nodeIndex.figmaToLocal.get(normalized)
+    let localId = this.nodeIndex.figmaToLocal.get(normalized)
     if (localId) return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
+    if (!this.nodeIndex.exhausted) {
+      const scanned = await this.advanceNodeIndex(
+        this.nodeIndex, pages.pages, context, resolvedIdentity,
+        () => this.nodeIndex.figmaToLocal.has(normalized),
+      )
+      if (!scanned.ok) return scanned
+      localId = this.nodeIndex.figmaToLocal.get(normalized)
+      if (localId) return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
+    }
     if ((!this.methodNames.has('node.find') || this.nodeIndex.truncated) && this.methodNames.has('node.get')) {
       const direct = await this.call('node.get', { id: normalized }, context, resolvedIdentity)
-      if (direct.ok) {
+      if (this.directNodePresent(direct, normalized)) {
+        this.nodeIndex.localIds.add(normalized)
+        this.nodeIndex.figmaToLocal.set(normalized, normalized)
         return { ok: true, localId: normalized, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
       }
     }
@@ -315,6 +417,7 @@ export class FigmaFacade {
   async ensureAssetBase() {
     if (this.terminalSignal?.aborted) return
     if (this.assetBase() || this.assetBaseUrl === false) return
+    if (!this.localWeave || this.scope !== 'write') return
     if (!this.autoAssetServer) {
       this.autoAssetServer = await startTemporaryAssetServer({
         store: this.assets,
@@ -903,7 +1006,7 @@ export class FigmaFacade {
   async svgSubtree(target, context, identity) {
     const key = `${identity.documentId}:${identity.session}:${identity.revision}`
     const index = this.nodeIndex
-    if (index?.key === key && index.truncated !== true && Array.isArray(index.nodes) && index.nodes.some(node => node?.id === target.localId))
+    if (index?.key === key && index.exhausted === true && index.truncated !== true && index.localIds?.has(target.localId))
       return { ok: true, nodes: nodesInSubtree(index.nodes, target.localId), truncated: false }
     const found = await this.collectNodes({ rootId: target.localId }, context, identity)
     if (!found.ok) return found

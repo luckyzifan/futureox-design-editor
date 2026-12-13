@@ -161,6 +161,24 @@ export class LocalWeaveRuntime {
     this.branchSessions = new Set()
   }
 
+  close() {
+    for (const run of this.runs.values()) {
+      if (run?.timer) {
+        clearTimeout(run.timer)
+        run.timer = null
+      }
+      try { run?.controller?.abort() } catch {}
+    }
+    this.runs.clear()
+    this.uploadedAssets.clear()
+    this.uploadedBytes = 0
+    this.predictions.clear()
+    this.reports.clear()
+    this.branches.clear()
+    this.branchByFileKey.clear()
+    this.branchSessions.clear()
+  }
+
   hasRun(runId) {
     return typeof runId === 'string' && this.runs.has(runId)
   }

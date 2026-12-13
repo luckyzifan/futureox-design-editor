@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { TemporaryAssetStore, startTemporaryAssetServer } from '../src/figma-assets.mjs'
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
-import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
+import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, loopbackHostAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const token = 'ab'.repeat(16)
 
@@ -623,4 +623,75 @@ test('HTTP upload_assets succeeds at the advertised 512 KiB single-asset limit a
 
   assert.equal((await fetch(server.url, { method: 'DELETE', headers: { authorization, ...sessionA } })).status, 204)
   assert.equal(backend.codeConnectStores.size, 0)
+})
+
+test('loopback HTTP and asset servers reject forged Host headers to block DNS rebinding (#2760)', async t => {
+  for (const allowed of ['127.0.0.1', '127.0.0.1:3845', 'localhost', 'LOCALHOST:3845', '[::1]', '[::1]:3845']) {
+    assert.equal(loopbackHostAllowed(allowed), true, allowed)
+  }
+  for (const blocked of ['', null, undefined, 'evil.attacker.test', 'evil.attacker.test:3845', '127.0.0.1.evil.test', 'localhost.evil.test:3845', '127.0.0.1:0', '127.0.0.1:70000', '::1']) {
+    assert.equal(loopbackHostAllowed(blocked), false, String(blocked))
+  }
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+
+  const rawRequest = (urlStr, { method = 'POST', hostHeader, headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const target = new URL(urlStr)
+    const req = http.request({
+      hostname: target.hostname,
+      port: target.port,
+      path: target.pathname + target.search,
+      method,
+      headers: { ...headers, ...(hostHeader !== undefined ? { host: hostHeader } : {}) },
+    }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    if (body !== undefined) req.write(body)
+    req.end()
+  })
+
+  // DNS rebinding Host on /mcp MUST be rejected with 403 even with valid Bearer token
+  const forgedMcp = await rawRequest(server.url, {
+    method: 'POST',
+    hostHeader: 'evil.attacker.test',
+    headers: { authorization, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(initialize),
+  })
+  assert.equal(forgedMcp.status, 403)
+  assert.match(forgedMcp.body, /Host header is not allowed/)
+
+  // Legitimate localhost:<port> Host header succeeds
+  const localhostMcp = await rawRequest(server.url, {
+    method: 'POST',
+    hostHeader: `localhost:${server.port}`,
+    headers: { authorization, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(initialize),
+  })
+  assert.equal(localhostMcp.status, 200)
+
+  // Standalone TemporaryAssetServer MUST ALSO reject forged Host headers with 403
+  const store = new TemporaryAssetStore()
+  const assetServer = await startTemporaryAssetServer({ token, store })
+  t.after(() => assetServer.close())
+  const published = store.publish({ bytes: png, mimeType: 'image/png', filename: 'a.png' })
+  const assetUrl = `${assetServer.url}/assets/${published.id}`
+
+  const forgedAsset = await rawRequest(assetUrl, {
+    method: 'GET',
+    hostHeader: 'evil.attacker.test',
+    headers: { authorization },
+  })
+  assert.equal(forgedAsset.status, 403)
+
+  const okAsset = await rawRequest(assetUrl, {
+    method: 'GET',
+    hostHeader: `localhost:${new URL(assetUrl).port}`,
+    headers: { authorization },
+  })
+  assert.equal(okAsset.status, 200)
 })

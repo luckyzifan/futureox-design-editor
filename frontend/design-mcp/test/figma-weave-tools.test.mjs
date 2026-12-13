@@ -7,7 +7,8 @@ import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
 import {
-  FIGMA_COMPATIBILITY_TOOLS, FIGMA_WEAVE_TOOL_NAMES, UNSUPPORTED_REMOTE_CAPABILITY, isCompatibilityTool,
+  FIGMA_COMPATIBILITY_TOOLS, FIGMA_COMPATIBILITY_WRITE_TOOLS, FIGMA_WEAVE_TOOL_NAMES,
+  UNSUPPORTED_REMOTE_CAPABILITY, isCompatibilityTool,
 } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
@@ -27,6 +28,9 @@ const COMPATIBILITY_NAMES = [
   'weave_get_tool_run_output', 'weave_cancel_tool_run', 'weave_find_model', 'weave_run_model',
   'weave_get_model_run_output', 'weave_request_report', 'create_session', 'create_branch',
 ]
+const READ_COMPATIBILITY_NAMES = FIGMA_COMPATIBILITY_TOOLS
+  .filter(entry => entry.annotations.readOnlyHint)
+  .map(entry => entry.name)
 const READ_METHODS = ['document.get', 'selection.get', 'variable.list', 'style.list']
 const WRITE_METHODS = [...READ_METHODS, 'batch.apply', 'workspace.open']
 
@@ -63,9 +67,17 @@ test('the compatibility catalog keeps its documented order and stays separate fr
   for (const name of COMPATIBILITY_NAMES) assert.equal(isCompatibilityTool(name), true, name)
   assert.equal(isCompatibilityTool('get_metadata'), false)
   assert.equal(isCompatibilityTool('weave_unknown'), false)
-  // Unsupported names never claim to modify local state, so read-only catalogs
-  // stay readable and the loopback HTTP read-only contract keeps holding.
-  assert.ok(FIGMA_COMPATIBILITY_TOOLS.every(entry => entry.annotations.readOnlyHint === true))
+  // Only pure read/list/get compatibility tools carry readOnlyHint: true;
+  // state-mutating / execution tools MUST carry readOnlyHint: false (#2760).
+  const expectedWrite = [
+    'weave_upload_asset', 'weave_run_tool', 'weave_cancel_tool_run',
+    'weave_run_model', 'weave_request_report', 'create_branch',
+  ]
+  assert.deepEqual([...FIGMA_COMPATIBILITY_WRITE_TOOLS], expectedWrite)
+  for (const entry of FIGMA_COMPATIBILITY_TOOLS) {
+    const shouldBeReadOnly = !expectedWrite.includes(entry.name)
+    assert.equal(entry.annotations.readOnlyHint, shouldBeReadOnly, entry.name)
+  }
   assert.equal(byName('create_session').annotations.openWorldHint, false)
   assert.equal(byName('create_branch').annotations.openWorldHint, false)
   for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session' && name !== 'create_branch'))
@@ -134,12 +146,13 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.match(byName('weave_upload_asset').description, /recipeId/)
 })
 
-test('every read-only session lists the compatibility names after the base six', () => {
+test('every read-only session lists only read-only compatibility names while write lists all', () => {
   const { api } = facade()
   assert.deepEqual(api.listTools().map(tool => tool.name), [
     'get_metadata', 'get_selection', 'get_design_context', 'get_screenshot', 'get_variable_defs', 'download_assets',
-    ...READ_DESKTOP_TOOL_NAMES, ...COMPATIBILITY_NAMES, ...REMOTE_READ_NAMES,
+    ...READ_DESKTOP_TOOL_NAMES, ...READ_COMPATIBILITY_NAMES, ...REMOTE_READ_NAMES,
   ])
+  assert.ok(api.listTools().every(entry => entry.annotations.readOnlyHint === true))
   const write = facade({ methods: WRITE_METHODS, scope: 'write' }).api
   assert.deepEqual(write.listTools().map(tool => tool.name), [
     'get_metadata', 'get_selection', 'get_design_context', 'get_screenshot', 'get_variable_defs', 'download_assets',
@@ -349,7 +362,7 @@ test('the gaps table records each compatibility boundary', () => {
 })
 
 test('tools/list over MCP advertises the names and tools/call returns isError with the typed code', async t => {
-  const { api, calls } = facade({ localSessionId: 'stdio-grant-1' })
+  const { api, calls } = facade({ localSessionId: 'stdio-grant-1', scope: 'write', methods: WRITE_METHODS })
   const input = new PassThrough(), output = new PassThrough()
   let bytes = ''
   const messages = []
@@ -382,7 +395,7 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
 })
 
 test('the loopback HTTP entry lists the names and create_session returns its MCP session id', async t => {
-  const { api, calls } = facade()
+  const { api, calls } = facade({ scope: 'write', methods: WRITE_METHODS })
   const token = 'ab'.repeat(16)
   const server = await startLoopbackFigmaMcp({ backend: api, token, host: '127.0.0.1', port: 0 })
   t.after(() => server.close())
@@ -618,7 +631,7 @@ test('weave_cancel_tool_run accepts the connected argument shape and cancels not
     type: 'array', minItems: 1, items: { type: 'string' },
     description: 'The run ids to cancel (from weave_run_tool). Omit to address every current run of that tool. Futureox cancels nothing.',
   })
-  assert.equal(cancel.annotations.readOnlyHint, true)
+  assert.equal(cancel.annotations.readOnlyHint, false)
   assert.match(cancel.description, /cancels nothing/)
   const longId = 'r'.repeat(257)
   const { api, calls } = facade({ localSessionId: 'local-session' })

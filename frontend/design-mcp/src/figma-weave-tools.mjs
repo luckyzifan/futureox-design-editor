@@ -24,7 +24,6 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
-import { isLocalWeaveId } from './figma-weave.mjs'
 
 export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 export const FIGMA_COMPATIBILITY_DOC = 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches'
@@ -95,10 +94,9 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
     required,
   },
   annotations: {
-    // No name here changes local state: supported create_session only reads
-    // identity and unsupported names return before any Design API call. Keep
-    // readOnlyHint so read-only catalogs and their contracts stay coherent.
-    readOnlyHint: true, destructiveHint: false, idempotentHint: true,
+    readOnlyHint: options.readOnlyHint ?? true,
+    destructiveHint: options.destructiveHint ?? false,
+    idempotentHint: options.idempotentHint ?? (options.readOnlyHint ?? true),
     openWorldHint: options.openWorldHint ?? true,
   },
 })
@@ -116,7 +114,7 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
   }, ['recipeId'], { additionalProperties: false }),
   tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. The public tools page lists recipeId. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. recipeId is advertised and not interpreted. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id the file would be for. Advertised and not interpreted.' },
-  }, ['recipeId'], { additionalProperties: true }),
+  }, ['recipeId'], { additionalProperties: true, readOnlyHint: false }),
   tool('weave_run_tool', 'Compatibility name for a Figma Weave recipe run. Argument types match the connected tool: string recipeId, integer version, inputs of { nodeId, optional value }, numberOfRuns from 1 to 10, and numeric acknowledgedCost. Futureox has no Weave account, quote, or run queue, so a schema-valid call returns unsupported_remote_capability and does not start a run, spend credits, or return runIds. Use use_figma for local edits.', {
     recipeId: { type: 'string', description: 'Connected Weave tool id. Checked as a string, then not resolved. The connected schema sets no length bound.' },
     version: {
@@ -139,7 +137,7 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
       description: 'Connected range is 1 to 10, default 1. Checked, then not executed.',
     },
     acknowledgedCost: { type: 'number', description: 'Connected cost acknowledgement, a finite number including -1. Checked, then not charged.' },
-  }, ['recipeId'], { additionalProperties: false }),
+  }, ['recipeId'], { additionalProperties: false, readOnlyHint: false }),
   tool('weave_get_tool_run_output', 'Compatibility name for Figma Weave recipe run status and outputs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability instead of inventing run states. Public arguments are not interpreted.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for the most recent runs. Not interpreted.' },
@@ -150,7 +148,7 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
       type: 'array', minItems: 1, items: { type: 'string' },
       description: 'The run ids to cancel (from weave_run_tool). Omit to address every current run of that tool. Futureox cancels nothing.',
     },
-  }, ['recipeId'], { additionalProperties: false }),
+  }, ['recipeId'], { additionalProperties: false, readOnlyHint: false }),
   tool('weave_find_model', 'Compatibility name for a Figma Weave model lookup. The connected input is a required query string of at least 3 characters and no other Weave fields. This document session exposes no Weave model catalog, pricing, or credits, so a valid query returns unsupported_remote_capability and no candidates. The query is checked and not searched. sessionId is only the local transport assertion.', {
     query: { type: 'string', minLength: 3, description: 'Model name supplied by the caller. Must be a string of at least 3 characters. Checked, then not searched.' },
   }, ['query'], { openWorldHint: false }),
@@ -158,14 +156,14 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     id: { type: 'string', minLength: 1, maxLength: 256, description: 'Public model id. Advertised and not interpreted.' },
     input: { description: 'Public model input. Type is not published; not interpreted.' },
     acknowledgedCost: { description: 'Cost acknowledgement from a Weave quote. Type is not published; not interpreted.' },
-  }, ['id', 'input'], { additionalProperties: true }),
+  }, ['id', 'input'], { additionalProperties: true, readOnlyHint: false }),
   tool('weave_get_model_run_output', 'Read status for direct model prediction ids. The connected Weave server requires predictionIds and can return run output with download links. This Futureox session has no Weave account and no prediction queue, so it checks that array and then returns unsupported_remote_capability. Each id is status unknown with output null. No media, download URL, credit charge, or remote request is produced. Recipe runs use weave_get_tool_run_output; this name does not read them. sessionId is the local transport assertion, not a Weave field.', {
     predictionIds: {
       type: 'array', minItems: 1, items: { type: 'string' },
       description: 'Prediction ids to read. Required array of strings, as on the connected server: no maxItems and no per-id length cap. Checked, then each id is reported unknown.',
     },
   }, ['predictionIds']),
-  tool('weave_request_report', 'Connected Figma MCP name for a Weave credit-usage report. It is not in the public tools-and-prompts index. Futureox has no Weave account, credit ledger, or report pipeline, so a schema-valid call returns unsupported_remote_capability, creates no report, sends no email, and contacts no remote service. sessionId is the local Futureox transport assertion and is not part of the connected report contract.', REPORT_PROPERTIES, ['action', 'reportType'], { additionalProperties: false }),
+  tool('weave_request_report', 'Connected Figma MCP name for a Weave credit-usage report. It is not in the public tools-and-prompts index. Futureox has no Weave account, credit ledger, or report pipeline, so a schema-valid call returns unsupported_remote_capability, creates no report, sends no email, and contacts no remote service. sessionId is the local Futureox transport assertion and is not part of the connected report contract.', REPORT_PROPERTIES, ['action', 'reportType'], { additionalProperties: false, readOnlyHint: false }),
   tool('create_session', 'Issue the active Futureox local automation session for the open document. Requires fileKey (the open document key; whoami returns it) and description (1–2000 characters). Returns that fileKey and sessionId, the transport id later facade tools accept. A different fileKey is file_key_mismatch and does not open another file. This is not a Figma cloud file session and does not contact Figma.', {
     fileKey: connectedFileKey('Key of the open document. whoami returns it. A different key is rejected and does not select another file.'),
     description: SESSION_DESCRIPTION,
@@ -173,8 +171,12 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
   tool('create_branch', 'Connected Figma name for a cloud branch of a main design file. It is not in the public tools-and-prompts index. Requires fileKey and branchName, and may include sessionId. Futureox has no cloud branch or merge model: a well-formed call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. This is not create_new_file.', {
     fileKey: connectedFileKey('Checked for the connected 22–128 character shape. It does not select a file to branch, and no branch is created.'),
     branchName: BRANCH_NAME,
-  }, ['fileKey', 'branchName'], { additionalProperties: false, openWorldHint: false, sessionSchema: CONNECTED_SESSION_ID }),
+  }, ['fileKey', 'branchName'], { additionalProperties: false, openWorldHint: false, readOnlyHint: false, sessionSchema: CONNECTED_SESSION_ID }),
 ])
+
+export const FIGMA_COMPATIBILITY_WRITE_TOOLS = Object.freeze(new Set(FIGMA_COMPATIBILITY_TOOLS
+  .filter(entry => !entry.annotations.readOnlyHint)
+  .map(entry => entry.name)))
 
 export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
   .map(entry => entry.name)
@@ -479,9 +481,10 @@ function createBranch(args) {
   })
 }
 
-/** Resolve one compatibility name. When localWeave is enabled or a local:*
- * processor / tracked local run is addressed, executes against LocalWeaveRuntime;
- * otherwise unsupported remote names answer with a typed error before any Design API read. */
+/** Resolve one compatibility name. Execution against LocalWeaveRuntime is gated
+ * strictly by host-owned `localWeave === true` (and `facade.scope === 'write'`
+ * for state-mutating/execution tools) — never by caller-supplied `local:*` IDs.
+ * Otherwise unsupported remote names answer with a typed error before any Design API read. */
 export async function callCompatibilityTool({
   name, args = {}, sessionId, call, facade, context, weaveRuntime, localWeave = false,
   publishAsset, resolveNodeId,
@@ -489,6 +492,15 @@ export async function callCompatibilityTool({
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (!isRecord(args)) return failure(name, 'invalid_params', 'Tool arguments must be an object')
   if (name === 'create_session') return createSession(args, sessionId, call, facade, localWeave)
+
+  const localWeaveEnabled = localWeave === true && !!weaveRuntime
+  const isMutating = FIGMA_COMPATIBILITY_WRITE_TOOLS.has(name)
+  if (localWeaveEnabled && facade?.terminalSignal?.aborted) {
+    return failure(name, 'backend_session_ended', 'Backend authorization session ended; local Weave runtime is closed.')
+  }
+  if (localWeaveEnabled && isMutating && facade?.scope !== 'write') {
+    return failure(name, 'read_only', 'This connection is read-only. Enable read and edit access to write.')
+  }
 
   const runtimeCtx = {
     call,
@@ -500,28 +512,25 @@ export async function callCompatibilityTool({
   if (name === 'create_branch') {
     const problem = compatibilityArgumentsProblem('create_branch', args)
     if (problem) return failure('create_branch', 'invalid_params', problem)
-    if (weaveRuntime && localWeave) {
+    if (localWeaveEnabled) {
       return weaveRuntime.createBranch(args, { facade, context })
     }
     return createBranch(args)
   }
 
   if (name === 'weave_list_tools') {
-    if (localWeave && weaveRuntime) return weaveRuntime.listTools(args, runtimeCtx.identity)
+    if (localWeaveEnabled) return weaveRuntime.listTools(args, runtimeCtx.identity)
     const problem = weaveListToolsArgumentProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
-    if (weaveRuntime && typeof args.search === 'string' && isLocalWeaveId(args.search.trim().toLowerCase())) {
-      return weaveRuntime.listTools(args, runtimeCtx.identity)
-    }
   }
 
   if (name === 'weave_get_tool_inputs') {
-    if (localWeave && weaveRuntime && args.toolId !== undefined && args.recipeId === undefined) {
+    if (localWeaveEnabled && args.toolId !== undefined && args.recipeId === undefined) {
       return weaveRuntime.getToolInputs(args, runtimeCtx.identity)
     }
     const problem = weaveGetToolInputsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
-    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+    if (localWeaveEnabled) {
       return weaveRuntime.getToolInputs(args, runtimeCtx.identity)
     }
     const boundary = UNSUPPORTED[name]
@@ -532,47 +541,38 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_upload_asset') {
-    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+    if (localWeaveEnabled) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.uploadAsset(args, runtimeCtx)
     }
   }
 
   if (name === 'weave_run_tool') {
-    if (localWeave && weaveRuntime && (args.toolId !== undefined || isRecord(args.inputs) || args.async !== undefined || args.deferMs !== undefined)) {
+    if (localWeaveEnabled && (args.toolId !== undefined || isRecord(args.inputs) || args.async !== undefined || args.deferMs !== undefined)) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.runTool(args, runtimeCtx)
     }
     const problem = weaveRunToolArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
-    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+    if (localWeaveEnabled) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.runTool(args, runtimeCtx)
     }
   }
 
   if (name === 'weave_get_tool_run_output') {
-    const hasLocalRun = weaveRuntime && (
-      isLocalWeaveId(args.recipeId)
-      || (Array.isArray(args.runIds) && args.runIds.some(id => weaveRuntime.hasRun(id)))
-      || (typeof args.runId === 'string' && weaveRuntime.hasRun(args.runId))
-    )
-    if (weaveRuntime && (localWeave || hasLocalRun)) {
+    if (localWeaveEnabled) {
       return weaveRuntime.getToolRunOutput(args, runtimeCtx.identity)
     }
   }
 
   if (name === 'weave_cancel_tool_run') {
-    if (localWeave && weaveRuntime && (args.toolId !== undefined || args.runId !== undefined)) {
+    if (localWeaveEnabled && (args.toolId !== undefined || args.runId !== undefined)) {
       return weaveRuntime.cancelToolRun(args, runtimeCtx.identity)
     }
     const problem = weaveCancelArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
-    const hasLocalRun = weaveRuntime && (
-      isLocalWeaveId(args.recipeId)
-      || (Array.isArray(args.runIds) && args.runIds.some(id => weaveRuntime.hasRun(id)))
-    )
-    if (weaveRuntime && (localWeave || hasLocalRun)) {
+    if (localWeaveEnabled) {
       return weaveRuntime.cancelToolRun(args, runtimeCtx.identity)
     }
   }
@@ -580,33 +580,32 @@ export async function callCompatibilityTool({
   if (name === 'weave_find_model') {
     const problem = findModelArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
-    if (weaveRuntime && (localWeave || isLocalWeaveId(args.query.trim().toLowerCase()))) {
+    if (localWeaveEnabled) {
       return weaveRuntime.findModel(args, runtimeCtx.identity)
     }
   }
 
   if (name === 'weave_run_model') {
-    if (weaveRuntime && (localWeave || isLocalWeaveId(args.id) || isLocalWeaveId(args.modelId))) {
+    if (localWeaveEnabled) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.runModel(args, runtimeCtx)
     }
   }
 
   if (name === 'weave_get_model_run_output') {
-    if (localWeave && weaveRuntime && args.runId !== undefined && args.predictionIds === undefined) {
+    if (localWeaveEnabled && args.runId !== undefined && args.predictionIds === undefined) {
       return weaveRuntime.getModelRunOutput(args, runtimeCtx.identity)
     }
     const problem = modelRunOutputProblem(args)
     if (problem) return failure('weave_get_model_run_output', 'invalid_params', problem)
-    const hasLocalPred = weaveRuntime && args.predictionIds.some(id => weaveRuntime.hasPrediction(id))
-    if (weaveRuntime && (localWeave || hasLocalPred)) {
+    if (localWeaveEnabled) {
       return weaveRuntime.getModelRunOutput(args, runtimeCtx.identity)
     }
     return modelRunOutput(args)
   }
 
   if (name === 'weave_request_report') {
-    if (weaveRuntime && (localWeave || args.reportType === 'local_diagnostics' || (typeof args.reportId === 'string' && weaveRuntime.hasReport(args.reportId)))) {
+    if (localWeaveEnabled) {
       if (args.reportType === 'credit_usage') {
         const subset = { ...args }
         delete subset.reason

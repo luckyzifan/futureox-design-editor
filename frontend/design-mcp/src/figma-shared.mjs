@@ -1,9 +1,23 @@
 import { timingSafeEqual } from 'node:crypto'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
 
 export function loopbackAddressAllowed(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+}
+
+/** Reject arbitrary Host headers (DNS rebinding defense). Accepts only
+ * 127.0.0.1, localhost, or [::1], optionally with a valid :port (1..65535). */
+export function loopbackHostAllowed(host) {
+  if (typeof host !== 'string' || !host) return false
+  const match = LOOPBACK_HOST_RE.exec(host)
+  if (!match) return false
+  if (match[1] !== undefined) {
+    const port = Number(match[1])
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  }
+  return true
 }
 
 export function bearerAuthorized(header, token) {
@@ -17,40 +31,77 @@ export function bearerAuthorized(header, token) {
  * Inspect intrinsic pixel dimensions from PNG, GIF, WebP (VP8X/VP8/VP8L), JPEG SOF,
  * or SVG header bytes without decoding pixels. Shared by figma-remote-tools and figma-weave.
  */
-export function inspectMediaDimensions(bytes, mimeType, { strictSignatures = false, allowSvg = false } = {}) {
+export function inspectMediaDimensions(bytes, mimeType, { strictSignatures = true, allowSvg = false } = {}) {
   if (!Buffer.isBuffer(bytes)) return { width: null, height: null }
-  if (mimeType === 'image/png' && bytes.length >= 24 && (!strictSignatures || bytes.subarray(0, 8).equals(PNG_MAGIC))) {
-    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+  if (mimeType === 'image/png') {
+    const validHeader = strictSignatures
+      ? (bytes.length >= 33 && bytes.subarray(0, 8).equals(PNG_MAGIC) && bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR')
+      : bytes.length >= 24
+    if (validHeader) {
+      const width = bytes.readUInt32BE(16)
+      const height = bytes.readUInt32BE(20)
+      return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+    }
+    return { width: null, height: null }
   }
-  if (
-    mimeType === 'image/gif' &&
-    bytes.length >= 10 &&
-    (!strictSignatures || bytes.toString('ascii', 0, 6) === 'GIF87a' || bytes.toString('ascii', 0, 6) === 'GIF89a')
-  ) {
-    return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) }
+  if (mimeType === 'image/gif') {
+    const header = bytes.length >= 10 ? bytes.toString('ascii', 0, 6) : ''
+    const validHeader = bytes.length >= 10 && (!strictSignatures || header === 'GIF87a' || header === 'GIF89a')
+    if (validHeader) {
+      const width = bytes.readUInt16LE(6)
+      const height = bytes.readUInt16LE(8)
+      return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+    }
+    return { width: null, height: null }
   }
   if (mimeType === 'image/webp' && bytes.length >= 30 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
     const chunk = bytes.toString('ascii', 12, 16)
-    if (chunk === 'VP8X') return { width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) }
-    if (chunk === 'VP8 ') return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff }
-    if (chunk === 'VP8L') {
-      const bits = bytes.readUInt32LE(21)
-      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    if (chunk === 'VP8X') {
+      const width = 1 + bytes.readUIntLE(24, 3)
+      const height = 1 + bytes.readUIntLE(27, 3)
+      return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
     }
+    if (chunk === 'VP8 ') {
+      if (strictSignatures && (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a)) return { width: null, height: null }
+      const width = bytes.readUInt16LE(26) & 0x3fff
+      const height = bytes.readUInt16LE(28) & 0x3fff
+      return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+    }
+    if (chunk === 'VP8L') {
+      if (strictSignatures && bytes[20] !== 0x2f) return { width: null, height: null }
+      const bits = bytes.readUInt32LE(21)
+      const width = (bits & 0x3fff) + 1
+      const height = ((bits >> 14) & 0x3fff) + 1
+      return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+    }
+    return { width: null, height: null }
   }
   if (mimeType === 'image/jpeg' && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     let at = 2
-    while (at + 9 < bytes.length) {
-      if (bytes[at] !== 0xff) { at += 1; continue }
-      const marker = bytes[at + 1]
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
-      const length = bytes.readUInt16BE(at + 2)
-      if (length < 2) break
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) }
+    while (at + 1 < bytes.length) {
+      if (bytes[at] !== 0xff) {
+        if (strictSignatures) break
+        at += 1
+        continue
       }
-      at += 2 + length
+      while (at < bytes.length && bytes[at] === 0xff) at += 1
+      if (at >= bytes.length) break
+      const marker = bytes[at]
+      at += 1
+      if (marker === 0xd9 || marker === 0xda) break
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+      if (at + 2 > bytes.length) break
+      const length = bytes.readUInt16BE(at)
+      if (length < 2 || at + length > bytes.length) break
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (length < 7) break
+        const height = bytes.readUInt16BE(at + 3)
+        const width = bytes.readUInt16BE(at + 5)
+        return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+      }
+      at += length
     }
+    return { width: null, height: null }
   }
   if (allowSvg && mimeType === 'image/svg+xml') {
     const text = bytes.toString('utf8', 0, Math.min(bytes.length, 4096))
