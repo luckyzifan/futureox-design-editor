@@ -1,3 +1,4 @@
+import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { captureImmutableTransforms, immutableDocument } from './immutable-document'
 import { produceDraftWithPatches } from './draft'
 import { certifyLayerTransition } from './layer-row-transition'
@@ -235,7 +236,7 @@ export function produceDocumentDraft(before: DesignDocument, recipe: (draft: Des
  * node table once, and own the six numbers supplied by each gesture. */
 export function producePoseDocument(before: DesignDocument, patches: Readonly<Record<string, Partial<DesignNode>>>, owned = false) {
   const ids = Object.keys(patches)
-  if (!ids.length || ids.length > 256) return
+  if (!ids.length || ids.length > movePreviewPoseLimit(import.meta.env.VITE_DESIGN_WIDE_MOVE_PREVIEW)) return
   let nodes = before.nodes
   const changed: string[] = []
   const transforms: [string, Matrix][] | undefined = owned && immutableDocument(before) ? [] : undefined
