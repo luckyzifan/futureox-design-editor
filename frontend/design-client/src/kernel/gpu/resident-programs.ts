@@ -1,7 +1,16 @@
 import type {PathMesh} from './types'
+import {CURVE_PAGE_WORDS,diffWordPages} from './resident-geometry'
 type Program=NonNullable<PathMesh['area']>
 type Entry={offset:number;length:number}
-export type ProgramPlan={offsets:Map<number,number>;words:Uint32Array<ArrayBuffer>;upload?:{offset:number;data:Uint32Array<ArrayBuffer>};hits:number;hitBytes:number}
+export type ProgramUpload={offset:number;data:Uint32Array<ArrayBuffer>}
+export type ProgramPlan={
+  offsets:Map<number,number>
+  words:Uint32Array<ArrayBuffer>
+  upload?:ProgramUpload
+  uploads?:readonly ProgramUpload[]
+  hits:number
+  hitBytes:number
+}
 
 /** Exact append-only device arena. Stable offsets survive packet repacking and
  * camera revisits. Hashes select buckets; every reused IEEE word is checked.
@@ -11,7 +20,7 @@ export class ResidentPrograms {
   private length=0
   private entries=new Map<string,Entry[]>()
   private count=0
-  constructor(private readonly maxWords=16*1024*1024,private readonly maxEntries=8192){}
+  constructor(private readonly maxWords=16*1024*1024,private readonly maxEntries=65536){}
   get bytes(){return this.words.byteLength}
   reset(){this.entries.clear();this.count=0;this.length=0;this.words=new Uint32Array(0)}
   private lookup(values:Float32Array,paths:Program[]) {
@@ -48,16 +57,24 @@ export class ResidentPrograms {
       const entry=found.matches[i]!
       offsets.set(found.requests[i].first,entry.offset/4);hitBytes+=entry.length*4
     }
-    return {offsets,words:this.words.subarray(0,this.length),hits:found.requests.length,hitBytes}
+    return {offsets,words:this.words.subarray(0,this.length),uploads:[],hits:found.requests.length,hitBytes}
   }
-  plan(values:Float32Array,paths:Program[]):ProgramPlan|undefined {
+  plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS):ProgramPlan|undefined {
     const found=this.lookup(values,paths)
     if(!found)return undefined
     const {source,requests,total,key,equal}=found
     let {matches}=found
     let newWords=requests.reduce((sum,p,i)=>sum+(matches[i]?0:p.count*4),0)
     const newEntries=matches.filter(e=>!e).length
+    let previousGpuWords:Uint32Array|undefined
+    let previousGpuLen=0
+    let didReset=false
     if(this.length+newWords>this.maxWords||this.count+newEntries>this.maxEntries){
+      didReset=true
+      if(gpuValidWords>0&&this.length>0){
+        previousGpuWords=this.words
+        previousGpuLen=Math.min(this.length,gpuValidWords)
+      }
       const capacity=Math.min(this.maxWords,Math.max(4096,2**Math.ceil(Math.log2(Math.max(1,total*2)))))
       this.entries.clear();this.count=0;this.length=0
       this.words=new Uint32Array(capacity);matches=requests.map(()=>undefined);newWords=total
@@ -66,20 +83,33 @@ export class ResidentPrograms {
       const grown=new Uint32Array(capacity);grown.set(this.words.subarray(0,this.length));this.words=grown
     }
     const first=this.length,offsets=new Map<number,number>()
+    const frameAdded=new Map<string,Entry[]>()
     let hits=0,hitBytes=0
     for(let i=0;i<requests.length;i++){
       const p=requests[i],fingerprint=key(p)
-      // A new frame may contain duplicate bytes at different packet offsets.
-      let entry=matches[i]||this.entries.get(fingerprint)?.find(e=>equal(e,p))
+      // Pre-existing buckets were already checked in lookup(); only programs
+      // appended earlier in this same frame can deduplicate a lookup miss.
+      let entry=matches[i]||frameAdded.get(fingerprint)?.find(e=>equal(e,p))
       if(entry){hits++;hitBytes+=entry.length*4}
       else{
         entry={offset:this.length,length:p.count*4}
         this.words.set(source.subarray(p.first*4,(p.first+p.count)*4),this.length);this.length+=entry.length
-        const bucket=this.entries.get(fingerprint)||[];bucket.push(entry);this.entries.set(fingerprint,bucket);this.count++
+        let bucket=this.entries.get(fingerprint)
+        if(!bucket){bucket=[];this.entries.set(fingerprint,bucket)}
+        bucket.push(entry)
+        let added=frameAdded.get(fingerprint)
+        if(!added){added=[];frameAdded.set(fingerprint,added)}
+        added.push(entry)
+        this.count++
       }
       offsets.set(p.first,entry.offset/4)
     }
-    return {offsets,words:this.words.subarray(0,this.length),hits,hitBytes,
-      upload:this.length>first?{offset:first*4,data:this.words.subarray(first,this.length)}:undefined}
+    const activeWords=this.words.subarray(0,this.length)
+    const upload=this.length>first?{offset:first*4,data:this.words.subarray(first,this.length)}:undefined
+    const uploads:readonly ProgramUpload[]=didReset&&previousGpuWords
+      ?diffWordPages(previousGpuWords,previousGpuLen,activeWords,0,pageWords)
+        .map(([start,end])=>({offset:start*4,data:this.words.subarray(start,end)}))
+      :upload?[upload]:[]
+    return {offsets,words:activeWords,upload,uploads,hits,hitBytes}
   }
 }

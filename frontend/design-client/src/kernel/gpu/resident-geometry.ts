@@ -1,6 +1,60 @@
 const MIN_SPARSE_WORDS = 16 * 1024
 const MIN_GAP_WORDS = 1024
 const MAX_WRITES = 8
+export const CURVE_PAGE_WORDS = 1024
+
+function pageHasDirtyWords(
+  previous: Uint32Array,
+  prevLen: number,
+  next: Uint32Array,
+  start: number,
+  end: number,
+): boolean {
+  if (end > prevLen) return true
+  for (let i = start; i < end; i++) {
+    if (previous[i] !== next[i]) return true
+  }
+  return false
+}
+
+/** Coalesce dirty fixed-size word pages and trim unchanged boundary words.
+ * Pure planner: never mutates `previous` or `next`, and compares exact IEEE-754
+ * 32-bit patterns (including signed zeros and NaN payloads). */
+export function diffWordPages(
+  previous: Uint32Array,
+  prevLen: number,
+  next: Uint32Array,
+  startWord = 0,
+  pageWords = CURVE_PAGE_WORDS,
+): [number, number][] {
+  const step = Math.max(1, pageWords | 0)
+  const scanStart = Math.max(0, Math.min(startWord | 0, prevLen, next.length))
+  const spans: [number, number][] = []
+  let runStart = -1
+  let runEnd = -1
+  const flush = (rStart: number, rEnd: number) => {
+    let first = rStart
+    while (first < rEnd && first < prevLen && previous[first] === next[first]) first++
+    if (first >= rEnd) return
+    let end = rEnd
+    if (end <= prevLen) {
+      while (end > first && previous[end - 1] === next[end - 1]) end--
+    }
+    if (end > first) spans.push([first, end])
+  }
+  for (let pStart = scanStart; pStart < next.length; pStart += step) {
+    const pEnd = Math.min(next.length, pStart + step)
+    if (pageHasDirtyWords(previous, prevLen, next, pStart, pEnd)) {
+      if (runStart < 0) runStart = pStart
+      runEnd = pEnd
+    } else if (runStart >= 0) {
+      flush(runStart, runEnd)
+      runStart = -1
+    }
+  }
+  if (runStart >= 0) flush(runStart, runEnd)
+  return spans
+}
 
 /** Split around large clean gaps. Stop planning when data is dense or fragmented.
  * No mirror words are changed until the whole plan has been chosen. */
@@ -70,5 +124,41 @@ export class ResidentGeometry {
     }
     this.words.set(next.subarray(first, end), first); this.length = next.length
     return { offset: first * 4, data: this.words.subarray(first, end) }
+  }
+  /** Upload only dirty 4 KiB pages (coalesced across adjacent dirty pages and
+   * trimmed to exact differing boundary words). Preserves every IEEE-754 bit. */
+  uploadPages(
+    values: Float32Array | Uint32Array,
+    write: (offset: number, data: Uint32Array<ArrayBuffer>) => void,
+    startWord = 0,
+    pageWords = CURVE_PAGE_WORDS,
+  ): number {
+    try {
+      const next = values instanceof Uint32Array
+        ? values
+        : new Uint32Array(values.buffer, values.byteOffset, values.length)
+      const spans = diffWordPages(this.words, this.length, next, startWord, pageWords)
+      if (!spans.length) {
+        this.length = next.length
+        return 0
+      }
+      if (next.length > this.words.length) {
+        const resized = new Uint32Array(Math.max(4, 2 ** Math.ceil(Math.log2(next.length))))
+        resized.set(this.words.subarray(0, this.length))
+        this.words = resized
+      }
+      let uploaded = 0
+      for (const [first, end] of spans) {
+        this.words.set(next.subarray(first, end), first)
+        const slice = this.words.subarray(first, end)
+        write(first * 4, slice)
+        uploaded += slice.byteLength
+      }
+      this.length = next.length
+      return uploaded
+    } catch (error) {
+      this.reset()
+      throw error
+    }
   }
 }

@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode } from './model'
 import { scene, scenePoseChanges, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
-import { documentPatch, equalValue } from './document-patch'
+import { documentPatch, equalValue, MAX_TRANSITION_IDS } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { relatedPoseNodeIds } from './kernel/interaction-document-source'
 
@@ -179,7 +179,7 @@ class CanvasSceneSnapshot {
     }
     let resolvedPoseIds = poseIds
     if (!resolvedPoseIds && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        changedList && changedList.length > 0 && changedList.length <= 16 &&
+        changedList && changedList.length > 0 && changedList.length <= MAX_TRANSITION_IDS &&
         immutableDocument(before) && immutableDocument(after) &&
         changedList.every(id => transformOnlyNodeChange(before.nodes[id], after.nodes[id]))) {
       resolvedPoseIds = new Set(changedList)
