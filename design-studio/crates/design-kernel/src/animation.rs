@@ -144,23 +144,35 @@ impl Easing {
                 damping,
                 velocity,
             } => {
-                let t = progress * duration_ms / 1000.;
+                let seconds = duration_ms / 1000.;
+                if !(seconds.is_finite() && seconds > 0.) {
+                    return 1.;
+                }
                 let omega = (stiffness / mass).sqrt();
                 let zeta = damping / (2. * (stiffness * mass).sqrt());
-                let displacement = if (zeta - 1.).abs() < 1e-7 {
-                    (-1. + (velocity - omega) * t) * (-omega * t).exp()
-                } else if zeta < 1. {
-                    let wd = omega * (1. - zeta * zeta).sqrt();
-                    (-omega * zeta * t).exp()
-                        * (-(wd * t).cos() + (velocity - zeta * omega) / wd * (wd * t).sin())
-                } else {
-                    let q = (zeta * zeta - 1.).sqrt();
-                    let r1 = -omega / (zeta + q);
-                    let r2 = -omega * (zeta + q);
-                    let a = (velocity + r2) / (r1 - r2);
-                    a * (r1 * t).exp() + (-1. - a) * (r2 * t).exp()
+                let curve = |t: f64| {
+                    let displacement = if (zeta - 1.).abs() < 1e-7 {
+                        (-1. + (velocity - omega) * t) * (-omega * t).exp()
+                    } else if zeta < 1. {
+                        let wd = omega * (1. - zeta * zeta).sqrt();
+                        (-omega * zeta * t).exp()
+                            * (-(wd * t).cos() + (velocity - zeta * omega) / wd * (wd * t).sin())
+                    } else {
+                        let q = (zeta * zeta - 1.).sqrt();
+                        let r1 = -omega / (zeta + q);
+                        let r2 = -omega * (zeta + q);
+                        let a = (velocity + r2) / (r1 - r2);
+                        a * (r1 * t).exp() + (-1. - a) * (r2 * t).exp()
+                    };
+                    1. + displacement
                 };
-                1. + displacement
+                // Spring physics has not necessarily settled when the fixed
+                // segment duration ends; forcing 1.0 at progress==1 teleported
+                // the layer (Figma Slow jumped +30px on the last frame). Add
+                // the missing end offset linearly so the curve stays continuous
+                // through the final sample and still lands exactly on the target.
+                let end = curve(seconds);
+                curve(progress * seconds) + progress * (1. - end)
             }
         }
     }
@@ -738,7 +750,7 @@ fn transform_around_pivot(
     a: Transform,
     b: Transform,
     t: f64,
-    turns: i32,
+    turns: f64,
     pivot_a: [f64; 2],
     pivot_b: [f64; 2],
     pivot_out: [f64; 2],
@@ -756,7 +768,7 @@ fn transform_around_pivot(
     if delta == -std::f64::consts::PI {
         delta = std::f64::consts::PI;
     }
-    let angle = da[2] + (delta + f64::from(turns) * tau) * t;
+    let angle = da[2] + (delta + turns * tau) * t;
     let (s, c) = angle.sin_cos();
     let sx = clamp_finite(mix(da[3], db[3], t), 0.0001, 1e6);
     let sy = clamp_finite(mix(da[4], db[4], t).abs(), 0.0001, 1e6) * da[4].signum();
@@ -773,20 +785,26 @@ fn transform_around_pivot(
     let ty = clamp_finite(wo_y - (m1 * pivot_out[0] + m3 * pivot_out[1]), -1e7, 1e7);
     Transform([m0, m1, m2, m3, tx, ty])
 }
-fn transform(a: Transform, b: Transform, t: f64, turns: i32) -> Transform {
+fn transform(a: Transform, b: Transform, t: f64, turns: f64) -> Transform {
     transform_around_pivot(a, b, t, turns, [0., 0.], [0., 0.], [0., 0.])
 }
 fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSettings>) -> Paint {
     let mut out = a.clone();
     out.color = color(&a.color, &b.color, t, settings);
     out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
-    out.angle = clamp_finite(mix(a.angle, b.angle, t), -1e7, 1e7);
+    // Gradient angles are circular: 350° → 10° must cross 0°, not sweep backwards,
+    // while an authored +180° half-turn (e.g. 0° → 180°) sweeps positively (+90°).
+    let mut angle_delta = (b.angle - a.angle + 180.).rem_euclid(360.) - 180.;
+    if angle_delta == -180. && b.angle >= a.angle {
+        angle_delta = 180.;
+    }
+    out.angle = clamp_finite(a.angle + angle_delta * t, -1e7, 1e7);
     out.transform = if a.transform.is_some() || b.transform.is_some() {
         Some(transform(
             a.transform.unwrap_or_default(),
             b.transform.unwrap_or_default(),
             t,
-            0,
+            0.0,
         ))
     } else {
         None
@@ -816,7 +834,7 @@ pub(crate) fn interpolate(
     a: &Pose,
     b: &Pose,
     t: f64,
-    turns: i32,
+    turns: f64,
     settings: Option<crate::color::ColorSettings>,
 ) -> Pose {
     if t == 0. {
@@ -870,6 +888,13 @@ pub(crate) fn interpolate(
         s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);
         // A corner-centering switch has no intermediate state.
         s.center_dashes = a.center_dashes;
+        if let (Some(out_sides), Some(left), Some(right)) =
+            (&mut s.side_weights, &a.side_weights, &b.side_weights)
+        {
+            *out_sides = Box::new(std::array::from_fn(|i| {
+                clamp_finite(mix(left[i], right[i], t), 0., 1e4)
+            }));
+        }
         s.paint = paint(&a.paint, &b.paint, t, settings);
     }
     for ((e, a), b) in out.effects.iter_mut().zip(&a.effects).zip(&b.effects) {
@@ -881,6 +906,30 @@ pub(crate) fn interpolate(
         e.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
         e.amount = clamp_finite(mix(a.amount, b.amount, t), -1e7, 1e7);
         e.motion_angle = clamp_finite(mix(a.motion_angle, b.motion_angle, t), -1e7, 1e7);
+        if let (Some(out_controls), Some(left), Some(right)) =
+            (&mut e.color_controls, a.color_controls, b.color_controls)
+        {
+            out_controls.brightness =
+                clamp_finite(mix(left.brightness, right.brightness, t), -1., 1.);
+            out_controls.contrast = clamp_finite(mix(left.contrast, right.contrast, t), 0., 4.);
+            out_controls.saturation =
+                clamp_finite(mix(left.saturation, right.saturation, t), 0., 4.);
+            out_controls.hue = clamp_finite(
+                left.hue
+                    + ((right.hue - left.hue + std::f64::consts::PI)
+                        .rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI)
+                        * t,
+                -1e7,
+                1e7,
+            );
+        }
+        if let (Some(out_noise), Some(left), Some(right)) = (&mut e.noise, a.noise.as_ref(), b.noise.as_ref()) {
+            out_noise.density = clamp_finite(mix(left.density, right.density, t), 0., 1.);
+            out_noise.noise_size = std::array::from_fn(|i| {
+                clamp_finite(mix(left.noise_size[i], right.noise_size[i], t), 0.001, 10000.)
+            });
+        }
         if let (Some(o), Some(a), Some(b)) = (&mut e.zoom_blur, a.zoom_blur, b.zoom_blur) {
             o.amount = clamp_finite(mix(a.amount, b.amount, t), 0., 1000.);
             o.center = std::array::from_fn(|i| clamp_finite(mix(a.center[i], b.center[i], t), -1e6, 1e6));
@@ -984,11 +1033,14 @@ pub(crate) fn sample_validated(
             let a = &track.keyframes[index - 1];
             let b = &track.keyframes[index];
             let span = b.time_ms - a.time_ms;
+            // `rotationTurns` is the total for the whole track. Passing it to
+            // every adjacent segment rotated N-1 full turns (3 keyframes = 720°).
+            let segments = track.keyframes.len().saturating_sub(1).max(1) as f64;
             interpolate(
                 &a.value,
                 &b.value,
                 a.easing.sample((local_ms - a.time_ms) / span, span),
-                track.rotation_turns,
+                f64::from(track.rotation_turns) / segments,
                 doc.color_management,
             )
         };

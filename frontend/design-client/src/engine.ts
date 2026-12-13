@@ -2418,6 +2418,10 @@ export class Editor {
         d.nodes[n.id] = cloneValue(n)
         d.pages.find((p) => p.id === this.state.page)!.children.push(n.id)
         if (n.vectorBrush && d.schemaVersion < 15) d.schemaVersion = 15
+        // Tilt samples, composite brush layers and individual side strokes need
+        // schema 38. The generic post-change upgrade runs after this callback,
+        // so validateDocument rejected and silently dropped the new stroke.
+        if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(d)) d.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
         validateDocument(d)
       },
       [n.id],
@@ -2733,7 +2737,10 @@ export class Editor {
       // candidate constructed below. Reuse its existing topology index.
       parents = this.parentMap(base),
       parent = parents.get(id),
-      p = base.nodes[parent || ''],
+      // The children order must come from the live preview, not the gesture
+      // baseline: reading the baseline made "drag past, then drag back" compare
+      // equal to the starting order and stop updating the preview forever.
+      p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''],
       n = base.nodes[id]
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute) return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),

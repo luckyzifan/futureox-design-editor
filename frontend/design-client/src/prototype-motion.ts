@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode, Effect } from './model'
 import type { PrototypeAction, PrototypeEasing } from './prototype'
+import { interfacePreference } from './interface-preference'
 
 /** In-between prototype frames keep opacity and transform from the kernel
  * sample, and cap backdrop filters so glass and blur are not rebuilt from a
@@ -117,6 +118,9 @@ export function startTransitionClock(
 }
 
 export function reducedMotionRequested() {
+  // The in-app switch wins; the OS query is only the default when the user has
+  // not chosen. Prototype playback must honor Settings → Interface.
+  try { if (interfacePreference.getSnapshot().reducedMotion) return true } catch { /* unavailable store keeps the OS query */ }
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 

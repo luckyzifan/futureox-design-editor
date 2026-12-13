@@ -796,6 +796,7 @@ export function CanvasTextEditor({
     runItalic =
       pendingAtCaret?.italic ??
       activeRun?.italic ??
+      draft.textStyle?.italic ??
       (effectiveRunFontMeta
         ? splitFamilyAndStyle(effectiveRunFontMeta.family ?? '', effectiveRunFontMeta.postscript).italic
         : false),

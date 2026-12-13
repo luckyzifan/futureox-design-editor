@@ -1284,7 +1284,8 @@ export function AnimationPreview({
           pageId: clip.pageId,
           view: exportView,
           grid: false,
-          transparent: false,
+          // MP4 has no alpha channel; WebM preserves the transparent stage.
+          transparent: format === 'webm',
           rasterProfile: document.rasterProfile || 'analytic',
           animation: { clipId: clip.id, timeMs },
         }, true)

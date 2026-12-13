@@ -1773,7 +1773,7 @@ impl<'a> FigExporter<'a> {
         style: &crate::font::TextStyle,
         node: &mut Map<String, Value>,
     ) -> Result<(), Error> {
-        let face = self.selected_face(&style.font_id, None, None, style.weight, false);
+        let face = self.selected_face(&style.font_id, None, None, style.weight, style.italic);
         node.insert("fontName".into(), json!(face));
         node.insert("fontSize".into(), json!(16.0));
         node.insert("textData".into(), json!({ "characters": "" }));
@@ -2771,7 +2771,7 @@ impl<'a> FigExporter<'a> {
             weights.names.layer.as_ref(),
             layer_hint,
             style.weight,
-            false,
+            style.italic,
         );
         m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));

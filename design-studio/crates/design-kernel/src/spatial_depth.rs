@@ -277,6 +277,7 @@ impl<'a> Collector<'a> {
         id: &str,
         parent: SpatialMatrix,
         placement: Transform,
+        ancestor_backface_hidden: bool,
     ) -> Result<(), String> {
         let node = &self.doc.nodes[id];
         if !node.visible || node.opacity <= 0. {
@@ -291,6 +292,9 @@ impl<'a> Collector<'a> {
         let pivot = pose.and_then(|pose| projected_pivot(node, self.page_from_frame, node_basis, pose));
         let selection_corners = pose.and_then(|_| projected_selection(node, self.page_from_frame, world));
         let placement = placement.concat(node.transform);
+        // A preserve3d container's backfaceVisible=false applies to every layer
+        // in its shared space; a child pose may override it explicitly.
+        let backface_hidden = pose.map_or(ancestor_backface_hidden, |pose| !pose.backface_visible);
         if !node.children.is_empty() {
             let keep_depth = node
                 .spatial
@@ -330,7 +334,7 @@ impl<'a> Collector<'a> {
                 self.patches.insert(id.into(), patch);
             }
             for child in &node.children {
-                self.visit(child, child_space, placement)?;
+                self.visit(child, child_space, placement, backface_hidden)?;
             }
             return Ok(());
         }
@@ -374,9 +378,7 @@ impl<'a> Collector<'a> {
         let (c, _, zc) = world.point(Point::new(0., node.height))?;
         let [ma, mb, mc, md, _, _] = placement.0;
         let orientation = (b - a).cross(c - a) / ((ma * md - mb * mc) * node.width * node.height);
-        if orientation.abs() < 1e-12
-            || orientation < 0. && pose.is_some_and(|pose| !pose.backface_visible)
-        {
+        if orientation.abs() < 1e-12 || orientation < 0. && backface_hidden {
             let mut patch = Projection::new(node.transform, false);
             patch.pivot_plane = pivot;
             self.patches.insert(id.into(), patch);
@@ -499,8 +501,9 @@ pub(crate) fn project_scene(
     frame_patch.hide_fills = true;
     frame_patch.pivot_plane = pose.and_then(|pose| projected_pivot(frame, page_from_frame, frame_basis, pose));
     frame_patch.selection_corners = pose.and_then(|_| projected_selection(frame, page_from_frame, local));
+    let frame_backface_hidden = pose.is_some_and(|pose| !pose.backface_visible);
     for child in &frame.children {
-        collector.visit(child, local, Transform::default())?;
+        collector.visit(child, local, Transform::default(), frame_backface_hidden)?;
     }
     let mut remaining = collector.remaining;
     if collector

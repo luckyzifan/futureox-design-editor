@@ -206,3 +206,15 @@ test('one undo keeps an earlier styled stroke, width and path edits undo once, a
   expect(binary.nodes[gum.id].vectorBrush).toEqual(gumBrush)
   expect(() => validate_document_json(JSON.stringify(editor.state.doc))).not.toThrow()
 })
+
+test('a tilt-aware brush commits into a brand-new document by upgrading schema 38', () => {
+  const editor = new Editor(blank())
+  editors.push(editor)
+  expect(editor.state.doc.schemaVersion).toBeLessThan(38)
+  const tilted = straight.map(sample => ({ ...sample, tiltX: 30, tiltY: 12 }))
+  const draft = freehandNode(uid(), tilted, settings('heist'), 1, 'brush')
+  expect(draft.vectorBrush?.tiltSamples?.length).toBeGreaterThan(1)
+  editor.addFreehand(draft)
+  expect(editor.state.doc.nodes[draft.id]).toBeDefined()
+  expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
+})

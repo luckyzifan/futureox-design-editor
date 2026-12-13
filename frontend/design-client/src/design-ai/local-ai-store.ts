@@ -30,6 +30,8 @@ export const AI_STORE_CHANGED = 'futureox-design-ai-store-changed'
 const MEMORY_KEY = 'futureox.design-memory.v1'
 const KB_KEY = 'futureox.design-kb.v1'
 const GATEWAY_KEY = 'futureox.design-agent.gateway.v1'
+/** Web-only local secret values: never returned by getGatewayConfig, only counts are. */
+const GATEWAY_SECRETS_KEY = 'futureox.design-agent.gateway-secrets.v1'
 const USAGE_KEY = 'futureox.design-agent.usage.v1'
 const QUOTA_KEY = 'futureox.design-agent.quotas.v1'
 
@@ -53,6 +55,14 @@ export function setProviderQuota(limit: ProviderQuotaLimit): Record<string, Prov
 }
 
 const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/
+
+/** A desktop host that answered is authoritative: a corrupt or denied store
+ * must fail closed instead of masquerading as a healthy empty localStorage. */
+const hostFailure = (res: unknown, fallback: string) => {
+  const message = res && typeof res === 'object' && typeof (res as { message?: unknown }).message === 'string'
+    ? (res as { message: string }).message : ''
+  return Object.assign(new Error(message || fallback), { code: 'HOST_STORE_ERROR' })
+}
 
 function notifyChange() {
   if (typeof window !== 'undefined') {
@@ -115,6 +125,7 @@ export async function listDesignMemories(desktop?: DesktopBridge | null): Promis
   if (bridge?.designMemory) {
     const res = await bridge.designMemory.list()
     if (res.status === 'ok') return { enabled: res.enabled, items: res.items, stats: res.stats }
+    throw hostFailure(res, '设计记忆读取失败')
   }
   const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
   return { enabled: state.enabled !== false, items: state.items || [], stats: memoryStats(state.items || []) }
@@ -128,6 +139,7 @@ export async function setDesignMemoryEnabled(enabled: boolean, desktop?: Desktop
       notifyChange()
       return res.enabled
     }
+    return false
   }
   const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
   state.enabled = enabled
@@ -205,7 +217,8 @@ export async function updateDesignMemory(
 export async function removeDesignMemory(id: string, desktop?: DesktopBridge | null): Promise<void> {
   const bridge = desktop ?? desktopBridge()
   if (bridge?.designMemory) {
-    await bridge.designMemory.remove({ id })
+    const res = await bridge.designMemory.remove({ id })
+    if (res.status !== 'ok') throw hostFailure(res, '设计记忆删除失败')
     notifyChange()
     return
   }
@@ -218,7 +231,8 @@ export async function removeDesignMemory(id: string, desktop?: DesktopBridge | n
 export async function clearDesignMemories(desktop?: DesktopBridge | null): Promise<void> {
   const bridge = desktop ?? desktopBridge()
   if (bridge?.designMemory) {
-    await bridge.designMemory.clear()
+    const res = await bridge.designMemory.clear()
+    if (res.status !== 'ok') throw hostFailure(res, '设计记忆清空失败')
     notifyChange()
     return
   }
@@ -237,6 +251,7 @@ export async function searchDesignMemories(
   if (bridge?.designMemory) {
     const res = await bridge.designMemory.search({ query, limit })
     if (res.status === 'ok') return res.hits
+    throw hostFailure(res, '设计记忆检索失败')
   }
   const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
   if (state.enabled === false) return []
@@ -342,6 +357,7 @@ export async function listDesignKnowledge(desktop?: DesktopBridge | null): Promi
   if (bridge?.designKnowledge) {
     const res = await bridge.designKnowledge.list()
     if (res.status === 'ok') return { docs: res.docs, stats: res.stats }
+    throw hostFailure(res, '知识库读取失败')
   }
   const docs = readLocal<StoredKbDoc[]>(KB_KEY, [])
   return { docs: docs.map(viewKbDoc), stats: kbStats(docs) }
@@ -387,7 +403,8 @@ export async function addDesignKnowledge(
 export async function toggleDesignKnowledge(id: string, enabled: boolean, desktop?: DesktopBridge | null): Promise<void> {
   const bridge = desktop ?? desktopBridge()
   if (bridge?.designKnowledge) {
-    await bridge.designKnowledge.update({ id, enabled })
+    const res = await bridge.designKnowledge.update({ id, enabled })
+    if (res.status !== 'ok') throw hostFailure(res, '知识库更新失败')
     notifyChange()
     return
   }
@@ -404,7 +421,8 @@ export async function toggleDesignKnowledge(id: string, enabled: boolean, deskto
 export async function removeDesignKnowledge(id: string, desktop?: DesktopBridge | null): Promise<void> {
   const bridge = desktop ?? desktopBridge()
   if (bridge?.designKnowledge) {
-    await bridge.designKnowledge.remove({ id })
+    const res = await bridge.designKnowledge.remove({ id })
+    if (res.status !== 'ok') throw hostFailure(res, '知识库删除失败')
     notifyChange()
     return
   }
@@ -422,6 +440,7 @@ export async function searchDesignKnowledge(
   if (bridge?.designKnowledge) {
     const res = await bridge.designKnowledge.search({ query, limit })
     if (res.status === 'ok') return res.hits
+    throw hostFailure(res, '知识库检索失败')
   }
   const clean = query.trim()
   const docs = readLocal<StoredKbDoc[]>(KB_KEY, []).filter(d => d.enabled !== false)
@@ -551,6 +570,13 @@ export async function saveGatewayConfig(
     }
     return { ok: false, error: res.status === 'error' ? res.message : '保存失败' }
   }
+  const previous = await getGatewayConfig(null)
+  const previousSecrets = readLocal<{ customSecrets?: string[]; allowlist?: string[] }>(GATEWAY_SECRETS_KEY, {})
+  // Omitting either list preserves the saved one; an explicit list (even empty)
+  // replaces it. A save that only edits unrelated fields must not zero counts.
+  const customSecrets = update.privacy.customSecrets === undefined ? previousSecrets.customSecrets : update.privacy.customSecrets
+  if (update.privacy.customSecrets !== undefined || update.privacy.allowlist !== undefined)
+    writeLocal(GATEWAY_SECRETS_KEY, { customSecrets, allowlist: update.privacy.allowlist === undefined ? previousSecrets.allowlist : update.privacy.allowlist })
   const view: GatewayConfigView = {
     autoFallback: update.autoFallback,
     fallbackOrder: update.fallbackOrder,
@@ -563,8 +589,8 @@ export async function saveGatewayConfig(
       restoreOnReturn: update.privacy.restoreOnReturn,
       skipLocalhost: update.privacy.skipLocalhost,
       kindActions: update.privacy.kindActions,
-      customSecretCount: update.privacy.customSecrets?.filter(s => s.trim()).length ?? 0,
-      allowlistCount: update.privacy.allowlist?.filter(s => s.trim()).length ?? 0,
+      customSecretCount: update.privacy.customSecrets === undefined ? previous.privacy.customSecretCount : update.privacy.customSecrets.filter(s => s.trim()).length,
+      allowlistCount: update.privacy.allowlist === undefined ? previous.privacy.allowlistCount : update.privacy.allowlist.filter(s => s.trim()).length,
     },
     cooldowns: [],
   }
@@ -580,14 +606,28 @@ export async function testPrivacyRedaction(
   customSecrets?: string[],
 ): Promise<PrivacyTestResult> {
   const bridge = desktop ?? desktopBridge()
+  const cfg = await getGatewayConfig(bridge)
   if (bridge?.designAgent?.testPrivacy) {
-    const res = await bridge.designAgent.testPrivacy({ text, baseUrl: 'https://api.openai.com/v1' })
+    // Forward the transient secrets and the current policy as a config override;
+    // the bridge otherwise tests only the stored gateway config and silently
+    // misses a secret typed into this dialog.
+    const config = {
+      enabled: cfg.privacy.enabled,
+      strictEntropy: cfg.privacy.strictEntropy,
+      restoreOnReturn: cfg.privacy.restoreOnReturn,
+      skipLocalhost: cfg.privacy.skipLocalhost,
+      kindActions: cfg.privacy.kindActions,
+      ...(customSecrets?.length ? { customSecrets } : {}),
+    }
+    const res = await bridge.designAgent.testPrivacy({ text, baseUrl: 'https://api.openai.com/v1', config })
     if (res.status === 'ok') {
       return { maskedText: res.maskedText, hits: res.hits || [], blockedKinds: res.blockedKinds || [] }
     }
   }
-  const cfg = await getGatewayConfig(bridge)
   if (!cfg.privacy.enabled) return { maskedText: text, hits: [], blockedKinds: [] }
+  const storedSecrets = readLocal<{ customSecrets?: string[]; allowlist?: string[] }>(GATEWAY_SECRETS_KEY, {})
+  const secrets = customSecrets !== undefined ? customSecrets : storedSecrets.customSecrets ?? []
+  const allowlist = new Set((storedSecrets.allowlist ?? []).map(value => value.trim()).filter(Boolean))
   const hits: PrivacyHit[] = []
   const blockedKinds: string[] = []
   let maskedText = text
@@ -596,20 +636,39 @@ export async function testPrivacyRedaction(
     { kind: 'API_KEY', re: /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})\b/g },
     { kind: 'TOKEN', re: /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,})\b/g },
     { kind: 'CONNECTION_STRING', re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/]+:[^@\s/]+@[^\s]+/gi },
+    // `password=SuperSecret999` style assignments: mask the value, keep the key.
+    { kind: 'PASSWORD', re: /\b(?:password|passwd|pwd)\s*[=:]\s*["']?[^\s"',;)}\]]{4,}/gi },
   ]
   let idx = 1
   for (const { kind, re } of patterns) {
     const action = cfg.privacy.kindActions[kind] || 'mask'
     maskedText = maskedText.replace(re, match => {
+      if (allowlist.has(match.trim())) return match
       const placeholder = `{{${kind}_${String(idx++).padStart(4, '0')}abcd}}`
       hits.push({ kind, prefix: match.slice(0, 6), length: match.length, placeholder, action })
       if (action === 'block' && !blockedKinds.includes(kind)) blockedKinds.push(kind)
+      if (action !== 'mask') return match
+      const separator = /^[^\s=:]+[\s]*[=:][\s]*/.exec(match)?.[0]
+      return kind === 'PASSWORD' && separator ? `${separator}${placeholder}` : placeholder
+    })
+  }
+  if (cfg.privacy.strictEntropy) {
+    const action = cfg.privacy.kindActions.API_KEY || 'mask'
+    maskedText = maskedText.replace(/\b[A-Za-z0-9+/=_-]{24,}\b/g, match => {
+      if (match.startsWith('{{') || allowlist.has(match) || !/[A-Za-z]/.test(match) || !/\d/.test(match)) return match
+      const counts = new Map<string, number>()
+      for (const char of match) counts.set(char, (counts.get(char) ?? 0) + 1)
+      const entropy = -[...counts.values()].reduce((sum, count) => sum + (count / match.length) * Math.log2(count / match.length), 0)
+      if (entropy < 3.2) return match
+      const placeholder = `{{API_KEY_${String(idx++).padStart(4, '0')}abcd}}`
+      hits.push({ kind: 'API_KEY', prefix: match.slice(0, 6), length: match.length, placeholder, action })
+      if (action === 'block' && !blockedKinds.includes('API_KEY')) blockedKinds.push('API_KEY')
       return action === 'mask' ? placeholder : match
     })
   }
-  for (const sec of customSecrets || []) {
+  for (const sec of secrets) {
     const clean = sec.trim()
-    if (clean.length < 4 || !maskedText.includes(clean)) continue
+    if (clean.length < 4 || allowlist.has(clean) || !maskedText.includes(clean)) continue
     const action = cfg.privacy.kindActions.CUSTOM || 'mask'
     const placeholder = `{{CUSTOM_${String(idx++).padStart(4, '0')}abcd}}`
     hits.push({ kind: 'CUSTOM', prefix: clean.slice(0, 4), length: clean.length, placeholder, action })

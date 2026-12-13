@@ -4210,7 +4210,7 @@ impl Fonts {
                     ]),
                 );
             }
-            if run.is_some_and(|r| r.italic) && !glyph_outline.italic_face {
+            if run.map_or(style.italic, |r| r.italic) && !glyph_outline.italic_face {
                 // Shear the ink about the shaped baseline. Layout advances
                 // and decorations still follow the original line.
                 let shear = 0.2;

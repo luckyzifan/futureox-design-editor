@@ -4,6 +4,7 @@ import type { VariableKind } from './design-system'
 import { usePropertyText } from './property-interface-messages'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
+import { clearBindingOverride } from './components'
 
 /** Apply, switch, or clear one property binding from the inspector. */
 export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
@@ -58,6 +59,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
       const target = draft.nodes[nodeId]
       if (!target) return
       target.bindings = { ...target.bindings, [path]: id }
+      clearBindingOverride(draft, nodeId, path)
     })
     setOpen(false)
   }

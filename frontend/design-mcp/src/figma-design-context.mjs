@@ -28,9 +28,37 @@ const finite = (value, fallback = 0) => typeof value === 'number' && Number.isFi
 const round = value => Math.round(value * 1000) / 1000
 const unit = value => `${round(finite(value))}px`
 const percent = value => `${round(Math.max(0, Math.min(1, finite(value, 1))) * 100)}%`
-const hex = value => typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value) ? value.toLowerCase() : null
 const list = value => Array.isArray(value) ? value : []
 const record = value => isRecord(value) ? value : {}
+
+/** Tailwind arbitrary values cannot contain literal spaces. */
+const arbitrary = value => value.replace(/\s+/g, '_')
+
+/** Normalize an authored CSS color to a Tailwind-arbitrary-safe literal.
+ * Alpha, Display-P3 and rgb()/hsl() forms keep their authored color space so a
+ * wide-gamut or semi-transparent paint is never silently collapsed to black or
+ * an opaque sRGB approximation. */
+function cssColor(value) {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  const hexMatch = /^#([0-9a-f]{3,8})$/i.exec(text)
+  if (hexMatch) {
+    const digits = hexMatch[1].toLowerCase()
+    if (![3, 4, 6, 8].includes(digits.length)) return null
+    const full = digits.length <= 4 ? [...digits].map(char => char + char).join('') : digits
+    return `#${full}`
+  }
+  const fnMatch = /^(rgba?|hsla?|color)\(([^()]*)\)$/i.exec(text)
+  if (fnMatch) {
+    const name = fnMatch[1].toLowerCase()
+    const args = fnMatch[2].split(/[\s,/]+/).filter(Boolean)
+    if (name === 'color' && args.length >= 4 && /^[a-z0-9-]+$/i.test(args[0])) return arbitrary(text)
+    if (name !== 'color' && args.length >= 3 && args.length <= 4 && args.every(arg => /^-?[\d.]+%?$/.test(arg))) return arbitrary(text)
+    return null
+  }
+  if (/^[a-z]{3,24}$/i.test(text)) return text.toLowerCase()
+  return null
+}
 
 function boundedValue(value) {
   if (value === undefined) return undefined
@@ -44,12 +72,12 @@ function normalizePaint(paint) {
   if (!isRecord(paint)) return null
   return {
     kind: typeof paint.kind === 'string' ? paint.kind : 'unknown',
-    color: hex(paint.color),
+    color: cssColor(paint.color),
     opacity: Number.isFinite(paint.opacity) ? paint.opacity : 1,
     visible: paint.visible !== false,
     angle: Number.isFinite(paint.angle) ? paint.angle : 0,
     stops: list(paint.stops).slice(0, 32).map(stop => ({
-      offset: finite(stop?.offset), color: hex(stop?.color) ?? '#000000',
+      offset: finite(stop?.offset), color: cssColor(stop?.color),
     })),
     ...(typeof paint.assetId === 'string' ? { assetId: paint.assetId } : {}),
     ...(typeof paint.id === 'string' ? { paintId: paint.id } : {}),
@@ -72,7 +100,7 @@ function normalizeEffect(effect) {
     kind: typeof effect.kind === 'string' ? effect.kind : 'unknown',
     visible: effect.visible !== false,
     radius: finite(effect.radius), x: finite(effect.x), y: finite(effect.y), spread: finite(effect.spread),
-    color: hex(effect.color), opacity: Number.isFinite(effect.opacity) ? effect.opacity : 1,
+    color: cssColor(effect.color), opacity: Number.isFinite(effect.opacity) ? effect.opacity : 1,
     amount: finite(effect.amount),
   }
 }
@@ -187,8 +215,11 @@ function paintClasses(kind, paint) {
     return [`${kind}-[${color}]${opacity}`]
   }
   if (kind === 'bg' && paint.kind === 'linear' && paint.stops.length >= 2) {
+    // CSS gradient angles are measured clockwise from "to top"; authored angles
+    // are measured clockwise from "to right", so the two conventions differ by 90°.
+    if (paint.stops.some(stop => !stop.color)) return []
     const stops = paint.stops.map(stop => `${stop.color}_${percent(stop.offset)}`).join(',')
-    const angle = round(finite(paint.angle))
+    const angle = round(((finite(paint.angle) % 360) + 360 + 90) % 360)
     return [`bg-[linear-gradient(${angle}deg,${stops})]`]
   }
   return []
@@ -258,20 +289,33 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     else if (mode === 'grid') {
       node.classes.push('grid')
       if (node.layout.columns > 0) node.classes.push(`grid-cols-[repeat(${node.layout.columns},minmax(0,1fr))]`)
-    } else node.classes.push('relative')
+    }
     if (mode !== 'none') {
       if (node.layout.gap) node.classes.push(`gap-[${unit(node.layout.gap)}]`)
-      if (node.layout.lineGap && node.layout.lineGap !== node.layout.gap) node.classes.push(`gap-y-[${unit(node.layout.lineGap)}]`)
+      // A vertical wrap flow's line gap is horizontal, so it must override gap-x.
+      if (node.layout.lineGap && node.layout.lineGap !== node.layout.gap)
+        node.classes.push(mode === 'vertical' ? `gap-x-[${unit(node.layout.lineGap)}]` : `gap-y-[${unit(node.layout.lineGap)}]`)
       if (node.layout.wrap) node.classes.push('flex-wrap')
       const justify = justifyClass(node.layout.justify), align = alignClass(node.layout.align)
       if (justify) node.classes.push(justify)
+      if (mode === 'grid' && justify) node.classes.push(justify.replace('justify-', 'justify-items-'))
       if (align) node.classes.push(align)
       node.classes.push(...paddingClasses(node.layout.padding))
       if (node.layout.stackingOrder !== undefined) mark(nodeId, 'layout.stackingOrder', 'paint stacking order is not represented by flex/grid classes', node.layout.stackingOrder)
       if (node.layout.bordersAffectLayout !== undefined) mark(nodeId, 'layout.bordersAffectLayout', 'border layout mode is not represented by Tailwind classes', node.layout.bordersAffectLayout)
-    } else if (parentLayout.mode === 'none') {
-      node.classes.push('absolute', `left-[${unit(node.rect.x)}]`, `top-[${unit(node.rect.y)}]`)
     }
+    // Free positioning wins over flow participation: an auto-layout frame inside
+    // a free parent, and an absolutely positioned child inside auto layout, both
+    // keep their authored offsets instead of collapsing to a flow position.
+    const freeParent = parentLayout.mode === 'none'
+    const absoluteChild = freeParent || (mode !== 'none' || parentLayout.mode !== 'none') && node.sizing.absolute === true
+    if (absoluteChild) node.classes.push('absolute', `left-[${unit(node.rect.x)}]`, `top-[${unit(node.rect.y)}]`)
+    else if (mode === 'none') node.classes.push('relative')
+    const [m0, m1, m2, m3] = node.transform
+    // geometry.space is 'parent': the linear part is local, so a single matrix
+    // about the top-left corner composes correctly with left/top.
+    if ([m0 - 1, m1, m2, m3 - 1].some(value => Math.abs(value) > 1e-6))
+      node.classes.push('origin-top-left', `[transform:matrix(${round(m0)},${round(m1)},${round(m2)},${round(m3)},0,0)]`)
     node.classes.push(`w-[${unit(node.rect.width)}]`, `h-[${unit(node.rect.height)}]`)
 
     if (node.text) {
@@ -365,7 +409,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
   const page = {
     id: typeof context.page?.id === 'string' ? speak(context.page.id) : undefined,
     name: typeof context.page?.name === 'string' ? context.page.name : '',
-    background: hex(context.page?.background),
+    background: cssColor(context.page?.background),
   }
   const classNames = [...new Set(tree.flatMap(collectClasses))]
   const code = renderJsx(page, tree)
@@ -440,14 +484,14 @@ function renderJsx(page, roots) {
   if (!roots.length) return `${header}export default function Design() {\n  return null\n}\n`
   const pageClasses = ['relative', ...(page.background ? [`bg-[${page.background}]`] : [])]
   const body = roots.map(node => renderNode(node, 4)).join('\n')
-  return `${header}export default function Design() {\n  return (\n    <div data-node-id=${JSON.stringify(page.id ?? 'page')} className="${pageClasses.join(' ')}">\n${body}\n    </div>\n  )\n}\n`
+  return `${header}export default function Design() {\n  return (\n    <div data-node-id={${JSON.stringify(page.id ?? 'page')}} className="${pageClasses.join(' ')}">\n${body}\n    </div>\n  )\n}\n`
 }
 
 function renderNode(node, depth) {
   const indent = ' '.repeat(depth)
   const element = node.type === 'text' ? 'p' : 'div'
-  const attributes = [`data-node-id=${JSON.stringify(node.id)}`]
-  if (node.name) attributes.push(`data-name=${JSON.stringify(node.name)}`)
+  const attributes = [`data-node-id={${JSON.stringify(node.id)}}`]
+  if (node.name) attributes.push(`data-name={${JSON.stringify(node.name)}}`)
   if (node.classes.length) attributes.push(`className="${node.classes.join(' ')}"`)
   const text = node.text && node.text.content ? `{${JSON.stringify(node.text.content)}}` : ''
   const image = node.image ? `${indent}  <img alt="" className="absolute inset-0 h-full w-full max-w-none" src={${node.image.constName}} />` : ''

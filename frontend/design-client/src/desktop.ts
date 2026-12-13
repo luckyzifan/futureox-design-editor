@@ -389,7 +389,7 @@ export interface DesktopBridge {
     models?(body: unknown): Promise<DesktopResult<{ models: Array<{ id: string; name?: string; ownedBy?: string }> }>>
     getConfig?(): Promise<DesktopResult<{ config: GatewayConfigView }>>
     setConfig?(body: unknown): Promise<DesktopResult<{ config: GatewayConfigView }>>
-    testPrivacy?(body: { text: string; baseUrl?: string }): Promise<DesktopResult<PrivacyTestResult>>
+    testPrivacy?(body: { text: string; baseUrl?: string; config?: Record<string, unknown> }): Promise<DesktopResult<PrivacyTestResult>>
     usage?(): Promise<DesktopResult<{ summary: UsageSummary }>>
     resetUsage?(): Promise<DesktopResult>
     stream?(body: unknown): Promise<DesktopResult>

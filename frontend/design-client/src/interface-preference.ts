@@ -137,16 +137,22 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
   }
   const read = () => {
     initialized = true
+    let target: Pick<Storage, 'getItem' | 'setItem'> | undefined
+    try { target = storage() } catch { persisted = false; return }
+    if (!target) { persisted = false; return }
+    // A damaged saved JSON must not downgrade a writable store to session-only.
+    // Invalid content is ignored and the next set() replaces it.
+    persisted = true
+    let raw: Record<string, unknown>
     try {
-      const target = storage()
-      const raw = JSON.parse(target?.getItem(INTERFACE_PREFERENCE_KEY) || '{}')
-      savedLocale = !!raw && typeof raw === 'object' && (raw.locale === 'en' || raw.locale === 'zh-CN')
-      snapshot = sanitize(raw)
-      persisted = !!target
+      const parsed = JSON.parse(target.getItem(INTERFACE_PREFERENCE_KEY) || '{}')
+      raw = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
     } catch {
       savedLocale = false
-      persisted = false
+      return
     }
+    savedLocale = raw.locale === 'en' || raw.locale === 'zh-CN'
+    snapshot = sanitize(raw)
   }
   const getSnapshot = () => { if (!initialized) read(); return snapshot }
   const external = (event: StorageEvent) => {

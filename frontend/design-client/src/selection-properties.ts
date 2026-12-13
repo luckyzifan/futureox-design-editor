@@ -188,11 +188,25 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const xAxis = lengthSquared(sourceLinear[0], sourceLinear[1])
   const yAxis = lengthSquared(sourceLinear[2], sourceLinear[3])
   if (!(xAxis > 0) || !(yAxis > 0)) throw new Error('图层缩放矩阵无效')
-  // Project the candidate onto the layer's authored axes. A non-uniform scale
-  // in a differently oriented selection basis must not become a permanent
-  // shear; the magnitude moves into width/height and the axis direction stays.
-  const sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
-  const sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
+  // Authored-axis projection. A non-uniform scale in a differently oriented
+  // selection basis must not become a permanent shear, so the magnitude moves
+  // into width/height and the axis direction stays.
+  let sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
+  let sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
+  const detSource = sourceLinear[0] * sourceLinear[3] - sourceLinear[1] * sourceLinear[2]
+  const detTransform = transform[0] * transform[3] - transform[1] * transform[2]
+  const flipped = detSource * detTransform < 0
+  // At exactly 45° a mirrored candidate projects onto the authored axis with a
+  // cosine of ~0, collapsing the layer to 2e-14 px. Length ratios plus the
+  // determinant sign recover the intended mirror without inventing a shear.
+  const sourceXLength = Math.sqrt(xAxis), sourceYLength = Math.sqrt(yAxis)
+  const sxLength = Math.hypot(transform[0], transform[1]), syLength = Math.hypot(transform[2], transform[3])
+  const degenerateX = Math.abs(sx) <= 1e-6 * sxLength / sourceXLength
+  const degenerateY = Math.abs(sy) <= 1e-6 * syLength / sourceYLength
+  const magnitudeX = sxLength / sourceXLength, magnitudeY = syLength / sourceYLength
+  if (degenerateX && degenerateY) { sx = magnitudeX; sy = (flipped ? -1 : 1) * magnitudeY }
+  else if (degenerateX) sx = (flipped ? -Math.sign(sy) : Math.sign(sy)) * magnitudeX
+  else if (degenerateY) sy = (flipped ? -Math.sign(sx) : Math.sign(sx)) * magnitudeY
   if (![sx, sy].every(v => Number.isFinite(v) && v !== 0)) throw new Error('图层缩放矩阵无效')
   // Property fields supply the authored axis, including exact-size writes.
   // Canvas supplies handle/proportion intent explicitly as well. Legacy callers
@@ -203,12 +217,23 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const unchangedSizing = !!source.sizing &&
     Object.keys(sizing).length === Object.keys(source.sizing).length &&
     (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
-  const mirrorX = sx < 0 ? -1 : 1, mirrorY = sy < 0 ? -1 : 1
+  let mirrorX = sx < 0 ? -1 : 1, mirrorY = sy < 0 ? -1 : 1
   const scaleX = Math.abs(sx), scaleY = Math.abs(sy)
+  let translateX = transform[4], translateY = transform[5]
+  // Pulling a text or frame handle across the opposite edge moves the origin in
+  // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
+  if ((source.kind === 'text' || source.kind === 'frame') && mirrorX * mirrorY < 0) {
+    const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
+    const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
+    const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))
+    translateX += signed.x - positive.x
+    translateY += signed.y - positive.y
+    mirrorX = 1; mirrorY = 1
+  }
   const normalizedTransform: Matrix = [
     sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX,
     sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY,
-    transform[4], transform[5],
+    translateX, translateY,
   ]
   const point = (p: { x: number; y: number }) => ({ x: p.x * scaleX, y: p.y * scaleY })
   return {

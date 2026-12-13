@@ -210,15 +210,19 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       const nextWeight = options.weight
       const nextItalic = options.italic
       const weightChanged = nextWeight !== undefined && ((n.textStyle?.weight ?? 400) !== nextWeight || !!n.textRuns?.some(run => run.weight !== undefined))
-      const italicChanged = nextItalic !== undefined && !!n.textRuns?.some(run => run.italic !== undefined)
+      const italicChanged = nextItalic !== undefined &&
+        ((n.textStyle?.italic ?? false) !== nextItalic || !!n.textRuns?.some(run => run.italic !== undefined))
       if (!resolvedSource && !weightChanged && !italicChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachStyle(n)
       if (n.textStyle) {
         n.textStyle.fontId = fontId
         if (nextWeight !== undefined) n.textStyle.weight = nextWeight
+        if (nextItalic !== undefined) n.textStyle.italic = nextItalic
       } else {
-        n.textStyle = { ...defaultTextStyle(), fontId, ...(nextWeight !== undefined ? { weight: nextWeight } : {}) }
+        n.textStyle = { ...defaultTextStyle(), fontId,
+          ...(nextWeight !== undefined ? { weight: nextWeight } : {}),
+          ...(nextItalic !== undefined ? { italic: nextItalic } : {}) }
       }
       for (const run of n.textRuns || []) {
         delete run.fontId

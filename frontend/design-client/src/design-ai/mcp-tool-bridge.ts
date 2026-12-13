@@ -480,8 +480,10 @@ export class DesignMcpBridge {
           required: ['content'],
           additionalProperties: false,
         },
-        readOnly: true,
-        danger: 'safe',
+        // Persists to disk and is injected into later system prompts, so it is a
+        // write: plan mode and permission prompts must gate it like any mutation.
+        readOnly: false,
+        danger: 'dangerous',
         source: 'memory',
         server: 'futureox-memory',
         group: 'core',
@@ -828,15 +830,28 @@ export class DesignMcpBridge {
       }
 
       if (name === 'get_variable_defs') {
-        const [varsRes, stylesRes] = await Promise.all([
+        const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        const [varsRes, stylesRes, nodeRes] = await Promise.all([
           this.backend.callTool('design_variable_list', { params: {} }).catch(() => null),
           this.backend.callTool('design_style_list', { params: {} }).catch(() => null),
+          nodeId ? this.backend.callTool('design_node_get', { params: { nodeId } }).catch(() => null) : Promise.resolve(null),
         ])
+        const listOf = (value: unknown) => Array.isArray(value) ? value : Array.isArray((value as { items?: unknown[] })?.items) ? (value as { items: unknown[] }).items : []
+        const rawNode = (nodeRes as { result?: unknown } | null)?.result
+        const nodeRecord = rawNode && typeof rawNode === 'object' ? rawNode as Record<string, unknown> : undefined
+        const node = nodeRecord && typeof nodeRecord.node === 'object' ? nodeRecord.node as Record<string, unknown> : nodeRecord
+        const bindings = node && typeof node.bindings === 'object' && node.bindings ? node.bindings as Record<string, unknown> : undefined
+        const styleRefs = node && typeof node.styleRefs === 'object' && node.styleRefs ? node.styleRefs as Record<string, unknown> : undefined
+        const boundIds = new Set([...Object.values(bindings ?? {}), ...Object.values(styleRefs ?? {})].filter((value): value is string => typeof value === 'string'))
+        const variables = listOf((varsRes as { result?: unknown } | null)?.result)
+        const styles = listOf((stylesRes as { result?: unknown } | null)?.result)
         const data = {
-          variables: (varsRes as { result?: unknown } | null)?.result ?? [],
-          styles: (stylesRes as { result?: unknown } | null)?.result ?? [],
+          ...(nodeId ? { nodeId } : {}),
+          variables: nodeId && boundIds.size ? variables.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : variables,
+          styles: nodeId && boundIds.size ? styles.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : styles,
+          ...(nodeId ? { bindings: bindings ?? {}, styleRefs: styleRefs ?? {} } : {}),
         }
-        return { ok: true, data, output: JSON.stringify(data).slice(0, 14_000) }
+        return { ok: true, data, output: boundedJson(data) }
       }
 
       if (name === 'search_design_system') {
@@ -1018,10 +1033,18 @@ export class DesignMcpBridge {
 
       // 4. Native 147 Design API Operations via OperationBackend
       const fence = agentFence(this.editor)
-      const callArgs: Record<string, unknown> =
-        args && typeof args === 'object' && ('params' in args || 'documentId' in args || 'expectedRevision' in args)
-          ? { ...args }
-          : { params: args || {} }
+      // Accept the flat form the system prompt advertises (`kind`, `x`, … plus
+      // optional documentId/session/expectedRevision) by moving every non-guard
+      // field into `params`; an explicit params envelope is forwarded verbatim.
+      let callArgs: Record<string, unknown>
+      if (args && typeof args === 'object' && 'params' in args) callArgs = { ...args }
+      else {
+        const guards = new Set(['documentId', 'session', 'expectedRevision'])
+        const source = args && typeof args === 'object' ? args : {}
+        const params: Record<string, unknown> = {}, top: Record<string, unknown> = {}
+        for (const [key, value] of Object.entries(source)) (guards.has(key) ? top : params)[key] = value
+        callArgs = Object.keys(top).length ? { ...top, params } : { params }
+      }
       if (!spec.readOnly) {
         if (callArgs.documentId === undefined) callArgs.documentId = fence.documentId
         if (callArgs.session === undefined) callArgs.session = fence.session
@@ -1226,6 +1249,27 @@ function firstSolidHex(node: DesignNode | undefined): string | null {
   return solid && solid.kind === 'solid' ? solid.color : null
 }
 
+/** Serialize a tool payload without ever emitting truncated, invalid JSON:
+ * shrink arrays until the text fits, then fall back to a compact notice. */
+function boundedJson(data: Record<string, unknown>, limit = 14_000) {
+  let current = data, text = JSON.stringify(current), truncated = false
+  const arrayKeys = Object.keys(data).filter(key => Array.isArray(data[key]))
+  while (text.length > limit) {
+    let shrunk = false
+    for (const key of arrayKeys) {
+      const array = current[key]
+      if (Array.isArray(array) && array.length > 1) {
+        current = { ...current, [key]: array.slice(0, Math.max(1, Math.floor(array.length / 2))) }
+        truncated = true; shrunk = true
+      }
+    }
+    if (!shrunk) break
+    text = JSON.stringify(truncated ? { ...current, truncated: true } : current)
+  }
+  if (text.length > limit) return JSON.stringify({ ok: true, truncated: true, message: 'Result exceeds the model text budget; narrow the request.' })
+  return text
+}
+
 async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
   const doc = editor.state.doc
   const page = doc.pages.find(p => p.id === editor.state.page)
@@ -1274,8 +1318,15 @@ async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
           issues.push({ severity: 'warning', nodeId: n.id, nodeName: n.name, message: `字号 ${Math.round(size)}px 过小（建议 ≥ 12px）` })
         }
         const fgHex = firstSolidHex(n)
-        const parent = parentOf.get(n.id) ? doc.nodes[parentOf.get(n.id)!] : undefined
-        const bgHex = firstSolidHex(parent) || '#ffffff'
+        // Resolve the first painted ancestor: a transparent auto-layout inside a
+        // dark card must not be audited against a fabricated white background.
+        let bgHex: string | undefined
+        for (let cursor = parentOf.get(n.id); cursor; cursor = parentOf.get(cursor)) {
+          const ancestor = doc.nodes[cursor]
+          const hex = ancestor ? firstSolidHex(ancestor) : undefined
+          if (hex) { bgHex = hex; break }
+        }
+        bgHex ??= '#ffffff'
         const fg = fgHex ? parseHexColor(fgHex) : null
         const bg = parseHexColor(bgHex)
         if (fg && bg) {

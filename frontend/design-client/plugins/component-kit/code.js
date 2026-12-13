@@ -40,7 +40,7 @@
   if (!lifted || lifted.length !== 1) throw new Error('ungroup')
   lifted[0].name = 'Lifted'
 
-  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 3, 8, 2, 0, 0, 0, 0, 0, 0, 0])
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 3, 8, 2, 0, 0, 0, 54, 136, 73, 214, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 80, 136, 188, 242, 225, 203, 127, 6, 20, 10, 0, 122, 145, 12, 145, 254, 5, 156, 142, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
   const image = figma.createImage(png)
   const again = figma.getImageByHash(image.hash)
   if (!again || again.hash !== image.hash) throw new Error('hash')

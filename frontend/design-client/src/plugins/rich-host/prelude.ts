@@ -164,8 +164,18 @@ function wrap(id) {
       if (prop === 'exportAsync') return function (settings) {
         const format = settings && settings.format || 'PNG'
         const constraint = settings && settings.constraint
-        const scale = constraint && constraint.type === 'SCALE' ? constraint.value : undefined
         const normalized = String(format).toUpperCase()
+        let scale = constraint && constraint.type === 'SCALE' ? constraint.value : undefined
+        if (constraint && (constraint.type === 'WIDTH' || constraint.type === 'HEIGHT')) {
+          const node = read(nodeId)
+          const base = constraint.type === 'WIDTH' ? node.width : node.height
+          const value = Number(constraint.value)
+          if (!(value > 0) || !(base > 0)) return Promise.reject(new Error('invalid_value: export constraint needs a positive size'))
+          scale = value / base
+        }
+        if (normalized === 'SVG_STRING') return Promise.resolve().then(function () {
+          return host('export', { id: nodeId, format: 'SVG', scale: scale }).text
+        })
         if (normalized === 'SVG') return Promise.resolve().then(function () {
           const result = host('export', { id: nodeId, format: 'SVG', scale: scale })
           if (typeof TextEncoder === 'function') return new TextEncoder().encode(result.text)
@@ -737,7 +747,11 @@ const figma = {
   },
   get skipInvisibleInstanceChildren() { return skipInvisibleInstanceChildren },
   set skipInvisibleInstanceChildren(value) { skipInvisibleInstanceChildren = !!value },
-  notify: function (message) { host('notify', { message: String(message) }) },
+  notify: function (message) {
+    host('notify', { message: String(message) })
+    // Figma returns a notification handle; scripts commonly call cancel().
+    return { cancel: function () {}, close: function () {} }
+  },
   commitUndo: function () { host('commitUndo', null) },
   closePlugin: function (message) {
     if (!closing) {

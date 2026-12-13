@@ -87,3 +87,25 @@ test('unbound hover events do not restart a transition or dirty the render docum
   expect(next.values.duration).toBe(700)
   expect(next.transition).toBeUndefined()
 })
+
+test('variable writes stay scoped to the mode that was active and are not frozen by it', () => {
+  const { d, a } = fixture()
+  d.designSystem!.collections.c = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  d.designSystem!.variables.duration = { name: 'Duration', kind: 'number', collection: 'c', values: { Light: 10, Dark: 24 } }
+  const setMode = (mode: string) => ({ trigger: 'click' as const, actions: [{ kind: 'set-variable' as const, targetVariableSetId: 'c', targetVariableModeId: mode }] })
+  const setValue = (value: number) => ({ trigger: 'click' as const, actions: [{ kind: 'set-variable' as const, target: 'duration', value }] })
+  let state = initialPrototype(d)
+  state = prototypeEvent(d, state, a.id, 'click', setValue(11))
+  expect(prototypeDocument(d, state).designSystem!.variables.duration.values).toEqual({ Light: 11, Dark: 24 })
+  state = prototypeEvent(d, state, a.id, 'click', setMode('Dark'))
+  // Switching modes shows Dark's own value; the Light write must not leak.
+  expect(prototypeDocument(d, state).designSystem!.variables.duration.values).toEqual({ Light: 11, Dark: 24 })
+  state = prototypeEvent(d, state, a.id, 'click', setValue(12))
+  expect(prototypeDocument(d, state).designSystem!.variables.duration.values).toEqual({ Light: 11, Dark: 12 })
+  state = prototypeEvent(d, state, a.id, 'click', setMode('Light'))
+  expect(prototypeDocument(d, state).designSystem!.variables.duration.values).toEqual({ Light: 11, Dark: 12 })
+  // A second unscoped write in Light replaces the earlier one instead of being
+  // clobbered by the mode-specific table.
+  state = prototypeEvent(d, state, a.id, 'click', setValue(13))
+  expect(prototypeDocument(d, state).designSystem!.variables.duration.values).toEqual({ Light: 13, Dark: 12 })
+})

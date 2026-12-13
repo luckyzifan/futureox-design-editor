@@ -107,11 +107,21 @@ export function bindEditorSettings(editor: Editor, preference = settingsPreferen
   apply()
   armed = true
   const stopPreference = preference.subscribe(apply)
+  // Wheel zoom is stored outside this preference object; a second window must
+  // still follow the shared value instead of keeping its launch-time default.
+  const wheelExternal = (event: StorageEvent) => {
+    if (typeof window === 'undefined' || (event.key !== 'forma-scroll-wheel-zoom' && event.key !== null)) return
+    try {
+      const value = window.localStorage.getItem('forma-scroll-wheel-zoom') === 'true'
+      if (value !== editor.state.scrollWheelZoom) editor.set({ scrollWheelZoom: value })
+    } catch { /* storage denial keeps the session value */ }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('storage', wheelExternal)
   const stopEditor = editor.subscribe(() => {
     if (applying || CANVAS_SETTING_KEYS.every(key => !!editor.state[key] === previous[key])) return
     canvasActions(editor).event(CanvasAction.settings, ActionSource.unknown, ActionOutcome.observed)
     previous = fromEditor(editor.state)
     preference.set(previous)
   })
-  return () => { stopEditor(); stopPreference() }
+  return () => { stopEditor(); stopPreference(); if (typeof window !== 'undefined') window.removeEventListener('storage', wheelExternal) }
 }

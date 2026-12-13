@@ -88,3 +88,37 @@ test('description and web code name survive save, reopen and undo', () => {
   expect(editor.state.doc.nodes[frame.id].width).toBe(20)
   expect(editor.state.doc.nodes[frame.id].bindings?.width).toBe('gap')
 })
+
+test('token names with a decimal point round-trip through aliases instead of collapsing', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  system.variables.half = { name: 'spacing/0.5', kind: 'number', collection: 'c', values: { 'Mode 1': 2, 'Mode 2': 3 } }
+  system.variables.halfAlias = { name: 'spacing/alias', kind: 'number', collection: 'c', values: { 'Mode 1': { alias: 'half' }, 'Mode 2': 4 } }
+  const file = exportVariableModeTokens(doc, 'c', 'Mode 1')
+  expect(JSON.parse(file.json).spacing['0.5'].$value).toBe(2)
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.change('导入变量模式', draft => importVariableModeTokens(draft, 'c', file.json))
+  const values = editor.state.doc.designSystem!.variables.halfAlias.values
+  expect(values['Mode 1']).toEqual({ alias: 'half' })
+  expect(editor.state.doc.designSystem!.variables.half.values['Mode 1']).toBe(2)
+})
+
+test('DTCG color objects, scopes and native width scopes survive import/export', () => {
+  const { doc } = fixture()
+  doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 200, peakLuminanceNits: 1000 }
+  doc.rasterProfile = 'figma'
+  doc.designSystem!.variables.accent.scopes = ['STROKE_COLOR']
+  const file = exportVariableModeTokens(doc, 'c', 'Mode 1')
+  const parsed = JSON.parse(file.json)
+  expect(parsed['Accent QA 4'].$extensions['com.figma.scopes']).toEqual(['STROKE_COLOR'])
+  parsed['P3 Green'] = { $type: 'color', $value: { colorSpace: 'display-p3', components: [0, 1, 0], alpha: 0.5 } }
+  parsed['Srgb Blue'] = { $type: 'color', $value: { colorSpace: 'srgb', components: [0, 0, 1], alpha: 1 } }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.change('导入变量模式', draft => importVariableModeTokens(draft, 'c', JSON.stringify(parsed)))
+  const variables = Object.values(editor.state.doc.designSystem!.variables)
+  expect(variables.find(v => v.name === 'P3 Green')?.values['Mode 1']).toBe('color(display-p3 0 1 0 / 0.5)')
+  expect(variables.find(v => v.name === 'Srgb Blue')?.values['Mode 1']).toBe('#0000ff')
+  expect(variables.find(v => v.name === 'Accent QA 4')?.scopes).toEqual(['STROKE_COLOR'])
+})

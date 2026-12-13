@@ -50,7 +50,7 @@ export function chunkMarkdown(title, content) {
   return chunks
 }
 
-const termsOf = text => tokenizeTextTerms(text)
+const termsOf = text => tokenizeTextTerms(text, { includeCjkUnigrams: true })
 
 export function createDesignKnowledgeHost({ storePath } = {}) {
   const { load, persist, enqueue } = createAtomicJsonStore({

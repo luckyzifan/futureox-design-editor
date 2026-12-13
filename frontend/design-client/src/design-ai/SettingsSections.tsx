@@ -1298,11 +1298,15 @@ export function MemorySection({
   const [draftPinned, setDraftPinned] = useState(false)
 
   const reload = useCallback(async () => {
-    const res = await listDesignMemories(desktop)
-    setEnabled(res.enabled)
-    setItems(res.items)
-    setStats(res.stats)
-  }, [desktop])
+    try {
+      const res = await listDesignMemories(desktop)
+      setEnabled(res.enabled)
+      setItems(res.items)
+      setStats(res.stats)
+    } catch (error) {
+      onNotify('error', error instanceof Error ? error.message : (en ? 'Design Memory could not be read.' : '设计记忆读取失败'))
+    }
+  }, [desktop, en, onNotify])
 
   useEffect(() => { void reload() }, [reload])
 
@@ -1519,10 +1523,14 @@ export function KnowledgeSection({
   const fileRef = useRef<HTMLInputElement>(null)
 
   const reload = useCallback(async () => {
-    const res = await listDesignKnowledge(desktop)
-    setDocs(res.docs)
-    setStats(res.stats)
-  }, [desktop])
+    try {
+      const res = await listDesignKnowledge(desktop)
+      setDocs(res.docs)
+      setStats(res.stats)
+    } catch (error) {
+      onNotify('error', error instanceof Error ? error.message : (en ? 'Knowledge Base could not be read.' : '知识库读取失败'))
+    }
+  }, [desktop, en, onNotify])
 
   useEffect(() => { void reload() }, [reload])
 

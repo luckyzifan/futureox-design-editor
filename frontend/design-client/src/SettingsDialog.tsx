@@ -57,6 +57,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
+  const interfacePersistence = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
+  const sketchPersistence = useSyncExternalStore(sketchLayerPreference.subscribe, sketchLayerPreference.getPersistenceSnapshot)
   const petMode = useSyncExternalStore(desktopPet.subscribe, desktopPet.snapshot)
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
@@ -264,7 +266,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 ? 'Applies to Command+D and other duplicate commands. Offset uses the native 10pt step.'
                 : '作用于 ⌘D 等复制命令；偏移采用原生的 10pt 步长。'}</p>
             </div>
-            {(!interfacePreference.getPersistenceSnapshot() || !sketchLayerPreference.getPersistenceSnapshot()) && <p role="status">{text.temporary}</p>}
+            {(!interfacePersistence || sketchPersistence === 'session-only') && <p role="status">{text.temporary}</p>}
           </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />
@@ -352,7 +354,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
       </div>
       <footer className="settings-footer">
         <div className="settings-status" role="status" aria-live="polite">
-          {message ? text[message] : ((persistence === 'session-only' || nudgePersistence === 'session-only' || wheelTemporary) ? text.preferencesTemporary : text.preferencesImmediate)}
+          {message ? text[message] : ((persistence === 'session-only' || nudgePersistence === 'session-only' || memoryPersistence === 'session-only' || !interfacePersistence || sketchPersistence === 'session-only' || wheelTemporary) ? text.preferencesTemporary : text.preferencesImmediate)}
         </div>
         <div className="settings-actions"><button type="button" className="secondary" disabled={busy} onClick={restoreDefaults}>{text.restoreDefaults}</button><button type="button" className="primary" disabled={busy} onClick={dismiss}>{text.done}</button></div>
       </footer>

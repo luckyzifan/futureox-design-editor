@@ -232,6 +232,9 @@ describe('versioned offline app compiler and actual emitted DOM runtime', () => 
     expect(preview.sandbox).toBe('allow-scripts'); expect(preview.sandbox).not.toContain('allow-same-origin')
     expect(preview.srcDoc).not.toContain('unsafe-inline'); expect(preview.srcDoc).not.toContain('unsafe-eval')
     expect(preview.srcDoc).not.toContain('src="app.js"'); expect(preview.srcDoc).not.toContain('href="styles.css"')
+    // Inline classic scripts ignore `defer`; the runtime must follow the parsed body.
+    expect(preview.srcDoc.indexOf('<script>')).toBeGreaterThan(preview.srcDoc.indexOf('<body>'))
+    expect(bundle.html.match(/<div\b/g)!.length).toBe(bundle.html.match(/<\/div>/g)!.length)
     const script = /<script>([\s\S]*?)<\/script>/.exec(preview.srcDoc)![1], css = /<style>([\s\S]*?)<\/style>/.exec(preview.srcDoc)![1]
     expect(preview.srcDoc).toContain(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`)
     expect(preview.srcDoc).toContain(`style-src 'sha256-${createHash('sha256').update(css).digest('base64')}'`)

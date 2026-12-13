@@ -32,6 +32,7 @@ export type AllAssetTask = {
   scale: number
   absoluteSize?: SketchExportSize
   includeBoundingBox?: boolean
+  figmaMode?: boolean
   suffix: string
   path: string
   hidden: boolean
@@ -72,13 +73,13 @@ export function allAssetPath(
   return segments.join('/')
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
+function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean, figmaMode: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
-    const target = layerPresetTarget(doc, node, setting)
+    const target = layerPresetTarget(doc, node, setting, figmaMode)
     const bounds = rasterExportBounds(doc, pageId, target, setting.format)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -91,7 +92,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
-function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], selected?: ReadonlySet<string>) {
+function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
   const visit = (id: string, hidden: boolean) => {
@@ -101,13 +102,19 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
     if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
-      const path = allAssetPath(node.name, absoluteSize ? { ...setting, scale: 1 } : setting, readSketchExportAffixMode(doc, node, index))
+      // Figma presets without a suffix still need distinct files for 512w and
+      // 256w; use the width/height token as the suffix instead of colliding.
+      const pathSetting = absoluteSize
+        ? { ...setting, scale: 1, suffix: figmaMode ? setting.suffix || `@${size.value}${size.unit}` : setting.suffix }
+        : setting
+      const path = allAssetPath(node.name, pathSetting, readSketchExportAffixMode(doc, node, index))
       const classified = nextHidden || safeAssetRelativePath(path)
-        ? classify(doc, pageId, node, setting, size, nextHidden)
+        ? classify(doc, pageId, node, setting, size, nextHidden, figmaMode)
         : { executable: false, blockReason: ALL_ASSETS_PATH_REASON, pixelCount: 0 }
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
         documentId: doc.id,
+        figmaMode,
         revision,
         pageId,
         pageName,
@@ -153,12 +160,13 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
 }
 
 export function planAllAssets(doc: DesignDocument, input: {
-  scope: AllAssetScope; pageId: string; revision: number; nodeIds?: readonly string[]
+  scope: AllAssetScope; pageId: string; revision: number; nodeIds?: readonly string[]; figmaMode?: boolean
 }): AllAssetPlan {
   const tasks: AllAssetTask[] = []
   const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
-  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, selected)
+  const figmaMode = input.figmaMode === true
+  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, figmaMode, selected)
   if (input.scope === 'document') disambiguateDocumentPaths(tasks)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }

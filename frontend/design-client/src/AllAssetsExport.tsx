@@ -62,7 +62,8 @@ function defaultChecked(tasks: readonly AllAssetTask[]): Set<string> {
 export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   editor: Editor; encode?: AllAssetEncoder; selectionOnly?: boolean
 }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
+  const figmaMode = uiMode === 'figma'
   const english = locale === 'en'
   const desktop = desktopBridge()
   const text = (zh: string, en: string) => english ? en : zh
@@ -87,8 +88,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const [progress, setProgress] = useState('')
   const plan = useMemo(
     () => planAllAssets(snap.doc, { scope, pageId: snap.page, revision: snap.version,
-      nodeIds: selectionIsCurrent ? selection?.ids : undefined }),
-    [snap.doc, snap.page, snap.version, scope, selection, selectionIsCurrent],
+      nodeIds: selectionIsCurrent ? selection?.ids : undefined, figmaMode }),
+    [snap.doc, snap.page, snap.version, scope, selection, selectionIsCurrent, figmaMode],
   )
   const planKey = `${plan.documentId}:${plan.revision}:${plan.scope}:${plan.pageId}:${plan.tasks.map(task => `${task.id}:${task.executable}:${task.path}`).join('|')}`
   const [checkedKey, setCheckedKey] = useState(planKey)
@@ -204,7 +205,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         editor.sessionGeneration !== selection.session)) return
     const document = immutableDocument(current.doc) ? current.doc : structuredClone(current.doc)
     const fresh = planAllAssets(document, { scope, pageId: current.page, revision: current.version,
-      nodeIds: selection?.ids })
+      nodeIds: selection?.ids, figmaMode })
     const session = editor.sessionGeneration
     const controller = new AbortController()
     request.current = controller

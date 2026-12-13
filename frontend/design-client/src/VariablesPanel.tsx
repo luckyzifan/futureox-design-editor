@@ -17,6 +17,7 @@ import {
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
 import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
+import { clearBindingOverride } from './components'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -498,6 +499,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         if (!commitPendingEdits(editor)) return
         const before = editor.state.doc
         editor.updateProperties(selection, n => { n.bindings = { ...n.bindings }; if (e.target.value) n.bindings[property] = e.target.value; else delete n.bindings[property] }, '绑定变量')
+        if (e.target.value) editor.change('绑定变量', draft => { for (const id of selection) clearBindingOverride(draft, id, property) })
         setError(editor.state.doc === before && editor.state.message !== '绑定变量' ? editor.state.message : '')
       }}><option value="">{tr('未绑定')}</option>{binding === '__mixed__' && <option value="__mixed__" disabled>{tr('多种绑定')}</option>}{bindingOptions.map(([id, v]) => <option key={id} value={id}>{system.collections[v.collection]?.name} / {v.name}</option>)}</select>{bindingMatches.length > 100 && <small>{tr('显示前 100 项，请搜索缩小范围')}</small>}</div>
     </section>}

@@ -343,22 +343,64 @@ function buildPageSceneIndex(doc: DesignDocument, pageId: string): PageSceneInde
   return { spatialDoc, entries, bySourceId, strokeBounds: new Map() }
 }
 
+function effectMargin(doc: DesignDocument, node: DesignNode, matrix: Matrix): number {
+  if (!node.effects.some(effect => effect.visible)) return 0
+  return node.effects
+    .filter((effect) => effect.visible)
+    .reduce((value, effect) =>
+      value + effect.radius * 2 + Math.abs(effect.spread) + Math.abs(effect.x) + Math.abs(effect.y) +
+        (effect.glass
+          ? Math.max(effect.glass.depth, effect.glass.bevelSize ?? 1) * (1 + 2 * (effect.glass.refraction + effect.glass.dispersion * 0.125))
+          : effect.texture
+            ? effect.radius * 2
+            : effect.kind === 'glass' || effect.kind === 'texture'
+              ? Math.abs(effect.amount) * 2
+              : 0), 0) * Math.hypot(matrix[0], matrix[1], matrix[2], matrix[3])
+}
+
+function strokeMargin(node: DesignNode, matrix: Matrix): number {
+  const stroke = node.strokes.filter(s => s.visible && s.paint.visible)
+    .reduce((width, s) => Math.max(width, individualStrokeWeights(node, s)?.reduce((max, w) => Math.max(max, w), 0) ?? s.width), 0)
+  return stroke * Math.hypot(matrix[0], matrix[1], matrix[2], matrix[3])
+}
+
+/** Selection/layer exports crop to the ink users can see: effects, outside
+ * strokes and unclipped child overflow must widen the box exactly like the
+ * full-page exporter already does. */
+const grow = (bounds: Bounds, margin: number): Bounds => ({ x: bounds.x - margin, y: bounds.y - margin, width: bounds.width + margin * 2, height: bounds.height + margin * 2 })
+
+function nodeInkBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix, cache: Map<string, Bounds>): Bounds {
+  const cached = cache.get(node.id)
+  if (cached) return cached
+  let value = pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((point) => apply(matrix, point)))
+  const hasStrokeInk = node.strokes.some(s => s.visible && s.paint.visible &&
+    (individualStrokeWeights(node, s)?.some(w => w > 0) ?? s.width > 0))
+  if (hasStrokeInk && !container(node)) {
+    const paths = kernelStrokeContours(node)
+    const points = paths.flatMap((segments, index) =>
+      node.strokes[index].visible && node.strokes[index].paint.visible
+        ? segments.flat().map((point) => apply(matrix, point)) : [])
+    if (points.length) value = unionBounds([value, pointBounds(points)])
+  } else if (hasStrokeInk) {
+    value = grow(value, strokeMargin(node, matrix))
+  }
+  const effects = effectMargin(doc, node, matrix)
+  if (effects > 0) value = grow(value, effects)
+  if (node.clip === false) {
+    for (const childId of node.children) {
+      const child = doc.nodes[childId]
+      if (!child?.visible) continue
+      value = unionBounds([value, nodeInkBounds(doc, child, multiply(matrix, child.transform), cache)])
+    }
+  }
+  cache.set(node.id, value)
+  return value
+}
+
 function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache?: Map<string, Bounds>): Bounds {
   const cached = cache?.get(entry.id)
   if (cached) return cached
-  const n = doc.nodes[entry.id]
-  let value: Bounds
-  const hasStrokeInk = n.strokes.some(s => s.visible && s.paint.visible &&
-    (individualStrokeWeights(n, s)?.some(w => w > 0) ?? s.width > 0))
-  if (container(n) || !hasStrokeInk) {
-    value = entry.bounds
-  } else {
-    const paths = kernelStrokeContours(n)
-    const points = paths.flatMap((cs, i) =>
-      n.strokes[i].visible && n.strokes[i].paint.visible ? cs.flat().map((p) => apply(entry.matrix, p)) : [],
-    )
-    value = points.length ? unionBounds([entry.bounds, pointBounds(points)]) : entry.bounds
-  }
+  const value = nodeInkBounds(doc, doc.nodes[entry.id], entry.matrix, new Map())
   cache?.set(entry.id, value)
   return value
 }
@@ -930,10 +972,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const viewport = frameBounds ?? targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
     const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
-    const width = Math.round(box.width),
-      height = Math.round(box.height)
-    if (width < 1 || height < 1 || width > 14400 || height > 14400)
-      throw new Error('矢量 PDF 单边尺寸必须在 1–14400 pt 之间')
+    // PDF user space accepts fractional MediaBox sizes. Rounding changed a
+    // 100.4×50.4 export to 100×50 and rejected 0.4pt hairlines outright.
+    const width = box.width, height = box.height
+    if (!(width >= 0.01 && height >= 0.01) || width > 14400 || height > 14400)
+      throw new Error('矢量 PDF 单边尺寸必须在 0.01–14400 pt 之间')
     assertActive()
     // The MediaBox starts at (0,0) and RenderOptions.view is ignored, so the
     // exported roots are re-rooted at the target bounds' origin. Selections

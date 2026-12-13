@@ -103,9 +103,10 @@ export async function encodeAllAssetTask(
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const isVector = format === 'svg' || format === 'pdf-vector'
   const exportScale = isVector ? 1 : task.scale
+  const presetTarget = layerPresetTarget(document, node, task, task.figmaMode === true)
   const target = isVector
-    ? layerPresetTarget(document, node, task)
-    : fitSketchExport(layerPresetTarget(document, node, task), task.absoluteSize, remainingPixels)
+    ? presetTarget
+    : fitSketchExport(presetTarget, task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
   const asset = session
     ? await session.exportImage(task.pageId, format, exportScale, colorOutput, target)

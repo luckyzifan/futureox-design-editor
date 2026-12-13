@@ -3676,7 +3676,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const hotspotBounds = hotspotTarget ? currentScene.entry(hotspotTarget)?.bounds : undefined
     const explicitCrop = s.frameCrop && ids.length === 1 && ids[0] === s.frameCrop &&
       (dragKind === 'resize' || dragKind === 'move')
-    const commandCrop = dragKind === 'resize' && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
+    // Figma and Sketch both crop a frame with Cmd/Ctrl while resizing on every
+    // platform; the modifier only arms the crop, the frame still has to allow it.
+    const commandCrop = dragKind === 'resize' &&
       ids.length === 1 && sourceDocument.nodes[ids[0]]?.kind === 'frame'
     const croppable = explicitCrop || commandCrop ? editableFrameCrop(editor) : undefined
     const orientDrag = ['resize', 'scale', 'rotate'].includes(dragKind)
@@ -3692,7 +3694,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       kind: dragKind,
       moveFromAnywhere,
       cropFrame: explicitCrop ? croppable : undefined,
-      commandCropFrame: commandCrop ? croppable ?? null : undefined,
+      commandCropFrame: commandCrop && croppable ? croppable : undefined,
       creationTool: s.tool,
       start: p,
       screen,
@@ -4378,7 +4380,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }
     d.sampledMovement ||= d.lastScreen.x !== d.screen.x || d.lastScreen.y !== d.screen.y
     if (d.actionToken) actionTrace.sample(d.actionToken, { inputSamples: d.actionSamples = (d.actionSamples || 0) + 1, motionObserved: !!d.sampledMovement, modifiers: modifierBits(e) })
-    const commandCropFrame = e.metaKey ? d.commandCropFrame : undefined
+    const commandCropFrame = e.metaKey || e.ctrlKey ? d.commandCropFrame : undefined
     const cropFrame = d.cropFrame ?? commandCropFrame
     if (commandCropFrame !== undefined && !d.cropFrame && d.followPlan !== null) {
       // A bitmap of the original subtree would resize the children as well.
