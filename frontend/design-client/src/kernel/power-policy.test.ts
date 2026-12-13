@@ -52,6 +52,22 @@ test('the host switch off restores AC behavior even when the host reports batter
   expect(optionalPrefetchBatchLimit(8, disabled)).toBe(8)
 })
 
+test('just the host refresh interval changes the fixed wall-clock budgets above 60 Hz', () => {
+  expect(hoverRefreshDelayMs(AC, 60)).toBe(32)
+  expect(hoverRefreshDelayMs(AC, 120)).toBe(17)
+  expect(hoverRefreshDelayMs(AC, 144)).toBe(14)
+  expect(hoverRefreshDelayMs(BATTERY, 120)).toBe(34)
+  expect(maintenanceDelayMs(AC, 60)).toBe(250)
+  expect(maintenanceDelayMs(AC, 120)).toBe(125)
+  expect(maintenanceDelayMs(BATTERY, 120)).toBe(250)
+  expect(maintenanceDelayMs(BATTERY, 144)).toBe(209)
+  // Malformed host data keeps the exact product constants.
+  for (const hz of [0, -1, 1.5, 1001, Number.NaN]) {
+    expect(hoverRefreshDelayMs(AC, hz)).toBe(32)
+    expect(maintenanceDelayMs(AC, hz)).toBe(250)
+  }
+})
+
 test('the optional prefetch cap never leaves the kernel 1..8 batch range', () => {
   expect(optionalPrefetchBatchLimit(0, BATTERY)).toBe(1)
   expect(optionalPrefetchBatchLimit(-1, AC)).toBe(1)

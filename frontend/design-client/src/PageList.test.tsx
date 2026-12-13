@@ -75,9 +75,9 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(menu).toBeTruthy()
   expect(menu!.style.left).toBe('36px')
   expect(menu!.style.top).toBe('72px')
-  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['重命名页面', '复制页面', '页面上移', '页面下移', '删除页面'])
+  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '页面上移', '页面下移', '删除页面'])
   const before = editor.state.doc
-  await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[1].click() })
+  await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[0].click() })
   expect(userPages(editor.state.doc)).toHaveLength(3)
   expect(editor.state.doc).not.toBe(before)
   expect(editor.state.page).toBe(userPages(editor.state.doc)[2].id)
@@ -146,5 +146,58 @@ test('Figma layout leaves page keys to its own bindings', async () => {
   const event = pageKey(rows[0], 'PageDown')
   await act(async () => {})
   expect(event.defaultPrevented).toBe(false)
+  expect(editor.state.page).toBe(pages[0].id)
+})
+
+test('the Figma menu offers a host page link, position-aware moves and one-step move-to-top', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  editor.addPage()
+  const pages = userPages(editor.state.doc)
+  expect(pages).toHaveLength(3)
+  const link = (page: { id: string }) => `futureox-design:doc?page-id=${page.id}`
+  await act(async () => { root.render(<PageList editor={editor} onRename={() => {}} pageLink={link} />) })
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[2].id}"]`)!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual([
+    '复制页面链接', '重命名页面', '复制页面', '页面上移', '移到顶部', '删除页面',
+  ])
+  expect(menu.querySelector('[data-page-menu-action="move-down"]')).toBeNull()
+  const before = editor.state.doc
+  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-page-menu-action="move-to-top"]')!.click() })
+  expect(userPages(editor.state.doc).map(page => page.id)).toEqual([pages[2].id, pages[0].id, pages[1].id])
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('a local-only Figma document has no page link item', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const pages = userPages(editor.state.doc)
+  await act(async () => { root.render(<PageList editor={editor} onRename={() => {}} />) })
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[1].id}"]`)!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  expect(document.querySelector('[data-page-menu-action="copy-link"]')).toBeNull()
+})
+
+test('a single Sketch page lists Duplicate then Rename without ineffective moves or Delete', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  editor.removePage(userPages(editor.state.doc)[1].id)
+  const pages = userPages(editor.state.doc)
+  expect(pages).toHaveLength(1)
+  await act(async () => { root.render(<PageList editor={editor} onRename={() => {}} />) })
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[0].id}"]`)!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面'])
+})
+
+test('Escape closes the page menu and returns focus to its page row', async () => {
+  const pages = userPages(editor.state.doc)
+  const rows = await renderPages()
+  await act(async () => { rows[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.page-menu')).toBeNull()
+  expect(document.activeElement).toBe(rows[1])
   expect(editor.state.page).toBe(pages[0].id)
 })

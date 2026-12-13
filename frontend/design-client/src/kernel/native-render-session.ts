@@ -32,6 +32,16 @@ export type NativeRenderProbeResult = {
   gpuMemory: NativeGpuMemoryBreakdown | null
 }
 
+/** Preserve the bridge's structured admission code. The renderer classifiers
+ * match QUEUE_FULL/SUPERSEDED by code or by the bridge's exact phrase, but a
+ * caller that wraps a reply must not turn a stale interactive frame into an
+ * application failure by dropping the code. */
+export function nativeRenderFailure(prefix: string, reply: { error: string; code?: string }): Error {
+  const error = new Error(`${prefix}${reply.error}`)
+  if (typeof reply.code === 'string' && reply.code) Object.assign(error, { code: reply.code })
+  return error
+}
+
 /** 端到端探针:load → frame → stats,返回真实帧与四桶台账。 */
 export async function probeNativeRender(
   documentJson: string,
@@ -40,9 +50,9 @@ export async function probeNativeRender(
   const bridge = desktopBridge()?.nativeRender
   if (!bridge) throw new Error('原生渲染桥不可用(非桌面环境或未安装 design-render)')
   const loaded = await bridge.load(documentJson)
-  if (!loaded.ok) throw new Error(`原生文档加载失败:${loaded.error}`)
+  if (!loaded.ok) throw nativeRenderFailure('原生文档加载失败:', loaded)
   const frame = await bridge.frame(options)
-  if (!frame.ok) throw new Error(`原生帧渲染失败:${frame.error}`)
+  if (!frame.ok) throw nativeRenderFailure('原生帧渲染失败:', frame)
   const rgba = decodeNativeRenderPixels(frame)
   const stats = await bridge.stats()
   const gpuMemory = stats.ok ? stats.stats.gpu_memory || null : frame.stats.gpu_memory || null

@@ -1,6 +1,7 @@
 import { isPreviewCancelledError } from './error-codes'
 import { maintenanceDelayMs } from './power-policy'
 import { currentPowerSnapshot } from './power-source'
+import { desktopBridge } from '../desktop'
 
 type Cancel = () => void
 export type MaintenanceDriver = {
@@ -11,7 +12,8 @@ const browserDriver: MaintenanceDriver = {
   delay(run) {
     // AC and unknown hosts keep the existing 250 ms quiet interval; a host
     // battery snapshot halves the background-raster rate (bounded 500 ms).
-    const id = setTimeout(run, maintenanceDelayMs(currentPowerSnapshot()))
+    // Hosts above 60 Hz derive the same frame count from their refresh rate.
+    const id = setTimeout(run, maintenanceDelayMs(currentPowerSnapshot(), desktopBridge()?.displayFrequencyHz))
     return () => clearTimeout(id)
   },
   idle(run) {
