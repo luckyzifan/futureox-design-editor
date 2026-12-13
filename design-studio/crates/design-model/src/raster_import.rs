@@ -49,24 +49,40 @@ pub struct Container {
     pub tiff_orientation: Option<Orientation>,
 }
 
-/// Reject a declared GIF/TIFF whose bytes are a different format, and reject a
-/// PNG/JPEG/WebP declaration that is actually a GIF or TIFF. Other corrupt
-/// PNG/JPEG/WebP bytes keep the existing decoder error.
+/// Reject any known container magic whose format disagrees with the declared
+/// MIME prefix (for example JPEG/WebP saved as `.png`, or GIF/TIFF disguised as
+/// PNG/JPEG/WebP), plus BigTIFF. Unknown/corrupt PNG/JPEG/WebP bytes without a
+/// conflicting magic header fall through to the existing decoder error.
 pub fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String> {
     if is_bigtiff(bytes) {
         return Err("BigTIFF is not a supported single-page TIFF".into());
     }
-    let gif = is_gif(bytes);
-    let tiff = is_classic_tiff(bytes);
-    match kind {
-        RasterKind::Gif if gif => Ok(()),
-        RasterKind::Gif => Err("GIF bytes do not match the declared image type".into()),
-        RasterKind::Tiff if tiff => Ok(()),
-        RasterKind::Tiff => Err("TIFF bytes do not match the declared image type".into()),
-        RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp if gif || tiff => {
+    let detected = detected_kind(bytes);
+    match (kind, detected) {
+        (RasterKind::Gif, Some(RasterKind::Gif)) => Ok(()),
+        (RasterKind::Gif, _) => Err("GIF bytes do not match the declared image type".into()),
+        (RasterKind::Tiff, Some(RasterKind::Tiff)) => Ok(()),
+        (RasterKind::Tiff, _) => Err("TIFF bytes do not match the declared image type".into()),
+        (declared, Some(actual)) if declared != actual => {
             Err("Image bytes do not match the declared type".into())
         }
-        RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp => Ok(()),
+        (RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp, _) => Ok(()),
+    }
+}
+
+pub fn detected_kind(bytes: &[u8]) -> Option<RasterKind> {
+    if is_png(bytes) {
+        Some(RasterKind::Png)
+    } else if is_jpeg(bytes) {
+        Some(RasterKind::Jpeg)
+    } else if is_webp(bytes) {
+        Some(RasterKind::Webp)
+    } else if is_gif(bytes) {
+        Some(RasterKind::Gif)
+    } else if is_classic_tiff(bytes) {
+        Some(RasterKind::Tiff)
+    } else {
+        None
     }
 }
 
@@ -100,6 +116,18 @@ pub fn decode_failure(container: &Container, error: impl std::fmt::Display) -> S
     } else {
         error.to_string()
     }
+}
+
+fn is_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+fn is_webp(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
 }
 
 fn is_gif(bytes: &[u8]) -> bool {
@@ -181,4 +209,40 @@ pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
         orientation = Some(current);
     }
     Ok(orientation.unwrap_or(Orientation::NoTransforms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_cross_format_magic_mismatches_across_all_supported_kinds() {
+        let samples: [(RasterKind, &[u8]); 5] = [
+            (RasterKind::Png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"),
+            (RasterKind::Jpeg, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
+            (RasterKind::Webp, b"RIFF\x20\x00\x00\x00WEBPVP8 "),
+            (RasterKind::Gif, b"GIF89a\x01\x00\x01\x00"),
+            (RasterKind::Tiff, b"II*\x00\x08\x00\x00\x00"),
+        ];
+        for (declared, _) in samples {
+            for (actual, bytes) in samples {
+                let result = admit_declared_bytes(declared, bytes);
+                if declared == actual {
+                    assert!(result.is_ok(), "matching {declared:?} must pass");
+                } else {
+                    let err = result.unwrap_err();
+                    assert!(
+                        err.contains("do not match the declared"),
+                        "mismatch {declared:?} vs {actual:?} error: {err}"
+                    );
+                }
+            }
+        }
+        // Corrupt bytes without a conflicting known magic still fall through to codec error.
+        assert!(admit_declared_bytes(RasterKind::Png, b"\x00\x00\x00").is_ok());
+        assert!(admit_declared_bytes(RasterKind::Jpeg, b"\x00\x00\x00").is_ok());
+        assert!(admit_declared_bytes(RasterKind::Webp, b"\x00\x00\x00").is_ok());
+        assert!(admit_declared_bytes(RasterKind::Gif, b"\x00\x00\x00").is_err());
+        assert!(admit_declared_bytes(RasterKind::Tiff, b"\x00\x00\x00").is_err());
+    }
 }

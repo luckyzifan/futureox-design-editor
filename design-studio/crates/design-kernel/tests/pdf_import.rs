@@ -514,7 +514,13 @@ mod pdf_import {
                 6,
                 stream_object(
                     "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
-                    &[0xff, 0xd8, 0xff, 0xe0, 1, 2],
+                    &{
+                        let mut jpeg = Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+                            .encode(&rgb, 2, 1, image::ExtendedColorType::Rgb8)
+                            .unwrap();
+                        jpeg
+                    },
                 ),
             ),
         ];
@@ -701,11 +707,7 @@ mod pdf_import {
 
     #[test]
     fn iso_32000_v_operator_uses_current_point_without_doubling_height() {
-        let bytes = single_page(
-            "0 0 m 10 100 90 100 100 0 c 150 50 200 0 v S",
-            "",
-            false,
-        );
+        let bytes = single_page("0 0 m 10 100 90 100 100 0 c 150 50 200 0 v S", "", false);
         let doc = import_pdf(&bytes).unwrap();
         doc.validate().unwrap();
         let node = only_node(&doc);
@@ -774,8 +776,15 @@ mod pdf_import {
         report.document.validate().unwrap();
         assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
         let children = page_children(&report.document);
-        assert_eq!(children.len(), 2, "both gradient shapes must survive roundtrip");
-        let nodes: Vec<&Node> = children.iter().map(|id| &report.document.nodes[id]).collect();
+        assert_eq!(
+            children.len(),
+            2,
+            "both gradient shapes must survive roundtrip"
+        );
+        let nodes: Vec<&Node> = children
+            .iter()
+            .map(|id| &report.document.nodes[id])
+            .collect();
         let lin = nodes
             .iter()
             .find(|n| n.fills.first().is_some_and(|p| p.kind == "linear"))
@@ -791,5 +800,593 @@ mod pdf_import {
         assert_eq!(rad.fills[0].stops.len(), 2);
         assert_eq!(rad.fills[0].stops[0].color, "#ffff00");
         assert_eq!(rad.fills[0].stops[1].color, "#00ffff");
+    }
+
+    #[test]
+    fn roundtrips_self_exported_text_strokes_and_smask_transparency_without_warnings() {
+        use base64::Engine as _;
+        use futureox_design_kernel::{Engine, RenderOptions};
+
+        let inter_bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/inter/Inter-Regular.ttf"
+        ))
+        .unwrap();
+        let inter_b64 = base64::engine::general_purpose::STANDARD.encode(&inter_bytes);
+
+        // 4x4 RGBA PNG: left half semi-transparent red (a=128), right half fully transparent (a=0).
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for _y in 0..4 {
+            for x in 0..4 {
+                if x < 2 {
+                    rgba.extend_from_slice(&[255, 0, 0, 128]);
+                } else {
+                    rgba.extend_from_slice(&[0, 0, 255, 0]);
+                }
+            }
+        }
+        let png = futureox_design_kernel::export::encode_rgba(4, 4, &rgba).unwrap();
+        let png_uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+
+        let source = serde_json::json!({
+            "schemaVersion": 4,
+            "id": "self-rt",
+            "name": "Self Roundtrip",
+            "fonts": {
+                "inter": {
+                    "family": "Inter",
+                    "postscript": "Inter-Regular",
+                    "data": inter_b64,
+                    "index": 0
+                }
+            },
+            "pages": [{"id": "p", "name": "Page 1", "children": ["txt", "dashed", "img"], "background": "#ffffff"}],
+            "nodes": {
+                "txt": {
+                    "id": "txt",
+                    "kind": "text",
+                    "name": "Headline",
+                    "text": "Hello Futureox",
+                    "fontSize": 16.0,
+                    "textStyle": { "fontId": "inter" },
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                    "width": 180.0,
+                    "height": 28.0,
+                    "fills": [{"kind": "solid", "color": "#112233"}]
+                },
+                "dashed": {
+                    "id": "dashed",
+                    "kind": "rectangle",
+                    "name": "Dashed Box",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 45.0],
+                    "width": 80.0,
+                    "height": 30.0,
+                    "fills": [],
+                    "strokes": [{
+                        "paint": {"kind": "solid", "color": "#cc2200"},
+                        "width": 3.0,
+                        "align": "center",
+                        "cap": "round",
+                        "join": "round",
+                        "miterLimit": 6.0,
+                        "dash": "8, 4",
+                        "dashOffset": 2.0
+                    }]
+                },
+                "img": {
+                    "id": "img",
+                    "kind": "rectangle",
+                    "name": "Transparent Image",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 110.0, 45.0],
+                    "width": 40.0,
+                    "height": 40.0,
+                    "opacity": 0.6,
+                    "fills": [{"kind": "image", "color": "#000000", "fit": "stretch", "image": png_uri}]
+                }
+            }
+        });
+
+        let mut export_engine = Engine::new();
+        export_engine.load_document(&source.to_string()).unwrap();
+        let export_opts: RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 200,
+            "height": 120,
+            "transparent": true,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}
+        }))
+        .unwrap();
+        let pdf = export_engine.export_pdf_vector(&export_opts).unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("/SMask"));
+        assert!(String::from_utf8_lossy(&pdf).contains("/ToUnicode"));
+
+        let report = import_pdf_report(&pdf).unwrap();
+        report.document.validate().unwrap();
+        assert!(
+            report.warnings.is_empty(),
+            "self-exported roundtrip should produce zero warnings, got {:?}",
+            report.warnings
+        );
+
+        let all_nodes: Vec<&Node> = report.document.nodes.values().collect();
+        // 1. Text survives 100% coalesced with embedded Inter font!
+        let text_nodes: Vec<&&Node> = all_nodes.iter().filter(|n| n.kind == "text").collect();
+        assert_eq!(
+            text_nodes.len(),
+            1,
+            "expected 1 coalesced text node, got {text_nodes:?}"
+        );
+        assert_eq!(text_nodes[0].text, "Hello Futureox");
+        assert_close(text_nodes[0].font_size, 16.0);
+        assert_eq!(text_nodes[0].fills[0].color, "#112233");
+
+        // 2. Round cap, round join, dash, dashOffset survive!
+        let stroke_node = all_nodes
+            .iter()
+            .find(|n| !n.strokes.is_empty())
+            .expect("dashed stroke node must survive");
+        let st = &stroke_node.strokes[0];
+        assert_eq!(st.cap, "round");
+        assert_eq!(st.join, "round");
+        assert_eq!(st.dash, "8, 4");
+        assert_close(st.dash_offset, 2.0);
+        assert_close(st.width, 3.0);
+
+        // 3. Transparent /SMask image survives with opacity 0.6 and real alpha pixels!
+        let img_node = all_nodes
+            .iter()
+            .find(|n| n.fills.first().is_some_and(|p| p.kind == "image"))
+            .expect("image node must survive");
+        assert!(
+            (img_node.opacity - 0.6).abs() < 1e-3,
+            "opacity={}",
+            img_node.opacity
+        );
+        let imported_uri = img_node.fills[0].image.as_deref().unwrap();
+        assert!(imported_uri.starts_with("data:image/png;base64,"));
+
+        // Verify imported image actually retained /SMask alpha (left half a≈128, right half a=0).
+        let mut import_engine = Engine::new();
+        import_engine
+            .load_document(&serde_json::to_string(&report.document).unwrap())
+            .unwrap();
+        let decoded_img = import_engine.image_data(imported_uri).unwrap();
+        assert_eq!((decoded_img.rect.w, decoded_img.rect.h), (4, 4));
+        let left_alpha = decoded_img.pixels[0].0[3];
+        let right_alpha = decoded_img.pixels[3].0[3];
+        assert!(
+            (left_alpha - 128.0 / 255.0).abs() < 0.02,
+            "left pixel must keep /SMask alpha≈0.5, got {left_alpha}"
+        );
+        assert!(
+            right_alpha < 0.01,
+            "right pixel must keep /SMask transparent alpha=0, got {right_alpha}"
+        );
+
+        // Render the entire roundtripped document cleanly with zero errors.
+        let render_opts: RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": report.document.pages[0].id,
+            "width": 200,
+            "height": 120,
+            "transparent": false,
+            "grid": false,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let rendered = import_engine.render(&render_opts).unwrap();
+        assert_eq!(rendered.len(), 200 * 120 * 4);
+    }
+
+    #[test]
+    fn non_gradient_clipping_path_is_preserved_as_outline_mask_and_clips_rendered_pixels() {
+        use futureox_design_kernel::{Engine, RenderOptions};
+        // 100x100 page: clip to (10,10)-(30,30) in PDF y-up (= y 70..90 in y-down),
+        // then fill entire 100x100 page with red.
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> >>",
+                ),
+            ),
+            (
+                4,
+                content_stream("10 10 20 20 re W n 1 0 0 rg 0 0 100 100 re f"),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+
+        let children = page_children(&report.document);
+        assert_eq!(children.len(), 1);
+        let clip_group = &report.document.nodes[&children[0]];
+        assert_eq!(
+            clip_group.kind, "group",
+            "clipped path must be wrapped in a clip group"
+        );
+        assert_eq!(clip_group.children.len(), 2);
+        let mask_node = &report.document.nodes[&clip_group.children[0]];
+        assert!(mask_node.mask);
+        assert_eq!(mask_node.mask_type.as_deref(), Some("outline"));
+
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(&report.document).unwrap())
+            .unwrap();
+        let opts: RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": report.document.pages[0].id,
+            "width": 100,
+            "height": 100,
+            "transparent": false,
+            "grid": false,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        let pixels = engine.render(&opts).unwrap();
+        let pixel_at = |x: usize, y: usize| -> [u8; 4] {
+            let off = (y * 100 + x) * 4;
+            [
+                pixels[off],
+                pixels[off + 1],
+                pixels[off + 2],
+                pixels[off + 3],
+            ]
+        };
+        // Inside clip box (x=15, y=80 in y-down) -> red!
+        assert_eq!(pixel_at(15, 80), [255, 0, 0, 255]);
+        // Outside clip box (x=5, y=5 and x=80, y=80) -> white page background!
+        assert_eq!(pixel_at(5, 5), [255, 255, 255, 255]);
+        assert_eq!(pixel_at(80, 80), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn image_xobject_honors_ca_opacity_uncompressed_rgb_and_predictor_15() {
+        // 2x1 RGB: pixel0=(255,0,0), pixel1=(0,255,0).
+        let raw_rgb = [255u8, 0, 0, 0, 255, 0];
+        // PNG Sub filter (filter byte = 1) on 1 row of 6 bytes (bpp=3):
+        // row = [1, 255, 0, 0, (0-255)=1, (255-0)=255, (0-0)=0]
+        let pred_row = [1u8, 255, 0, 0, 1, 255, 0];
+        let flate_pred = miniz_oxide::deflate::compress_to_vec_zlib(&pred_row, 6);
+
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ExtGState << /GS0 5 0 R >> /XObject << /Raw 6 0 R /Pred 7 0 R >> >> >>",
+                ),
+            ),
+            (
+                4,
+                content_stream(
+                    "q /GS0 gs 20 0 0 10 0 0 cm /Raw Do Q q 20 0 0 10 30 0 cm /Pred Do Q",
+                ),
+            ),
+            (5, text_object("<< /Type /ExtGState /ca 0.3 >>")),
+            (
+                6,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                    &raw_rgb,
+                ),
+            ),
+            (
+                7,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter 8 0 R /DecodeParms 9 0 R",
+                    &flate_pred,
+                ),
+            ),
+            (8, text_object("/FlateDecode")),
+            (
+                9,
+                text_object("<< /Predictor 15 /Columns 2 /Colors 3 /BitsPerComponent 8 >>"),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+        let children = page_children(&report.document);
+        assert_eq!(children.len(), 2);
+        let raw_node = &report.document.nodes[&children[0]];
+        assert!(
+            (raw_node.opacity - 0.3).abs() < 1e-6,
+            "opacity={}",
+            raw_node.opacity
+        );
+        let pred_node = &report.document.nodes[&children[1]];
+        assert_close(pred_node.opacity, 1.0);
+
+        // Decode both PNGs via Engine to confirm exact RGB pixels survived Predictor 15.
+        let mut engine = futureox_design_kernel::Engine::new();
+        let pred_img = engine
+            .image_data(pred_node.fills[0].image.as_deref().unwrap())
+            .unwrap();
+        assert_eq!((pred_img.rect.w, pred_img.rect.h), (2, 1));
+        assert!(pred_img.pixels[0].0[0] > 0.99 && pred_img.pixels[0].0[1] < 0.01);
+        assert!(pred_img.pixels[1].0[1] > 0.99 && pred_img.pixels[1].0[0] < 0.01);
+    }
+
+    #[test]
+    fn form_xobject_executes_matrix_bbox_and_scoped_resources_with_cycle_guard() {
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Fm0 5 0 R /Loop 6 0 R >> >> >>",
+                ),
+            ),
+            (4, content_stream("/Fm0 Do /Loop Do")),
+            (
+                5,
+                stream_object(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Matrix [1 0 0 1 10 20] /Resources << >>",
+                    b"0 0 1 rg 5 5 20 10 re f",
+                ),
+            ),
+            (
+                6,
+                stream_object(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << /XObject << /Loop 6 0 R >> >>",
+                    b"/Loop Do",
+                ),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        // Cyclic Form XObject warns without infinite recursion; valid Form's vector survives!
+        assert!(!report.warnings.is_empty());
+        let has_blue_path =
+            report.document.nodes.values().any(|n| {
+                n.kind == "vector" && n.fills.first().is_some_and(|p| p.color == "#0000ff")
+            });
+        assert!(
+            has_blue_path,
+            "Form XObject vector content must be imported"
+        );
+    }
+
+    #[test]
+    fn external_type0_tounicode_cmap_decodes_bfchar_and_bfrange_text() {
+        let cmap = b"/CIDInit /ProcSet findresource begin\n\
+            12 dict begin\n\
+            begincmap\n\
+            1 begincodespacerange\n\
+            <0000> <FFFF>\n\
+            endcodespacerange\n\
+            1 beginbfchar\n\
+            <0001> <0048>\n\
+            endbfchar\n\
+            1 beginbfrange\n\
+            <0002> <0004> [<0069> <0021> <0041>]\n\
+            endbfrange\n\
+            1 beginbfrange\n\
+            <0010> <0011> <0042>\n\
+            endbfrange\n\
+            endcmap\n";
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> >> >>",
+                ),
+            ),
+            (
+                4,
+                content_stream("BT /F0 14 Tf 10 50 Td <000100020003000400100011> Tj ET"),
+            ),
+            (
+                5,
+                text_object(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /CustomFont /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [7 0 R] >>",
+                ),
+            ),
+            (6, stream_object("", cmap)),
+            (
+                7,
+                text_object("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /CustomFont >>"),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        let text_node = report
+            .document
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .expect("ToUnicode Type0 text must import");
+        assert_eq!(text_node.text, "Hi!ABC");
+    }
+
+    #[test]
+    fn corrupt_dctdecode_stream_is_rejected_at_import_so_rendering_never_crashes() {
+        use futureox_design_kernel::{Engine, RenderOptions};
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /BadJpg 5 0 R >> >> >>",
+                ),
+            ),
+            (
+                4,
+                content_stream("q 50 0 0 50 10 10 cm /BadJpg Do Q 0 1 0 rg 0 0 10 10 re f"),
+            ),
+            (
+                5,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+                    b"not a jpeg at all",
+                ),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        // Must emit an explicit warning and NOT embed the corrupt JPEG!
+        assert!(
+            !report.warnings.is_empty(),
+            "corrupt DCTDecode must produce a warning"
+        );
+        assert!(
+            report
+                .document
+                .nodes
+                .values()
+                .all(|n| n.fills.iter().all(|p| p.kind != "image")),
+            "corrupt DCTDecode must not produce a poison image node"
+        );
+        // Rendering the imported document must succeed cleanly!
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(&report.document).unwrap())
+            .unwrap();
+        let opts: RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": report.document.pages[0].id,
+            "width": 100,
+            "height": 100,
+            "transparent": false,
+            "grid": false,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        assert_eq!(engine.render(&opts).unwrap().len(), 100 * 100 * 4);
+    }
+
+    #[test]
+    fn nonzero_header_offset_and_indirect_kids_and_contents_array_import_cleanly() {
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids 4 0 R /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 5 0 R /Resources << >> >>",
+                ),
+            ),
+            (4, text_object("[3 0 R]")),
+            (5, text_object("[6 0 R]")),
+            (6, content_stream("1 0 0 rg 10 20 30 40 re f")),
+        ];
+        let mut bytes = b"PREAMBLE123".to_vec(); // 11-byte legal leading offset
+        bytes.extend_from_slice(&build_pdf(&objects, 1));
+        let report = import_pdf_report(&bytes).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+        let node = only_node(&report.document);
+        assert_eq!(node.fills[0].color, "#ff0000");
+    }
+
+    #[test]
+    fn type0_without_tounicode_recovers_text_from_embedded_fontfile2_and_dct_smask_composites_alpha()
+     {
+        let inter_bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/inter/Inter-Regular.ttf"
+        ))
+        .unwrap();
+        let face = ttf_parser::Face::parse(&inter_bytes, 0).unwrap();
+        let mut hex = String::new();
+        for ch in "OK".chars() {
+            let gid = face.glyph_index(ch).unwrap().0;
+            hex.push_str(&format!("{gid:04X}"));
+        }
+        let font_compressed = miniz_oxide::deflate::compress_to_vec_zlib(&inter_bytes, 6);
+
+        let rgb = [255u8, 0, 0, 0, 255, 0];
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode(&rgb, 2, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let smask_alpha = [64u8, 255];
+
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> /XObject << /Im0 9 0 R >> >> >>",
+                ),
+            ),
+            (
+                4,
+                content_stream(&format!(
+                    "BT /F0 18 Tf 10 60 Td <{hex}> Tj ET q 40 0 0 20 10 10 cm /Im0 Do Q"
+                )),
+            ),
+            (
+                5,
+                text_object(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /Inter-Regular /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+                ),
+            ),
+            (
+                6,
+                text_object(
+                    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Inter-Regular /FontDescriptor 7 0 R /CIDToGIDMap /Identity >>",
+                ),
+            ),
+            (
+                7,
+                text_object(
+                    "<< /Type /FontDescriptor /FontName /Inter-Regular /FontFile2 8 0 R >>",
+                ),
+            ),
+            (8, stream_object("/Filter /FlateDecode", &font_compressed)),
+            (
+                9,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /SMask 10 0 R",
+                    &jpeg,
+                ),
+            ),
+            (
+                10,
+                stream_object(
+                    "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+                    &smask_alpha,
+                ),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+
+        let text_node = report
+            .document
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .expect("Type0 text recovered from embedded FontFile2");
+        assert_eq!(text_node.text, "OK");
+
+        let img_node = report
+            .document
+            .nodes
+            .values()
+            .find(|n| n.fills.first().is_some_and(|p| p.kind == "image"))
+            .expect("DCTDecode + SMask image");
+        let uri = img_node.fills[0].image.as_deref().unwrap();
+        assert!(uri.starts_with("data:image/png;base64,"));
+        let mut engine = futureox_design_kernel::Engine::new();
+        let img = engine.image_data(uri).unwrap();
+        assert!((img.pixels[0].0[3] - 64.0 / 255.0).abs() < 0.02);
+        assert!(img.pixels[1].0[3] > 0.99);
     }
 }

@@ -15,8 +15,8 @@ const MANAGED_IMAGE_PIXEL_LIMIT: u64 = 8_388_608;
 
 #[derive(Clone, Default)]
 pub struct Images {
-    #[cfg(not(target_arch="wasm32"))]
-    pub(crate) source:Option<crate::source_bitmap_pixels::Access>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) source: Option<crate::source_bitmap_pixels::Access>,
     cache: HashMap<Arc<str>, CachedImage>,
     pixels: usize,
     settings: Option<crate::color::ColorSettings>,
@@ -150,7 +150,11 @@ impl Images {
     }
     /// Used by a renderer that already selected a level for this paint.
     /// A level does not change the authored image or the decoder's policy.
-    pub fn image_at_selected_level(&mut self, data: &str, level: u32) -> Result<Arc<Surface>, String> {
+    pub fn image_at_selected_level(
+        &mut self,
+        data: &str,
+        level: u32,
+    ) -> Result<Arc<Surface>, String> {
         if level == 0 {
             return Ok(self.base(data)?.base.clone());
         }
@@ -190,36 +194,52 @@ impl Images {
             .map_or(cached.base.clone(), |l| l.clone()))
     }
     fn base(&mut self, data: &str) -> Result<&mut CachedImage, String> {
-        #[cfg(not(target_arch="wasm32"))]
-        let asset=if crate::source_bitmap_pixels::is_source(data){
-            Some(self.source.as_ref().ok_or("Sketch source bitmap is not open")?.resolve(data)?)
-        }else{None};
+        #[cfg(not(target_arch = "wasm32"))]
+        let asset = if crate::source_bitmap_pixels::is_source(data) {
+            Some(
+                self.source
+                    .as_ref()
+                    .ok_or("Sketch source bitmap is not open")?
+                    .resolve(data)?,
+            )
+        } else {
+            None
+        };
         if !self.cache.contains_key(data) {
             let settings = self.settings;
-            let decode_owned=|resident| {
-                #[cfg(not(target_arch="wasm32"))]
-                if let Some(asset)=&asset{return decode_bytes(asset.png()?,settings,resident);}
-                decode(data,settings,resident)
+            let decode_owned = |resident| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(asset) = &asset {
+                    return decode_bytes(asset.png()?, settings, resident);
+                }
+                decode(data, settings, resident)
             };
             let decoded = decode_owned(self.pixels);
             let (surface, count) = match decoded {
-                Err(error) if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") => {
+                Err(error)
+                    if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") =>
+                {
                     let before = self.pixels;
                     // This is derived residency, not a total-document quota.
                     // GPU uploads already own their copied bytes. Keep every
                     // CPU/fork borrower pinned, including borrowed mip levels,
                     // and reclaim only cache-owned surfaces before one retry.
                     self.reclaim_unborrowed()?;
-                    if self.pixels == before { return Err(error); }
+                    if self.pixels == before {
+                        return Err(error);
+                    }
                     decode_owned(self.pixels)?
                 }
                 other => other?,
             };
             self.pixels += count;
-            self.cache.insert(Arc::from(data), CachedImage {
-                base: Arc::new(surface),
-                chain: Vec::new(),
-            });
+            self.cache.insert(
+                Arc::from(data),
+                CachedImage {
+                    base: Arc::new(surface),
+                    chain: Vec::new(),
+                },
+            );
         }
         Ok(self.cache.get_mut(data).expect("just inserted"))
     }
@@ -227,13 +247,19 @@ impl Images {
         let mut released = 0;
         self.cache.retain(|_, image| {
             let borrowed = Arc::get_mut(&mut image.base).is_none()
-                || image.chain.iter_mut().any(|level| Arc::get_mut(level).is_none());
+                || image
+                    .chain
+                    .iter_mut()
+                    .any(|level| Arc::get_mut(level).is_none());
             if !borrowed {
                 released += image.resident_pixels();
             }
             borrowed
         });
-        self.pixels = self.pixels.checked_sub(released).ok_or("Decoded image cache accounting underflow")?;
+        self.pixels = self
+            .pixels
+            .checked_sub(released)
+            .ok_or("Decoded image cache accounting underflow")?;
         Ok(())
     }
     pub fn clear(&mut self) {
@@ -259,9 +285,13 @@ fn decode(
         .decode(b64)
         .map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
-    decode_bytes(bytes,settings,resident)
+    decode_bytes(bytes, settings, resident)
 }
-fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resident:usize)->Result<(Surface,usize),String>{
+fn decode_bytes(
+    bytes: Vec<u8>,
+    settings: Option<crate::color::ColorSettings>,
+    resident: usize,
+) -> Result<(Surface, usize), String> {
     let container = crate::raster_import::inspect_container(&bytes)?;
     if let Some(settings) = settings
         && let Some((surface, size)) =
@@ -272,6 +302,33 @@ fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resid
         return Ok((surface, size));
     }
     let space = crate::image_color::png_space(&bytes)?;
+    if space.is_none()
+        && let Some(image) = crate::image_color::decode_cmyk_icc_jpeg(
+            &bytes,
+            settings.unwrap_or_default(),
+            8192,
+            8192,
+            320 * 1024 * 1024,
+            |w, h| admit_image_pixels(w, h, settings, resident),
+        )?
+    {
+        let size = image.width() as usize * image.height() as usize;
+        if resident + size > UNMANAGED_IMAGE_PIXEL_LIMIT as usize {
+            return Err("Decoded image budget exceeded".into());
+        }
+        let sdr_storage = settings
+            .is_none()
+            .then(crate::image_color::SdrStorage::shared);
+        let mut surface = Surface::new(Rect::new(0, 0, image.width(), image.height()))?;
+        for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
+            *out = if let Some(storage) = sdr_storage {
+                storage.pixel(p.0)
+            } else {
+                Pixel::rgba(p[0], p[1], p[2], p[3])
+            };
+        }
+        return Ok((surface, size));
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
@@ -282,14 +339,25 @@ fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resid
     // Oversized assets are rejected before decoding, never silently resized.
     limits.max_alloc = Some(320 * 1024 * 1024);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|e| crate::raster_import::decode_failure(&container, e))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let (width, height) = decoder.dimensions();
     admit_image_pixels(width, height, settings, resident)?;
-    if settings.is_none() && matches!(decoder.color_type(),
-        image::ColorType::L16 | image::ColorType::La16 | image::ColorType::Rgb16
-        | image::ColorType::Rgba16 | image::ColorType::Rgb32F | image::ColorType::Rgba32F)
+    if settings.is_none()
+        && matches!(
+            decoder.color_type(),
+            image::ColorType::L16
+                | image::ColorType::La16
+                | image::ColorType::Rgb16
+                | image::ColorType::Rgba16
+                | image::ColorType::Rgb32F
+                | image::ColorType::Rgba32F
+        )
     {
-        return Err("High-precision bitmap requires a color-managed document; source bytes retained".into());
+        return Err(
+            "High-precision bitmap requires a color-managed document; source bytes retained".into(),
+        );
     }
     let profile = if space.is_none() {
         crate::image_color::icc(&mut decoder)?
@@ -309,10 +377,17 @@ fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resid
     // mipmaps, when requested, remain separate derivatives of this base.
     // Preserve 16-bit/float input in managed documents. Untagged bitmap
     // samples are sRGB, independently of the document's vector palette.
-    let byte_rgb = matches!(decoded.color(), image::ColorType::Rgb8 | image::ColorType::Rgba8);
+    let byte_rgb = matches!(
+        decoded.color(),
+        image::ColorType::Rgb8 | image::ColorType::Rgba8
+    );
     let unmanaged_byte_gray = settings.is_none()
-        && matches!(decoded.color(), image::ColorType::L8 | image::ColorType::La8);
-    if profile.is_none() && matches!(space, None | Some(crate::color::ColorSpace::Srgb))
+        && matches!(
+            decoded.color(),
+            image::ColorType::L8 | image::ColorType::La8
+        );
+    if profile.is_none()
+        && matches!(space, None | Some(crate::color::ColorSpace::Srgb))
         && !settings.is_some_and(|settings| settings.uses_encoded_p3())
         && (byte_rgb || unmanaged_byte_gray)
     {
@@ -322,7 +397,12 @@ fn decode_bytes(bytes:Vec<u8>,settings:Option<crate::color::ColorSettings>,resid
         if settings.is_some() {
             let [rgb, alpha] = crate::image_rows::srgb8_channels();
             for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
-                *out = Pixel::rgba(rgb[p[0] as usize], rgb[p[1] as usize], rgb[p[2] as usize], alpha[p[3] as usize]);
+                *out = Pixel::rgba(
+                    rgb[p[0] as usize],
+                    rgb[p[1] as usize],
+                    rgb[p[2] as usize],
+                    alpha[p[3] as usize],
+                );
             }
         } else {
             for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
@@ -369,7 +449,11 @@ fn admit_image_pixels(
     settings: Option<crate::color::ColorSettings>,
     resident: usize,
 ) -> Result<(), String> {
-    let allowance = if settings.is_some() { MANAGED_IMAGE_PIXEL_LIMIT } else { UNMANAGED_IMAGE_PIXEL_LIMIT };
+    let allowance = if settings.is_some() {
+        MANAGED_IMAGE_PIXEL_LIMIT
+    } else {
+        UNMANAGED_IMAGE_PIXEL_LIMIT
+    };
     let pixels = u64::from(width) * u64::from(height);
     if pixels > allowance.saturating_sub(resident as u64) {
         return Err(format!(
@@ -395,10 +479,17 @@ impl Drop for PaintProjectionScope {
 /// JSON entry points. Flat paints never set it, so their grids stay on the
 /// existing affine constructors.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn parse_sampling_paint(json: &str) -> Result<(crate::scene::Paint, PaintProjectionScope), String> {
+pub(crate) fn parse_sampling_paint(
+    json: &str,
+) -> Result<(crate::scene::Paint, PaintProjectionScope), String> {
     let mut value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let projection = match value.as_object_mut().and_then(|object| object.remove("paintProjection")) {
-        Some(raw) if !raw.is_null() => Some(serde_json::from_value(raw).map_err(|e| e.to_string())?),
+    let projection = match value
+        .as_object_mut()
+        .and_then(|object| object.remove("paintProjection"))
+    {
+        Some(raw) if !raw.is_null() => {
+            Some(serde_json::from_value(raw).map_err(|e| e.to_string())?)
+        }
         _ => None,
     };
     let paint = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -442,7 +533,10 @@ impl ImageCoordinates {
         };
         Some((
             ratio,
-            [(size[0] - image[0] * ratio) / 2., (size[1] - image[1] * ratio) / 2.],
+            [
+                (size[0] - image[0] * ratio) / 2.,
+                (size[1] - image[1] * ratio) / 2.,
+            ],
         ))
     }
 
@@ -477,11 +571,16 @@ impl ImageCoordinates {
 
     fn local(&self, device: Point) -> Point {
         let point = self.inverse.point(device);
-        self.projection.map_or(point, |projection| projection.point(point))
+        self.projection
+            .map_or(point, |projection| projection.point(point))
     }
 
     fn with_sketch_magnification(mut self, matrix: Transform, imported: bool) -> Self {
-        if !imported || self.projection.is_some() || self.pattern.is_some() || self.paint_inverse.is_some() {
+        if !imported
+            || self.projection.is_some()
+            || self.pattern.is_some()
+            || self.paint_inverse.is_some()
+        {
             return self;
         }
         let [a, b, c, d, x, y] = matrix.0;
@@ -489,7 +588,12 @@ impl ImageCoordinates {
             return self;
         }
         let (scale, inset) = self.linear_placement.map_or_else(
-            || ([self.size[0] / self.image[0], self.size[1] / self.image[1]], [0.; 2]),
+            || {
+                (
+                    [self.size[0] / self.image[0], self.size[1] / self.image[1]],
+                    [0.; 2],
+                )
+            },
             |(ratio, inset)| ([ratio; 2], inset),
         );
         let aligned_integer = |value: f64| (value - value.round()).abs() <= 1e-9;
@@ -499,24 +603,37 @@ impl ImageCoordinates {
         self.sketch_integer_magnification = [
             (a * scale[0], (a * inset[0]) + x),
             (d * scale[1], (d * inset[1]) + y),
-        ].into_iter().all(|(stride, origin)| {
+        ]
+        .into_iter()
+        .all(|(stride, origin)| {
             stride.abs().round() >= 2. && aligned_integer(stride) && aligned_integer(origin)
         });
         self
     }
 
     fn with_sketch_motion_phase(mut self, matrix: Transform, axis: Option<u8>) -> Self {
-        let Some(axis @ 0..=1) = axis else { return self; };
+        let Some(axis @ 0..=1) = axis else {
+            return self;
+        };
         let [a, b, c, d, x, y] = matrix.0;
-        if b != 0. || c != 0. || self.fit != "stretch" || self.projection.is_some() || self.pattern.is_some()
-            || self.paint_inverse.is_some() || self.size != self.image || a <= 0. || d <= 0.
+        if b != 0.
+            || c != 0.
+            || self.fit != "stretch"
+            || self.projection.is_some()
+            || self.pattern.is_some()
+            || self.paint_inverse.is_some()
+            || self.size != self.image
+            || a <= 0.
+            || d <= 0.
         {
             return self;
         }
         let index = usize::from(axis);
-        let stride = [a,d][index] * self.size[index] / self.image[index];
-        if stride < 1. || (stride - stride.round()).abs() > 1e-9 { return self; }
-        let origin = [x,y][index];
+        let stride = [a, d][index] * self.size[index] / self.image[index];
+        if stride < 1. || (stride - stride.round()).abs() > 1e-9 {
+            return self;
+        }
+        let origin = [x, y][index];
         let phase = origin - origin.floor();
         // Measured with a transparent stripe at nine subpixel positions.
         // Resolve the two half-pixel coverage ramps before looking up the
@@ -527,8 +644,12 @@ impl ImageCoordinates {
     }
 
     fn motion_coordinate(&self, axis: usize, device: Point, original: f64) -> f64 {
-        let Some((corrected, origin, stride)) = self.sketch_motion_phase else { return original; };
-        if axis != usize::from(corrected) { return original; }
+        let Some((corrected, origin, stride)) = self.sketch_motion_phase else {
+            return original;
+        };
+        if axis != usize::from(corrected) {
+            return original;
+        }
         let p = (if axis == 0 { device.x } else { device.y }) - origin - 0.5;
         let cell = p.floor();
         let lo = ((cell + 0.5) / stride).floor();
@@ -541,16 +662,25 @@ impl ImageCoordinates {
             [self.size[0] / self.image[0], self.size[1] / self.image[1]],
             |(ratio, _)| [ratio; 2],
         );
-        let strides = [self.inverse.0[0].abs() / ratio[0], self.inverse.0[3].abs() / ratio[1]];
+        let strides = [
+            self.inverse.0[0].abs() / ratio[0],
+            self.inverse.0[3].abs() / ratio[1],
+        ];
         // Beyond this band the existing pixel-footprint sampler handles the
         // larger residual shrink. Keep its behavior and the deeper mip levels.
-        strides.into_iter().all(|stride| (1. ..1.5).contains(&stride))
+        strides
+            .into_iter()
+            .all(|stride| (1. ..1.5).contains(&stride))
     }
 
     #[inline]
     fn linear_texel_center(&self, coordinate: f64, axis: usize) -> f64 {
         let p = coordinate.clamp(0.5, self.image[axis] - 0.5);
-        if self.sketch_integer_magnification { p.floor() + 0.5 } else { p }
+        if self.sketch_integer_magnification {
+            p.floor() + 0.5
+        } else {
+            p
+        }
     }
     /// Pattern-fill phase for a device point, as texture UV in
     /// [0,1)². `Paint.transform` composes before the chain — the paired
@@ -675,12 +805,18 @@ impl ImageCoordinates {
         if !q.finite() {
             return None;
         }
-        let p = Point::new(self.motion_coordinate(0, device, q.x), self.motion_coordinate(1, device, q.y));
+        let p = Point::new(
+            self.motion_coordinate(0, device, q.x),
+            self.motion_coordinate(1, device, q.y),
+        );
         let (iw, ih) = (self.image[0], self.image[1]);
         if self.fit == "contain" && (p.x < 0. || p.y < 0. || p.x >= iw || p.y >= ih) {
             None
         } else {
-            Some(Point::new(self.linear_texel_center(p.x, 0), self.linear_texel_center(p.y, 1)))
+            Some(Point::new(
+                self.linear_texel_center(p.x, 0),
+                self.linear_texel_center(p.y, 1),
+            ))
         }
     }
     fn linear_point(&self, device: Point) -> Point {
@@ -746,7 +882,9 @@ impl ImageCoordinates {
         }
         let lo = min_y.clamp(0.5, image_h - 0.5);
         let hi = max_y.clamp(0.5, image_h - 0.5);
-        let mut y0 = (lo - 0.5).floor().min(min_byte.clamp(0., image_h - 1.).floor());
+        let mut y0 = (lo - 0.5)
+            .floor()
+            .min(min_byte.clamp(0., image_h - 1.).floor());
         let mut y1 = ((hi - 0.5).floor() + 1.).max(max_byte.clamp(0., image_h - 1.).floor());
         if y0 < 0. {
             y0 = 0.;
@@ -785,8 +923,16 @@ impl ImageAxisSample {
 impl<'a> ImageLinearAxis<'a> {
     fn new(coordinates: &'a ImageCoordinates, axis: usize) -> Self {
         let m = coordinates.inverse.0;
-        let fit_placement = coordinates.linear_placement.map(|(ratio, insets)| (ratio, insets[axis]));
-        Self { coordinates, axis, inverse: [m[axis], m[axis + 2], m[axis + 4]], fit_placement, contain: coordinates.fit == "contain" }
+        let fit_placement = coordinates
+            .linear_placement
+            .map(|(ratio, insets)| (ratio, insets[axis]));
+        Self {
+            coordinates,
+            axis,
+            inverse: [m[axis], m[axis + 2], m[axis + 4]],
+            fit_placement,
+            contain: coordinates.fit == "contain",
+        }
     }
     #[inline]
     fn sample(&self, device: Point) -> Option<ImageAxisSample> {
@@ -807,11 +953,25 @@ impl<'a> ImageLinearAxis<'a> {
             }
         };
         let q = coordinates.motion_coordinate(axis, device, q);
-        if !q.is_finite() { return None; }
-        let region = if !self.contain { 0 } else if q < 0. { -1 } else if q >= coordinates.image[axis] { 1 } else { 0 };
+        if !q.is_finite() {
+            return None;
+        }
+        let region = if !self.contain {
+            0
+        } else if q < 0. {
+            -1
+        } else if q >= coordinates.image[axis] {
+            1
+        } else {
+            0
+        };
         let value = coordinates.linear_texel_center(q, axis) - 0.5;
         let cell = value.floor();
-        Some(ImageAxisSample { cell, fraction: (value - cell) as f32, region })
+        Some(ImageAxisSample {
+            cell,
+            fraction: (value - cell) as f32,
+            region,
+        })
     }
 }
 /// Minification-driven mip level for an image fill, the geometric half of
@@ -862,25 +1022,39 @@ pub fn image_mip_level(
 }
 
 pub(crate) fn sketch_motion_phase_axis(doc: &Document, n: &Node) -> Option<u8> {
-    if doc.color_management.is_some() || crate::interop::sketch_binding(doc, n, "sketchSourceBlur").is_none() {
+    if doc.color_management.is_some()
+        || crate::interop::sketch_binding(doc, n, "sketchSourceBlur").is_none()
+    {
         return None;
     }
     let mut visible = n.effects.iter().filter(|e| e.visible);
     match (visible.next(), visible.next()) {
-        (Some(e), None) if e.kind == "motion-blur" && e.radius > 0. => match e.motion_angle.rem_euclid(180.) {
-            90. => Some(0), 0. => Some(1), _ => None,
-        },
+        (Some(e), None) if e.kind == "motion-blur" && e.radius > 0. => {
+            match e.motion_angle.rem_euclid(180.) {
+                90. => Some(0),
+                0. => Some(1),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
 pub(crate) fn sketch_cover_fill_footprint(doc: &Document, node: &Node, paint: &Paint) -> bool {
     doc.color_management.is_none()
-        && node.kind == "vector" && node.opacity == 1. && node.blend == "normal" && !node.mask
-        && node.fills.len() == 1 && node.strokes.iter().all(|stroke| !stroke.visible)
+        && node.kind == "vector"
+        && node.opacity == 1.
+        && node.blend == "normal"
+        && !node.mask
+        && node.fills.len() == 1
+        && node.strokes.iter().all(|stroke| !stroke.visible)
         && node.effects.iter().all(|effect| !effect.visible)
-        && paint.kind == "image" && paint.fit == "cover" && paint.opacity == 1.
-        && paint.blend == "normal" && paint.transform.is_none() && paint.adjust.is_none()
+        && paint.kind == "image"
+        && paint.fit == "cover"
+        && paint.opacity == 1.
+        && paint.blend == "normal"
+        && paint.transform.is_none()
+        && paint.adjust.is_none()
         && paint.tile.as_ref().is_none_or(|tile| !tile.is_active())
         && crate::interop::sketch_binding(doc, node, "sketchSourceCoverImageFill") == Some("true")
 }
@@ -890,10 +1064,17 @@ pub(crate) fn sketch_cover_fill_footprint(doc: &Document, node: &Node, paint: &P
 /// remain addressable exactly; anisotropic or adjusted paints keep their
 /// established sampling, and full-scene experimental mips remain opt-in.
 pub fn sketch_bitmap_mip_level(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
 ) -> Result<u32, String> {
-    if matrix.0[1] != 0. || matrix.0[2] != 0. || paint.transform.is_some()
-        || paint.adjust.is_some() || paint.tile.as_ref().is_some_and(|tile| tile.is_active())
+    if matrix.0[1] != 0.
+        || matrix.0[2] != 0.
+        || paint.transform.is_some()
+        || paint.adjust.is_some()
+        || paint.tile.as_ref().is_some_and(|tile| tile.is_active())
         || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
     {
         return Ok(0);
@@ -909,10 +1090,12 @@ pub fn sketch_bitmap_mip_level(
     if !stride.is_finite() || stride < 2. - 1e-9 {
         return Ok(0);
     }
-    let wanted = ((stride + 1e-9).log2().floor() as u32).min(crate::image_mipmap::mip_levels(image) - 1);
+    let wanted =
+        ((stride + 1e-9).log2().floor() as u32).min(crate::image_mipmap::mip_levels(image) - 1);
     // The base must remain resident even when a mip is used. Large assets
     // that already use the decoded-image budget keep a usable base level.
-    let mut available = UNMANAGED_IMAGE_PIXEL_LIMIT.saturating_sub(u64::from(image[0]) * u64::from(image[1]));
+    let mut available =
+        UNMANAGED_IMAGE_PIXEL_LIMIT.saturating_sub(u64::from(image[0]) * u64::from(image[1]));
     let mut dims = image;
     for level in 1..=wanted {
         dims = crate::image_mipmap::level_dimensions(dims, 1);
@@ -965,13 +1148,23 @@ pub fn image_sampling_grid_placed(
     level: u32,
     origin: [i32; 2],
 ) -> Result<Vec<f32>, String> {
-    image_sampling_grid_with_sketch_sampling(rect, matrix, size, image, paint, sample, level, origin, false, None)
+    image_sampling_grid_with_sketch_sampling(
+        rect, matrix, size, image, paint, sample, level, origin, false, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn image_sampling_grid_with_sketch_sampling(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2],
-    paint: &Paint, sample: Option<usize>, level: u32, origin: [i32; 2], sketch_bitmap: bool, motion_axis: Option<u8>,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+    level: u32,
+    origin: [i32; 2],
+    sketch_bitmap: bool,
+    motion_axis: Option<u8>,
 ) -> Result<Vec<f32>, String> {
     if image.contains(&0) || size.iter().any(|v| !v.is_finite() || *v <= 0.) {
         return Err("Invalid image sampling geometry".into());
@@ -986,17 +1179,25 @@ pub fn image_sampling_grid_with_sketch_sampling(
     };
     let coordinates = ImageCoordinates::new(paint, size, matrix, rect, image)?
         .with_sketch_magnification(matrix, sketch_bitmap && level == 0)
-        .with_sketch_motion_phase(matrix, if sketch_bitmap && level == 0 { motion_axis } else { None });
+        .with_sketch_motion_phase(
+            matrix,
+            if sketch_bitmap && level == 0 {
+                motion_axis
+            } else {
+                None
+            },
+        );
     // Pattern tiles and Sketch's integer-magnification / motion phase are not
     // this affine chain. Every other fill keeps the same per-pixel operations
     // as `ImageCoordinates::at` plus `coordinate_grid`, without a closure.
-    let mut values = if let Some(values) = affine_image_coordinate_grid(&coordinates, rect, offset, image)? {
-        values
-    } else {
-        crate::sampling::coordinate_grid(rect, Rect::new(0, 0, image[0], image[1]), |x, y| {
-            coordinates.at(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))
-        })?
-    };
+    let mut values =
+        if let Some(values) = affine_image_coordinate_grid(&coordinates, rect, offset, image)? {
+            values
+        } else {
+            crate::sampling::coordinate_grid(rect, Rect::new(0, 0, image[0], image[1]), |x, y| {
+                coordinates.at(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))
+            })?
+        };
     // Atlas placement shifts emitted texel cells into page space. Valid
     // coordinates are >= -1, so the -2 marker is unambiguous; integer shifts
     // stay exact in f32 at page sizes.
@@ -1015,18 +1216,43 @@ pub fn image_sampling_grid_with_sketch_sampling(
 /// The two representations store the same binary64 cell and fraction bits.
 #[allow(clippy::too_many_arguments)]
 pub fn image_sampling_field_with_sketch_sampling(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2],
-    paint: &Paint, sample: Option<usize>, level: u32, origin: [i32; 2],
-    sketch_bitmap: bool, motion_axis: Option<u8>,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+    level: u32,
+    origin: [i32; 2],
+    sketch_bitmap: bool,
+    motion_axis: Option<u8>,
 ) -> Result<Vec<f32>, String> {
     let axes = image_sampling_axes_with_sketch_sampling(
-        rect, matrix, size, image, paint, sample, level, origin, sketch_bitmap, motion_axis,
+        rect,
+        matrix,
+        size,
+        image,
+        paint,
+        sample,
+        level,
+        origin,
+        sketch_bitmap,
+        motion_axis,
     )?;
     if axes.get(3) == Some(&-1.) {
         return Ok(axes);
     }
     image_sampling_grid_with_sketch_sampling(
-        rect, matrix, size, image, paint, sample, level, origin, sketch_bitmap, motion_axis,
+        rect,
+        matrix,
+        size,
+        image,
+        paint,
+        sample,
+        level,
+        origin,
+        sketch_bitmap,
+        motion_axis,
     )
 }
 
@@ -1055,8 +1281,12 @@ fn affine_image_coordinate_grid(
     if count > 16_777_216 {
         return Err("Sampling coordinate field exceeds 64 MiB".into());
     }
-    let right = rect.checked_right().ok_or("Invalid sampling coordinate width")?;
-    let bottom = rect.checked_bottom().ok_or("Invalid sampling coordinate height")?;
+    let right = rect
+        .checked_right()
+        .ok_or("Invalid sampling coordinate width")?;
+    let bottom = rect
+        .checked_bottom()
+        .ok_or("Invalid sampling coordinate height")?;
     let mut values = Vec::new();
     if count == 0 {
         return Ok(Some(values));
@@ -1123,23 +1353,35 @@ fn affine_image_coordinate_grid(
 /// The wide image filter integrates the bilinear sampling function over
 /// the integer box weights, including clamping at each end of the image.
 pub(crate) fn image_gaussian_lattice(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
 ) -> Result<[[f64; 2]; 2], String> {
     let c = ImageCoordinates::new(paint, size, matrix, rect, image)?;
-    let center = [f64::from(rect.x) + f64::from(rect.w) / 2.,
-        f64::from(rect.y) + f64::from(rect.h) / 2.];
+    let center = [
+        f64::from(rect.x) + f64::from(rect.w) / 2.,
+        f64::from(rect.y) + f64::from(rect.h) / 2.,
+    ];
     let start = [f64::from(rect.x) + 0.5, f64::from(rect.y) + 0.5];
     let axes = std::array::from_fn(|axis| {
         let linear = ImageLinearAxis::new(&c, axis);
-        let device = if axis == 0 { [start[0], center[1]] } else { [center[0], start[1]] };
+        let device = if axis == 0 {
+            [start[0], center[1]]
+        } else {
+            [center[0], start[1]]
+        };
         let [a, b, offset] = linear.inverse;
         let local = a * device[0] + b * device[1] + offset;
         let stride = [a, b][axis];
         if let Some((ratio, inset)) = linear.fit_placement {
             [(local - inset) / ratio - 0.5, stride / ratio]
         } else {
-            [local / size[axis] * f64::from(image[axis]) - 0.5,
-                stride / size[axis] * f64::from(image[axis])]
+            [
+                local / size[axis] * f64::from(image[axis]) - 0.5,
+                stride / size[axis] * f64::from(image[axis]),
+            ]
         }
     });
     if axes.iter().flatten().any(|value| !value.is_finite()) {
@@ -1154,20 +1396,38 @@ pub(crate) fn image_gaussian_lattice(
 /// independently. No colors or resampled pixels are stored here.
 #[allow(clippy::too_many_arguments)]
 pub fn image_sampling_axes_placed(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2],
-    paint: &Paint, sample: Option<usize>, level: u32, origin: [i32; 2],
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+    level: u32,
+    origin: [i32; 2],
 ) -> Result<Vec<f32>, String> {
-    image_sampling_axes_with_sketch_sampling(rect, matrix, size, image, paint, sample, level, origin, false, None)
+    image_sampling_axes_with_sketch_sampling(
+        rect, matrix, size, image, paint, sample, level, origin, false, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn image_sampling_axes_with_sketch_sampling(
-    rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2],
-    paint: &Paint, sample: Option<usize>, level: u32, origin: [i32; 2], sketch_bitmap: bool, motion_axis: Option<u8>,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+    level: u32,
+    origin: [i32; 2],
+    sketch_bitmap: bool,
+    motion_axis: Option<u8>,
 ) -> Result<Vec<f32>, String> {
-    if rect.w > i32::MAX as u32 || rect.h > i32::MAX as u32
+    if rect.w > i32::MAX as u32
+        || rect.h > i32::MAX as u32
         || i64::from(rect.x) + i64::from(rect.w) > i64::from(i32::MAX)
-        || i64::from(rect.y) + i64::from(rect.h) > i64::from(i32::MAX) {
+        || i64::from(rect.y) + i64::from(rect.h) > i64::from(i32::MAX)
+    {
         return Err("Image coordinate bounds exceed integer range".into());
     }
     if image.contains(&0) || size.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -1177,19 +1437,36 @@ pub(crate) fn image_sampling_axes_with_sketch_sampling(
     let dimensions = crate::image_mipmap::level_dimensions(image, level);
     let coordinates = ImageCoordinates::new(paint, size, matrix, rect, dimensions)?
         .with_sketch_magnification(matrix, sketch_bitmap && level == 0)
-        .with_sketch_motion_phase(matrix, if sketch_bitmap && level == 0 { motion_axis } else { None });
+        .with_sketch_motion_phase(
+            matrix,
+            if sketch_bitmap && level == 0 {
+                motion_axis
+            } else {
+                None
+            },
+        );
     let axis_aligned = |m: Transform| m.0[1] == 0. && m.0[2] == 0.;
-    if rect.w <= 2 || rect.h <= 2 || coordinates.pattern.is_some() || coordinates.projection.is_some()
-        || coordinates.paint_inverse.is_some_and(|m| !axis_aligned(m)) {
+    if rect.w <= 2
+        || rect.h <= 2
+        || coordinates.pattern.is_some()
+        || coordinates.projection.is_some()
+        || coordinates.paint_inverse.is_some_and(|m| !axis_aligned(m))
+    {
         return Ok(Vec::new());
     }
     let offset = match sample {
-        Some(i) => *crate::fidelity::SAMPLE_OFFSETS.get(i).ok_or("Invalid image sample index")?,
+        Some(i) => *crate::fidelity::SAMPLE_OFFSETS
+            .get(i)
+            .ok_or("Invalid image sample index")?,
         None => (0.5, 0.5),
     };
     let span = rect.w.max(rect.h) as usize;
-    let count = span.checked_mul(8).ok_or("Sampling coordinate size overflow")?;
-    if count > 16_777_216 { return Err("Sampling coordinate field exceeds 64 MiB".into()); }
+    let count = span
+        .checked_mul(8)
+        .ok_or("Sampling coordinate size overflow")?;
+    if count > 16_777_216 {
+        return Err("Sampling coordinate field exceeds 64 MiB".into());
+    }
     // With no cross-axis paint transform, each coordinate is monotone in the
     // other device axis. Certify BOTH endpoint cell/fraction bits for every
     // row/column of this sample plane, without zeroing tiny rotation coefficients.
@@ -1208,15 +1485,31 @@ pub(crate) fn image_sampling_axes_with_sketch_sampling(
             let x = rect.x + if axis == 0 { index as i32 } else { 0 };
             let y = rect.y + if axis == 1 { index as i32 } else { 0 };
             let first = Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1);
-            let last = if axis == 0 { Point::new(first.x, f64::from(rect.bottom() - 1) + offset.1) }
-                else { Point::new(f64::from(rect.right() - 1) + offset.0, first.y) };
-            let Some(a) = mapping.sample(first) else { return Ok(Vec::new()); };
-            let Some(b) = mapping.sample(last) else { return Ok(Vec::new()); };
-            if !a.same_bits(&b) { return Ok(Vec::new()); }
-            if values.is_empty() {
-                values.try_reserve_exact(count).map_err(|_| "Sampling coordinate allocation failed")?;
+            let last = if axis == 0 {
+                Point::new(first.x, f64::from(rect.bottom() - 1) + offset.1)
+            } else {
+                Point::new(f64::from(rect.right() - 1) + offset.0, first.y)
+            };
+            let Some(a) = mapping.sample(first) else {
+                return Ok(Vec::new());
+            };
+            let Some(b) = mapping.sample(last) else {
+                return Ok(Vec::new());
+            };
+            if !a.same_bits(&b) {
+                return Ok(Vec::new());
             }
-            values.extend([a.cell as f32 + *shift as f32, a.fraction, f32::from(a.region == 0), -1.]);
+            if values.is_empty() {
+                values
+                    .try_reserve_exact(count)
+                    .map_err(|_| "Sampling coordinate allocation failed")?;
+            }
+            values.extend([
+                a.cell as f32 + *shift as f32,
+                a.fraction,
+                f32::from(a.region == 0),
+                -1.,
+            ]);
         }
         values.resize((axis + 1) * span * 4, 0.);
     }
@@ -1447,7 +1740,12 @@ pub(crate) struct GradientCoordinates {
 }
 pub mod phase_field;
 impl GradientCoordinates {
-    pub(crate) fn new(paint: &Paint, size: [f64; 2], matrix: Transform, bounds: Rect) -> Result<Self, String> {
+    pub(crate) fn new(
+        paint: &Paint,
+        size: [f64; 2],
+        matrix: Transform,
+        bounds: Rect,
+    ) -> Result<Self, String> {
         let inverse = matrix.inverse_composed(bounds)?;
         let mut offsets: Vec<f64> = paint.stops.iter().map(|s| s.offset).collect();
         offsets.sort_by(f64::total_cmp);
@@ -1457,7 +1755,11 @@ impl GradientCoordinates {
             "linear" if paint.transform.is_some() => GradientShape::LinearPlane,
             "linear" => {
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
-                GradientShape::Linear { sin, cos, norm: (cos.abs() + sin.abs()).max(1e-12) }
+                GradientShape::Linear {
+                    sin,
+                    cos,
+                    norm: (cos.abs() + sin.abs()).max(1e-12),
+                }
             }
             "angular" => GradientShape::Angular(paint.angle.to_radians()),
             "diamond" => {
@@ -1476,14 +1778,15 @@ impl GradientCoordinates {
             fixed_gradient: if active_paint_projection().is_some() {
                 None
             } else {
-                crate::fixed_gradient::FixedGradient::new(
-                    paint, inverse, size, bounds,
-                )?
+                crate::fixed_gradient::FixedGradient::new(paint, inverse, size, bounds)?
             },
             offsets,
         })
     }
-    pub(crate) fn with_projection(mut self, projection: Option<crate::spatial::PaintProjection>) -> Self {
+    pub(crate) fn with_projection(
+        mut self,
+        projection: Option<crate::spatial::PaintProjection>,
+    ) -> Self {
         self.projection = projection;
         if projection.is_some() {
             self.fixed_gradient = None;
@@ -1495,7 +1798,9 @@ impl GradientCoordinates {
             return None;
         }
         let point = self.inverse.point(device);
-        let local = self.projection.map_or(point, |projection| projection.point(point));
+        let local = self
+            .projection
+            .map_or(point, |projection| projection.point(point));
         if !local.finite() {
             return None;
         }
@@ -1531,10 +1836,13 @@ impl GradientCoordinates {
     fn gradient_t(&self, u: f64, v: f64) -> f64 {
         match self.shape {
             GradientShape::LinearPlane => u,
-            GradientShape::Linear { sin, cos, norm } =>
-                ((u - 0.5) * cos + (v - 0.5) * sin) / norm + 0.5,
-            GradientShape::Angular(angle) =>
-                ((v - 0.5).atan2(u - 0.5) - angle).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU,
+            GradientShape::Linear { sin, cos, norm } => {
+                ((u - 0.5) * cos + (v - 0.5) * sin) / norm + 0.5
+            }
+            GradientShape::Angular(angle) => {
+                ((v - 0.5).atan2(u - 0.5) - angle).rem_euclid(std::f64::consts::TAU)
+                    / std::f64::consts::TAU
+            }
             GradientShape::Diamond { sin, cos } => {
                 ((cos * (u - 0.5) + sin * (v - 0.5)).abs()
                     + (-sin * (u - 0.5) + cos * (v - 0.5)).abs())
@@ -1549,35 +1857,63 @@ impl GradientCoordinates {
 /// Exact one-axis storage for linear gradients whose existing fixed-point
 /// coordinate map has a zero coefficient. Empty means use the dense field.
 /// Header is [width,height,0,0], followed by unchanged RGBA32F parameters.
-pub fn gradient_sampling_axes(rect:Rect,matrix:Transform,size:[f64;2],paint:&Paint,sample:Option<usize>)->Result<Vec<f32>,String>{
-    if paint.kind!="linear"||rect.w==0||rect.h==0{return Ok(Vec::new());}
-    let coordinates=GradientCoordinates::new(paint,size,matrix,rect)?;
-    if coordinates.projection.is_some(){return Ok(Vec::new());}
-    let (no_x,no_y)=if let Some(fixed)=coordinates.fixed_gradient.as_ref(){
-        (fixed.words[0].iter().all(|word|*word==0),fixed.words[1].iter().all(|word|*word==0))
-    }else{
+pub fn gradient_sampling_axes(
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+) -> Result<Vec<f32>, String> {
+    if paint.kind != "linear" || rect.w == 0 || rect.h == 0 {
+        return Ok(Vec::new());
+    }
+    let coordinates = GradientCoordinates::new(paint, size, matrix, rect)?;
+    if coordinates.projection.is_some() {
+        return Ok(Vec::new());
+    }
+    let (no_x, no_y) = if let Some(fixed) = coordinates.fixed_gradient.as_ref() {
+        (
+            fixed.words[0].iter().all(|word| *word == 0),
+            fixed.words[1].iter().all(|word| *word == 0),
+        )
+    } else {
         // Distant source tiles deliberately keep the original binary64 map.
         // Do not infer separation by algebraically combining its stages:
         // prove an unused input term is the SAME signed zero everywhere.
-        let Some(t)=coordinates.paint_inverse else{return Ok(Vec::new())};
-        let m=coordinates.inverse.0;
-        let xs=[f64::from(rect.x),f64::from(rect.x)+f64::from(rect.w)];
-        let ys=[f64::from(rect.y),f64::from(rect.y)+f64::from(rect.h)];
-        let sign_fixed=|v:&[f64]|v.iter().all(|v|v.is_finite()&&*v>0.)||v.iter().all(|v|v.is_finite()&&*v<0.);
-        let corners=std::array::from_fn::<_,4,_>(|i|coordinates.inverse.point(Point::new(xs[i/2],ys[i%2])));
-        let us=corners.map(|p|p.x/size[0]);
-        let vs=corners.map(|p|p.y/size[1]);
-        (t.0[0]==0.&&m[1]==0.&&sign_fixed(&xs)&&sign_fixed(&us),
-         t.0[2]==0.&&m[2]==0.&&sign_fixed(&ys)&&sign_fixed(&vs))
+        let Some(t) = coordinates.paint_inverse else {
+            return Ok(Vec::new());
+        };
+        let m = coordinates.inverse.0;
+        let xs = [f64::from(rect.x), f64::from(rect.x) + f64::from(rect.w)];
+        let ys = [f64::from(rect.y), f64::from(rect.y) + f64::from(rect.h)];
+        let sign_fixed = |v: &[f64]| {
+            v.iter().all(|v| v.is_finite() && *v > 0.) || v.iter().all(|v| v.is_finite() && *v < 0.)
+        };
+        let corners = std::array::from_fn::<_, 4, _>(|i| {
+            coordinates.inverse.point(Point::new(xs[i / 2], ys[i % 2]))
+        });
+        let us = corners.map(|p| p.x / size[0]);
+        let vs = corners.map(|p| p.y / size[1]);
+        (
+            t.0[0] == 0. && m[1] == 0. && sign_fixed(&xs) && sign_fixed(&us),
+            t.0[2] == 0. && m[2] == 0. && sign_fixed(&ys) && sign_fixed(&vs),
+        )
     };
-    if !no_x&&!no_y{return Ok(Vec::new());}
-    let region=Rect::new(rect.x,rect.y,if no_x{1}else{rect.w},if no_y{1}else{rect.h});
-    let mut result=vec![region.w as f32,region.h as f32,0.,0.];
+    if !no_x && !no_y {
+        return Ok(Vec::new());
+    }
+    let region = Rect::new(
+        rect.x,
+        rect.y,
+        if no_x { 1 } else { rect.w },
+        if no_y { 1 } else { rect.h },
+    );
+    let mut result = vec![region.w as f32, region.h as f32, 0., 0.];
     // Charge the field that is actually allocated, not the unallocated dense
     // rectangle. Keep coefficients certified against the ORIGINAL geometry
     // domain and let parameter_grid enforce the unchanged 64 MiB allocation
     // and endpoint guards. Dense/nonseparable fields keep their original cap.
-    result.extend(gradient_parameters(region,&coordinates,sample)?);
+    result.extend(gradient_parameters(region, &coordinates, sample)?);
     Ok(result)
 }
 
@@ -1594,64 +1930,113 @@ pub fn gradient_sampling_grid(
 /// Unclamped coordinates of the four pixel centres for a single correlated
 /// sample plane. The display consumer checks stop spacing and colour range
 /// before interpolation. Original geometry bounds still select the inverse.
-pub fn source_linear_parameters(rect:Rect,matrix:Transform,size:[f64;2],paint:&Paint,sample:usize)->Result<Vec<f32>,String>{
+pub fn source_linear_parameters(
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    paint: &Paint,
+    sample: usize,
+) -> Result<Vec<f32>, String> {
     source_linear_planes(rect, matrix, size, paint, sample, 1)
 }
 
 /// The source-layer shader consumes all four phases or declines the brush.
 /// Share the inverse and fixed-gradient setup while preserving each phase's
 /// independent clamp and rejection decisions.
-pub fn source_linear_phase_parameters(rect: Rect, matrix: Transform, size: [f64; 2], paint: &Paint) -> Result<Vec<f32>, String> {
+pub fn source_linear_phase_parameters(
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    paint: &Paint,
+) -> Result<Vec<f32>, String> {
     source_linear_planes(rect, matrix, size, paint, 0, 4)
 }
 
-fn source_linear_planes(rect: Rect, matrix: Transform, size: [f64; 2], paint: &Paint,
-    first: usize, count: usize) -> Result<Vec<f32>, String> {
-    if paint.kind!="linear" || !(2..=32).contains(&paint.stops.len()) || rect.empty() ||
-        rect.w>16384 || rect.h>16384 ||
-        size.iter().any(|v|!v.is_finite()||*v<=0.) {return Ok(Vec::new())}
-    let offsets = crate::fidelity::SAMPLE_OFFSETS.get(first..).and_then(|s| s.get(..count))
+fn source_linear_planes(
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    paint: &Paint,
+    first: usize,
+    count: usize,
+) -> Result<Vec<f32>, String> {
+    if paint.kind != "linear"
+        || !(2..=32).contains(&paint.stops.len())
+        || rect.empty()
+        || rect.w > 16384
+        || rect.h > 16384
+        || size.iter().any(|v| !v.is_finite() || *v <= 0.)
+    {
+        return Ok(Vec::new());
+    }
+    let offsets = crate::fidelity::SAMPLE_OFFSETS
+        .get(first..)
+        .and_then(|s| s.get(..count))
         .ok_or("Invalid image sample index")?;
-    let coordinates=GradientCoordinates::new(paint,size,matrix,rect)?;
-    if coordinates.projection.is_some() { return Ok(Vec::new()); }
-    let mut values=Vec::with_capacity(4 * count);
+    let coordinates = GradientCoordinates::new(paint, size, matrix, rect)?;
+    if coordinates.projection.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::with_capacity(4 * count);
     for offset in offsets {
         let start = values.len();
-        for y in [rect.y,rect.bottom()-1] {for x in [rect.x,rect.right()-1] {
-            let point=Point::new(f64::from(x)+offset.0,f64::from(y)+offset.1);
-            let local=coordinates.inverse.point(point);
-            let uv=Point::new(local.x/size[0],local.y/size[1]);
-            let uv=coordinates.paint_inverse.map_or(uv,|m|m.point(uv));
-            let t=coordinates.fixed_gradient.as_ref().map_or_else(||coordinates.gradient_t(uv.x,uv.y),|g|g.unclamped(point));
-            if !t.is_finite(){return Ok(Vec::new())}
-            values.push(t as f32);
-        }}
+        for y in [rect.y, rect.bottom() - 1] {
+            for x in [rect.x, rect.right() - 1] {
+                let point = Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1);
+                let local = coordinates.inverse.point(point);
+                let uv = Point::new(local.x / size[0], local.y / size[1]);
+                let uv = coordinates.paint_inverse.map_or(uv, |m| m.point(uv));
+                let t = coordinates.fixed_gradient.as_ref().map_or_else(
+                    || coordinates.gradient_t(uv.x, uv.y),
+                    |g| g.unclamped(point),
+                );
+                if !t.is_finite() {
+                    return Ok(Vec::new());
+                }
+                values.push(t as f32);
+            }
+        }
         let plane = &mut values[start..];
-        if plane.iter().all(|v|*v<=0.){plane.fill(0.)}
-        else if plane.iter().all(|v|*v>=1.){plane.fill(1.)}
-        else if plane.iter().any(|v|v.abs()>4.){return Ok(Vec::new())}
+        if plane.iter().all(|v| *v <= 0.) {
+            plane.fill(0.)
+        } else if plane.iter().all(|v| *v >= 1.) {
+            plane.fill(1.)
+        } else if plane.iter().any(|v| v.abs() > 4.) {
+            return Ok(Vec::new());
+        }
     }
     Ok(values)
 }
 /// Chunk computation retains the original inverse-composition domain and
 /// absolute sample coordinates. The full field's existing 64 MiB cap remains.
 pub fn gradient_sampling_grid_region(
-    original: Rect, rect: Rect, matrix: Transform, size: [f64;2], paint: &Paint, sample:Option<usize>,
-) -> Result<Vec<f32>,String> {
+    original: Rect,
+    rect: Rect,
+    matrix: Transform,
+    size: [f64; 2],
+    paint: &Paint,
+    sample: Option<usize>,
+) -> Result<Vec<f32>, String> {
     // The original rectangle determines the same coordinate arithmetic as
     // the full paint. Only the requested window allocates a parameter field.
-    if rect.pixels()>4_194_304 || original.w>16_777_216 || original.h>16_777_216 {
+    if rect.pixels() > 4_194_304 || original.w > 16_777_216 || original.h > 16_777_216 {
         return Err("Parameter field exceeds 64 MiB".into());
     }
-    if rect.x<original.x || rect.y<original.y ||
-        i64::from(rect.x)+i64::from(rect.w)>i64::from(original.x)+i64::from(original.w) ||
-        i64::from(rect.y)+i64::from(rect.h)>i64::from(original.y)+i64::from(original.h) {
+    if rect.x < original.x
+        || rect.y < original.y
+        || i64::from(rect.x) + i64::from(rect.w) > i64::from(original.x) + i64::from(original.w)
+        || i64::from(rect.y) + i64::from(rect.h) > i64::from(original.y) + i64::from(original.h)
+    {
         return Err("Gradient field region exceeds original geometry domain".into());
     }
     let coordinates = GradientCoordinates::new(paint, size, matrix, original)?;
-    gradient_parameters(rect,&coordinates,sample)
+    gradient_parameters(rect, &coordinates, sample)
 }
-fn gradient_parameters(rect:Rect,coordinates:&GradientCoordinates,sample:Option<usize>)->Result<Vec<f32>,String>{
+fn gradient_parameters(
+    rect: Rect,
+    coordinates: &GradientCoordinates,
+    sample: Option<usize>,
+) -> Result<Vec<f32>, String> {
     let offset = match sample {
         Some(i) => *crate::fidelity::SAMPLE_OFFSETS
             .get(i)
@@ -1666,18 +2051,24 @@ fn gradient_parameters(rect:Rect,coordinates:&GradientCoordinates,sample:Option<
 }
 enum SampleImage {
     Surface(Arc<Surface>),
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
     Rows(crate::source_bitmap_pixels::Rows),
 }
 impl SampleImage {
-    fn size(&self)->[u32;2]{match self {
-        Self::Surface(s)=>[s.rect.w,s.rect.h],
-        #[cfg(not(target_arch="wasm32"))] Self::Rows(s)=>[s.width,s.height],
-    }}
-    fn at(&self,x:i32,y:i32)->Pixel{match self{
-        Self::Surface(s)=>s.at(x,y),
-        #[cfg(not(target_arch="wasm32"))] Self::Rows(s)=>s.at(x,y),
-    }}
+    fn size(&self) -> [u32; 2] {
+        match self {
+            Self::Surface(s) => [s.rect.w, s.rect.h],
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Rows(s) => [s.width, s.height],
+        }
+    }
+    fn at(&self, x: i32, y: i32) -> Pixel {
+        match self {
+            Self::Surface(s) => s.at(x, y),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Rows(s) => s.at(x, y),
+        }
+    }
 }
 pub struct Sampler {
     linear_sampling: bool,
@@ -1720,7 +2111,11 @@ fn span_bytes(rows: (u32, u32), row_bytes: usize) -> Option<usize> {
     ((rows.1 - rows.0) as usize).checked_mul(row_bytes)
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn rotated_window_fits(coords: &ImageCoordinates, rect: Rect, row_bytes: usize) -> Option<(u32, u32)> {
+fn rotated_window_fits(
+    coords: &ImageCoordinates,
+    rect: Rect,
+    row_bytes: usize,
+) -> Option<(u32, u32)> {
     let rows = coords.source_texel_rows(rect)?;
     let bytes = span_bytes(rows, row_bytes)?;
     (bytes <= ROTATION_SCRATCH_LIMIT).then_some(rows)
@@ -1750,7 +2145,11 @@ fn max_rotated_extent(limit: u32, mut fits: impl FnMut(u32) -> bool) -> u32 {
 /// already crosses more source rows than the scratch can hold. Tiles advance
 /// by their own height so the next strip does not reread the same rows per pixel.
 #[cfg(not(target_arch = "wasm32"))]
-fn partition_rotated(coords: &ImageCoordinates, bounds: Rect, row_bytes: usize) -> Option<Vec<RotatedWindow>> {
+fn partition_rotated(
+    coords: &ImageCoordinates,
+    bounds: Rect,
+    row_bytes: usize,
+) -> Option<Vec<RotatedWindow>> {
     let mut windows = Vec::new();
     let mut y = bounds.y;
     let bottom = bounds.checked_bottom()?;
@@ -1835,7 +2234,13 @@ impl SharedPaint<'_> {
     // Interpolate the same quantized stops as the scalar byte painter.
     // Interpolating normalized floats first moves exact half-code ties.
     pub(crate) fn at_rgba8(&self, device: Point) -> Pixel {
-        if let Self::Gradient { coordinates, byte_stops, opacity, ramp: None, .. } = self
+        if let Self::Gradient {
+            coordinates,
+            byte_stops,
+            opacity,
+            ramp: None,
+            ..
+        } = self
             && let Some(pixel) = byte_gradient(coordinates, byte_stops, *opacity, device)
         {
             return pixel;
@@ -1846,7 +2251,14 @@ impl SharedPaint<'_> {
     pub(crate) fn at(&self, device: crate::math::Point) -> Pixel {
         match self {
             Self::Solid(pixel) => *pixel,
-            Self::Gradient { opacity, base, coordinates, stops, ramp, .. } => {
+            Self::Gradient {
+                opacity,
+                base,
+                coordinates,
+                stops,
+                ramp,
+                ..
+            } => {
                 let color = match coordinates.locate(device) {
                     None => *base,
                     Some((left, right, k)) => {
@@ -1904,7 +2316,12 @@ impl Sampler {
         } else {
             adjust.apply_srgb(straight)
         };
-        Pixel([straight[0] * alpha, straight[1] * alpha, straight[2] * alpha, alpha])
+        Pixel([
+            straight[0] * alpha,
+            straight[1] * alpha,
+            straight[2] * alpha,
+            alpha,
+        ])
     }
     pub fn solid_rgba8(&self) -> Option<Pixel> {
         (self.kind == "solid").then(|| premultiply_byte_color(self.base, self.opacity))
@@ -1919,7 +2336,12 @@ impl Sampler {
         Self::with_sketch_bitmap(p, n, m, samples, images, false, None)
     }
     pub(crate) fn with_sketch_bitmap(
-        p: &Paint, n: &Node, m: Transform, samples: Rect, images: &mut Images, sketch_bitmap: bool,
+        p: &Paint,
+        n: &Node,
+        m: Transform,
+        samples: Rect,
+        images: &mut Images,
+        sketch_bitmap: bool,
         motion_axis: Option<u8>,
     ) -> Result<Self, String> {
         if !p.opacity.is_finite() || !p.angle.is_finite() {
@@ -1942,33 +2364,51 @@ impl Sampler {
         let (image, first_sketch_mip) = if p.kind == "image" {
             let uri = p.image.as_deref().ok_or("Image fill has no asset")?;
             let ordinary = |images: &mut Images| -> Result<(Option<SampleImage>, bool), String> {
-            let base = images.image(uri)?;
-            // Coordinate compilation and surface must agree on the level, so
-            // the selection stays inside the same pure geometry the exported
-            // grid compilers use.
-            let level = if n.paint_projection.is_some() {
-                0
-            } else if images.mips_enabled() {
-                image_mip_level(
-                    samples,
-                    m,
-                    [n.width, n.height],
-                    [base.rect.w, base.rect.h],
-                    p,
-                )?
-                .min(crate::image_mipmap::mip_levels([base.rect.w, base.rect.h]) - 1)
-            } else if sketch_bitmap && images.settings.is_none() && uri.starts_with("data:") {
-                sketch_bitmap_mip_level(samples, m, [n.width, n.height], [base.rect.w, base.rect.h], p)?
-            } else {
-                0
+                let base = images.image(uri)?;
+                // Coordinate compilation and surface must agree on the level, so
+                // the selection stays inside the same pure geometry the exported
+                // grid compilers use.
+                let level = if n.paint_projection.is_some() {
+                    0
+                } else if images.mips_enabled() {
+                    image_mip_level(
+                        samples,
+                        m,
+                        [n.width, n.height],
+                        [base.rect.w, base.rect.h],
+                        p,
+                    )?
+                    .min(crate::image_mipmap::mip_levels([base.rect.w, base.rect.h]) - 1)
+                } else if sketch_bitmap && images.settings.is_none() && uri.starts_with("data:") {
+                    sketch_bitmap_mip_level(
+                        samples,
+                        m,
+                        [n.width, n.height],
+                        [base.rect.w, base.rect.h],
+                        p,
+                    )?
+                } else {
+                    0
+                };
+                let first_sketch_mip = sketch_bitmap
+                    && !images.mips_enabled()
+                    && images.settings.is_none()
+                    && level == 1;
+                Ok((
+                    Some(SampleImage::Surface(
+                        images.image_at_selected_level(uri, level)?,
+                    )),
+                    first_sketch_mip,
+                ))
             };
-            let first_sketch_mip = sketch_bitmap && !images.mips_enabled() && images.settings.is_none() && level == 1;
-            Ok((Some(SampleImage::Surface(images.image_at_selected_level(uri, level)?)), first_sketch_mip))
-            };
-            #[cfg(not(target_arch="wasm32"))]
+            #[cfg(not(target_arch = "wasm32"))]
             {
                 if crate::source_bitmap_pixels::is_source(uri) && !images.mips_enabled() {
-                    let asset = images.source.as_ref().ok_or("Sketch source bitmap is not open")?.resolve(uri)?;
+                    let asset = images
+                        .source
+                        .as_ref()
+                        .ok_or("Sketch source bitmap is not open")?
+                        .resolve(uri)?;
                     // The large-document editor keeps its PNG in the owned
                     // source directory. Use the same admitted shrink policy
                     // as an inline Sketch bitmap before choosing streamed rows.
@@ -1980,7 +2420,12 @@ impl Sampler {
                         0
                     };
                     if level > 0 {
-                        (Some(SampleImage::Surface(images.image_at_selected_level(uri, level)?)), level == 1)
+                        (
+                            Some(SampleImage::Surface(
+                                images.image_at_selected_level(uri, level)?,
+                            )),
+                            level == 1,
+                        )
                     } else if let Some(rows) = asset.raw(images.settings)? {
                         (Some(SampleImage::Rows(rows)), false)
                     } else {
@@ -1990,7 +2435,7 @@ impl Sampler {
                     ordinary(images)?
                 }
             }
-            #[cfg(target_arch="wasm32")]
+            #[cfg(target_arch = "wasm32")]
             ordinary(images)?
         } else {
             (None, false)
@@ -1998,39 +2443,60 @@ impl Sampler {
         let image_coordinates = image
             .as_ref()
             .map(|image| {
-                ImageCoordinates::new(
-                    p,
-                    [n.width, n.height],
-                    m,
-                    samples,
-                    image.size(),
+                ImageCoordinates::new(p, [n.width, n.height], m, samples, image.size()).map(
+                    |coords| {
+                        coords
+                            .with_projection(n.copied_paint_projection())
+                            .with_sketch_magnification(
+                                m,
+                                sketch_bitmap
+                                    && !images.mips_enabled()
+                                    && images.settings.is_none()
+                                    && p.image
+                                        .as_deref()
+                                        .is_some_and(|uri| uri.starts_with("data:"))
+                                    && p.adjust.is_none(),
+                            )
+                            .with_sketch_motion_phase(
+                                m,
+                                if p.adjust.is_none()
+                                    && images.settings.is_none()
+                                    && p.image
+                                        .as_deref()
+                                        .is_some_and(|uri| uri.starts_with("data:"))
+                                    && !images.mips_enabled()
+                                {
+                                    motion_axis
+                                } else {
+                                    None
+                                },
+                            )
+                    },
                 )
-                .map(|coords| coords.with_projection(n.copied_paint_projection()).with_sketch_magnification(m,
-                    sketch_bitmap && !images.mips_enabled() && images.settings.is_none()
-                        && p.image.as_deref().is_some_and(|uri| uri.starts_with("data:"))
-                        && p.adjust.is_none())
-                    .with_sketch_motion_phase(m, if p.adjust.is_none() && images.settings.is_none()
-                        && p.image.as_deref().is_some_and(|uri| uri.starts_with("data:")) && !images.mips_enabled()
-                        { motion_axis } else { None }))
             })
             .transpose()?;
-        let sketch_png_footprint = first_sketch_mip && images.sketch_png_footprint
-            && image_coordinates.as_ref().is_some_and(ImageCoordinates::sketch_small_residual_shrink);
+        let sketch_png_footprint = first_sketch_mip
+            && images.sketch_png_footprint
+            && image_coordinates
+                .as_ref()
+                .is_some_and(ImageCoordinates::sketch_small_residual_shrink);
         let [a, _, _, d, x, y] = m.0;
         let integer = |v: f64| (v - v.round()).abs() <= 1e-9;
         let raster_extent = |v: f64| if integer(v) { v.round() } else { v.ceil() };
-        let sketch_png_raster_size = (sketch_png_footprint && p.fit == "stretch"
-            && a > 0. && d > 0. && integer(x) && integer(y))
-            .then(|| [raster_extent(n.width * a), raster_extent(n.height * d)])
-            .filter(|size| size.iter().all(|&axis| axis.is_finite() && axis >= 2.));
+        let sketch_png_raster_size = (sketch_png_footprint
+            && p.fit == "stretch"
+            && a > 0.
+            && d > 0.
+            && integer(x)
+            && integer(y))
+        .then(|| [raster_extent(n.width * a), raster_extent(n.height * d)])
+        .filter(|size| size.iter().all(|&axis| axis.is_finite() && axis >= 2.));
         let gradient_coordinates =
             if matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond") {
-                Some(GradientCoordinates::new(
-                    p,
-                    [n.width, n.height],
-                    m,
-                    samples,
-                )?.with_projection(n.copied_paint_projection()))
+                Some(
+                    GradientCoordinates::new(p, [n.width, n.height], m, samples)?
+                        .with_projection(n.copied_paint_projection()),
+                )
             } else {
                 None
             };
@@ -2093,18 +2559,26 @@ impl Sampler {
         self.rotated_windows.take()
     }
     pub(crate) fn cover_rotated_rows(
-        &self, y0: u32, y1: u32, budget: &crate::memory::Budget,
+        &self,
+        y0: u32,
+        y1: u32,
+        budget: &crate::memory::Budget,
     ) -> Result<(), String> {
         match &self.image {
             #[cfg(not(target_arch = "wasm32"))]
             Some(SampleImage::Rows(rows)) => rows.cover_rows_with_budget(y0, y1, budget),
-            _ => { let _ = (y0, y1, budget); Ok(()) }
+            _ => {
+                let _ = (y0, y1, budget);
+                Ok(())
+            }
         }
     }
     fn plan_rotated_windows(&self, bounds: Rect) -> Option<Vec<RotatedWindow>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let (Some(SampleImage::Rows(rows)), Some(coords)) = (&self.image, &self.image_coordinates) else {
+            let (Some(SampleImage::Rows(rows)), Some(coords)) =
+                (&self.image, &self.image_coordinates)
+            else {
                 return None;
             };
             if bounds.empty() || !coords.device_x_moves_source_y() {
@@ -2170,12 +2644,24 @@ impl Sampler {
         }
         let sx = (e10.x - e00.x).abs();
         let sy = (e01.y - e00.y).abs();
-        let minimum = if self.sketch_cover_fill_footprint { 1.3 } else { 1.5 };
+        let minimum = if self.sketch_cover_fill_footprint {
+            1.3
+        } else {
+            1.5
+        };
         if !(minimum..2.5).contains(&sx) || !(minimum..2.5).contains(&sy) {
             return None;
         }
-        let (x_lo, x_hi) = if e00.x <= e10.x { (e00.x, e10.x) } else { (e10.x, e00.x) };
-        let (y_lo, y_hi) = if e00.y <= e01.y { (e00.y, e01.y) } else { (e01.y, e00.y) };
+        let (x_lo, x_hi) = if e00.x <= e10.x {
+            (e00.x, e10.x)
+        } else {
+            (e10.x, e00.x)
+        };
+        let (y_lo, y_hi) = if e00.y <= e01.y {
+            (e00.y, e01.y)
+        } else {
+            (e01.y, e00.y)
+        };
         let [iw, ih] = image.size();
         let y_start = y_lo.floor().max(0.) as i32;
         let y_end = y_hi.ceil().min(f64::from(ih)) as i32;
@@ -2218,7 +2704,11 @@ impl Sampler {
         // Stretch and cover footprints lie in the image, so the in-bounds
         // weight is the footprint. Contain's letterbox is empty texels:
         // dividing by the full footprint keeps that margin transparent.
-        let denom = if coords.fit == "contain" { full } else { weight };
+        let denom = if coords.fit == "contain" {
+            full
+        } else {
+            weight
+        };
         Some(Pixel(sum.map(|value| {
             let averaged = value / denom;
             if self.encoded_texels {
@@ -2242,18 +2732,32 @@ impl Sampler {
             {
                 return self.at(device);
             }
-            return self.gradient_coordinates.as_ref()
+            return self
+                .gradient_coordinates
+                .as_ref()
                 .and_then(|g| byte_gradient(g, &self.byte_stops, self.opacity, device))
                 .unwrap_or_else(|| self.at(device));
         };
         if let Some(filtered) = self.half_scale_stretch(image, device) {
-            let opacity = if self.adjust.is_some() { 1. } else { self.opacity };
-            let sampled = Pixel(filtered.0.map(|v| ((v * 255.) * opacity).round_ties_even() / 255.));
+            let opacity = if self.adjust.is_some() {
+                1.
+            } else {
+                self.opacity
+            };
+            let sampled = Pixel(
+                filtered
+                    .0
+                    .map(|v| ((v * 255.) * opacity).round_ties_even() / 255.),
+            );
             if self.adjust.is_none() {
                 return sampled;
             }
             let adjusted = self.adjusted(sampled);
-            return Pixel(adjusted.0.map(|v| ((v * 255.) * self.opacity).round_ties_even() / 255.));
+            return Pixel(
+                adjusted
+                    .0
+                    .map(|v| ((v * 255.) * self.opacity).round_ties_even() / 255.),
+            );
         }
         let Some([x, y]) = self
             .image_coordinates
@@ -2262,11 +2766,17 @@ impl Sampler {
         else {
             return Pixel::default();
         };
-        let opacity=if self.adjust.is_some(){1.}else{self.opacity};
-        let sampled=match image {
-            SampleImage::Surface(image)=>image.sample_rgba8_index(x,y,opacity),
-            #[cfg(not(target_arch="wasm32"))]
-            SampleImage::Rows(image)=>crate::blend::sample_rgba8_index_from(x,y,opacity,|x,y|image.at(x,y)),
+        let opacity = if self.adjust.is_some() {
+            1.
+        } else {
+            self.opacity
+        };
+        let sampled = match image {
+            SampleImage::Surface(image) => image.sample_rgba8_index(x, y, opacity),
+            #[cfg(not(target_arch = "wasm32"))]
+            SampleImage::Rows(image) => {
+                crate::blend::sample_rgba8_index_from(x, y, opacity, |x, y| image.at(x, y))
+            }
         };
         if self.adjust.is_none() {
             return sampled;
@@ -2274,14 +2784,20 @@ impl Sampler {
         // Byte path: adjustments run on the unpremultiplied f32 texel, then
         // paint opacity re-quantizes once, mirroring the sampling boundary.
         let adjusted = self.adjusted(sampled);
-        Pixel(adjusted.0.map(|v| ((v * 255.) * self.opacity).round_ties_even() / 255.))
+        Pixel(
+            adjusted
+                .0
+                .map(|v| ((v * 255.) * self.opacity).round_ties_even() / 255.),
+        )
     }
     fn sample_sketch_png_mip(&self, image: &SampleImage, point: Point) -> Option<Pixel> {
         let [w, h] = image.size();
         let footprint = |position: f64, extent: u32| {
             let center = (position - 0.5).round();
             // Preserve the established edge and partial-coverage sampling.
-            if center < 2. || center + 2. >= f64::from(extent) { return None; }
+            if center < 2. || center + 2. >= f64::from(extent) {
+                return None;
+            }
             let delta = position - 0.5 - center;
             let left = 0.5 * (0.5 - delta).powi(2);
             let right = 0.5 * (0.5 + delta).powi(2);
@@ -2297,17 +2813,29 @@ impl Sampler {
                 // raster before resolving the fractional destination extent.
                 // The fractional phase is quantized to eighths, as measured
                 // by sweeping the same image across export widths.
-                const MIX: [f64; 9] = [0., 1./16., 2./16., 4./16., 0.5, 12./16., 14./16., 15./16., 1.];
+                const MIX: [f64; 9] = [
+                    0.,
+                    1. / 16.,
+                    2. / 16.,
+                    4. / 16.,
+                    0.5,
+                    12. / 16.,
+                    14. / 16.,
+                    15. / 16.,
+                    1.,
+                ];
                 let q = (coordinate * raster / f64::from(texture) - 0.5).clamp(0., raster - 1.);
                 let left = q.floor();
-                let fraction = MIX[((q-left)*8.).round() as usize];
-                let scale = f64::from(texture - 1)/(raster - 1.);
+                let fraction = MIX[((q - left) * 8.).round() as usize];
+                let scale = f64::from(texture - 1) / (raster - 1.);
                 let (start, first) = footprint((left + fraction.floor()) * scale + 0.5, texture)?;
                 let mut result = [first[0], first[1], first[2], 0., 0.];
                 if fraction > 0. && fraction < 1. {
                     let (next, second) = footprint((left + 1.) * scale + 0.5, texture)?;
-                    let offset = (next-start) as usize;
-                    if offset > 2 { return None; }
+                    let offset = (next - start) as usize;
+                    if offset > 2 {
+                        return None;
+                    }
                     for weight in &mut result {
                         *weight *= 1. - fraction;
                     }
@@ -2317,20 +2845,25 @@ impl Sampler {
                 }
                 Some((start, result))
             };
-            if let (Some(horizontal), Some(vertical)) =
-                (axis_weights(point.x, w, width), axis_weights(point.y, h, height))
-            {
-                (x,wx) = horizontal;
-                (y,wy) = vertical;
+            if let (Some(horizontal), Some(vertical)) = (
+                axis_weights(point.x, w, width),
+                axis_weights(point.y, h, height),
+            ) {
+                (x, wx) = horizontal;
+                (y, wy) = vertical;
             }
         }
         // Merge the separable weights before fetching texels so the
         // intermediate raster never needs a surface.
         let mut sum = [0.; 4];
         for (j, wy) in wy.into_iter().enumerate() {
-            if wy == 0. { continue; }
+            if wy == 0. {
+                continue;
+            }
             for (i, wx) in wx.into_iter().enumerate() {
-                if wx == 0. { continue; }
+                if wx == 0. {
+                    continue;
+                }
                 let weight = wx * wy;
                 let pixel = image.at(x + i as i32, y + j as i32);
                 for (out, value) in sum.iter_mut().zip(pixel.0) {
@@ -2351,13 +2884,16 @@ impl Sampler {
             match self.image_coordinates.as_ref().and_then(|c| c.at(device)) {
                 None => Pixel::default(),
                 Some(q) => {
-                    let filtered = self.sketch_png_footprint.then(|| self.sample_sketch_png_mip(image, q)).flatten();
+                    let filtered = self
+                        .sketch_png_footprint
+                        .then(|| self.sample_sketch_png_mip(image, q))
+                        .flatten();
                     let sampled = if let Some(filtered) = filtered {
                         filtered
                     } else if self.linear_sampling {
-                        crate::blend::sample_linear_from(q.x,q.y,|x,y|image.at(x,y))
+                        crate::blend::sample_linear_from(q.x, q.y, |x, y| image.at(x, y))
                     } else {
-                        crate::blend::sample_from(q.x,q.y,|x,y|image.at(x,y))
+                        crate::blend::sample_from(q.x, q.y, |x, y| image.at(x, y))
                     };
                     self.adjusted(sampled)
                 }
@@ -2405,7 +2941,7 @@ impl Sampler {
         if inverse[1] != 0. || inverse[2] != 0. {
             return None;
         }
-        #[cfg_attr(target_arch="wasm32", allow(irrefutable_let_patterns))]
+        #[cfg_attr(target_arch = "wasm32", allow(irrefutable_let_patterns))]
         let SampleImage::Surface(image) = self.image.as_ref()? else {
             return None;
         };
@@ -2493,7 +3029,6 @@ impl Sampler {
         })
     }
 }
-
 
 #[derive(Clone, Copy)]
 struct PlainAxis {
@@ -2666,14 +3201,25 @@ mod tests {
     use super::*;
 
     fn fields_match_dense(
-        rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
-        sample: Option<usize>, origin: [i32; 2],
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        paint: &Paint,
+        sample: Option<usize>,
+        origin: [i32; 2],
     ) {
-        let dense = image_sampling_grid_placed(rect, matrix, size, image, paint, sample, 0, origin).unwrap();
+        let dense = image_sampling_grid_placed(rect, matrix, size, image, paint, sample, 0, origin)
+            .unwrap();
         let field = image_sampling_field_with_sketch_sampling(
             rect, matrix, size, image, paint, sample, 0, origin, false, None,
-        ).unwrap();
-        assert_eq!(field.get(3), Some(&-1.), "separable bitmap drag must keep compact axes");
+        )
+        .unwrap();
+        assert_eq!(
+            field.get(3),
+            Some(&-1.),
+            "separable bitmap drag must keep compact axes"
+        );
         let span = rect.w.max(rect.h) as usize;
         assert_eq!(field.len(), span * 8);
         assert!(field.len() < dense.len());
@@ -2699,38 +3245,99 @@ mod tests {
     fn large_bitmap_drag_field_matches_dense_grid() {
         let stretch: Paint = serde_json::from_value(serde_json::json!(
             {"kind":"image","fit":"stretch","color":"#ffffff"}
-        )).unwrap();
+        ))
+        .unwrap();
         let contain: Paint = serde_json::from_value(serde_json::json!(
             {"kind":"image","fit":"contain","color":"#ffffff"}
-        )).unwrap();
+        ))
+        .unwrap();
         let rect = Rect::new(17, 9, 960, 540);
         let matrix = Transform([1., 0., 0., 1., 17.25, 9.5]);
         let size = [960., 540.];
         let image = [2048, 1536];
         fields_match_dense(rect, matrix, size, image, &stretch, Some(0), [0, 0]);
         fields_match_dense(rect, matrix, size, image, &stretch, Some(2), [4, 7]);
-        fields_match_dense(Rect::new(3, 5, 180, 140), Transform([1., 0., 0., 1., 3.125, 5.375]),
-            [180., 140.], [64, 96], &contain, Some(1), [0, 0]);
+        fields_match_dense(
+            Rect::new(3, 5, 180, 140),
+            Transform([1., 0., 0., 1., 3.125, 5.375]),
+            [180., 140.],
+            [64, 96],
+            &contain,
+            Some(1),
+            [0, 0],
+        );
         let base = image_sampling_field_with_sketch_sampling(
-            rect, matrix, size, image, &stretch, Some(0), 0, [0, 0], false, None,
-        ).unwrap();
+            rect,
+            matrix,
+            size,
+            image,
+            &stretch,
+            Some(0),
+            0,
+            [0, 0],
+            false,
+            None,
+        )
+        .unwrap();
         let translated = image_sampling_field_with_sketch_sampling(
-            Rect::new(18, 11, 960, 540), Transform([1., 0., 0., 1., 18.25, 11.5]),
-            size, image, &stretch, Some(0), 0, [0, 0], false, None,
-        ).unwrap();
-        assert_eq!(translated, base, "integer device translation keeps local bitmap addresses");
+            Rect::new(18, 11, 960, 540),
+            Transform([1., 0., 0., 1., 18.25, 11.5]),
+            size,
+            image,
+            &stretch,
+            Some(0),
+            0,
+            [0, 0],
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            translated, base,
+            "integer device translation keeps local bitmap addresses"
+        );
         let fractional = image_sampling_field_with_sketch_sampling(
-            rect, Transform([1., 0., 0., 1., 17.4, 9.5]), size, image, &stretch, Some(0), 0, [0, 0], false, None,
-        ).unwrap();
+            rect,
+            Transform([1., 0., 0., 1., 17.4, 9.5]),
+            size,
+            image,
+            &stretch,
+            Some(0),
+            0,
+            [0, 0],
+            false,
+            None,
+        )
+        .unwrap();
         assert_ne!(fractional, base);
         let rotated = Transform([0.6, 0.8, -0.8, 0.6, 4., 6.]);
         let small = Rect::new(0, 0, 12, 10);
         let dense = image_sampling_grid_with_sketch_sampling(
-            small, rotated, [12., 10.], [32, 24], &stretch, Some(1), 0, [0, 0], false, None,
-        ).unwrap();
+            small,
+            rotated,
+            [12., 10.],
+            [32, 24],
+            &stretch,
+            Some(1),
+            0,
+            [0, 0],
+            false,
+            None,
+        )
+        .unwrap();
         let field = image_sampling_field_with_sketch_sampling(
-            small, rotated, [12., 10.], [32, 24], &stretch, Some(1), 0, [0, 0], false, None,
-        ).unwrap();
+            small,
+            rotated,
+            [12., 10.],
+            [32, 24],
+            &stretch,
+            Some(1),
+            0,
+            [0, 0],
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(field, dense);
         assert_ne!(field.get(3), Some(&-1.));
     }
@@ -2739,24 +3346,45 @@ mod tests {
     fn motion_bitmap_phase_keeps_native_replicated_stripe_taps_in_both_fields() {
         let paint: Paint = serde_json::from_value(serde_json::json!({
             "kind":"image","fit":"stretch","color":"#000000"
-        })).unwrap();
+        }))
+        .unwrap();
         for scale in [1, 2] {
             let x = scale * 128;
             let rect = Rect::new(x, scale * 96, 4, 3);
             let s = f64::from(scale);
             let matrix = Transform([s, 0., 0., s, 96. * s + 0.25, 64. * s + 0.375]);
-            let args = (rect, matrix, [64.,64.], [64,64], &paint, None, 0, [0,0], true, Some(0));
-            let (r,m,size,source,paint,phase,level,origin,sketch,axis) = args;
-            let grid = image_sampling_grid_with_sketch_sampling(r,m,size,source,paint,phase,level,origin,sketch,axis).unwrap();
-            let axes = image_sampling_axes_with_sketch_sampling(r,m,size,source,paint,phase,level,origin,sketch,axis).unwrap();
+            let args = (
+                rect,
+                matrix,
+                [64., 64.],
+                [64, 64],
+                &paint,
+                None,
+                0,
+                [0, 0],
+                true,
+                Some(0),
+            );
+            let (r, m, size, source, paint, phase, level, origin, sketch, axis) = args;
+            let grid = image_sampling_grid_with_sketch_sampling(
+                r, m, size, source, paint, phase, level, origin, sketch, axis,
+            )
+            .unwrap();
+            let axes = image_sampling_axes_with_sketch_sampling(
+                r, m, size, source, paint, phase, level, origin, sketch, axis,
+            )
+            .unwrap();
             // The quarter-device-pixel control places 7/8 of the stripe in
             // the first sample and 1/8 beyond the trailing edge, at both DPIs.
-            assert_eq!([grid[0],grid[2]], [31.,0.875]);
+            assert_eq!([grid[0], grid[2]], [31., 0.875]);
             for i in 0..4 {
-                assert_eq!([grid[i*4],grid[i*4+2]], [axes[i*4],axes[i*4+1]]);
+                assert_eq!(
+                    [grid[i * 4], grid[i * 4 + 2]],
+                    [axes[i * 4], axes[i * 4 + 1]]
+                );
             }
             let trail = scale as usize * 4;
-            assert_eq!([grid[trail],grid[trail+2]], [32.,0.875]);
+            assert_eq!([grid[trail], grid[trail + 2]], [32., 0.875]);
         }
     }
 
@@ -2771,11 +3399,23 @@ mod tests {
         ];
         let matrices = [
             Transform([1., 0., 0., 1., 48.35, 36.125]),
-            Transform([0.9902680687415704, 0.13917310096006544, -0.13917310096006544, 0.9902680687415704, 151.2, 92.8]),
+            Transform([
+                0.9902680687415704,
+                0.13917310096006544,
+                -0.13917310096006544,
+                0.9902680687415704,
+                151.2,
+                92.8,
+            ]),
             Transform([-0., 1., -1., 0., 20.5, -4.25]),
             Transform([1.5, 0., 0., 0.75, -12.125, 7.875]),
         ];
-        let rects = [Rect::new(2, -3, 48, 36), Rect::new(54, 26, 96, 70), Rect::new(0, 0, 1, 1), Rect::new(-8, 4, 17, 13)];
+        let rects = [
+            Rect::new(2, -3, 48, 36),
+            Rect::new(54, 26, 96, 70),
+            Rect::new(0, 0, 1, 1),
+            Rect::new(-8, 4, 17, 13),
+        ];
         for paint in &paints {
             let paint: Paint = serde_json::from_value(paint.clone()).unwrap();
             for matrix in matrices {
@@ -2784,20 +3424,49 @@ mod tests {
                         for origin in [[0, 0], [4, -3]] {
                             for image in [[64u32, 40], [7, 7], [1, 5]] {
                                 let actual = image_sampling_grid_with_sketch_sampling(
-                                    rect, matrix, [120., 80.], image, &paint, sample, 0, origin, false, None,
+                                    rect,
+                                    matrix,
+                                    [120., 80.],
+                                    image,
+                                    &paint,
+                                    sample,
+                                    0,
+                                    origin,
+                                    false,
+                                    None,
                                 );
                                 let expected = reference_image_grid(
-                                    rect, matrix, [120., 80.], image, &paint, sample, origin,
+                                    rect,
+                                    matrix,
+                                    [120., 80.],
+                                    image,
+                                    &paint,
+                                    sample,
+                                    origin,
                                 );
                                 match (actual, expected) {
                                     (Ok(actual), Ok(expected)) => {
                                         assert_eq!(actual.len(), expected.len());
-                                        for (i, (left, right)) in actual.iter().zip(expected).enumerate() {
-                                            assert_eq!(left.to_bits(), right.to_bits(), "index {i} fit {} rect {rect:?} image {image:?}", paint.fit);
+                                        for (i, (left, right)) in
+                                            actual.iter().zip(expected).enumerate()
+                                        {
+                                            assert_eq!(
+                                                left.to_bits(),
+                                                right.to_bits(),
+                                                "index {i} fit {} rect {rect:?} image {image:?}",
+                                                paint.fit
+                                            );
                                         }
                                     }
-                                    (Err(left), Err(right)) => assert_eq!(left, right, "fit {} rect {rect:?} image {image:?}", paint.fit),
-                                    (left, right) => panic!("grid status diverged fit {} rect {rect:?} image {image:?}: {left:?} vs {right:?}", paint.fit),
+                                    (Err(left), Err(right)) => assert_eq!(
+                                        left, right,
+                                        "fit {} rect {rect:?} image {image:?}",
+                                        paint.fit
+                                    ),
+                                    (left, right) => panic!(
+                                        "grid status diverged fit {} rect {rect:?} image {image:?}: {left:?} vs {right:?}",
+                                        paint.fit
+                                    ),
                                 }
                             }
                         }
@@ -2808,17 +3477,25 @@ mod tests {
     }
 
     fn reference_image_grid(
-        rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
-        sample: Option<usize>, origin: [i32; 2],
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        paint: &Paint,
+        sample: Option<usize>,
+        origin: [i32; 2],
     ) -> Result<Vec<f32>, String> {
         let offset = match sample {
-            Some(i) => *crate::fidelity::SAMPLE_OFFSETS.get(i).ok_or("Invalid image sample index")?,
+            Some(i) => *crate::fidelity::SAMPLE_OFFSETS
+                .get(i)
+                .ok_or("Invalid image sample index")?,
             None => (0.5, 0.5),
         };
         let coordinates = ImageCoordinates::new(paint, size, matrix, rect, image)?;
-        let mut values = crate::sampling::coordinate_grid(rect, Rect::new(0, 0, image[0], image[1]), |x, y| {
-            coordinates.at(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))
-        })?;
+        let mut values =
+            crate::sampling::coordinate_grid(rect, Rect::new(0, 0, image[0], image[1]), |x, y| {
+                coordinates.at(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))
+            })?;
         if origin != [0, 0] {
             for value in values.chunks_exact_mut(4) {
                 if value[0] != -2. {
@@ -2835,29 +3512,76 @@ mod tests {
         for fit in ["cover", "contain", "stretch"] {
             for inverse in [
                 Transform::default(),
-                Transform([0.0078125, 1.9135106236677394e-18, -1.9135106236677394e-18, 0.0078125, 8.775390625, -0.21484375]),
+                Transform([
+                    0.0078125,
+                    1.9135106236677394e-18,
+                    -1.9135106236677394e-18,
+                    0.0078125,
+                    8.775390625,
+                    -0.21484375,
+                ]),
                 Transform([-0.75, 0.25, -0.125, 1.5, 10., -3.]),
                 Transform([1e300, 0., -0., 1e-300, -0., 0.]),
             ] {
                 for paint_inverse in [None, Some(Transform([0.7, -0., 0., -1.1, 0.2, 0.4]))] {
                     for size in [[1920., 1080.], [31., 19.], [1e-300, 1e300]] {
                         for image in [[1920., 1080.], [1., 1.], [4_294_967_295., 7.]] {
-                            let coordinates = ImageCoordinates { inverse, projection: None, paint_inverse, size, image, fit: fit.into(), pattern: None, sketch_integer_magnification: false, sketch_motion_phase: None,
-                                linear_placement: ImageCoordinates::place_linear_image(paint_inverse, fit, size, image) };
-                            for x in [-2_147_483_648., -0.5, -0., 0., f64::from_bits(0.5f64.to_bits() - 1), 0.5, f64::from_bits(0.5f64.to_bits() + 1), 2_147_483_646.875] {
+                            let coordinates = ImageCoordinates {
+                                inverse,
+                                projection: None,
+                                paint_inverse,
+                                size,
+                                image,
+                                fit: fit.into(),
+                                pattern: None,
+                                sketch_integer_magnification: false,
+                                sketch_motion_phase: None,
+                                linear_placement: ImageCoordinates::place_linear_image(
+                                    paint_inverse,
+                                    fit,
+                                    size,
+                                    image,
+                                ),
+                            };
+                            for x in [
+                                -2_147_483_648.,
+                                -0.5,
+                                -0.,
+                                0.,
+                                f64::from_bits(0.5f64.to_bits() - 1),
+                                0.5,
+                                f64::from_bits(0.5f64.to_bits() + 1),
+                                2_147_483_646.875,
+                            ] {
                                 for y in [-1281.875, -0., 0.125, 0.5, 3480.875] {
                                     let point = coordinates.linear_point(Point::new(x, y));
                                     for (axis, q) in [point.x, point.y].into_iter().enumerate() {
-                                        let actual = ImageLinearAxis::new(&coordinates, axis).sample(Point::new(x, y));
+                                        let actual = ImageLinearAxis::new(&coordinates, axis)
+                                            .sample(Point::new(x, y));
                                         if !q.is_finite() {
                                             assert!(actual.is_none());
                                             continue;
                                         }
                                         let value = q.clamp(0.5, image[axis] - 0.5) - 0.5;
                                         let cell = value.floor();
-                                        let region = if fit != "contain" { 0 } else if q < 0. { -1 } else if q >= image[axis] { 1 } else { 0 };
-                                        let expected = ImageAxisSample { cell, fraction: (value - cell) as f32, region };
-                                        assert!(actual.expect("finite axis").same_bits(&expected), "axis={axis}, fit={fit}, x={x}, y={y}, size={size:?}, image={image:?}");
+                                        let region = if fit != "contain" {
+                                            0
+                                        } else if q < 0. {
+                                            -1
+                                        } else if q >= image[axis] {
+                                            1
+                                        } else {
+                                            0
+                                        };
+                                        let expected = ImageAxisSample {
+                                            cell,
+                                            fraction: (value - cell) as f32,
+                                            region,
+                                        };
+                                        assert!(
+                                            actual.expect("finite axis").same_bits(&expected),
+                                            "axis={axis}, fit={fit}, x={x}, y={y}, size={size:?}, image={image:?}"
+                                        );
                                     }
                                 }
                             }
@@ -2873,7 +3597,10 @@ mod tests {
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
         }))
-        .write_to(&mut std::io::Cursor::new(&mut buffer), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut buffer),
+            image::ImageFormat::Png,
+        )
         .unwrap();
         format!(
             "data:image/png;base64,{}",
@@ -2927,7 +3654,9 @@ mod tests {
             assert!(error.contains("without loss"), "{error}");
         }
         assert!(admit_image_pixels(4096, 4096, None, 0).is_ok());
-        assert!(admit_image_pixels(4096, 2048, Some(crate::color::ColorSettings::default()), 0).is_ok());
+        assert!(
+            admit_image_pixels(4096, 2048, Some(crate::color::ColorSettings::default()), 0).is_ok()
+        );
     }
 
     #[test]
@@ -2935,7 +3664,13 @@ mod tests {
         let uri = png_uri(2, 1);
         let mut images = Images::default();
         images.pixels = 16_777_215;
-        assert!(images.image(&uri).err().expect("over-budget decode must fail").contains("without loss"));
+        assert!(
+            images
+                .image(&uri)
+                .err()
+                .expect("over-budget decode must fail")
+                .contains("without loss")
+        );
         assert_eq!(images.resident_pixels(), 16_777_215);
         assert!(images.cache.is_empty());
     }
@@ -2946,7 +3681,10 @@ mod tests {
         let mut images = Images::default();
         let surface = images.image(&uri).expect("decode succeeds");
         assert_eq!((surface.rect.w, surface.rect.h), (100, 80));
-        assert_eq!(surface.pixels[37], Pixel::rgba(37. / 255., 0., 128. / 255., 1.));
+        assert_eq!(
+            surface.pixels[37],
+            Pixel::rgba(37. / 255., 0., 128. / 255., 1.)
+        );
     }
 
     #[test]
@@ -2956,13 +3694,28 @@ mod tests {
         });
         let mut buffer = Vec::new();
         image::DynamicImage::ImageRgba16(source)
-            .write_to(&mut std::io::Cursor::new(&mut buffer), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut buffer),
+                image::ImageFormat::Png,
+            )
             .unwrap();
-        let uri = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(buffer));
-        assert!(decode(&uri, None, 0).err().expect("SDR cannot silently discard source precision").contains("color-managed"));
-        let (surface, count) = decode(&uri, Some(crate::color::ColorSettings::default()), 0).unwrap();
+        let uri = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(buffer)
+        );
+        assert!(
+            decode(&uri, None, 0)
+                .err()
+                .expect("SDR cannot silently discard source precision")
+                .contains("color-managed")
+        );
+        let (surface, count) =
+            decode(&uri, Some(crate::color::ColorSettings::default()), 0).unwrap();
         assert_eq!((surface.rect.w, surface.rect.h, count), (2, 1, 2));
-        assert!(surface.pixels[1].0[0] > surface.pixels[0].0[0], "adjacent 16-bit samples must not collapse to RGBA8");
+        assert!(
+            surface.pixels[1].0[0] > surface.pixels[0].0[0],
+            "adjacent 16-bit samples must not collapse to RGBA8"
+        );
         assert_eq!(surface.pixels[0].0[3], 1.);
     }
 
@@ -2972,10 +3725,17 @@ mod tests {
             "id":"n", "kind":"rectangle", "width":24, "height":16,
             "fills":[{"kind":"radial","opacity":0.25,"color":"#2ccd29",
                 "stops":[{"offset":0,"color":"#e08149"},{"offset":1,"color":"#428bd1"}]}]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut images = Images::default();
-        let sampler = Sampler::new(&node.fills[0], &node, Transform::default(),
-            Rect::new(0, 0, 24, 16), &mut images).unwrap();
+        let sampler = Sampler::new(
+            &node.fills[0],
+            &node,
+            Transform::default(),
+            Rect::new(0, 0, 24, 16),
+            &mut images,
+        )
+        .unwrap();
         let shared = sampler.shared_paint().unwrap();
         for x in 0..24 {
             for y in 0..16 {
@@ -3215,7 +3975,11 @@ mod tests {
         };
         // Circle center is (100, 100), radius = 50, spread = 24 -> true shadow radius = 74.
         // Cardinal (168, 100) has distance 68 < 74 -> black shadow.
-        assert_eq!(px(168, 100), [0, 0, 0, 255], "cardinal inside spread radius");
+        assert_eq!(
+            px(168, 100),
+            [0, 0, 0, 255],
+            "cardinal inside spread radius"
+        );
         // Diagonal (156, 156) has distance sqrt(56^2 + 56^2) ≈ 79.2 > 74 -> pure white!
         // (Square L∞ dilation put shadow all the way out to (174, 174), painting (156, 156) black.)
         assert_eq!(

@@ -2,7 +2,7 @@
 //! PNG cICP takes precedence over ICC per PNG 3. ICC transforms use moxcms;
 //! unsupported source models fail rather than being mislabeled as sRGB.
 use crate::blend::Pixel;
-use crate::color::{srgb_encode, ColorSettings, ColorSpace};
+use crate::color::{ColorSettings, ColorSpace, srgb_encode};
 use image::{ImageDecoder, Rgba32FImage};
 
 pub fn png_space(bytes: &[u8]) -> Result<Option<ColorSpace>, String> {
@@ -153,87 +153,120 @@ pub struct WorkingTransform {
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! { static ICC_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(any(test, feature = "test-support"))]
-pub fn icc_preparations() -> usize { ICC_PREPARATIONS.with(std::cell::Cell::get) }
+pub fn icc_preparations() -> usize {
+    ICC_PREPARATIONS.with(std::cell::Cell::get)
+}
 fn prepare_icc(icc: &[u8]) -> Result<IccTransform, String> {
-    #[cfg(any(test, feature = "test-support"))] ICC_PREPARATIONS.with(|n|n.set(n.get()+1));
-        use moxcms::{
-            ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
-        };
-        let mut source = ColorProfile::new_from_slice_with_options(
-            icc,
-            ParsingOptions {
-                max_profile_size: 4 * 1024 * 1024,
-                max_allowed_clut_size: 4 * 1024 * 1024,
-                max_allowed_trc_size: 40000,
-            },
-        )
-        .map_err(|e| format!("Invalid ICC profile: {e}"))?;
-        let is_gray = match source.color_space {
-            DataColorSpace::Rgb => false,
-            DataColorSpace::Gray => true,
-            _ => return Err("ICC source must be RGB or Gray; CMYK needs a matching decoder layout".into()),
-        };
-        if source.cicp.is_some_and(|c| {
-            matches!(
-                c.transfer_characteristics,
-                moxcms::TransferCharacteristics::Smpte2084 | moxcms::TransferCharacteristics::Hlg
-            )
-        }) {
+    #[cfg(any(test, feature = "test-support"))]
+    ICC_PREPARATIONS.with(|n| n.set(n.get() + 1));
+    use moxcms::{
+        ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
+    };
+    let mut source = ColorProfile::new_from_slice_with_options(
+        icc,
+        ParsingOptions {
+            max_profile_size: 4 * 1024 * 1024,
+            max_allowed_clut_size: 4 * 1024 * 1024,
+            max_allowed_trc_size: 40000,
+        },
+    )
+    .map_err(|e| format!("Invalid ICC profile: {e}"))?;
+    let is_gray = match source.color_space {
+        DataColorSpace::Rgb => false,
+        DataColorSpace::Gray => true,
+        _ => {
             return Err(
-                "HDR ICC luminance normalization is not defined; import a cICP-tagged PQ/HLG PNG"
-                    .into(),
+                "ICC source must be RGB or Gray; CMYK needs a matching decoder layout".into(),
             );
         }
-        // Guard pure-gamma source TRCs (`curv` count == 1 such as Generic RGB / Adobe RGB /
-        // Generic Gray Gamma 2.2, or 1-parameter `para`) against `pxfm::f_powf(0.0, gamma) -> NaN`
-        // on zero channels.
-        let sanitize_pure_gamma = |trc: &mut Option<ToneReprCurve>| match trc {
-            Some(ToneReprCurve::Lut(lut)) if lut.len() == 1 && lut[0] > 0 => {
-                let gamma = (f64::from(i32::from(lut[0])) / 256.0) as f32;
-                *trc = Some(ToneReprCurve::Parametric(vec![gamma, 1.0, 0.0, 0.0, f32::MIN_POSITIVE]));
-            }
-            Some(ToneReprCurve::Parametric(params))
-                if params.len() == 1 && params[0] > 0.0 && params[0].is_finite() =>
-            {
-                let gamma = params[0];
-                *trc = Some(ToneReprCurve::Parametric(vec![gamma, 1.0, 0.0, 0.0, f32::MIN_POSITIVE]));
-            }
-            _ => {}
-        };
-        sanitize_pure_gamma(&mut source.red_trc);
-        sanitize_pure_gamma(&mut source.green_trc);
-        sanitize_pure_gamma(&mut source.blue_trc);
-        sanitize_pure_gamma(&mut source.gray_trc);
-        let mut target = ColorProfile::new_srgb();
-        // Empty ICC LUT curve (`curv` count == 0) is the ICC identity TRC
-        // (`ToneCurveEvaluatorLinear` in moxcms), preserving negative extended
-        // wide-gamut linear sRGB values without evaluating `powf(negative, 1.0) -> NaN`.
-        let linear = Some(ToneReprCurve::Lut(Vec::new()));
-        target.red_trc = linear.clone();
-        target.green_trc = linear.clone();
-        target.blue_trc = linear;
-        target.cicp = None;
-        let options = TransformOptions {
-            prefer_fixed_point: false,
-            allow_extended_range_rgb_xyz: true,
-            ..Default::default()
-        };
-        if is_gray {
-            let transform = source
-                .create_transform_f32(Layout::Gray, &target, Layout::Rgb, options)
-                .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
-            Ok(IccTransform::Gray(transform))
-        } else {
-            let transform = source
-                .create_transform_f32(Layout::Rgba, &target, Layout::Rgba, options)
-                .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
-            Ok(IccTransform::Rgba(transform))
+    };
+    if source.cicp.is_some_and(|c| {
+        matches!(
+            c.transfer_characteristics,
+            moxcms::TransferCharacteristics::Smpte2084 | moxcms::TransferCharacteristics::Hlg
+        )
+    }) {
+        return Err(
+            "HDR ICC luminance normalization is not defined; import a cICP-tagged PQ/HLG PNG"
+                .into(),
+        );
+    }
+    // Guard pure-gamma source TRCs (`curv` count == 1 such as Generic RGB / Adobe RGB /
+    // Generic Gray Gamma 2.2, or 1-parameter `para`) against `pxfm::f_powf(0.0, gamma) -> NaN`
+    // on zero channels.
+    let sanitize_pure_gamma = |trc: &mut Option<ToneReprCurve>| match trc {
+        Some(ToneReprCurve::Lut(lut)) if lut.len() == 1 && lut[0] > 0 => {
+            let gamma = (f64::from(i32::from(lut[0])) / 256.0) as f32;
+            *trc = Some(ToneReprCurve::Parametric(vec![
+                gamma,
+                1.0,
+                0.0,
+                0.0,
+                f32::MIN_POSITIVE,
+            ]));
         }
+        Some(ToneReprCurve::Parametric(params))
+            if params.len() == 1 && params[0] > 0.0 && params[0].is_finite() =>
+        {
+            let gamma = params[0];
+            *trc = Some(ToneReprCurve::Parametric(vec![
+                gamma,
+                1.0,
+                0.0,
+                0.0,
+                f32::MIN_POSITIVE,
+            ]));
+        }
+        _ => {}
+    };
+    sanitize_pure_gamma(&mut source.red_trc);
+    sanitize_pure_gamma(&mut source.green_trc);
+    sanitize_pure_gamma(&mut source.blue_trc);
+    sanitize_pure_gamma(&mut source.gray_trc);
+    let mut target = ColorProfile::new_srgb();
+    // Empty ICC LUT curve (`curv` count == 0) is the ICC identity TRC
+    // (`ToneCurveEvaluatorLinear` in moxcms), preserving negative extended
+    // wide-gamut linear sRGB values without evaluating `powf(negative, 1.0) -> NaN`.
+    let linear = Some(ToneReprCurve::Lut(Vec::new()));
+    target.red_trc = linear.clone();
+    target.green_trc = linear.clone();
+    target.blue_trc = linear;
+    target.cicp = None;
+    let options = TransformOptions {
+        prefer_fixed_point: false,
+        allow_extended_range_rgb_xyz: true,
+        ..Default::default()
+    };
+    if is_gray {
+        let transform = source
+            .create_transform_f32(Layout::Gray, &target, Layout::Rgb, options)
+            .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
+        Ok(IccTransform::Gray(transform))
+    } else {
+        let transform = source
+            .create_transform_f32(Layout::Rgba, &target, Layout::Rgba, options)
+            .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
+        Ok(IccTransform::Rgba(transform))
+    }
 }
 impl WorkingTransform {
-    pub fn new(settings: ColorSettings, space: Option<ColorSpace>, icc: Option<&[u8]>) -> Result<Self, String> {
-        let transform = if space.is_none() { icc.map(prepare_icc).transpose()? } else { None };
-        Ok(Self { settings, space: space.unwrap_or(ColorSpace::Srgb), icc: transform, row: Vec::new(), gray_in: Vec::new() })
+    pub fn new(
+        settings: ColorSettings,
+        space: Option<ColorSpace>,
+        icc: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        let transform = if space.is_none() {
+            icc.map(prepare_icc).transpose()?
+        } else {
+            None
+        };
+        Ok(Self {
+            settings,
+            space: space.unwrap_or(ColorSpace::Srgb),
+            icc: transform,
+            row: Vec::new(),
+            gray_in: Vec::new(),
+        })
     }
     pub fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
         if let Some(transform) = &self.icc {
@@ -243,7 +276,9 @@ impl WorkingTransform {
                 IccTransform::Rgba(transform) => {
                     self.row.resize(stride, 0.);
                     for pixels in image.as_mut().chunks_exact_mut(stride) {
-                        transform.transform(pixels, &mut self.row).map_err(|e| e.to_string())?;
+                        transform
+                            .transform(pixels, &mut self.row)
+                            .map_err(|e| e.to_string())?;
                         pixels.copy_from_slice(&self.row);
                     }
                 }
@@ -254,7 +289,9 @@ impl WorkingTransform {
                         for x in 0..width {
                             self.gray_in[x] = pixels[x * 4];
                         }
-                        transform.transform(&self.gray_in, &mut self.row).map_err(|e| e.to_string())?;
+                        transform
+                            .transform(&self.gray_in, &mut self.row)
+                            .map_err(|e| e.to_string())?;
                         for x in 0..width {
                             pixels[x * 4..x * 4 + 3].copy_from_slice(&self.row[x * 3..x * 3 + 3]);
                         }
@@ -263,28 +300,282 @@ impl WorkingTransform {
             }
             if self.settings.uses_encoded_p3() {
                 for p in image.pixels_mut() {
-                    let rgb = self.settings.linear_srgb_to_working([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+                    let rgb = self.settings.linear_srgb_to_working([
+                        f64::from(p[0]),
+                        f64::from(p[1]),
+                        f64::from(p[2]),
+                    ]);
                     p.0[..3].copy_from_slice(&rgb.map(|c| c as f32));
                 }
             }
         } else {
             for p in image.pixels_mut() {
-                let rgb = self.settings.to_working([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], self.space);
-                for i in 0..3 { p[i] = rgb[i] as f32; }
+                let rgb = self.settings.to_working(
+                    [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
+                    self.space,
+                );
+                for i in 0..3 {
+                    p[i] = rgb[i] as f32;
+                }
             }
         }
-        if image.as_raw().iter().any(|v| !v.is_finite() || v.abs() > 65504.) {
+        if image
+            .as_raw()
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 65504.)
+        {
             return Err("Decoded image exceeds finite float16 color range".into());
         }
         Ok(())
     }
 }
-pub fn to_working(image: &mut Rgba32FImage, settings: ColorSettings, space: Option<ColorSpace>, icc: Option<&[u8]>) -> Result<(), String> {
+pub fn to_working(
+    image: &mut Rgba32FImage,
+    settings: ColorSettings,
+    space: Option<ColorSpace>,
+    icc: Option<&[u8]>,
+) -> Result<(), String> {
     WorkingTransform::new(settings, space, icc)?.apply(image)
 }
 
+fn cmyk_rendering_intent(source: &moxcms::ColorProfile) -> moxcms::RenderingIntent {
+    use moxcms::RenderingIntent;
+    let available = |intent: RenderingIntent| match intent {
+        RenderingIntent::Perceptual => source.lut_a_to_b_perceptual.is_some(),
+        RenderingIntent::RelativeColorimetric | RenderingIntent::AbsoluteColorimetric => {
+            source.lut_a_to_b_colorimetric.is_some()
+        }
+        RenderingIntent::Saturation => source.lut_a_to_b_saturation.is_some(),
+    };
+    if available(source.rendering_intent) {
+        source.rendering_intent
+    } else if available(RenderingIntent::Perceptual) {
+        RenderingIntent::Perceptual
+    } else if available(RenderingIntent::RelativeColorimetric) {
+        RenderingIntent::RelativeColorimetric
+    } else if available(RenderingIntent::Saturation) {
+        RenderingIntent::Saturation
+    } else {
+        source.rendering_intent
+    }
+}
+
+/// Convert raw 8-bit ink-coverage CMYK samples (4 bytes/pixel: C, M, Y, K in
+/// 0..=255 where 0 is 0% ink and 255 is 100% ink) using an embedded CMYK ICC
+/// profile into a linear working-space `Rgba32FImage` (alpha = 1.0).
+pub fn cmyk8_icc_to_working(
+    cmyk: &[u8],
+    width: u32,
+    height: u32,
+    settings: ColorSettings,
+    icc: &[u8],
+) -> Result<Rgba32FImage, String> {
+    use moxcms::{
+        ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
+    };
+    if icc.len() > 4 * 1024 * 1024 {
+        return Err("ICC profile exceeds 4 MiB".into());
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("CMYK image dimensions overflow")?;
+    if width == 0 || height == 0 || cmyk.len() != expected {
+        return Err("CMYK image buffer length mismatch".into());
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    ICC_PREPARATIONS.with(|n| n.set(n.get() + 1));
+    let source = ColorProfile::new_from_slice_with_options(
+        icc,
+        ParsingOptions {
+            max_profile_size: 4 * 1024 * 1024,
+            max_allowed_clut_size: 4 * 1024 * 1024,
+            max_allowed_trc_size: 40000,
+        },
+    )
+    .map_err(|e| format!("Invalid ICC profile: {e}"))?;
+    if source.color_space != DataColorSpace::Cmyk {
+        return Err(
+            "ICC source must be CMYK for CMYK pixels; profile color space does not match decoder layout"
+                .into(),
+        );
+    }
+    if source.cicp.is_some_and(|c| {
+        matches!(
+            c.transfer_characteristics,
+            moxcms::TransferCharacteristics::Smpte2084 | moxcms::TransferCharacteristics::Hlg
+        )
+    }) {
+        return Err(
+            "HDR ICC luminance normalization is not defined; import a cICP-tagged PQ/HLG PNG"
+                .into(),
+        );
+    }
+    let mut target = ColorProfile::new_srgb();
+    let linear = Some(ToneReprCurve::Lut(Vec::new()));
+    target.red_trc = linear.clone();
+    target.green_trc = linear.clone();
+    target.blue_trc = linear;
+    target.cicp = None;
+    let options = TransformOptions {
+        rendering_intent: cmyk_rendering_intent(&source),
+        prefer_fixed_point: false,
+        allow_extended_range_rgb_xyz: true,
+        ..Default::default()
+    };
+    let transform = source
+        .create_transform_f32(Layout::Rgba, &target, Layout::Rgba, options)
+        .map_err(|e| format!("Unsupported ICC transform: {e}"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected)
+        .map_err(|e| format!("Cannot allocate decoded CMYK image: {e}"))?;
+    out.resize(expected, 0.0f32);
+    let stride = width as usize * 4;
+    let mut in_row = vec![0.0f32; stride];
+    for (src_row, dst_row) in cmyk.chunks_exact(stride).zip(out.chunks_exact_mut(stride)) {
+        for (dst, &src) in in_row.iter_mut().zip(src_row.iter()) {
+            *dst = f32::from(src) * (1.0 / 255.0);
+        }
+        transform
+            .transform(&in_row, dst_row)
+            .map_err(|e| e.to_string())?;
+        for px in dst_row.chunks_exact_mut(4) {
+            px[3] = 1.0;
+            if settings.uses_encoded_p3() {
+                let rgb = settings.linear_srgb_to_working([
+                    f64::from(px[0]),
+                    f64::from(px[1]),
+                    f64::from(px[2]),
+                ]);
+                px[0] = rgb[0] as f32;
+                px[1] = rgb[1] as f32;
+                px[2] = rgb[2] as f32;
+            }
+        }
+    }
+    if out.iter().any(|v| !v.is_finite() || v.abs() > 65504.) {
+        return Err("Decoded image exceeds finite float16 color range".into());
+    }
+    Rgba32FImage::from_raw(width, height, out)
+        .ok_or_else(|| "Decoded CMYK image buffer length mismatch".into())
+}
+
+/// Decode a 4-channel CMYK or Adobe YCCK JPEG that carries an embedded ICC
+/// profile directly from its raw CMYK/YCCK samples through `moxcms`, preserving
+/// print colorimetry instead of letting `image::codecs::jpeg` discard the CMYK
+/// channels before ICC conversion.
+///
+/// Returns `Ok(None)` for non-JPEG inputs, non-CMYK JPEGs, or untagged CMYK
+/// JPEGs (which keep the standard `image` decoder path).
+pub fn decode_cmyk_icc_jpeg<F>(
+    bytes: &[u8],
+    settings: ColorSettings,
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+    admit: F,
+) -> Result<Option<Rgba32FImage>, String>
+where
+    F: FnOnce(u32, u32) -> Result<(), String>,
+{
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace as ZuneColorSpace;
+    use zune_core::options::DecoderOptions;
+
+    if !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok(None);
+    }
+    let header_options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut header_decoder =
+        zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), header_options);
+    if header_decoder.decode_headers().is_err() {
+        return Ok(None);
+    }
+    let Some(input_space @ (ZuneColorSpace::CMYK | ZuneColorSpace::YCCK)) =
+        header_decoder.input_colorspace()
+    else {
+        return Ok(None);
+    };
+    let Some(icc) = header_decoder.icc_profile() else {
+        return Ok(None);
+    };
+    if icc.len() > 4 * 1024 * 1024 {
+        return Err("ICC profile exceeds 4 MiB".into());
+    }
+    let (w_usize, h_usize) = header_decoder
+        .dimensions()
+        .ok_or("Missing JPEG dimensions")?;
+    let width = u32::try_from(w_usize).map_err(|_| "JPEG width out of range")?;
+    let height = u32::try_from(h_usize).map_err(|_| "JPEG height out of range")?;
+    if width == 0 || height == 0 || width > max_width || height > max_height {
+        return Err("JPEG dimensions exceed decoder limits".into());
+    }
+    admit(width, height)?;
+    let raw_bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("JPEG dimensions overflow")?;
+    if raw_bytes > max_alloc {
+        return Err("Decoded image exceeds allocation limit".into());
+    }
+    let orientation = match header_decoder.exif() {
+        Some(exif) => exif_orientation(exif)?,
+        None => image::metadata::Orientation::NoTransforms,
+    };
+    let decode_options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(max_width as usize)
+        .set_max_height(max_height as usize)
+        .jpeg_set_out_colorspace(input_space);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), decode_options);
+    let mut raw = decoder
+        .decode()
+        .map_err(|e| format!("CMYK JPEG decode failed: {e:?}"))?;
+    if raw.len() != raw_bytes as usize {
+        return Err("Decoded CMYK JPEG buffer length mismatch".into());
+    }
+    match input_space {
+        ZuneColorSpace::CMYK => {
+            // Adobe/Photoshop/libjpeg/zune-jpeg store 4-channel CMYK inverted
+            // (255 = 0% ink, 0 = 100% ink). Convert to standard ICC ink values.
+            for px in raw.chunks_exact_mut(4) {
+                px[0] = 255 - px[0];
+                px[1] = 255 - px[1];
+                px[2] = 255 - px[2];
+                px[3] = 255 - px[3];
+            }
+        }
+        ZuneColorSpace::YCCK => {
+            // Adobe YCCK encodes (C, M, Y) in JFIF YCbCr and K inverted as
+            // (255 - K), matching zune-jpeg's `color_convert_ycck_to_rgb`.
+            for px in raw.chunks_exact_mut(4) {
+                let y = f32::from(px[0]);
+                let cb = f32::from(px[1]) - 128.0;
+                let cr = f32::from(px[2]) - 128.0;
+                px[0] = (y + 1.402 * cr).round().clamp(0.0, 255.0) as u8;
+                px[1] = (y - 0.344136 * cb - 0.714136 * cr)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[2] = (y + 1.772 * cb).round().clamp(0.0, 255.0) as u8;
+                px[3] = 255 - px[3];
+            }
+        }
+        _ => unreachable!(),
+    }
+    let mut rgba = cmyk8_icc_to_working(&raw, width, height, settings, &icc)?;
+    if orientation != image::metadata::Orientation::NoTransforms {
+        let mut dyn_img = image::DynamicImage::ImageRgba32F(rgba);
+        dyn_img.apply_orientation(orientation);
+        rgba = dyn_img.into_rgba32f();
+    }
+    Ok(Some(rgba))
+}
+
 #[cfg(test)]
-#[path="image_color_prepared_tests.rs"]
+#[path = "image_color_prepared_tests.rs"]
 mod prepared_tests;
 
 pub fn to_sdr_working(
@@ -330,7 +621,12 @@ pub fn to_sdr(
 pub fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
     let alpha = u16::from(alpha);
     let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
-    Pixel([premultiply(r), premultiply(g), premultiply(b), f32::from(alpha) / 255.])
+    Pixel([
+        premultiply(r),
+        premultiply(g),
+        premultiply(b),
+        f32::from(alpha) / 255.,
+    ])
 }
 
 fn encode_sdr_channel(linear: f32) -> f32 {
@@ -398,21 +694,32 @@ impl SdrStorage {
         if a == 1. {
             Pixel([self.channel(r), self.channel(g), self.channel(b), a])
         } else {
-            Pixel::rgba(encode_sdr_channel(r), encode_sdr_channel(g), encode_sdr_channel(b), a)
-                .rgba8_quantized()
+            Pixel::rgba(
+                encode_sdr_channel(r),
+                encode_sdr_channel(g),
+                encode_sdr_channel(b),
+                a,
+            )
+            .rgba8_quantized()
         }
     }
 }
 
 #[cfg(test)]
 mod sdr_storage_tests {
-    use super::{encode_sdr_channel, premultiplied_srgb8, to_sdr_working, ColorSpace, Pixel, SdrStorage};
+    use super::{
+        ColorSpace, Pixel, SdrStorage, encode_sdr_channel, premultiplied_srgb8, to_sdr_working,
+    };
 
     fn verify_pixel(samples: [f32; 4]) {
         let [r, g, b, a] = samples;
-        let reference =
-            Pixel::rgba(encode_sdr_channel(r), encode_sdr_channel(g), encode_sdr_channel(b), a)
-                .rgba8_quantized();
+        let reference = Pixel::rgba(
+            encode_sdr_channel(r),
+            encode_sdr_channel(g),
+            encode_sdr_channel(b),
+            a,
+        )
+        .rgba8_quantized();
         assert_eq!(
             SdrStorage::shared().pixel(samples).0.map(f32::to_bits),
             reference.0.map(f32::to_bits),
@@ -429,11 +736,21 @@ mod sdr_storage_tests {
         let encoded = image::DynamicImage::ImageRgba8(bytes.clone()).into_rgba32f();
         let mut linear = encoded.clone();
         to_sdr_working(&mut linear, Some(ColorSpace::Srgb), None).unwrap();
-        for ((bytes, encoded), linear) in bytes.pixels().zip(encoded.pixels()).zip(linear.pixels()) {
+        for ((bytes, encoded), linear) in bytes.pixels().zip(encoded.pixels()).zip(linear.pixels())
+        {
             let [r, g, b, a] = encoded.0;
             let actual = premultiplied_srgb8(bytes.0).0.map(f32::to_bits);
-            assert_eq!(actual, Pixel::rgba(r, g, b, a).rgba8_quantized().0.map(f32::to_bits));
-            assert_eq!(actual, SdrStorage::shared().pixel(linear.0).0.map(f32::to_bits));
+            assert_eq!(
+                actual,
+                Pixel::rgba(r, g, b, a)
+                    .rgba8_quantized()
+                    .0
+                    .map(f32::to_bits)
+            );
+            assert_eq!(
+                actual,
+                SdrStorage::shared().pixel(linear.0).0.map(f32::to_bits)
+            );
         }
     }
 
@@ -441,12 +758,22 @@ mod sdr_storage_tests {
     fn opaque_sdr_lookup_preserves_thresholds_cells_and_alpha_boundaries() {
         for &threshold in &SdrStorage::shared().thresholds {
             let bits = threshold.to_bits();
-            verify_pixel([f32::from_bits(bits - 1), threshold, f32::from_bits(bits + 1), 1.]);
+            verify_pixel([
+                f32::from_bits(bits - 1),
+                threshold,
+                f32::from_bits(bits + 1),
+                1.,
+            ]);
         }
         for i in 0..=4096 {
             let value = i as f32 / 4096.;
             let bits = value.to_bits();
-            verify_pixel([f32::from_bits(bits.saturating_sub(1)), value, f32::from_bits(bits + 1), 1.]);
+            verify_pixel([
+                f32::from_bits(bits.saturating_sub(1)),
+                value,
+                f32::from_bits(bits + 1),
+                1.,
+            ]);
         }
         let mut bits = 1u32;
         for _ in 0..65_536 {
