@@ -19,11 +19,13 @@ import { useSketchLayerPreferences, sketchLayerPreference, type SketchDistributi
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
+import { ExportPresetsManager } from './ExportPresetsManager'
+import { exportPresetsPreference } from './export-presets'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'layers' | 'saving' | 'companion' | 'agent' | 'diagnostics'
+type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'companion' | 'agent' | 'diagnostics'
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
-  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
+  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
@@ -142,9 +144,10 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const nudgeSaved = nudgePreference.reset()
     rulerUnitPreference.reset()
     devUnitPreference.reset()
+    const presetsSaved = exportPresetsPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && canvasSaved && keyboardSaved && nudgeSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
@@ -291,6 +294,11 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   ? 'When enabled, dragging a marquee selects only layers completely inside the box (hold Alt/Option to intersect).'
                   : '开启后，拖动框选仅选中完全落在选框内的图层（按住 Option/Alt 可临时相交选中）。'}</p>
               </div>
+            </div>
+          </section>
+          <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
+            <div className="settings-card">
+              <ExportPresetsManager />
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>

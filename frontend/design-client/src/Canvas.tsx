@@ -119,6 +119,15 @@ import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, imageFrameSize, imageNaturalSize, materializedImageTransform } from './image-crop'
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
+import { BitmapEditOverlay } from './BitmapEditOverlay'
+import {
+  bitmapEditSnapshot,
+  closeBitmapEdit,
+  isBitmapLayer,
+  primaryImageFill,
+  requestBitmapEdit,
+  subscribeBitmapEdit,
+} from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings } from './draw-brush-style'
 
@@ -1166,6 +1175,21 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [cropRect, setCropRect] = useState<typeof emptyBox | null>(null)
   useEffect(() => setCropRect(null), [state.page, state.doc.id, state.tool])
   const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
+  const bitmapEditTarget = useSyncExternalStore(subscribeBitmapEdit, bitmapEditSnapshot)
+  const activeBitmapEditNode = bitmapEditTarget &&
+    bitmapEditTarget.session === editor.sessionGeneration &&
+    bitmapEditTarget.docId === state.doc.id &&
+    bitmapEditTarget.pageId === state.page &&
+    state.doc.nodes[bitmapEditTarget.nodeId] &&
+    !!primaryImageFill(state.doc.nodes[bitmapEditTarget.nodeId], bitmapEditTarget.paintId)
+    ? state.doc.nodes[bitmapEditTarget.nodeId]
+    : undefined
+  const activeBitmapEditFill = activeBitmapEditNode
+    ? primaryImageFill(activeBitmapEditNode, bitmapEditTarget?.paintId)
+    : undefined
+  useEffect(() => {
+    if (bitmapEditTarget && !activeBitmapEditNode) closeBitmapEdit()
+  }, [bitmapEditTarget, activeBitmapEditNode])
   const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
   const activeCropNode = cropTarget && cropTarget.session === editor.sessionGeneration &&
     cropTarget.docId === state.doc.id && cropTarget.pageId === state.page &&
@@ -5895,6 +5919,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
         else if (!result?.changed && n?.instance && n.children.length > 0) editor.selectChildren()
         else if (followUp === 'edit-text' && id) setTextEdit(id)
+        else if (followUp === 'edit-vector' && id && n && isBitmapLayer(n) && !n.network && requestBitmapEdit(editor, id)) return
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
@@ -6144,6 +6169,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return interceptGuide
       })()}/>
       </>)}
+      {activeBitmapEditNode && activeBitmapEditFill?.image && (
+        <BitmapEditOverlay
+          editor={editor}
+          node={activeBitmapEditNode}
+          paintId={activeBitmapEditFill.id}
+          imageUri={activeBitmapEditFill.image}
+          onClose={() => host.current?.focus({ preventScroll: true })}
+        />
+      )}
       {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={view} width={size.width} height={size.height}/>}

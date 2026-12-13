@@ -93,6 +93,10 @@ export function buildApplicationMenuTemplate({
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },
+        { type: 'separator' },
+        { label: 'Page Setup…', click: () => sendCommand('page-setup') },
+        { label: 'Print…', ...(sketchMenu ? {} : { accelerator: 'CmdOrCtrl+P', registerAccelerator: false }), click: () => sendCommand('print-document') },
+        { type: 'separator' },
         ...(interfaceMode === 'sketch' ? [
           { label: 'Reduce File Size…', click: () => sendCommand('sketch-reduce-file-size') },
           { label: 'Command Bar', registerAccelerator: false,
@@ -244,6 +248,8 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
         { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
         { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
+        { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+        { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
         { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         {
           label: 'Boolean Groups',

@@ -12,6 +12,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { pxToRulerUnit, RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, rulerUnitToPx, useRulerUnit } from './ruler-units'
+import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 
 type GuideRef = { owner: string; id: string }
 export type GuideMeasureHit = GuideRef & { axis: 'x' | 'y' | null; position: number; label: number; at: Point; from: Point; to: Point }
@@ -38,9 +39,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
-  const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
-  const [guidesLocked,setGuidesLocked]=useState(false)
-  const [rulerOrigin,setRulerOrigin]=useState({x:0,y:0})
+  const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
+  const guidesLocked = useGuidesLocked()
+  const rulerOrigin = useRulerOrigin(editor)
   const originDrag=useRef<number|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
@@ -49,7 +50,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
   const cancel=()=>{const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
   useEffect(()=>{cancel();setSelected(null);setHoverGuide(null)},[editor.sessionGeneration,page,shown])
-  useEffect(()=>{setRulerOrigin({x:0,y:0});setGuidesLocked(false);originDrag.current=null},[editor.sessionGeneration])
+  useEffect(()=>{originDrag.current=null},[editor.sessionGeneration])
   useEffect(()=>setRulerMenu(null),[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
   useEffect(()=>{if(guidesHidden)setHoverGuide(null)},[guidesHidden])
   const hoverViewX = hoverGuide ? view.x : 0
@@ -116,7 +117,15 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   }
   const move=(e:React.PointerEvent)=>{
     e.stopPropagation()
-    if(originDrag.current===e.pointerId){const p=location(e);if(Number.isFinite(p.x)&&Number.isFinite(p.y))setRulerOrigin({x:p.x,y:p.y});return}
+    if(originDrag.current===e.pointerId){
+      const p=location(e)
+      if(Number.isFinite(p.x)&&Number.isFinite(p.y)){
+        const nextX = e.ctrlKey ? p.x : Math.round(p.x)
+        const nextY = e.ctrlKey ? p.y : Math.round(p.y)
+        setRulerOrigin(editor, { x: nextX, y: nextY })
+      }
+      return
+    }
     const a=active.current;if(!a||a.pointer!==e.pointerId||a.session!==editor.sessionGeneration||a.page!==editor.state.page)return
     a.action.sample({snapEnabled:!e.ctrlKey})
     a.moved ||= e.clientX!==a.start.x||e.clientY!==a.start.y
@@ -154,6 +163,33 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       for(const owner of owners){const target=guideOwner(d,owner);if(target)target.guides=which==='all'?[]:target.guides?.filter(g=>g.axis!==which)}
     }))
   }
+  const addGuideFromMenu = (axis: 'x' | 'y') => {
+    const menu = rulerMenu
+    setRulerMenu(null)
+    if (!menu || guidesLocked) return
+    const current = () =>
+      editor.sessionGeneration === menu.session &&
+      editor.state.page === menu.page &&
+      !!editor.state.rulers &&
+      !editor.state.busy &&
+      !editor.interactionActive
+    if (!current() || !commitPendingEdits(editor) || !current()) return
+    const center = screenToWorld(view, { x: size.width / 2, y: size.height / 2 })
+    const rawPoint = {
+      x: axis === 'x' && menu.axis === 'x' ? center.x : menu.worldPoint.x,
+      y: axis === 'y' && menu.axis === 'y' ? center.y : menu.worldPoint.y,
+    }
+    const position = Math.round(guidePosition(editor.state.doc, owner, axis, rawPoint))
+    if (!Number.isFinite(position) || Math.abs(position) > 1e7) return
+    const id = uid()
+    runUtilityAction(editor, CanvasAction.guide, ActionSource.menu, () =>
+      editor.change('添加参考线', d => {
+        const target = guideOwner(d, owner)
+        if (target) (target.guides ??= []).push({ id, axis, position })
+      }),
+    )
+    setSelected({ owner, id })
+  }
   const openRulerMenu=(e:React.MouseEvent,axis:'x'|'y')=>{
     e.preventDefault();e.stopPropagation()
     if(editor.state.busy||editor.interactionActive)return
@@ -163,15 +199,20 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       if(axis==='y') y=bar.bottom+8
       else x=bar.right+8
     }
-    setRulerMenu({axis,x,y,page,session:editor.sessionGeneration})
+    setRulerMenu({axis,x,y,worldPoint:location(e),page,session:editor.sessionGeneration})
   }
   const dragOrigin=(e:React.PointerEvent)=>{
-    if(uiMode!=='sketch'||e.button!==0||guidesLocked||editor.state.busy||editor.interactionActive||editor.state.tool!=='select')return
+    if(e.button!==0||guidesLocked||editor.state.busy||editor.interactionActive||editor.state.tool!=='select')return
     e.preventDefault();e.stopPropagation()
     host.current?.setPointerCapture(e.pointerId)
     originDrag.current=e.pointerId
     const p=location(e)
-    if(Number.isFinite(p.x)&&Number.isFinite(p.y))setRulerOrigin({x:p.x,y:p.y})
+    if(Number.isFinite(p.x)&&Number.isFinite(p.y))setRulerOrigin(editor, { x: e.ctrlKey ? p.x : Math.round(p.x), y: e.ctrlKey ? p.y : Math.round(p.y) })
+  }
+  const handleOriginDoubleClick = (e: React.MouseEvent) => {
+    e.preventDefault(); e.stopPropagation()
+    if (editor.state.busy || editor.interactionActive) return
+    resetRulerOrigin(editor)
   }
   const selectedFrame=editor.topSelection().length===1?doc.nodes[editor.topSelection()[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
@@ -202,7 +243,19 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     </svg>
     <div className="canvas-ruler horizontal" data-testid="horizontal-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'y',owner)} onContextMenu={e=>openRulerMenu(e,'y')}>{ticks('x').map(t=><span key={t.value} style={{left:t.at}}>{t.label}</span>)}</div>
     <div className="canvas-ruler vertical" data-testid="vertical-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'x',owner)} onContextMenu={e=>openRulerMenu(e,'x')}>{ticks('y').map(t=><span key={t.value} style={{top:t.at}}>{t.label}</span>)}</div>
-    <div className="ruler-origin" data-testid="ruler-origin" data-ruler-unit={rulerUnit} title={locale==='en'?`Ruler unit: ${rulerUnit}`:`标尺单位：${rulerUnit}`} style={uiMode==='sketch'?{pointerEvents:'auto',cursor:guidesLocked?'not-allowed':'move'}:undefined} onPointerDown={dragOrigin}>{rulerUnit!=='px'?<span aria-hidden="true">{rulerUnit}</span>:null}</div>
+    <div
+      className="ruler-origin"
+      data-testid="ruler-origin"
+      data-ruler-unit={rulerUnit}
+      data-origin-custom={rulerOrigin.x !== 0 || rulerOrigin.y !== 0 ? 'true' : 'false'}
+      data-origin-x={rulerOrigin.x}
+      data-origin-y={rulerOrigin.y}
+      title={locale==='en'?`Ruler unit: ${rulerUnit} — drag to set origin, double-click to reset`:`${tr('拖动设置标尺原点，双击重设')}（标尺单位：${rulerUnit}）`}
+      style={{ pointerEvents: 'auto', cursor: guidesLocked ? 'not-allowed' : 'move' }}
+      onPointerDown={dragOrigin}
+      onDoubleClick={handleOriginDoubleClick}
+      onContextMenu={e => openRulerMenu(e, 'y')}
+    >{rulerUnit!=='px'?<span aria-hidden="true">{rulerUnit}</span>:null}</div>
     {rulerMenu&&(() => {
       const axis=rulerMenu.axis
       const count=(next:'x'|'y')=>guides.filter(g=>g.editable&&g.guide.axis===next).length
@@ -213,18 +266,36 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <button type="button" role="menuitem" disabled={guidesLocked||!primary} onClick={()=>removeGuides(axis)}>{label(axis)}{primary?(locale==='en'?` (${primary})`:`（${primary}）`):''}</button>
         <button type="button" role="menuitem" disabled={guidesLocked||!other} onClick={()=>removeGuides(otherAxis)}>{label(otherAxis)}{other?(locale==='en'?` (${other})`:`（${other}）`):''}</button>
         <button type="button" role="menuitem" disabled={guidesLocked||!total} onClick={()=>removeGuides('all')}>{tr('移除全部参考线')}{total?(locale==='en'?` (${total})`:`（${total}）`):''}</button>
-        <button type="button" role="menuitemcheckbox" aria-checked={guidesLocked} onClick={()=>{setGuidesLocked(value=>!value);setRulerMenu(null)}}>{guidesLocked ? '✓ ' : ''}{tr('锁定参考线')}</button>
-        {uiMode==='sketch'&&<button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{setRulerOrigin({x:0,y:0});setRulerMenu(null)}}>{tr('重置标尺原点')}</button>}
+        <button type="button" role="menuitem" disabled={guidesLocked} onClick={()=>addGuideFromMenu('y')}>{tr('添加横向参考线')}</button>
+        <button type="button" role="menuitem" disabled={guidesLocked} onClick={()=>addGuideFromMenu('x')}>{tr('添加纵向参考线')}</button>
+        <button type="button" role="menuitemcheckbox" aria-checked={guidesLocked} onClick={()=>{guidesLockedPreference.toggle();setRulerMenu(null)}}>{guidesLocked ? '✓ ' : ''}{tr('锁定参考线')}</button>
+        <button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{resetRulerOrigin(editor);setRulerMenu(null)}}>{tr('重置标尺原点')}</button>
         <div role="group" aria-label={locale==='en'?'Ruler unit':'标尺单位'}>
           {RULER_UNITS.map(unit=><button key={unit} type="button" role="menuitemradio" aria-checked={rulerUnit===unit} onClick={()=>{rulerUnitPreference.set(unit);setRulerMenu(null)}}>{unit}</button>)}
         </div>
       </ActionContextMenu>
     })()}
-    {!guidesHidden&&selected&&selectedGuide&&<fieldset className="guide-properties" disabled={guidesLocked} style={{margin:0}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
-      <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>
-      <NumberField label="参考线位置" unit="length" unitSuffix={rulerUnit!=='px'?rulerUnit:undefined} value={pxToRulerUnit(selectedGuide.position,rulerUnit)} onChange={position=>runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=rulerUnitToPx(position,rulerUnit)}))}/>
-      <button disabled={guidesLocked} onClick={()=>{if(guidesLocked)return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
-    </fieldset>}
+    {!guidesHidden&&selected&&selectedGuide&&(() => {
+      const originOffset = selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y
+      const displayedPosition = Number(pxToRulerUnit(selectedGuide.position - originOffset, rulerUnit).toFixed(4))
+      return <div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+        <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>
+        <NumberField
+          label={tr('参考线位置')}
+          historyLabel="参考线位置"
+          unit="length"
+          unitSuffix={rulerUnit!=='px'?rulerUnit:undefined}
+          disabled={guidesLocked}
+          value={displayedPosition}
+          onChange={relativePosition=>{
+            if(guidesLocked)return
+            const nextAbsolute = Number((rulerUnitToPx(relativePosition, rulerUnit) + originOffset).toFixed(4))
+            runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=nextAbsolute}))
+          }}
+        />
+        <button disabled={guidesLocked} onClick={()=>{if(guidesLocked)return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
+      </div>
+    })()}
   </div>
 }
 export const CanvasGuides = memo(CanvasGuidesImpl, (prev, next) =>

@@ -78,14 +78,14 @@ test('Figma hides Sketch formats and shows an imported 512w preset instead of sc
   expect(optionValues(figma, '导出格式 1')).toEqual(['png', 'jpeg', 'svg', 'pdf'])
   expect(figma).toContain('>JPG<')
   expect(figma).not.toContain('EPS（仅 Sketch 往返）')
-  expect(figma).not.toContain('导出预设')
+  expect(figma).toContain('aria-label="导出预设"')
   expect(figma).not.toContain('前后缀模式')
   expect(figma).toContain('value="512w"')
   expect(figma).toContain('512w')
   expect(figma).not.toContain('value="0x"')
 
   const sketch = renderToStaticMarkup(createElement(NodeExportPanel, {
-    editor, node: editor.state.doc.nodes[shape.id],
+    editor, node: editor.state.doc.nodes[shape.id], figmaMode: false,
   }))
   expect(optionValues(sketch, '导出格式 1')).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
   expect(sketch).toContain('aria-label="导出预设"')

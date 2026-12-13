@@ -31,7 +31,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; manifestPath?: string }
 export type PluginStorageOrigin = { folderGrant: string } | { sample: true }
 export interface PluginBridge {
@@ -344,6 +344,18 @@ export type DesktopEditorMenuState = {
     'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-css' |
     'copy-properties' | 'sketch-copy-css' | 'split-vector', boolean>
 }
+export type DesktopPrintPageSize = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | { width: number; height: number }
+export type DesktopPrintRequest = {
+  mode?: 'print' | 'pdf'
+  landscape?: boolean
+  pageSize?: DesktopPrintPageSize
+  marginsType?: 'default' | 'none' | 'minimum'
+  margins?: { top?: number; bottom?: number; left?: number; right?: number }
+  scaleFactor?: number
+  printBackground?: boolean
+  html?: string
+  filename?: string
+}
 export interface DesktopBridge {
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   readonly designAgent?: {
@@ -514,6 +526,10 @@ export interface DesktopBridge {
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
+  setGuidesLocked?(locked: boolean): Promise<DesktopResult>
+  setProgressBar?(progress: number): Promise<DesktopResult>
+  clearRepresentedFile?(): Promise<DesktopResult>
+  printDocument?(request: DesktopPrintRequest): Promise<DesktopResult<{ displayName?: string }>>
   rendererReady?(): Promise<DesktopResult>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {

@@ -240,7 +240,9 @@ test('figma ruler right-click opens the ruler menu and does not bubble to the ca
  expect(labels.some(label=>label.includes('移除全部纵向参考线'))).toBe(true)
  expect(labels.some(label=>label.includes('移除全部参考线'))).toBe(true)
  expect(labels.some(label=>label.includes('锁定参考线'))).toBe(true)
- expect(labels.some(label=>label.includes('重置标尺原点'))).toBe(false)
+ expect(labels.some(label=>label.includes('重置标尺原点'))).toBe(true)
+ expect(labels.some(label=>label.includes('添加横向参考线'))).toBe(true)
+ expect(labels.some(label=>label.includes('添加纵向参考线'))).toBe(true)
 })
 
 test('#2619 bend prefers the selected editable vector when the pointer reports no hit target', async () => {

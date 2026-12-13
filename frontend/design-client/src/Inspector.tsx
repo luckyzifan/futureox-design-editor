@@ -1154,6 +1154,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               blendTooltip={p.blend !== 'normal' ? blendModeLabel(p.blend, locale) : undefined}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
+                editor={editor}
                 nodeId={n.id}
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={p}
@@ -1328,6 +1329,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <div className="property-card figma-stroke-block">
                   <div className="figma-paint-item">
                     <PaintEditor
+                      editor={editor}
                       channel="stroke"
                       maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                       value={st.paint}
@@ -1360,6 +1362,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
+                  editor={editor}
                   channel="stroke"
                   maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                   value={st.paint}

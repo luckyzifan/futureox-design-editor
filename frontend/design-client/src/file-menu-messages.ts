@@ -56,6 +56,8 @@ const phrases = {
   sketchDataRefresh: ['刷新填充数据', 'Refresh Populated Data'],
   exportImages: ['导出图像 · 1x / 2x / 3x', 'Export images · 1x / 2x / 3x'],
   exportFramesPdf: ['将画框导出为 PDF…', 'Export frames to PDF…'],
+  pageSetup: ['打印设置…', 'Page Setup…'],
+  printDocument: ['打印…', 'Print…'],
   exportSelectedLayers: ['导出所选图层…', 'Export Selected Layers…'],
   exportAllAssets: ['导出全部资产…', 'Export All Assets…'],
   propertiesWorkspace: ['属性工作区', 'Properties'],

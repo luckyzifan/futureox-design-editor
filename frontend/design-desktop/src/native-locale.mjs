@@ -63,7 +63,7 @@ export async function writeInterfaceLocale(filename, locale) {
 }
 
 const menuLabels = {
-  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存',
+  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
   'Open Pending Finder File': '打开等待中的访达文件',
   'Open Pending Explorer File': '打开等待中的文件资源管理器文件',
@@ -74,7 +74,7 @@ const menuLabels = {
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
   'Select Matching Layers': '选择匹配的图层', 'Select Containing Component': '选择包含的组件', 'Deselect': '取消选择',
   'Collapse All Groups': '折叠所有编组', 'Layer Selection': '显示图层选框', 'Layer Highlight': '显示图层高亮',
-  'All Guides': '显示所有参考线', 'Canvas': '画布', 'Canvas Display': '画布显示', 'Assets': '资源',
+  'All Guides': '显示所有参考线', 'Lock Guides': '锁定参考线', 'Reset Ruler Origin': '重设标尺原点', 'Canvas': '画布', 'Canvas Display': '画布显示', 'Assets': '资源',
   'Show Rulers': '显示标尺', 'Show Grid': '显示网格', 'Grid Settings…': '网格设置…',
   'Show Layout': '显示布局', 'Layout Settings…': '布局设置…', 'Hide All Grids and Layouts': '隐藏所有网格和布局',
   'Show Minimap': '显示迷你地图',
@@ -137,7 +137,7 @@ const menuLabels = {
   'Artboard': '画板', 'Graphic': '图形', 'Rectangle': '矩形', 'Rounded Rectangle': '圆角矩形', 'Ellipse': '椭圆', 'Triangle': '三角形', 'Polygon': '多边形', 'Star': '星形', 'Line': '直线', 'Arrow': '箭头', 'Pen': '钢笔', 'Pencil': '铅笔',
   'Hotspot': '热点', 'Slice': '切片', 'Create Symbol': '创建控件', 'Detach Symbol': '分离控件',
   'Delete': '删除', 'Flip Horizontal': '水平翻转', 'Flip Vertical': '垂直翻转',
-  'Mask': '用作蒙版', 'Flatten': '合并', 'Flatten Selection to Bitmap': '拼合选中图像', 'Select Containing Symbol': '选择包含的控件',
+  'Mask': '用作蒙版', 'Flatten': '合并', 'Flatten Selection to Bitmap': '拼合选中图像', 'Resize to Original Size': '原始尺寸', 'Edit Bitmap': '编辑位图', 'Select Containing Symbol': '选择包含的控件',
   'Enter Component Source': '进入控件源', 'Rename': '重命名',
   'Bring to Front': '移到最前面', 'Bring Forward': '前置一层', 'Send Backward': '后置一层', 'Send to Back': '移到最后面',
   'Move Forward': '前移一层', 'Move to Front': '移到最前', 'Move Backward': '后移一层', 'Move to Back': '移到最后',
@@ -325,6 +325,9 @@ const en = {
   largeDocOpenTitle: 'Open large JSON / Sketch (on-demand editing)',
   largeDocExportSelectionTitle: 'Export selection as Sketch',
   largeDocExportFullTitle: 'Export full file',
+  printSavePdfTitle: 'Save print output as PDF',
+  printPdfFilter: 'PDF document',
+  printFailed: 'Printing did not complete. Check the selected printer or save as PDF.',
 }
 const zhCN = {
   designFileFilter: 'Futureox Design 设计文件', allDesignFilesFilter: '设计文件', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: '图片文件', allFilesFilter: '全部文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
@@ -432,5 +435,8 @@ const zhCN = {
   largeDocOpenTitle: '打开大型 JSON / Sketch（按需编辑）',
   largeDocExportSelectionTitle: '导出选区为 Sketch',
   largeDocExportFullTitle: '导出完整文件',
+  printSavePdfTitle: '将打印输出保存为 PDF',
+  printPdfFilter: 'PDF 文档',
+  printFailed: '打印未能完成。请检查所选打印机，或改为存储为 PDF。',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

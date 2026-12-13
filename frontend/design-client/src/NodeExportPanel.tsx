@@ -2,6 +2,8 @@ import { TriangleAlert } from 'lucide-react'
 import { svgGradientOption } from './svg-perceptual'
 import { selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
+import { ExportPresetsManager } from './ExportPresetsManager'
+import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   applySketchExportPreset,
   defaultLayerExportSetting,
@@ -67,11 +69,13 @@ import { breakOpenPageMaskChain } from './shape-creation'
 type Preview = { name: string; url: string; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
   const { uiMode } = useInterfacePreferences()
-  const figmaMode = figmaModeProp ?? (uiMode === 'figma')
+  const figmaMode = figmaModeProp ?? false
   const removeFormats = useSketchStyleOptions(!figmaMode)
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[previews,setPreviews]=useState<Preview[]>([])
+  const [managePresets, setManagePresets] = useState(false)
+  const exportPresets = useExportPresets()
   const managed=!!editor.state.doc.colorManagement
   const explicit=managed && subtreeNeedsExplicitColorEncoding(editor.state.doc, node.id)
   const [encoding,setEncoding]=useState<'srgb' | 'display-p3' | ''>('')
@@ -260,27 +264,39 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   }
   const includeFrameFill = !figmaMode && node.kind === 'frame' && !node.graphic
     ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
-  return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-ui-mode={figmaMode ? 'figma' : 'sketch'} data-property-section="export">
+  return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-ui-mode={figmaModeProp !== undefined ? (figmaModeProp ? 'figma' : 'sketch') : uiMode} data-property-section="export">
     <div className="section-title">
       <h3>{tr('导出')}</h3>
       <span className="node-export-title-actions">
-        {!figmaMode && <select
+        <select
           aria-label={en ? 'Export presets' : '导出预设'}
           value=""
           disabled={busy || exportLocked}
           onChange={event => {
-            const preset = event.currentTarget.value as SketchExportPresetId | ''
-            if (!preset || !commitPendingEdits(editor)) return
+            const presetId = event.currentTarget.value
+            if (!presetId || !commitPendingEdits(editor)) return
+            const chosen = exportPresets.find(item => item.id === presetId)
+            if (!chosen) return
             editor.updateProperties([node.id], (target, doc) => {
-              applySketchExportPreset(doc, target, preset)
+              applyExportPresetToNode(doc, target, chosen)
             }, '应用导出预设')
           }}
         >
           <option value="">{en ? 'Presets…' : '预设…'}</option>
-          <option value="ios">iOS (@1x/@2x/@3x)</option>
-          <option value="android">Android (mdpi–xxxhdpi)</option>
-          <option value="web">Web (1x/2x)</option>
-        </select>}
+          {exportPresets.map(preset => (
+            <option key={preset.id} value={preset.id}>{preset.name}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="text-button"
+          data-testid="toggle-export-presets-manager"
+          aria-expanded={managePresets}
+          disabled={busy}
+          onClick={() => setManagePresets(value => !value)}
+        >
+          {en ? 'Manage' : '管理预设'}
+        </button>
         {!figmaMode && node.kind !== 'slice' && (
           <button
             type="button"
@@ -303,6 +319,19 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           }}>{removeFormats ? '−' : '＋'}</button>
       </span>
     </div>
+    {managePresets && (
+      <div className="node-export-presets-popover" style={{ marginBottom: 8 }}>
+        <ExportPresetsManager
+          compact
+          onApply={preset => {
+            if (!commitPendingEdits(editor) || exportLocked) return
+            editor.updateProperties([node.id], (target, doc) => {
+              applyExportPresetToNode(doc, target, preset)
+            }, '应用导出预设')
+          }}
+        />
+      </div>
+    )}
     {!figmaMode && node.kind === 'frame' && !node.graphic && (
       <label className="check-row sketch-export-frame-fill">
         <input

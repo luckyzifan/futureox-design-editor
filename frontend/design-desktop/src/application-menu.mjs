@@ -41,7 +41,7 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, sendCommand }) {
   return {
     label: 'View',
     submenu: [
@@ -54,6 +54,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+        { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
         { label: 'Show Comments', type: 'checkbox', checked: figmaReview.comments,
           click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
         { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
@@ -95,6 +97,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           { label: 'Layer Selection', type: 'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type: 'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type: 'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+          { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+          { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
           { type: 'separator' },
           { label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, accelerator: 'Control+R', registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.rulers; sendCommand('toggle-rulers') } },
@@ -349,6 +353,8 @@ export function buildSketchMenus({
         ] },
       ] },
       { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
+      { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+      { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
       { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
         registerAccelerator: false, click: () => sendCommand('outline-stroke') },
       { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },

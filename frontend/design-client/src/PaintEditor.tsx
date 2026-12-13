@@ -46,6 +46,7 @@ import { kernelNoiseFillPreset } from './kernel/picking'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { ImageAiQuickActions } from './design-ai/image-ai-actions'
+import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -134,6 +135,7 @@ export function PaintEditor({
   target,
   channel = 'fill',
   nodeId,
+  editor: editorProp,
 }: {
   target?: PaintColorTarget
   value: Paint
@@ -141,11 +143,14 @@ export function PaintEditor({
   maxImagePixels: number
   channel?: 'fill' | 'stroke'
   nodeId?: string
+  editor?: Editor | null
 }) {
   const { locale, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
-  const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
+  const contextEditor = useContext(PendingEditContext)
+  const editor = editorProp ?? contextEditor
+  const mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
   const [stopAt, setStopAtState] = useState(0)
   const [meshPointIndex, setMeshPointIndex] = useState(0)
   const canvasGradient = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit)
@@ -358,6 +363,34 @@ export function PaintEditor({
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
+              {p.image && editor && (
+                <div className="image-bitmap-actions" style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="wide-button"
+                    onClick={() => {
+                      const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                      void resizeSelectionToOriginalSize(editor, id ? { ids: [id] } : {}).catch(error =>
+                        editor.notify(error instanceof Error ? error.message : String(error)),
+                      )
+                    }}
+                  >
+                    {tr('原始尺寸')}
+                  </button>
+                  <button
+                    type="button"
+                    className="wide-button"
+                    onClick={() => {
+                      const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                      if (id && !requestBitmapEdit(editor, id, p.id)) {
+                        editor.notify(tr('请选择可编辑的位图图层'))
+                      }
+                    }}
+                  >
+                    {tr('编辑位图')}
+                  </button>
+                </div>
+              )}
               <ImageModeControls p={p} onChange={onChange} editor={editor} />
           {editor && <ImageAiQuickActions editor={editor} />}
               {p.image && !p.video && <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />}
@@ -579,6 +612,36 @@ export function PaintEditor({
           />
           <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
+          {p.image && editor && (
+            <div className="image-bitmap-actions" data-testid="bitmap-inspector-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <button
+                type="button"
+                className="wide-button"
+                data-testid="resize-to-original-size"
+                onClick={() => {
+                  const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                  void resizeSelectionToOriginalSize(editor, id ? { ids: [id] } : {}).catch(error =>
+                    editor.notify(error instanceof Error ? error.message : String(error)),
+                  )
+                }}
+              >
+                {tr('原始尺寸')}
+              </button>
+              <button
+                type="button"
+                className="wide-button"
+                data-testid="edit-bitmap-button"
+                onClick={() => {
+                  const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                  if (id && !requestBitmapEdit(editor, id, p.id)) {
+                    editor.notify(tr('请选择可编辑的位图图层'))
+                  }
+                }}
+              >
+                {tr('编辑位图')}
+              </button>
+            </div>
+          )}
           {p.image && editor && (
             <div className="design-ai-actions">
               <button type="button" onClick={() => requestImageAssistant(editor, 'expand')}>{tr("按比例扩图…")}</button>

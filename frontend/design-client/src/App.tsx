@@ -221,6 +221,10 @@ import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
+import { PrintDialog, type PrintDialogMode } from './PrintDialog'
+import { bindPrintDialogRequest } from './print-request'
+import { reportDesktopProgress } from './desktop-progress'
+import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
@@ -570,7 +574,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
   const [showFramesPdf, setShowFramesPdf] = useState(false)
+  const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
+  useEffect(() => {
+    void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(() => {})
+  }, [desktop])
+  useEffect(() => {
+    if (showHome) void desktop?.clearRepresentedFile?.().catch(() => {})
+  }, [desktop, showHome])
   useLayoutEffect(() => {
     exports.activate(editor)
     return () => exports.dispose()
@@ -581,6 +592,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else setShowExport(true)
   }
   useEffect(() => bindExportSelectedRequest(editor, () => openExportPanel('selection-presets')), [editor, source])
+  useEffect(() => bindPrintDialogRequest(editor, mode => {
+    setMenu(false)
+    setPrintDialogMode(mode)
+  }), [editor])
   async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
     try {
@@ -697,6 +712,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(!ready || switching || desktopStatus.busy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
     trackImport = true
     setImporting(true)
+    reportDesktopProgress(0.15)
     const request = fileImports.begin(editor)
     const openingToken = beginOpening('import')
     let openingSourceFile = false
@@ -775,7 +791,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       request.finish()
       if (!openingSourceFile) cancelOpeningRead(openingToken)
     }
-    } finally { if (trackImport) setImporting(false); trace.finish() }
+    } finally { if (trackImport) { setImporting(false); reportDesktopProgress(-1) } trace.finish() }
   }
   async function importImageFiles(files: File[]) {
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 313)
@@ -1960,6 +1976,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
+      if (name === 'page-setup' || name === 'print-document') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          setPrintDialogMode(name === 'page-setup' ? 'page-setup' : 'print')
+        }
+        return
+      }
       if (name === 'export-png') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
@@ -2119,6 +2143,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
+      } else if (uiMode !== 'sketch' && key === 'p' && !e.shiftKey && !showHome) {
+        e.preventDefault(); setMenu(false); setPrintDialogMode('print')
       }
     }
     const allAssetsShortcut = (event: KeyboardEvent) => {
@@ -3235,6 +3261,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
             <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
             <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
+            <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
+            <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>
+              {menuText.printDocument}
+              {uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}
+            </button>
             {(['svg', 'png'] as const).map((format) => (
               <button
                 key={format}
@@ -3330,6 +3361,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
+      {printDialogMode && <PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}

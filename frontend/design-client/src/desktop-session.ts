@@ -1701,6 +1701,9 @@ export class DesktopSession {
     // the bound disk file was written, so source dirtiness and the last disk
     // snapshot survive adoption unless an explicit disk open/save/revert clears
     // them. Untouched source-bound documents simply have no dirty entry.
+    if (!handle) {
+      void this.bridge.clearRepresentedFile?.().catch(() => {})
+    }
     this.publish()
     return true
   }

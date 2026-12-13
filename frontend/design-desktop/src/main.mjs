@@ -79,6 +79,12 @@ import { registerNativePreparation } from './preparation.mjs'
 import { formatForNativePath, pendingFileFormatForNativePath, sketchInspection } from './kernel-admission.mjs'
 import { DirectoryGrants } from './directory-grants.mjs'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
+import {
+  applyWindowProgress,
+  macWindowOptions,
+  runHostPrint,
+  syncRepresentedFilename,
+} from './window-integration.mjs'
 import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
@@ -127,6 +133,7 @@ let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
 let shortcutRecording = false
+let guidesLocked = false
 let rebuildApplicationMenu = () => {}
 let editorMenuState
 let editorMenuItems = []
@@ -1080,11 +1087,37 @@ register('set-figma-property-labels', value => {
   }
   return { status: 'ok' }
 }, false)
+register('set-guides-locked', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Invalid guides lock state')
+  if (value !== guidesLocked) {
+    guidesLocked = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
 register('set-shortcut-recording', value => {
   if (typeof value !== 'boolean') throw new TypeError('Unsupported shortcut recording state')
   shortcutRecording = value
   return { status: 'ok' }
 }, false)
+register('set-progress-bar', value => {
+  const progress = applyWindowProgress(window, value)
+  return { status: 'ok', progress }
+}, false)
+register('clear-represented-file', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  syncRepresentedFilename(window, '', process.platform)
+  return { status: 'ok' }
+}, false)
+register('print-document', async value => runHostPrint({
+  BrowserWindow,
+  dialog,
+  parentWindow: window,
+  session: session.fromPartition('persist:forma-desktop'),
+  text: desktopText[interfaceLocale],
+  value,
+  writeFile,
+}))
 let petHost = null
 function getPetHost() {
   if (!petHost) {
@@ -1777,6 +1810,8 @@ async function readNativeImport(selected) {
     throw error
   })
   const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
+  const trackProgress = info.size >= 1024 * 1024
+  if (trackProgress) applyWindowProgress(window, 0.05)
   try {
     const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
       current.size === info.size && current.mtimeMs === info.mtimeMs
@@ -1787,6 +1822,9 @@ async function readNativeImport(selected) {
       const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
       if (!bytesRead) throw changed()
       offset += bytesRead
+      if (trackProgress && bytes.byteLength > 0) {
+        applyWindowProgress(window, Math.min(1, offset / bytes.byteLength))
+      }
     }
     if (!sameFile(await file.stat())) throw changed()
     return {
@@ -1796,6 +1834,7 @@ async function readNativeImport(selected) {
       bytes,
     }
   } finally {
+    if (trackProgress) applyWindowProgress(window, -1)
     await file.close()
   }
 }
@@ -1883,6 +1922,7 @@ register('document-accept', async (value) => {
   }
   target.accepted = true
   noteRecent(target.path)
+  syncRepresentedFilename(window, target.path, process.platform)
   return { status: 'ok' }
 })
 register('save', async (value) => {
@@ -1951,6 +1991,7 @@ register('save', async (value) => {
   }
   activeHandle = handle
   noteRecent(saved.path)
+  syncRepresentedFilename(window, saved.path, process.platform)
   return {
     status: 'ok',
     handle,
@@ -2038,7 +2079,9 @@ registerProductExport('export-product-file', async (value, text) => {
       const actual = typeof error?.actual === 'string' ? error.actual : ''
       return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
     }
-    await publishProductExport(choice, admitted)
+    applyWindowProgress(window, 0.25)
+    try { await publishProductExport(choice, admitted) }
+    finally { applyWindowProgress(window, -1) }
     return { status: 'ok', displayName: choice.basename }
   } catch (error) {
     if (error?.code !== 'PRODUCT_EXPORT_REJECTED') throw error
@@ -2174,6 +2217,7 @@ register('recovery-accept', async (value) => {
   recoveryId = nextId
   recoveredSources.set(params.recoveryHandle, sourceId)
   recoveryGrants.delete(params.recoveryHandle)
+  syncRepresentedFilename(window, '', process.platform)
   return { status: 'ok' }
 }, 'recovery')
 register(
@@ -2380,10 +2424,8 @@ async function buildWindow() {
     // bar. The renderer adds left padding only for data-window-controls="inset"
     // (Electron whose user agent reports Mac OS X). Dragging the empty part of
     // the bar moves the window; controls opt out with -webkit-app-region.
-    ...(process.platform === 'darwin' ? {
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 12, y: 12 },
-    } : {}),
+    // tabbingIdentifier enables native macOS window tab grouping.
+    ...macWindowOptions(process.platform),
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       additionalArguments: [
@@ -2495,6 +2537,7 @@ async function buildWindow() {
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
       clearEditorMenuState()
+      applyWindowProgress(ownedWindow, -1)
       prototypeWindow.close()
       void automationBridge.close()
     }
@@ -2502,6 +2545,7 @@ async function buildWindow() {
   let oomRecoveryPrompted = false
   window.webContents.on('render-process-gone', (_event, details) => {
     clearEditorMenuState()
+    applyWindowProgress(ownedWindow, -1)
     prototypeWindow.close()
     void automationBridge.close()
     pluginHost.clearStorage()
@@ -2622,6 +2666,7 @@ async function buildWindow() {
       sketchView,
       figmaPropertyLabels,
       figmaReview,
+      guidesLocked,
       sendCommand,
     })
     const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({

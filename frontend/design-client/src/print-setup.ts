@@ -1,0 +1,354 @@
+import type { DesktopPrintPageSize, DesktopPrintRequest } from './desktop'
+import type { ExportTarget } from './export-metadata'
+import { collectExportablePdfFrames } from './export-frames-pdf'
+import type { DesignDocument } from './model'
+
+export type PrintPaperPreset = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | 'custom'
+export type PrintOrientation = 'portrait' | 'landscape'
+export type PrintMarginPreset = 'default' | 'minimum' | 'none' | 'custom'
+export type PrintScaleMode = 'fit' | 'actual' | 'custom'
+export type PrintScope = 'current-page' | 'selection' | 'page-frames' | 'all-frames'
+
+export type PageSetupConfig = {
+  paperSize: PrintPaperPreset
+  customWidthMm: number
+  customHeightMm: number
+  orientation: PrintOrientation
+  marginPreset: PrintMarginPreset
+  marginsMm: { top: number; right: number; bottom: number; left: number }
+  scaleMode: PrintScaleMode
+  scalePercent: number
+  printBackground: boolean
+  showFrameTitles: boolean
+}
+
+export const PRINT_PAGE_SETUP_KEY = 'forma.print-page-setup.v1'
+
+export const PAPER_SIZES_MM: Readonly<Record<Exclude<PrintPaperPreset, 'custom'>, Readonly<{ widthMm: number; heightMm: number; label: string }>>> = Object.freeze({
+  A4: { widthMm: 210, heightMm: 297, label: 'A4 (210 × 297 mm)' },
+  A3: { widthMm: 297, heightMm: 420, label: 'A3 (297 × 420 mm)' },
+  Letter: { widthMm: 215.9, heightMm: 279.4, label: 'Letter (8.5 × 11 in)' },
+  Legal: { widthMm: 215.9, heightMm: 355.6, label: 'Legal (8.5 × 14 in)' },
+  Tabloid: { widthMm: 279.4, heightMm: 431.8, label: 'Tabloid (11 × 17 in)' },
+})
+
+export const DEFAULT_PAGE_SETUP: PageSetupConfig = Object.freeze({
+  paperSize: 'A4',
+  customWidthMm: 210,
+  customHeightMm: 297,
+  orientation: 'portrait',
+  marginPreset: 'default',
+  marginsMm: Object.freeze({ top: 10, right: 10, bottom: 10, left: 10 }),
+  scaleMode: 'fit',
+  scalePercent: 100,
+  printBackground: true,
+  showFrameTitles: false,
+})
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.min(max, value))
+}
+
+export function normalizePageSetup(raw: unknown): PageSetupConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_PAGE_SETUP, marginsMm: { ...DEFAULT_PAGE_SETUP.marginsMm } }
+  }
+  const obj = raw as Record<string, unknown>
+  const paperSize: PrintPaperPreset =
+    typeof obj.paperSize === 'string' && ['A4', 'A3', 'Letter', 'Legal', 'Tabloid', 'custom'].includes(obj.paperSize)
+      ? (obj.paperSize as PrintPaperPreset)
+      : DEFAULT_PAGE_SETUP.paperSize
+  const orientation: PrintOrientation = obj.orientation === 'landscape' ? 'landscape' : 'portrait'
+  const marginPreset: PrintMarginPreset =
+    typeof obj.marginPreset === 'string' && ['default', 'minimum', 'none', 'custom'].includes(obj.marginPreset)
+      ? (obj.marginPreset as PrintMarginPreset)
+      : DEFAULT_PAGE_SETUP.marginPreset
+  const scaleMode: PrintScaleMode =
+    typeof obj.scaleMode === 'string' && ['fit', 'actual', 'custom'].includes(obj.scaleMode)
+      ? (obj.scaleMode as PrintScaleMode)
+      : DEFAULT_PAGE_SETUP.scaleMode
+  const rawMargins = obj.marginsMm && typeof obj.marginsMm === 'object' ? (obj.marginsMm as Record<string, unknown>) : {}
+  return {
+    paperSize,
+    customWidthMm: clampNumber(obj.customWidthMm, 50, 1000, DEFAULT_PAGE_SETUP.customWidthMm),
+    customHeightMm: clampNumber(obj.customHeightMm, 50, 1000, DEFAULT_PAGE_SETUP.customHeightMm),
+    orientation,
+    marginPreset,
+    marginsMm: {
+      top: clampNumber(rawMargins.top, 0, 100, 10),
+      right: clampNumber(rawMargins.right, 0, 100, 10),
+      bottom: clampNumber(rawMargins.bottom, 0, 100, 10),
+      left: clampNumber(rawMargins.left, 0, 100, 10),
+    },
+    scaleMode,
+    scalePercent: Math.round(clampNumber(obj.scalePercent, 10, 400, 100)),
+    printBackground: typeof obj.printBackground === 'boolean' ? obj.printBackground : true,
+    showFrameTitles: typeof obj.showFrameTitles === 'boolean' ? obj.showFrameTitles : false,
+  }
+}
+
+export function loadPageSetup(storage?: Pick<Storage, 'getItem'>): PageSetupConfig {
+  try {
+    const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined)
+    if (!target) return normalizePageSetup(null)
+    const raw = target.getItem(PRINT_PAGE_SETUP_KEY)
+    return raw ? normalizePageSetup(JSON.parse(raw)) : normalizePageSetup(null)
+  } catch {
+    return normalizePageSetup(null)
+  }
+}
+
+export function savePageSetup(setup: PageSetupConfig, storage?: Pick<Storage, 'setItem'>): boolean {
+  const clean = normalizePageSetup(setup)
+  try {
+    const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined)
+    if (!target) return false
+    target.setItem(PRINT_PAGE_SETUP_KEY, JSON.stringify(clean))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function pageDimensionsMm(setup: PageSetupConfig): { widthMm: number; heightMm: number } {
+  const base =
+    setup.paperSize === 'custom'
+      ? { widthMm: setup.customWidthMm, heightMm: setup.customHeightMm }
+      : PAPER_SIZES_MM[setup.paperSize]
+  return setup.orientation === 'landscape'
+    ? { widthMm: base.heightMm, heightMm: base.widthMm }
+    : { widthMm: base.widthMm, heightMm: base.heightMm }
+}
+
+export function resolvedMarginsMm(setup: PageSetupConfig): { top: number; right: number; bottom: number; left: number } {
+  if (setup.marginPreset === 'none') return { top: 0, right: 0, bottom: 0, left: 0 }
+  if (setup.marginPreset === 'minimum') return { top: 5, right: 5, bottom: 5, left: 5 }
+  if (setup.marginPreset === 'custom') return { ...setup.marginsMm }
+  return { top: 10, right: 10, bottom: 10, left: 10 }
+}
+
+export type PrintableSheetPlan = {
+  id: string
+  title: string
+  pageId: string
+  pageName: string
+  target: ExportTarget
+  width: number
+  height: number
+}
+
+export function collectPrintableSheets(
+  doc: DesignDocument,
+  pageId: string,
+  selection: readonly string[],
+  scope: PrintScope,
+): PrintableSheetPlan[] {
+  const activePage = doc.pages.find(p => p.id === pageId) ?? doc.pages[0]
+  if (!activePage) return []
+
+  if (scope === 'selection') {
+    const valid = selection.filter(id => !!doc.nodes[id] && doc.nodes[id].visible)
+    if (!valid.length) return []
+    const label = valid.length === 1 ? doc.nodes[valid[0]].name : `${activePage.name} (${valid.length})`
+    const first = doc.nodes[valid[0]]
+    return [{
+      id: `selection:${valid.join(',')}`,
+      title: label,
+      pageId: activePage.id,
+      pageName: activePage.name,
+      target: { kind: 'selection', nodeIds: [...valid] },
+      width: Math.max(1, first.width),
+      height: Math.max(1, first.height),
+    }]
+  }
+
+  if (scope === 'page-frames' || scope === 'all-frames') {
+    const frames = collectExportablePdfFrames(doc, {
+      pageId: scope === 'page-frames' ? activePage.id : undefined,
+      order: 'reading-row',
+    })
+    return frames.map(frame => ({
+      id: `frame:${frame.id}`,
+      title: frame.name,
+      pageId: frame.pageId,
+      pageName: frame.pageName,
+      target: { kind: 'selection', nodeIds: [frame.id] },
+      width: Math.max(1, frame.width),
+      height: Math.max(1, frame.height),
+    }))
+  }
+
+  return [{
+    id: `page:${activePage.id}`,
+    title: activePage.name,
+    pageId: activePage.id,
+    pageName: activePage.name,
+    target: { kind: 'page', padding: 16 },
+    width: 1,
+    height: 1,
+  }]
+}
+
+export type RenderedPrintSheet = {
+  id: string
+  title: string
+  pageName: string
+  dataUrl: string
+  width: number
+  height: number
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/** Build a static, script-free HTML document framing exact rendered artboard/page
+ * sheets with explicit @page rules for Electron webContents.print / printToPDF. */
+export function buildPrintableHtmlDocument(
+  sheets: readonly RenderedPrintSheet[],
+  setup: PageSetupConfig,
+  documentTitle: string,
+): string {
+  const { widthMm, heightMm } = pageDimensionsMm(setup)
+  const margins = resolvedMarginsMm(setup)
+  const scaleFactor = setup.scaleMode === 'custom' ? setup.scalePercent / 100 : 1
+  const imgStyle =
+    setup.scaleMode === 'fit'
+      ? 'max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;'
+      : `max-width:none;width:${Math.round(scaleFactor * 100)}%;height:auto;`
+
+  const sheetBlocks = sheets
+    .map((sheet, index) => {
+      const safeTitle = escapeHtml(sheet.title)
+      const isLast = index === sheets.length - 1
+      return `<section class="sheet${isLast ? ' last' : ''}">${
+        setup.showFrameTitles ? `<header class="sheet-title">${safeTitle}</header>` : ''
+      }<div class="sheet-stage"><img src="${sheet.dataUrl}" alt="${safeTitle}" style="${imgStyle}" /></div></section>`
+    })
+    .join('')
+
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline';" />
+<title>${escapeHtml(documentTitle || 'Print')}</title>
+<style>
+@page { size: ${widthMm}mm ${heightMm}mm; margin: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm; }
+html, body { margin: 0; padding: 0; background: ${setup.printBackground ? '#ffffff' : 'transparent'}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.sheet { width: 100%; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; page-break-after: always; break-after: page; overflow: hidden; }
+.sheet.last { page-break-after: auto; break-after: auto; }
+.sheet-title { font-size: 11pt; color: #333333; margin: 0 0 4mm; align-self: flex-start; }
+.sheet-stage { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+</style>
+</head>
+<body>${sheetBlocks}</body>
+</html>`
+}
+
+export function toDesktopPrintRequest(
+  setup: PageSetupConfig,
+  options: { mode: 'print' | 'pdf'; html: string; filename: string },
+): DesktopPrintRequest {
+  const clean = normalizePageSetup(setup)
+  let pageSize: DesktopPrintPageSize
+  if (clean.paperSize === 'custom') {
+    pageSize = {
+      width: Math.round(clean.customWidthMm * 1000),
+      height: Math.round(clean.customHeightMm * 1000),
+    }
+  } else {
+    pageSize = clean.paperSize
+  }
+  const mmToInches = (mm: number) => Number((mm / 25.4).toFixed(4))
+  return {
+    mode: options.mode,
+    landscape: clean.orientation === 'landscape',
+    pageSize,
+    marginsType: clean.marginPreset === 'custom' ? 'default' : clean.marginPreset,
+    ...(clean.marginPreset === 'custom'
+      ? {
+          margins: {
+            top: mmToInches(clean.marginsMm.top),
+            right: mmToInches(clean.marginsMm.right),
+            bottom: mmToInches(clean.marginsMm.bottom),
+            left: mmToInches(clean.marginsMm.left),
+          },
+        }
+      : {}),
+    scaleFactor: clean.scaleMode === 'custom' ? clean.scalePercent : 100,
+    printBackground: clean.printBackground,
+    html: options.html,
+    filename: options.filename,
+  }
+}
+
+/** Browser fallback when window.coreDesktop.printDocument is unavailable:
+ * mounts a clean printable sheet container, triggers window.print(), and tears it down. */
+export function runWebPrintFallback(
+  sheets: readonly RenderedPrintSheet[],
+  setup: PageSetupConfig,
+): () => void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+  const existing = document.querySelector('[data-print-portal="true"]')
+  existing?.remove()
+
+  const container = document.createElement('div')
+  container.className = 'print-sheet-portal'
+  container.setAttribute('data-print-portal', 'true')
+  container.setAttribute('aria-hidden', 'true')
+
+  const { widthMm, heightMm } = pageDimensionsMm(setup)
+  const margins = resolvedMarginsMm(setup)
+  const style = document.createElement('style')
+  style.textContent = `@media print { @page { size: ${widthMm}mm ${heightMm}mm; margin: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm; } }`
+  container.appendChild(style)
+
+  for (const sheet of sheets) {
+    const section = document.createElement('section')
+    section.className = 'print-sheet-page'
+    if (setup.showFrameTitles) {
+      const heading = document.createElement('div')
+      heading.className = 'print-sheet-title'
+      heading.textContent = sheet.title
+      section.appendChild(heading)
+    }
+    const img = document.createElement('img')
+    img.src = sheet.dataUrl
+    img.alt = sheet.title
+    img.className = setup.scaleMode === 'fit' ? 'print-sheet-img-fit' : 'print-sheet-img-scaled'
+    if (setup.scaleMode === 'custom') {
+      img.style.width = `${setup.scalePercent}%`
+    }
+    section.appendChild(img)
+    container.appendChild(section)
+  }
+
+  document.body.appendChild(container)
+  document.documentElement.setAttribute('data-printing-sheets', 'true')
+
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    window.removeEventListener('afterprint', cleanup)
+    document.documentElement.removeAttribute('data-printing-sheets')
+    container.remove()
+  }
+  window.addEventListener('afterprint', cleanup)
+  try {
+    window.print?.()
+  } finally {
+    // Environments without afterprint (e.g. jsdom) or synchronous print dialogs clean up cleanly.
+    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
+      cleanup()
+    }
+  }
+  return cleanup
+}

@@ -21,6 +21,7 @@ import { immutableDocument } from './immutable-document'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { desktopBridge } from './desktop'
+import { reportDesktopProgress } from './desktop-progress'
 
 const messageEnglish: Record<string, string> = {
   'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
@@ -215,6 +216,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     setProgress(text('正在按预设导出…', 'Exporting presets…'))
     const total = fresh.tasks.filter(task => ids.has(task.id)).length
     let seen = 0
+    reportDesktopProgress(0.05)
     try {
       const next = await runAllAssets({
         document,
@@ -225,6 +227,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         encode,
         onItem: () => {
           seen += 1
+          reportDesktopProgress(total > 0 ? seen / total : 1)
           setProgress(text(`正在导出 ${seen}/${total}…`, `Exporting ${seen}/${total}…`))
         },
       })
@@ -233,6 +236,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       setRunEncoding(encodingForRun)
       setProgress('')
     } finally {
+      reportDesktopProgress(-1)
       stop()
       if (request.current === controller) {
         request.current = null

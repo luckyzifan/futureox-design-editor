@@ -2,6 +2,7 @@ import { zipSync } from 'fflate'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { desktopBridge } from './desktop'
 import { desktopPet } from './desktop-pet'
+import { withDesktopProgress } from './desktop-progress'
 import type { Editor } from './engine'
 import {
   collectExportablePdfFrames,
@@ -183,7 +184,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       let delivered: string
       let rasterCount: number
       if (output === 'book') {
-        const result = await exportFramesToPdfBook(doc, options)
+        const result = await withDesktopProgress(() => exportFramesToPdfBook(doc, options), 0.2)
         controller.signal.throwIfAborted()
         rasterCount = result.rasterFallbackCount
         delivered = result.name
@@ -199,7 +200,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
           download(result.name, result.blob)
         }
       } else {
-        const result = await exportFramesToPdfFiles(doc, options)
+        const result = await withDesktopProgress(() => exportFramesToPdfFiles(doc, options), 0.2)
         controller.signal.throwIfAborted()
         rasterCount = result.rasterFallbackCount
         if (desktop) {
