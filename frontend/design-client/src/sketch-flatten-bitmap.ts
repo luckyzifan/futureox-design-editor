@@ -177,6 +177,11 @@ function clearOutlineSource(target: DesignNode) {
   delete target.textStyle
   delete target.textRuns
   delete target.textPath
+  delete target.board
+  if (target.sizing) {
+    if (target.sizing.width === 'hug') target.sizing.width = 'fixed'
+    if (target.sizing.height === 'hug') target.sizing.height = 'fixed'
+  }
   delete target.styleRefs?.textStyle
   for (const field of Object.keys(target.bindings ?? {})) {
     if (field === 'text' || field === 'fontSize' || field.startsWith('textStyle.')) delete target.bindings![field]

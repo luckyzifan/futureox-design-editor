@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { createPetHost } from '../src/pet/host.mjs'
 import { createCompanionPolicy } from '../src/pet/companion-policy.mjs'
 test('old backend cannot instantiate any window, session or runtime', () => {
@@ -28,5 +29,47 @@ test('bubbles are event only, bounded, quiet, and ignore arbitrary payloads', ()
 test('idle needs 90 seconds of actual inactivity and never queues work', () => {
   let time = 0; const p = createCompanionPolicy({ now: () => time }); p.configure('active')
   time = 89999; assert.equal(p.cue('idle'), null); time++; assert.ok(p.cue('idle'))
+  // Firing idle resets the inactivity clock so it does not re-fire every 12s (#2663).
+  time = 102000; assert.equal(p.cue('idle'), null)
+  time = 114000; assert.equal(p.cue('idle'), null)
+  time = 179999; assert.equal(p.cue('idle'), null)
+  time = 180000; assert.ok(p.cue('idle'))
   time += 5000; assert.equal(p.cue('idle'), null); p.cue('move'); time += 85000; assert.equal(p.cue('idle'), null); time += 5000; assert.ok(p.cue('idle'))
+})
+
+test('petHost detaches closed or destroyed editor windows and cleans up listeners (#2663)', () => {
+  const host = createPetHost()
+  const makeWin = () => {
+    const win = new EventEmitter()
+    let destroyed = false
+    win.sent = []
+    win.isDestroyed = () => destroyed
+    win.destroy = () => { destroyed = true; win.emit('closed') }
+    win.webContents = { send: (...args) => win.sent.push(args) }
+    return win
+  }
+  const win1 = makeWin()
+  const win2 = makeWin()
+  host.attachEditor(win1)
+  assert.equal(win1.listenerCount('closed'), 1)
+  // Replacing editor window removes closed listener from previous window.
+  host.attachEditor(win2)
+  assert.equal(win1.listenerCount('closed'), 0)
+  assert.equal(win2.listenerCount('closed'), 1)
+  // Closing win2 detaches it automatically so configure does not touch it.
+  win2.destroy()
+  assert.equal(win2.listenerCount('closed'), 0)
+  host.configure('active')
+  assert.equal(win2.sent.length, 0)
+  // Attaching an already-destroyed window is ignored.
+  host.attachEditor(win2)
+  assert.equal(win2.listenerCount('closed'), 0)
+  // Explicit detachEditor also removes listener cleanly.
+  const win3 = makeWin()
+  host.attachEditor(win3)
+  assert.equal(win3.listenerCount('closed'), 1)
+  host.detachEditor(win3)
+  assert.equal(win3.listenerCount('closed'), 0)
+  host.configure('active')
+  assert.equal(win3.sent.length, 0)
 })

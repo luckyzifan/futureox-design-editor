@@ -5356,7 +5356,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         if (!host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
-        if (devInspect || drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
+        if (drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
         if (!commitPendingEdits(editor)) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) {
@@ -5405,7 +5405,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           const depth = (a?.entry.depth ?? 0) - (b?.entry.depth ?? 0)
           return depth || (b?.rank ?? 0) - (a?.rank ?? 0)
         })
-        if (opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
+        if (!devInspect && opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
           setLayerMenuPreview(null)
           host.current?.focus({ preventScroll: true })
           setContextMenu(candidates.length ? {
@@ -5414,6 +5414,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           return
         }
         const hit = (candidates[0]?.locked ? candidates[0].id : displayedHit(point)) || candidates[0]?.id
+        if (devInspect) {
+          if (hit) return
+          host.current?.focus({ preventScroll: true })
+          setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
+          return
+        }
         if (hit && !editor.state.selection.includes(hit)) editor.select([hit])
         else if (!hit && uiMode === 'sketch' && editor.state.selection.length) editor.select([])
         host.current?.focus({ preventScroll: true })

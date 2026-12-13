@@ -1,4 +1,5 @@
-import type { DesignDocument } from './model'
+import { validateDesignSystemDocument } from './automation/design-system'
+import { validateDocument, type DesignDocument } from './model'
 import type { DesktopCloudCursor } from './desktop'
 import { type Backend, BackendError, type RemoteDocument } from './persistence'
 import { applyWorkspacePatch, hasWorkspaceChanges, workspacePatch, workspacePatchesConflict, type WorkspacePatch } from './workspace-patch'
@@ -35,6 +36,7 @@ type LinkedDocument = {
   pendingRef?: DesktopCloudCursor['pending']
   incoming?: { expected: DesignDocument; document: DesignDocument; revision: number }
   stopped?: number
+  failures?: number
   status?: CloudWorkspaceStatus
 }
 type Connection = {
@@ -42,13 +44,26 @@ type Connection = {
   lifetime: AbortController
   journal?: WorkspaceJournal
   checkedId?: string
+  restoreFailures?: number
   paused?: boolean
   link?: LinkedDocument
   task?: Promise<unknown>
 }
 
 const changeInterval = 750
+const retryBaseDelayMs = 2000
+const retryMaxDelayMs = 32000
+const maxRetryAttempts = 5
 const conflictMessage = '服务器版本有冲突。本地修改已保留，可打开服务器版本或保存本机副本。'
+
+function retryDelayMs(attempt: number): number {
+  return Math.min(retryMaxDelayMs, retryBaseDelayMs * (2 ** Math.max(0, attempt - 1)))
+}
+
+function validateMergedDocument(doc: DesignDocument): void {
+  validateDocument(doc)
+  if (doc.designSystem) validateDesignSystemDocument(doc)
+}
 
 /** One serial network lane for the active shared document. Each host supplies
  * an already durable authored snapshot and its own local adoption boundary. */
@@ -129,6 +144,9 @@ export class CloudWorkspace {
   watch(id: string, editor: EditorView) {
     this.view?.lifetime.abort()
     const view = this.view = { ...editor, id, lifetime: new AbortController() }
+    if (this.connection && this.connection.checkedId !== id) {
+      this.connection.restoreFailures = 0
+    }
     this.schedule()
     return () => {
       view.lifetime.abort()
@@ -143,6 +161,7 @@ export class CloudWorkspace {
   async sync(document: DesignDocument) {
     const connection = this.connected()
     const { journal } = connection
+    connection.restoreFailures = 0
     let current = connection.link
     if (journal && current?.id !== document.id) {
       const cursor = await journal.read(document.id)
@@ -156,8 +175,10 @@ export class CloudWorkspace {
       if (current.stopped) {
         if (journal) await journal.write(document.id, { revision: current.revision })
         current.stopped = undefined
+        current.failures = 0
         current.pending = undefined
         current.pendingRef = undefined
+        current.incoming = undefined
         if (!current.revision) current.initial = document
       }
     } else connection.link = { id: document.id, revision: 0, initial: document }
@@ -197,16 +218,41 @@ export class CloudWorkspace {
       if (!current()) { this.schedule(); return }
       const work = restore ? this.restore(connection, view!) : this.advance(connection, link!, current)
       connection.task = work.then(advanced => {
+        if (link) link.failures = 0
+        if (restore) connection.restoreFailures = 0
         if (advanced) next = 0
       }, error => {
         if (!current()) return
         const status = error instanceof BackendError ? error.status : undefined
         const message = status === 409 ? conflictMessage : error instanceof Error ? error.message : String(error)
+        const nonRetryable = status !== undefined && status >= 400 && status < 500 && status !== 429
         if (link) {
-          if (status && status >= 400 && status < 500 && status !== 429) link.stopped = status
+          if (nonRetryable) {
+            link.stopped = status
+            link.incoming = undefined
+            this.report(link, 'error', message)
+            return
+          }
+          const attempt = (link.failures ?? 0) + 1
+          link.failures = attempt
+          if (attempt > maxRetryAttempts) {
+            link.stopped = status ?? -1
+            link.incoming = undefined
+            this.report(link, 'error', message)
+            return
+          }
           this.report(link, 'error', message)
-        } else this.publish({ connected: true, documentId: view?.id, phase: 'error', error: message })
-        next = 2000
+          next = retryDelayMs(attempt)
+        } else {
+          const attempt = (connection.restoreFailures ?? 0) + 1
+          connection.restoreFailures = attempt
+          this.publish({ connected: true, documentId: view?.id, phase: 'error', error: message })
+          if (nonRetryable || attempt > maxRetryAttempts) {
+            if (view) connection.checkedId = view.id
+            return
+          }
+          next = retryDelayMs(attempt)
+        }
       }).finally(() => {
         connection.task = undefined
         if (this.connection === connection) this.schedule(next)
@@ -263,14 +309,34 @@ export class CloudWorkspace {
       if (!local || !view) return false
       const { expected, document, revision } = link.incoming
       const later = workspacePatch(expected, local)
-      if (hasWorkspaceChanges(later) && workspacePatchesConflict(later, workspacePatch(expected, document)))
+      const hasLater = hasWorkspaceChanges(later)
+      if (hasLater && workspacePatchesConflict(later, workspacePatch(expected, document))) {
+        link.incoming = undefined
         throw new BackendError(409, conflictMessage)
+      }
       const next = applyWorkspacePatch(document, later)
+      if (hasLater) {
+        try {
+          validateMergedDocument(next)
+        } catch {
+          link.incoming = undefined
+          throw new BackendError(409, conflictMessage)
+        }
+      }
       const beforeCommit = journal ? (mutationId: string) => journal.write(link.id, {
         revision: link.revision, pending: link.pendingRef, applying: { revision, mutationId },
       }) : undefined
-      const installed = hasWorkspaceChanges(workspacePatch(local, next))
-        ? await view.install(local, next, AbortSignal.any([lifetime.signal, view.lifetime.signal]), beforeCommit) : local
+      const installSignal = AbortSignal.any([lifetime.signal, view.lifetime.signal])
+      let installed: DesignDocument | undefined
+      try {
+        installed = hasWorkspaceChanges(workspacePatch(local, next))
+          ? await view.install(local, next, installSignal, beforeCommit) : local
+      } catch (error) {
+        if (installSignal.aborted) return false
+        link.incoming = undefined
+        if (hasLater) throw new BackendError(409, conflictMessage)
+        throw new BackendError(422, error instanceof Error ? error.message : String(error))
+      }
       if (!current() || !installed) return false
       await journal?.write(link.id, { revision })
       if (!current()) return false

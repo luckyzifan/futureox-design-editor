@@ -25,6 +25,7 @@ export function createCompanionPolicy({ now = () => performance.now() } = {}) {
       if (event !== 'idle') lastActivity = time
       if (disposed || !visible || mode !== 'active' || time - last < 12000 || (event === 'idle' && idleFor < 90000)) return null
       last = time
+      if (event === 'idle') lastActivity = time
       return Object.freeze({ ...cues[event], id: ++sequence, expiresAt: time + 8000 })
     },
     dispose() { disposed = true; mode = 'off' },

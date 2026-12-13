@@ -6,7 +6,64 @@
 import type { UiMode } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
 
-export const LAYER_REF_PATTERN = /\[((?:\\.|[^\]])*)\]\((layer:[^)\s]+)\)/g
+export const LAYER_REF_PATTERN = /\[((?:\\.|[^\]\\])*)\]\((layer:[^)\s]+)\)/g
+
+export type LayerRefCloser = {
+  closeIdx: number
+  id: string
+  endIdx: number
+}
+
+/**
+ * Linear-time scan for valid unescaped `](layer:<id>)` closers so layer
+ * reference parsing never triggers regex backtracking or quadratic scans.
+ */
+export function findLayerRefClosers(text: string): LayerRefCloser[] {
+  if (!text || !text.includes('](layer:')) return []
+  const closers: LayerRefCloser[] = []
+  let pos = 0
+  while (pos < text.length) {
+    const closeIdx = text.indexOf('](layer:', pos)
+    if (closeIdx < 0) break
+    pos = closeIdx + 8
+    let backslashes = 0
+    for (let k = closeIdx - 1; k >= 0 && text.charCodeAt(k) === 92; k -= 1) backslashes += 1
+    if (backslashes % 2 === 1) continue
+    const idStart = closeIdx + 8
+    let idEnd = idStart
+    while (idEnd < text.length && text.charCodeAt(idEnd) !== 41 && !/\s/.test(text[idEnd])) {
+      idEnd += 1
+    }
+    if (idEnd > idStart && idEnd < text.length && text.charCodeAt(idEnd) === 41) {
+      const id = text.slice(idStart, idEnd).trim()
+      if (id) closers.push({ closeIdx, id, endIdx: idEnd + 1 })
+    }
+  }
+  return closers
+}
+
+/**
+ * Validate whether `[` at `openIdx` forms a well-formed layer reference up to
+ * `closer.closeIdx`. Returns `-1` when valid, or the blocking index (`]` or
+ * line terminator) so callers can skip earlier brackets in O(1).
+ */
+export function findLayerRefBlockIndex(text: string, openIdx: number, closer: LayerRefCloser): number {
+  let j = openIdx + 1
+  while (j < closer.closeIdx) {
+    const ch = text.charCodeAt(j)
+    if (ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029) return j
+    if (ch === 92) {
+      if (j + 1 >= closer.closeIdx) return j
+      const nextCh = text.charCodeAt(j + 1)
+      if (nextCh === 10 || nextCh === 13 || nextCh === 0x2028 || nextCh === 0x2029) return j + 1
+      j += 2
+      continue
+    }
+    if (ch === 93) return j
+    j += 1
+  }
+  return -1
+}
 
 export type LayerReferenceMatch = {
   label: string
@@ -44,21 +101,38 @@ export function formatLayerRef(name: string, id: string): string {
 }
 
 export function parseLayerRefs(text: string): LayerReferenceMatch[] {
-  if (!text || !text.includes('(layer:')) return []
+  const closers = findLayerRefClosers(text)
+  if (!closers.length) return []
   const matches: LayerReferenceMatch[] = []
-  const re = new RegExp(LAYER_REF_PATTERN.source, 'g')
-  let match: RegExpExecArray | null
-  while ((match = re.exec(text)) !== null) {
-    const schemeId = match[2]
-    const id = schemeId.slice('layer:'.length).trim()
-    if (!id) continue
-    matches.push({
-      label: unescapeLayerLabel(match[1]) || id,
-      id,
-      raw: match[0],
-      start: match.index,
-      end: match.index + match[0].length,
-    })
+  let closerPtr = 0
+  let failedBracketUntil = 0
+  let i = 0
+  while (i < text.length) {
+    if (text.charCodeAt(i) !== 91) {
+      i += 1
+      continue
+    }
+    while (closerPtr < closers.length && closers[closerPtr].closeIdx <= i) closerPtr += 1
+    if (closerPtr >= closers.length) break
+    if (i < failedBracketUntil) {
+      i += 1
+      continue
+    }
+    const closer = closers[closerPtr]
+    const blockedAt = findLayerRefBlockIndex(text, i, closer)
+    if (blockedAt === -1) {
+      matches.push({
+        label: unescapeLayerLabel(text.slice(i + 1, closer.closeIdx)) || closer.id,
+        id: closer.id,
+        raw: text.slice(i, closer.endIdx),
+        start: i,
+        end: closer.endIdx,
+      })
+      i = closer.endIdx
+      continue
+    }
+    failedBracketUntil = blockedAt + 1
+    i += 1
   }
   return matches
 }

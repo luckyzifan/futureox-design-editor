@@ -2,9 +2,9 @@ import { executeDesignSystemOperation } from '../automation/design-system'
 import { componentLibraryOwners, effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
 import { produceDocumentDraft } from '../document-patch'
 import { allParents } from '../geometry'
-import { defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type TextStyle } from '../model'
+import { defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
 import { NUMBER_BINDING_PATHS, variableVisibleForBinding, type Variable } from '../variable-editing'
-import { lintDesignDocument, parseCssColor } from './design-linter'
+import { lintDesignDocument, parseCssColorUnclamped } from './design-linter'
 
 export const MAX_CHECK_LAYERS = 25_000
 export const designCheckCategories = ['colors', 'dimensions', 'typography', 'components'] as const
@@ -92,13 +92,23 @@ function paintCategory(path: string): DesignCheckCategory {
   return typographyPath(path) ? 'typography' : 'dimensions'
 }
 
+function effectiveFills(node: DesignNode, system?: DesignSystem): readonly Paint[] {
+  const styleId = node.styleRefs?.fills
+  if (styleId && system) {
+    const style = system.styles[styleId]
+    if (style?.kind === 'paint' && Array.isArray(style.value)) return style.value as Paint[]
+  }
+  return node.fills
+}
+
 type NumericField = { path: string; value: number; min: number; max: number }
-function numericFields(node: DesignNode): NumericField[] {
+function numericFields(node: DesignNode, system?: DesignSystem): NumericField[] {
   const paths: NumericField[] = []
   const add = (path: string, value: number | undefined, min: number, max = 1e7) => {
     if (value !== undefined && Number.isFinite(value)) paths.push({ path, value, min, max })
   }
   const typography = node.textStyle ?? defaultTypography
+  const activeLayout = node.layout && node.layout.mode !== 'none' ? node.layout : undefined
   for (const path of NUMBER_BINDING_PATHS) {
     if (typographyPath(path) && node.kind !== 'text') continue
     switch (path) {
@@ -109,7 +119,7 @@ function numericFields(node: DesignNode): NumericField[] {
         if (!node.network && (node.kind === 'polygon' || node.kind === 'star')) add(path, node.cornerRadius ?? 0, 0)
         break
       case 'layout.gap': case 'layout.lineGap':
-        add(path, node.layout?.[path === 'layout.gap' ? 'gap' : 'lineGap'], -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
+        if (activeLayout) add(path, activeLayout[path === 'layout.gap' ? 'gap' : 'lineGap'], -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
         break
       case 'textStyle.weight': add(path, typography.weight, 1, 1000); break
       case 'textStyle.lineHeight': add(path, typography.lineHeightPixels ?? typography.lineHeight, .1, 40960); break
@@ -122,24 +132,23 @@ function numericFields(node: DesignNode): NumericField[] {
       case 'sizing.maxHeight': add(path, node.sizing?.maxHeight, node.sizing?.minHeight ?? .01); break
     }
   }
-  node.layout?.padding.forEach((value, i) => add(`layout.padding.${i}`, value, 0, 1e5))
+  activeLayout?.padding.forEach((value, i) => add(`layout.padding.${i}`, value, 0, 1e5))
   if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section')
     node.radii.forEach((value, i) => add(`radii.${i}`, value, 0))
-  node.fills.forEach((paint, i) => { if (paint.visible) add(`fills.${i}.opacity`, paint.opacity, 0, 1) })
-  node.strokes.forEach((stroke, i) => { if (stroke.visible) add(`strokes.${i}.width`, stroke.width, 0, 10000) })
+  effectiveFills(node, system).forEach((paint, i) => {
+    const path = `fills.${i}.opacity`
+    if (paint.visible && (!node.styleRefs?.fills || node.bindings?.[path])) add(path, paint.opacity, 0, 1)
+  })
+  node.strokes.forEach((stroke, i) => {
+    const path = `strokes.${i}.width`
+    if (stroke.visible && (!node.styleRefs?.strokes || node.bindings?.[path])) add(path, stroke.width, 0, 10000)
+  })
   node.strokeWeights?.forEach((value, i) => add(`strokeWeights.${i}`, value, 0, 10000))
   return paths
 }
 
 function colorValue(value: string) {
-  const parsed = parseCssColor(value)
-  if (parsed) return parsed
-  const match = /^color\(srgb ([^ ]+) ([^ ]+) ([^ /)]+)(?: \/ ([^ )]+))?\)$/.exec(value)
-  if (match) {
-    const [r, g, b] = match.slice(1, 4).map(Number)
-    const a = match[4] === undefined ? 1 : Number(match[4])
-    if ([r, g, b, a].every(Number.isFinite)) return { r: r * 255, g: g * 255, b: b * 255, a }
-  }
+  return parseCssColorUnclamped(value) ?? undefined
 }
 
 function colorDistance(a: string, b: string) {
@@ -151,7 +160,7 @@ function colorDistance(a: string, b: string) {
 }
 
 function correctScope(variable: Variable, path: string, node: DesignNode) {
-  if (!variableVisibleForBinding(variable, path.startsWith('layout.padding.') ? 'layout.gap' : path)) return false
+  if (!variableVisibleForBinding(variable, path.startsWith('layout.padding.') ? 'layout.gap' : path, node.kind)) return false
   if (!path.startsWith('fills.') || !path.endsWith('.color') || !variable.scopes) return true
   const scope = node.kind === 'text' ? 'TEXT_FILL' :
     node.kind === 'frame' || node.kind === 'section' ? 'FRAME_FILL' : 'SHAPE_FILL'
@@ -293,7 +302,8 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
   function numericIndex(field: string, node: DesignNode, modes: Record<string, string>) {
     let indexes = numberIndexes.get(modes)
     if (!indexes) { indexes = new Map(); numberIndexes.set(modes, indexes) }
-    const cachedIndex = indexes.get(field)
+    const cacheKey = `${field}\0${node.kind}`
+    const cachedIndex = indexes.get(cacheKey)
     if (cachedIndex) return cachedIndex
     const buckets = new Map<number, RankedChoice[]>()
     for (const [id, variable] of variableEntries) {
@@ -307,7 +317,7 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
     }
     const result = [...buckets].sort(([a], [b]) => a - b)
       .map(([value, entries]) => ({ value, entries: rank(entries, field).map(({id, name}) => ({ id, name })) }))
-    indexes.set(field, result)
+    indexes.set(cacheKey, result)
     return result
   }
   for (const node of nodes) {
@@ -356,8 +366,8 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
       if (reason || choices.length) record(node, { category: paintCategory(field), kind: 'variable',
         field, current, reason, choices, editable })
     }
-    for (const { path, value, min, max } of numericFields(node)) addVariable(path, value, min, max)
-    node.fills.forEach((paint, i) => {
+    for (const { path, value, min, max } of numericFields(node, system)) addVariable(path, value, min, max)
+    effectiveFills(node, system).forEach((paint, i) => {
       const path = `fills.${i}.color`
       if (paint.visible && paint.kind === 'solid' && (!node.styleRefs?.fills || node.bindings?.[path])) addVariable(path, paint.color)
     })

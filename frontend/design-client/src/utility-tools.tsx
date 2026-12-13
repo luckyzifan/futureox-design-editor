@@ -167,6 +167,7 @@ export function useUtilityTools(
       return false
     if (tool === 'eyedropper') return true // Async picker owns its lifecycle; no synthetic commit.
     const action = utilityAction(editor, tool === 'eraser' ? CanvasAction.eraser : tool in boardToolNames ? CanvasAction.boardCreate : tool === 'measure' ? CanvasAction.measure : tool === 'vector-lasso' ? CanvasAction.lasso : tool === 'bend' ? CanvasAction.bend : tool === 'offset-path' ? CanvasAction.offsetPath : tool === 'paint-bucket' ? CanvasAction.paintBucket : tool === 'text-path' ? CanvasAction.textPath : tool === 'comments' || tool === 'annotate' ? CanvasAction.review : CanvasAction.utility)
+    if (e.button !== 0 || !e.isPrimary || drag.current || !commitPendingEdits(editor)) { action.block(ActionReason.busy); return true }
     if (tool === 'comments' || tool === 'annotate') {
       editor.set({
         commentSelection: undefined,
@@ -179,7 +180,6 @@ export function useUtilityTools(
       action.finish(true)
       return true
     }
-    if (e.button !== 0 || !e.isPrimary || drag.current || !commitPendingEdits(editor)) { action.block(ActionReason.busy); return true }
     const g: Gesture = {
       action, rejectedTargets: 0, selectionBefore: [...editor.state.selection], verticesBefore: [...(editor.state.editingVertices || [])],
       pointer: e.pointerId,
@@ -529,11 +529,13 @@ export function useUtilityTools(
               tabIndex={0}
               onPointerDown={(e) => {
                 e.stopPropagation()
+                if (!commitPendingEdits(editor)) return
                 runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.stopPropagation()
+                  if (!commitPendingEdits(editor)) return
                   runUtilityAction(editor, CanvasAction.review, ActionSource.keyboard, () => editor.set({ tool: 'comments', commentSelection: r.id, commentDraft: undefined }), true)
                 }
               }}

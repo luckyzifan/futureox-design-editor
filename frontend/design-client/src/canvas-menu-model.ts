@@ -1,5 +1,6 @@
 import { canDetachSketchSymbols } from './sketch-detach'
 import { interfacePreference, type UiMode } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode } from './figma-toolbelt'
 import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
@@ -337,7 +338,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     shortcut: 'shortcut' in extra ? extra.shortcut : menuShortcut(command, context),
   })
   if (uiMode === 'figma') return [
-    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard'),
+    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() }),
     row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),

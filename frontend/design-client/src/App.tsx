@@ -1525,7 +1525,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const node = doc.nodes[id]
     if (!isSpecification(node) || selection.length !== 1 || selection[0] !== id ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
-    setSpecification({ node, session: editor.sessionGeneration, documentId: doc.id, page })
+    setSpecification({ mode: 'edit', node, session: editor.sessionGeneration, documentId: doc.id, page })
   }
   async function openNewSpecification() {
     const { document, nodeId } = createSpecificationDocument(interfacePreference.getSnapshot().locale)
@@ -1550,12 +1550,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const position = keyboardPlacementPoint(view, { width: canvas.clientWidth, height: canvas.clientHeight })
     const node = createSpecification(locale, position)
     node.transform[4] -= node.width / 2
-    const result = editor.change('插入规格文档', draft => {
-      draft.nodes[node.id] = node
-      draft.pages.find(entry => entry.id === page)!.children.push(node.id)
-      if (draft.schemaVersion < 10) draft.schemaVersion = 10
-    }, [node.id])
-    if (result.status === 'committed') openSpecification(node.id)
+    setSpecification({ mode: 'insert', node, session: editor.sessionGeneration, documentId: doc.id, page })
   }
   async function syncCurrentDesign() {
     if (!cloudWorkspace || !desktopSession || !ready || switching || editor.interactionActive ||

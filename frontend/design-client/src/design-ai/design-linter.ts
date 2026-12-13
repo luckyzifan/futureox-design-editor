@@ -7,6 +7,7 @@
  * structured findings plus 0..10 rubric scores that can seed the Design Jury.
  */
 
+import { effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
 import type { DesignDocument, DesignNode, Paint } from '../model'
 
 export type LintSeverity = 'P0' | 'P1' | 'P2'
@@ -69,8 +70,31 @@ const SLOP_INDIGO_HEXES = new Set(['#6366f1', '#4f46e5', '#818cf8'])
 const SLOP_PURPLE_HEXES = new Set(['#a855f7', '#9333ea', '#8b5cf6', '#7c3aed', '#ec4899', '#06b6d4'])
 const EMOJI_RE = /\p{Extended_Pictographic}/gu
 
-/** Parse CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`) or `rgb()/rgba()`. */
-export function parseCssColor(raw: string | undefined): Rgba | null {
+function transferToLinear(c: number): number {
+  const abs = Math.abs(c)
+  const linear = abs <= 0.04045 ? abs / 12.92 : ((abs + 0.055) / 1.055) ** 2.4
+  return c < 0 ? -linear : linear
+}
+
+function linearToSrgb(c: number): number {
+  const abs = Math.abs(c)
+  const encoded = abs <= 0.0031308 ? 12.92 * abs : 1.055 * (abs ** (1 / 2.4)) - 0.055
+  return c < 0 ? -encoded : encoded
+}
+
+function parseColorChannel(token: string): number {
+  return token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token)
+}
+
+const COLOR_FN_RE =
+  /^color\(\s*(srgb|srgb-linear|display-p3|display-p3-linear)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?))?\s*\)$/
+
+/**
+ * Parse CSS hex, `rgb()/rgba()`, or CSS Color 4 `color(srgb|srgb-linear|display-p3|display-p3-linear ...)`
+ * into unclamped sRGB-scaled `{ r, g, b, a }` where `[0, 255]` spans sRGB gamut and wide-gamut
+ * Display P3 colors retain distinct out-of-gamut coordinates for accurate color matching.
+ */
+export function parseCssColorUnclamped(raw: string | undefined): Rgba | null {
   if (!raw || typeof raw !== 'string') return null
   const s = raw.trim().toLowerCase()
   if (s.startsWith('#')) {
@@ -93,6 +117,35 @@ export function parseCssColor(raw: string | undefined): Rgba | null {
     }
     return null
   }
+  const colorMatch = COLOR_FN_RE.exec(s)
+  if (colorMatch) {
+    const space = colorMatch[1]
+    const c1 = parseColorChannel(colorMatch[2])
+    const c2 = parseColorChannel(colorMatch[3])
+    const c3 = parseColorChannel(colorMatch[4])
+    const a = colorMatch[5] === undefined ? 1 : parseColorChannel(colorMatch[5])
+    if (![c1, c2, c3, a].every(Number.isFinite)) return null
+    const clampedA = Math.max(0, Math.min(1, a))
+    if (space === 'srgb') {
+      return { r: c1 * 255, g: c2 * 255, b: c3 * 255, a: clampedA }
+    }
+    if (space === 'srgb-linear') {
+      return { r: linearToSrgb(c1) * 255, g: linearToSrgb(c2) * 255, b: linearToSrgb(c3) * 255, a: clampedA }
+    }
+    const lr = space === 'display-p3' ? transferToLinear(c1) : c1
+    const lg = space === 'display-p3' ? transferToLinear(c2) : c2
+    const lb = space === 'display-p3' ? transferToLinear(c3) : c3
+    // Exact CSS Color 4 linear Display P3 -> linear sRGB matrix (D65).
+    const sr = 1.2249401762805586 * lr - 0.2249401762805588 * lg
+    const sg = -0.0420569547096883 * lr + 1.0420569547096881 * lg
+    const sb = -0.0196375545903344 * lr - 0.0786360455506324 * lg + 1.0982736001409668 * lb
+    return {
+      r: linearToSrgb(sr) * 255,
+      g: linearToSrgb(sg) * 255,
+      b: linearToSrgb(sb) * 255,
+      a: clampedA,
+    }
+  }
   const m = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/.exec(s)
   if (!m) return null
   const r = Math.max(0, Math.min(255, Number(m[1])))
@@ -104,6 +157,18 @@ export function parseCssColor(raw: string | undefined): Rgba | null {
   }
   if (![r, g, b, a].every(Number.isFinite)) return null
   return { r, g, b, a: Math.max(0, Math.min(1, a)) }
+}
+
+/** Parse CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `rgb()/rgba()`, or `color(srgb|display-p3 ...)`. */
+export function parseCssColor(raw: string | undefined): Rgba | null {
+  const parsed = parseCssColorUnclamped(raw)
+  if (!parsed) return null
+  return {
+    r: Math.max(0, Math.min(255, parsed.r)),
+    g: Math.max(0, Math.min(255, parsed.g)),
+    b: Math.max(0, Math.min(255, parsed.b)),
+    a: parsed.a,
+  }
 }
 
 function compositeOver(fg: Rgba, bg: Rgba): Rgba {
@@ -148,14 +213,51 @@ function normalizeHex6(raw: string | undefined): string | null {
   return `#${hex(parsed.r)}${hex(parsed.g)}${hex(parsed.b)}`
 }
 
-function topVisibleSolidFill(fills: readonly Paint[] | undefined, nodeOpacity: number): Rgba | null {
+function safeVariableValue(
+  system: DesignSystem | undefined,
+  id: string | undefined,
+  modes: Record<string, string>,
+): string | number | boolean | undefined {
+  if (!system || !id) return undefined
+  try {
+    return variableValue(system, id, modes)
+  } catch {
+    return undefined
+  }
+}
+
+function resolvedNodeFills(node: DesignNode, system: DesignSystem | undefined): readonly Paint[] {
+  const styleId = node.styleRefs?.fills
+  if (styleId && system) {
+    const style = system.styles[styleId]
+    if (style?.kind === 'paint' && Array.isArray(style.value)) return style.value as Paint[]
+  }
+  return node.fills
+}
+
+function topVisibleSolidFill(
+  node: DesignNode,
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+): Rgba | null {
+  const fills = resolvedNodeFills(node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
+  const boundNodeOpacity = safeVariableValue(system, node.bindings?.opacity, modes)
+  const nodeOpacity = typeof boundNodeOpacity === 'number' && Number.isFinite(boundNodeOpacity)
+    ? Math.max(0, Math.min(1, boundNodeOpacity))
+    : (node.opacity ?? 1)
   for (let i = fills.length - 1; i >= 0; i--) {
     const p = fills[i]
     if (!p || !p.visible || p.kind !== 'solid') continue
-    const base = parseCssColor(p.color)
+    const boundColor = safeVariableValue(system, node.bindings?.[`fills.${i}.color`], modes)
+    const effectiveColor = typeof boundColor === 'string' ? boundColor : p.color
+    const base = parseCssColor(effectiveColor)
     if (!base) continue
-    const alpha = Math.max(0, Math.min(1, base.a * (p.opacity ?? 1) * nodeOpacity))
+    const boundFillOpacity = safeVariableValue(system, node.bindings?.[`fills.${i}.opacity`], modes)
+    const fillOpacity = typeof boundFillOpacity === 'number' && Number.isFinite(boundFillOpacity)
+      ? Math.max(0, Math.min(1, boundFillOpacity))
+      : (p.opacity ?? 1)
+    const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * nodeOpacity))
     if (alpha <= 0.01) continue
     return { r: base.r, g: base.g, b: base.b, a: alpha }
   }
@@ -212,13 +314,25 @@ export function lintDesignDocument(
 
   const filterSet = options.nodeIds && options.nodeIds.length > 0 ? new Set(options.nodeIds) : null
   const visited = new Set<string>()
+  const baseModes = doc.designSystem?.activeModes ?? {}
 
-  function inspectNode(node: DesignNode, inheritedBg: Rgba, inScope: boolean): void {
+  function nextModes(node: DesignNode, inheritedModes: Record<string, string>): Record<string, string> {
+    if (!doc.designSystem) return inheritedModes
+    const replacesModes = node.instance && !node.instanceOrigin &&
+      Object.hasOwn(node.instance.overrides.$root ?? {}, 'variableModes')
+    const templateModes = node.instance && !node.instanceOrigin && !replacesModes
+      ? doc.nodes[node.instance.componentId]?.variableModes : undefined
+    const local = effectiveNodeVariableModes(node)
+    return local || templateModes ? { ...inheritedModes, ...templateModes, ...local } : inheritedModes
+  }
+
+  function inspectNode(node: DesignNode, inheritedBg: Rgba, inheritedModes: Record<string, string>, inScope: boolean): void {
     if (!node || !node.visible || visited.has(node.id)) return
     visited.add(node.id)
 
+    const modes = nextModes(node, inheritedModes)
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
-    const ownSolid = topVisibleSolidFill(node.fills, node.opacity ?? 1)
+    const ownSolid = topVisibleSolidFill(node, doc.designSystem, modes)
     const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg) : inheritedBg
 
     if (active) {
@@ -360,7 +474,7 @@ export function lintDesignDocument(
 
     for (const childId of node.children || []) {
       const child = doc.nodes[childId]
-      if (child) inspectNode(child, surfaceBg, active)
+      if (child) inspectNode(child, surfaceBg, modes, active)
     }
   }
 
@@ -368,7 +482,7 @@ export function lintDesignDocument(
     const pageBg = parseCssColor(page.background) ?? DEFAULT_CANVAS_BG
     for (const rootId of page.children || []) {
       const root = doc.nodes[rootId]
-      if (root) inspectNode(root, pageBg, filterSet === null)
+      if (root) inspectNode(root, pageBg, baseModes, filterSet === null)
     }
   }
 

@@ -1,6 +1,8 @@
 import { blankForLocale, defaultSizing, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Point } from './model'
 import type { InterfaceLocale } from './interface-preference'
 
+export const MAX_SPECIFICATION_NAME_LENGTH = 200
+
 export const specificationText = {
   en: {
     untitled: 'Untitled specification', create: 'New specification', insert: 'Insert specification',
@@ -8,6 +10,8 @@ export const specificationText = {
     save: 'Save', cancel: 'Cancel', export: 'Export Markdown',
     stale: 'The specification changed while you were editing. Your draft is still available to export.',
     tooLong: 'Markdown must fit in a 100,000-character text layer.',
+    nameTooLong: 'Name must be at most 200 characters.',
+    missingLayer: 'Layer not found or removed.',
   },
   'zh-CN': {
     untitled: '未命名规格文档', create: '新建规格文档', insert: '插入规格文档',
@@ -15,6 +19,8 @@ export const specificationText = {
     save: '保存', cancel: '取消', export: '导出 Markdown',
     stale: '规格文档在编辑期间发生变化，仍可导出当前草稿。',
     tooLong: 'Markdown 需要放入最多 100,000 字符的文本图层。',
+    nameTooLong: '名称最多 200 个字符。',
+    missingLayer: '图层不存在或已移除。',
   },
 } as const
 

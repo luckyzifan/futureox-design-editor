@@ -65,7 +65,14 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   const title = en ? 'Check designs' : '检查设计'
   const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const doc = snapshot.doc
-  const [libraries, setLibraries] = useState(() => new Set(Object.keys(doc.designSystem?.libraries ?? {})))
+  const [excludedLibraries, setExcludedLibraries] = useState<ReadonlySet<string>>(() => new Set())
+  const libraries = useMemo(() => {
+    const active = new Set<string>()
+    for (const id of Object.keys(doc.designSystem?.libraries ?? {})) {
+      if (!excludedLibraries.has(id)) active.add(id)
+    }
+    return active
+  }, [doc.designSystem?.libraries, excludedLibraries])
   const [contrast, setContrast] = useState<'AA' | 'AAA' | null>(null)
   const [tab, setTab] = useState<DesignCheckCategory>()
   const [more, setMore] = useState(1)
@@ -169,9 +176,9 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
           {libraryList.length > 0 && <fieldset><legend>{en ? 'Libraries' : '组件库'}</legend>
             {libraryList.map(([id, library]) => <label key={id}><input type="checkbox" checked={libraries.has(id)}
               onChange={event => {
-                const next = new Set(libraries)
-                if (event.target.checked) next.add(id); else next.delete(id)
-                clearVisual(); setMore(1); setLibraries(next)
+                const next = new Set(excludedLibraries)
+                if (event.target.checked) next.delete(id); else next.add(id)
+                clearVisual(); setMore(1); setExcludedLibraries(next)
               }} /> {library.name}</label>)}
           </fieldset>}
         </details>

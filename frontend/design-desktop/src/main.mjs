@@ -669,6 +669,7 @@ const cloud = createCloudCollaboration({
   root: () => app.getPath('userData'),
   safeStorage,
   documentLimit: DOCUMENT_BYTE_LIMIT,
+  allowInsecureLoopback: !app.isPackaged && process.env.CORE_ALLOW_INSECURE_CLOUD_LOOPBACK === '1',
   findLocalMutation: async (id, mutationId) =>
     (await backend.request('workspace.mutationRevision', { id, mutationId })).revision,
 })
@@ -2163,6 +2164,7 @@ async function buildWindow() {
     designAgent.dispose()
     externalMcp.dispose()
     pluginHost.onWindowClosed()
+    petHost?.detachEditor(ownedWindow)
     clearTimeout(closeTimer)
     closeTimer = undefined
     closeAcknowledgedState = null

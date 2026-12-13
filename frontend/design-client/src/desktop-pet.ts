@@ -11,6 +11,7 @@ const ignoreFailure = (action: () => unknown) => { try { void Promise.resolve(ac
 export class DesktopPet {
   private mode: PetMode = 'off'
   private status: 'off' | 'checking' | 'ready' | 'unavailable' = 'off'
+  private hostDisabled = false
   private configuration = 0
   private revision = -1
   private listeners = new Set<() => void>()
@@ -21,6 +22,15 @@ export class DesktopPet {
   constructor(private bridge = desktopBridge) {}
   snapshot = () => this.mode
   statusSnapshot = () => this.status
+  private get enabled(): boolean {
+    return this.mode !== 'off' && !this.hostDisabled && this.status !== 'off' && this.status !== 'unavailable'
+  }
+  private cancelNavigationLocally() {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.held = false
+    this.navigation = false
+  }
   private acceptStatus(value: unknown): boolean {
     const status = value as Partial<PetStatus> | undefined
     if (!status || !['off', 'quiet', 'active'].includes(status.mode || '') ||
@@ -29,25 +39,31 @@ export class DesktopPet {
     if (status.revision! < this.revision) return true
     this.revision = status.revision!
     this.status = status.phase === 'starting' ? 'checking' : status.phase!
+    this.hostDisabled = status.mode === 'off'
+    if (!this.enabled) this.cancelNavigationLocally()
     this.publish()
     return true
   }
   private publish() { for (const listener of this.listeners) listener() }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   configure(mode: PetMode, persist = true): boolean {
+    if (this.enabled) this.stopNavigation()
+    else this.cancelNavigationLocally()
     this.mode = mode
-    this.stopNavigation()
     this.last.clear()
     let saved = true
     if (persist) { try { localStorage.setItem(key, mode) } catch { saved = false } }
     const generation = ++this.configuration, previousRevision = this.revision
-    this.status = 'checking'
+    this.hostDisabled = mode === 'off'
+    this.status = mode === 'off' ? 'off' : 'checking'
     const settle = (reply: unknown) => {
       if (generation !== this.configuration) return
       if (this.acceptStatus(reply)) return
       // A newer valid push wins over a late transport failure for this request.
       if (this.revision > previousRevision) return
       this.status = 'unavailable'
+      this.hostDisabled = true
+      this.cancelNavigationLocally()
       this.publish()
     }
     try { void Promise.resolve(this.bridge()?.petConfigure?.(mode)).then(settle, () => settle(undefined)) }
@@ -61,7 +77,7 @@ export class DesktopPet {
     this.configure(mode, false)
   }
   event(event: Exclude<PetEvent, 'navigation-start' | 'navigation-end'>) {
-    if (this.mode === 'off') return
+    if (!this.enabled) return
     const now = Date.now(), previous = this.last.get(event)
     // Drop bursts before IPC; do not defer an old reaction into a later task.
     if (previous !== undefined && now - previous < 1200) return
@@ -69,7 +85,7 @@ export class DesktopPet {
     ignoreFailure(() => this.bridge()?.petEvent?.(event))
   }
   navigate(held = this.held) {
-    if (this.mode === 'off') return
+    if (!this.enabled) return
     this.held = held
     if (!this.navigation) {
       this.navigation = true
@@ -78,11 +94,11 @@ export class DesktopPet {
     clearTimeout(this.timer)
     if (!held) this.timer = setTimeout(() => this.stopNavigation(), 250)
   }
-  releaseNavigation() { if (this.navigation) this.navigate(false) }
+  releaseNavigation() { if (this.navigation && this.enabled) this.navigate(false) }
   stopNavigation() {
-    clearTimeout(this.timer); this.timer = undefined; this.held = false
-    if (this.navigation) ignoreFailure(() => this.bridge()?.petEvent?.('navigation-end'))
-    this.navigation = false
+    const active = this.navigation && this.enabled
+    this.cancelNavigationLocally()
+    if (active) ignoreFailure(() => this.bridge()?.petEvent?.('navigation-end'))
   }
   bind(editor: Pick<Editor, 'subscribeEdits'>) {
     let mounted = true

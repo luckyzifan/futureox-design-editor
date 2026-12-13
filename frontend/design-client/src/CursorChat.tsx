@@ -3,6 +3,19 @@ import { createPortal } from 'react-dom'
 import type { Point } from './model'
 import './cursor-chat.css'
 
+/**
+ * Normalize single-line cursor chat input: turn pasted tabs/line-breaks into
+ * spaces, strip remaining ASCII control characters, and enforce the 52-glyph
+ * bound so pasted content never trips host control-character validation.
+ */
+export function sanitizeCursorChatText(text: string): string {
+  return Array.from(
+    text
+      .replace(/[\t\r\n]+/g, ' ')
+      .replace(/[\u0000-\u001f\u007f]/g, ''),
+  ).slice(0, 52).join('')
+}
+
 export function CursorChat({ canvas, point, label, placeholder, onText, onClose }: {
   canvas: HTMLElement
   point: Point
@@ -46,8 +59,9 @@ export function CursorChat({ canvas, point, label, placeholder, onText, onClose 
 
   useEffect(() => {
     if (composing) return
-    const update = setTimeout(() => publish.current(draft), draft ? 45 : 0)
-    const expire = draft ? setTimeout(() => setDraft(''), 5000) : undefined
+    const clean = sanitizeCursorChatText(draft)
+    const update = setTimeout(() => publish.current(clean), clean ? 45 : 0)
+    const expire = clean ? setTimeout(() => setDraft(''), 5000) : undefined
     return () => { clearTimeout(update); clearTimeout(expire) }
   }, [composing, draft])
 
@@ -55,12 +69,12 @@ export function CursorChat({ canvas, point, label, placeholder, onText, onClose 
     className="cursor-chat-input" data-testid="cursor-chat-input" maxLength={104} autoComplete="off"
     value={draft} onChange={event => {
       const text = event.currentTarget.value
-      setDraft(composing ? text : Array.from(text).slice(0, 52).join(''))
+      setDraft(composing ? text : sanitizeCursorChatText(text))
     }}
     onCompositionStart={() => setComposing(true)}
     onCompositionEnd={event => {
       setComposing(false)
-      setDraft(Array.from(event.currentTarget.value).slice(0, 52).join(''))
+      setDraft(sanitizeCursorChatText(event.currentTarget.value))
     }}
     onKeyDown={event => {
       event.stopPropagation()
