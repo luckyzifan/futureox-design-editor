@@ -777,17 +777,12 @@ fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
         out
     })
 }
-// Each resident face owns its immutable bytes through a safe self-borrowing
-// container. Arc clones share the parsed GSUB/GPOS tables instead of rebuilding
-// their coverage digests for every glyph ascent, shaping run, or outline miss.
-// No leaked buffers, lifetime casts, or hand-written unsafe ownership are used.
-#[ouroboros::self_referencing]
+// Each resident face owns its immutable bytes through `skrifa::font::Blob` and
+// `futureox_design_text::ShapingFace` (`'static`, `ouroboros`-free). Arc clones
+// share the parsed GSUB/GPOS/AAT tables instead of rebuilding coverage digests.
 struct ParsedFontFace {
     key: FontFaceKey,
-    bytes: Arc<Vec<u8>>,
-    #[borrows(bytes)]
-    #[covariant]
-    face: rustybuzz::Face<'this>,
+    face: futureox_design_text::ShapingFace,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FontFaceKey {
@@ -811,35 +806,16 @@ impl Default for FontFaceCache {
     }
 }
 impl ParsedFontFace {
+    #[inline]
+    fn borrow_face(&self) -> &futureox_design_text::ShapingFace {
+        &self.face
+    }
+    #[inline]
+    fn borrow_key(&self) -> &FontFaceKey {
+        &self.key
+    }
     fn residency_charge(&self) -> usize {
-        // Backing font bytes are shared via Arc<Vec<u8>> across variations of
-        // the same file; charge a bounded fraction of the shared backing bytes
-        // plus the full per-instance GSUB/GPOS lookup tables so multi-weight
-        // variable fonts (e.g. NotoSansSC + bundled families) stay resident
-        // without thrashing each other out of the 128 MiB cache.
-        let face = self.borrow_face();
-        let mut bytes = (self.borrow_bytes().capacity() / 8)
-            .max(64 * 1024)
-            .saturating_add(std::mem::size_of::<rustybuzz::Face<'_>>() + 512)
-            .saturating_add(self.borrow_key().axes.capacity() * 36);
-        for table in [face.tables().gsub, face.tables().gpos]
-            .into_iter()
-            .flatten()
-        {
-            bytes = bytes.saturating_add(usize::from(table.lookups.len()).max(4) * 256);
-            for lookup in table.lookups {
-                let subtable_size =
-                    std::mem::size_of::<ttf_parser::gsub::SubstitutionSubtable<'_>>()
-                        .max(std::mem::size_of::<ttf_parser::gpos::PositioningSubtable<'_>>());
-                bytes = bytes.saturating_add(
-                    usize::from(lookup.subtables.len())
-                        .max(4)
-                        .saturating_mul(subtable_size)
-                        .saturating_mul(2),
-                );
-            }
-        }
-        bytes
+        self.face.residency_charge(self.key.axes.capacity())
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -848,14 +824,14 @@ struct ShapedRunKey {
     text: String,
     features: Vec<([u8; 4], u32, u32, u32)>,
     direction: u8,
-    script: rustybuzz::Script,
-    language: Option<rustybuzz::Language>,
+    script: Option<futureox_design_text::Script>,
+    language: Option<futureox_design_text::Language>,
     flags: u32,
     cluster_level: u8,
 }
 struct ShapedRun {
-    infos: Vec<rustybuzz::GlyphInfo>,
-    positions: Vec<rustybuzz::GlyphPosition>,
+    infos: Vec<futureox_design_text::GlyphInfo>,
+    positions: Vec<futureox_design_text::GlyphPosition>,
 }
 struct ShapedRunCache {
     inner: crate::read_cache::ReadCache<ShapedRunKey, ShapedRun>,
@@ -869,21 +845,21 @@ impl Default for ShapedRunCache {
         }
     }
 }
-/// HarfBuzz shape plans, shared by every string that uses the same face,
+/// HarfRust shape plans, shared by every string that uses the same face,
 /// script, direction, language and feature list. Plans hold lookup indices,
 /// not glyph outlines or raster coverage.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ShapePlanKey {
     face: FontFaceKey,
     features: Vec<([u8; 4], u32, u32, u32)>,
-    direction: rustybuzz::Direction,
-    /// `None` is rustybuzz's unset script. `Script::UNKNOWN` is a different
+    direction: futureox_design_text::Direction,
+    /// `None` is HarfRust's unset script. `Script::UNKNOWN` is a different
     /// plan input, so the two must not collapse.
-    script: Option<rustybuzz::Script>,
-    language: Option<rustybuzz::Language>,
+    script: Option<futureox_design_text::Script>,
+    language: Option<futureox_design_text::Language>,
 }
 struct ShapePlanCache {
-    inner: crate::read_cache::ReadCache<ShapePlanKey, rustybuzz::ShapePlan>,
+    inner: crate::read_cache::ReadCache<ShapePlanKey, futureox_design_text::ShapePlan>,
     builds: u64,
 }
 impl Default for ShapePlanCache {
@@ -1062,7 +1038,7 @@ pub struct Glyph {
     /// Variation coordinates this glyph was shaped with; outlines rebuild the
     /// same face so geometry matches the shaped advances exactly.
     #[serde(skip)]
-    vars: Vec<rustybuzz::Variation>,
+    vars: Vec<futureox_design_text::Variation>,
 }
 
 impl Glyph {
@@ -1122,7 +1098,7 @@ pub struct TextVerticalMeasurement {
     pub baseline_y: f64,
 }
 
-fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
+fn capital_height(face: &futureox_design_text::ShapingFace) -> Option<i16> {
     face.capital_height()
         .or_else(|| {
             face.glyph_bounding_box(face.glyph_index('H')?)
@@ -1137,13 +1113,8 @@ fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
 /// box and authored UTF-16 offsets unchanged.
 const SYNTHETIC_SMALL_CAPS_SCALE: f64 = 0.8;
 
-fn face_supports_gsub_feature(face: &ttf_parser::Face<'_>, tag: [u8; 4]) -> bool {
-    let target = ttf_parser::Tag::from_bytes(&tag);
-    face.tables().gsub.is_some_and(|gsub| {
-        gsub.features
-            .into_iter()
-            .any(|feature| feature.tag == target && !feature.lookup_indices.is_empty())
-    })
+fn face_supports_gsub_feature(face: &futureox_design_text::ShapingFace, tag: [u8; 4]) -> bool {
+    face.supports_gsub_feature(tag)
 }
 
 /// Partition a piece into contiguous normal vs synthetic-small-caps segments
@@ -1155,7 +1126,7 @@ fn face_supports_gsub_feature(face: &ttf_parser::Face<'_>, tag: [u8; 4]) -> bool
 fn split_synthetic_small_caps(
     slice: &str,
     case: TextCase,
-    face: &ttf_parser::Face<'_>,
+    face: &futureox_design_text::ShapingFace,
     synth_lower: bool,
     synth_upper: bool,
 ) -> Vec<(String, Vec<usize>, bool)> {
@@ -1204,7 +1175,7 @@ fn split_synthetic_small_caps(
 }
 
 fn synthetic_small_caps(
-    face: &ttf_parser::Face<'_>,
+    face: &futureox_design_text::ShapingFace,
     character: char,
     glyph_id: u16,
     case: TextCase,
@@ -1531,7 +1502,7 @@ fn balanced_wrap_width(
 /// (that top minus half the thickness, y-up) as the filled rectangle's top.
 /// Poppins Bold 2.000 at 13px in `01有料素材.fig` ("U"): position -125,
 /// thickness 50, snapped baseline 14, rect y 15.95, h 0.65.
-fn figma_post_underline(face: &ttf_parser::Face<'_>, size: f64) -> Option<(f64, f64)> {
+fn figma_post_underline(face: &futureox_design_text::ShapingFace, size: f64) -> Option<(f64, f64)> {
     let metrics = face.underline_metrics()?;
     let units = f64::from(face.units_per_em());
     if units <= 0. || metrics.thickness <= 0 || !size.is_finite() || size <= 0. {
@@ -1696,8 +1667,8 @@ fn sketch_latin_metrics(
     character: char,
     size: f64,
     weight: f32,
-    face: &ttf_parser::Face<'_>,
-    id: ttf_parser::GlyphId,
+    face: &futureox_design_text::ShapingFace,
+    id: futureox_design_text::GlyphId16,
 ) -> Option<(f64, f64, f64, f64)> {
     let index = match character {
         'A'..='Z' => (character as u8 - b'A') as usize,
@@ -1736,8 +1707,8 @@ fn sketch_latin_metrics(
 fn sketch_figure_metrics(
     character: char,
     size: f64,
-    face: &ttf_parser::Face<'_>,
-    id: ttf_parser::GlyphId,
+    face: &futureox_design_text::ShapingFace,
+    id: futureox_design_text::GlyphId16,
 ) -> Option<(f64, f64, f64, f64)> {
     let index = match character {
         '0'..='9' => (character as u8 - b'0') as usize,
@@ -1790,13 +1761,11 @@ fn is_pingfang_sc(face: &ttf_parser::Face<'_>) -> bool {
 /// Evaluate Apple's AAT `trak` horizontal tracking table at `track == 0.0`
 /// (in font design units `1 / units_per_em`) so `.SFNS-Regular` matches
 /// CoreText `NSFont.systemFont(ofSize:)` glyph advances at every point size.
-fn aat_zero_track_units(face: &ttf_parser::Face<'_>, size_pt: f64) -> Option<f64> {
+fn aat_zero_track_units(face: &futureox_design_text::ShapingFace, size_pt: f64) -> Option<f64> {
     if !size_pt.is_finite() || size_pt <= 0. {
         return None;
     }
-    let table = face
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"trak"))?;
+    let table = face.raw_table(*b"trak")?;
     if table.len() < 12 {
         return None;
     }
@@ -3119,7 +3088,7 @@ impl Fonts {
         &self,
         id: &str,
         weight: f32,
-        extra: &[rustybuzz::Variation],
+        extra: &[futureox_design_text::Variation],
     ) -> Result<Arc<ParsedFontFace>, String> {
         let (bytes, digest, index, is_variable) = if id == "default" {
             (&self.data, self.data_digest, 0, self.default_is_variable)
@@ -3139,7 +3108,7 @@ impl Fonts {
             axes: if is_variable {
                 extra
                     .iter()
-                    .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
+                    .map(|v| (v.tag.to_be_bytes(), v.value.to_bits()))
                     .collect()
             } else {
                 Vec::new()
@@ -3154,25 +3123,22 @@ impl Fonts {
         {
             return Ok(face);
         }
-        let face = ParsedFontFaceTryBuilder {
-            key: key.clone(),
-            bytes: bytes.clone(),
-            face_builder: |bytes| {
-                let mut face = rustybuzz::Face::from_slice(bytes, index)
-                    .ok_or_else(|| format!("Font must be loaded: {id}"))?;
-                if is_variable {
-                    let mut variations = Vec::with_capacity(1 + extra.len());
-                    variations.push(rustybuzz::Variation {
-                        tag: ttf_parser::Tag::from_bytes(b"wght"),
-                        value: weight,
-                    });
-                    variations.extend_from_slice(extra);
-                    face.set_variations(&variations);
-                }
-                Ok::<_, String>(face)
-            },
+        let shaper_face = if is_variable {
+            let mut variations = Vec::with_capacity(1 + extra.len());
+            variations.push(futureox_design_text::Variation {
+                tag: futureox_design_text::Tag::new(b"wght"),
+                value: weight,
+            });
+            variations.extend_from_slice(extra);
+            futureox_design_text::ShapingFace::parse(bytes.clone(), index, &variations)
+        } else {
+            futureox_design_text::ShapingFace::parse(bytes.clone(), index, &[])
         }
-        .try_build()?;
+        .ok_or_else(|| format!("Font must be loaded: {id}"))?;
+        let face = ParsedFontFace {
+            key: key.clone(),
+            face: shaper_face,
+        };
         let charge = face.residency_charge();
         let mut cache = self.faces.write().map_err(|_| "Font face cache poisoned")?;
         cache.builds += 1;
@@ -3182,26 +3148,24 @@ impl Fonts {
         &self,
         face: &ParsedFontFace,
         text: &str,
-        features: &[rustybuzz::Feature],
-        mut buffer: rustybuzz::UnicodeBuffer,
+        features: &[futureox_design_text::Feature],
+        mut buffer: futureox_design_text::UnicodeBuffer,
     ) -> Result<Arc<ShapedRun>, String> {
         // Cache font-unit shaping only. Node ids, UTF-16 bases, size, spacing,
         // wrap/paragraph placement and outlines are applied afresh by layout.
         // Keep the actual resolved script/language/direction and feature ranges
         // in the key, rather than assuming all same-text runs shape alike.
-        // rustybuzz::shape guesses once more before it builds a plan. Do that
-        // first so the cached run and the reused plan see the same properties.
         buffer.guess_segment_properties();
         let key = ShapedRunKey {
             face: face.borrow_key().clone(),
             text: text.to_owned(),
             features: features
                 .iter()
-                .map(|f| (f.tag.to_bytes(), f.value, f.start, f.end))
+                .map(|f| (f.tag.to_be_bytes(), f.value, f.start, f.end))
                 .collect(),
             direction: buffer.direction() as u8,
             script: buffer.script(),
-            language: buffer.language(),
+            language: buffer.language().cloned(),
             flags: buffer.flags().bits(),
             cluster_level: buffer.cluster_level() as u8,
         };
@@ -3215,18 +3179,19 @@ impl Fonts {
             return Ok(shaped);
         }
         let plan = self.shape_plan(face, &buffer, features)?;
-        let shaped = rustybuzz::shape_with_plan(face.borrow_face(), &plan, buffer);
+        face.borrow_face()
+            .shape_with_plan(&plan, features, &mut buffer)?;
         let value = ShapedRun {
-            infos: shaped.glyph_infos().to_vec(),
-            positions: shaped.glyph_positions().to_vec(),
+            infos: buffer.glyph_infos().to_vec(),
+            positions: buffer.glyph_positions().to_vec(),
         };
         let charge = 512
             + 2 * (key.text.capacity()
                 + key.features.capacity() * 16
                 + key.face.axes.capacity() * 12
                 + key.language.as_ref().map_or(0, |l| l.as_str().len()))
-            + value.infos.capacity() * std::mem::size_of::<rustybuzz::GlyphInfo>()
-            + value.positions.capacity() * std::mem::size_of::<rustybuzz::GlyphPosition>();
+            + value.infos.capacity() * std::mem::size_of::<futureox_design_text::GlyphInfo>()
+            + value.positions.capacity() * std::mem::size_of::<futureox_design_text::GlyphPosition>();
         let mut cache = self
             .shaped_runs
             .write()
@@ -3237,20 +3202,19 @@ impl Fonts {
     fn shape_plan(
         &self,
         face: &ParsedFontFace,
-        buffer: &rustybuzz::UnicodeBuffer,
-        features: &[rustybuzz::Feature],
-    ) -> Result<Arc<rustybuzz::ShapePlan>, String> {
-        let script = buffer.script();
-        // guess_segment_properties never stores Some(UNKNOWN); it leaves the
-        // script unset. ShapePlan::new treats that as the default shaper.
-        let script = (script != rustybuzz::script::UNKNOWN).then_some(script);
+        buffer: &futureox_design_text::UnicodeBuffer,
+        features: &[futureox_design_text::Feature],
+    ) -> Result<Arc<futureox_design_text::ShapePlan>, String> {
+        let script = buffer
+            .script()
+            .filter(|&s| s != futureox_design_text::Script::UNKNOWN);
         let key = ShapePlanKey {
             face: face.borrow_key().clone(),
             features: features
                 .iter()
                 .map(|feature| {
                     (
-                        feature.tag.to_bytes(),
+                        feature.tag.to_be_bytes(),
                         feature.value,
                         feature.start,
                         feature.end,
@@ -3259,7 +3223,7 @@ impl Fonts {
                 .collect(),
             direction: buffer.direction(),
             script,
-            language: buffer.language(),
+            language: buffer.language().cloned(),
         };
         if let Some(plan) = self
             .shape_plans
@@ -3270,11 +3234,10 @@ impl Fonts {
         {
             return Ok(plan);
         }
-        let plan = rustybuzz::ShapePlan::new(
-            face.borrow_face(),
+        let plan = face.borrow_face().build_shape_plan(
             buffer.direction(),
             script,
-            buffer.language().as_ref(),
+            buffer.language(),
             features,
         );
         // A plan is lookup indices for one face/script/feature set. Charge a
@@ -3387,12 +3350,12 @@ impl Fonts {
         cache.builds += 1;
         Ok((*cache.inner.insert(key.into(), layout, charge)).clone())
     }
-    fn variations(axes: &[TextVariation]) -> Result<Vec<rustybuzz::Variation>, String> {
+    fn variations(axes: &[TextVariation]) -> Result<Vec<futureox_design_text::Variation>, String> {
         axes.iter()
             .map(|v| {
                 let bytes: &[u8; 4] = v.tag.as_bytes().try_into().expect("validated 4-byte tag");
-                Ok(rustybuzz::Variation {
-                    tag: ttf_parser::Tag::from_bytes(bytes),
+                Ok(futureox_design_text::Variation {
+                    tag: futureox_design_text::Tag::new(bytes),
                     value: v.value as f32,
                 })
             })
@@ -3440,7 +3403,7 @@ impl Fonts {
         font_id: &str,
         glyph: u16,
         weight: f32,
-        axes: &[rustybuzz::Variation],
+        axes: &[futureox_design_text::Variation],
     ) -> Result<crate::font_glyph_cache::Key, String> {
         let (digest, face, is_variable) = if font_id == "default" {
             (self.data_digest, 0, self.default_is_variable)
@@ -3457,7 +3420,7 @@ impl Fonts {
             weight: if is_variable { weight.to_bits() } else { 0 },
             axes: if is_variable {
                 axes.iter()
-                    .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
+                    .map(|v| (v.tag.to_be_bytes(), v.value.to_bits()))
                     .collect()
             } else {
                 Vec::new()
@@ -3470,31 +3433,24 @@ impl Fonts {
         font_id: &str,
         glyph: u16,
         weight: f32,
-        axes: &[rustybuzz::Variation],
+        axes: &[futureox_design_text::Variation],
     ) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
         use crate::font_glyph_cache::Outline;
         let face = self.face_with(font_id, weight, axes)?;
         let face = face.borrow_face();
+        let var_axes = face.variation_axes();
         let has_var_slant = face.is_variable()
             && axes.iter().any(|v| {
-                let tag = v.tag.to_bytes();
+                let tag = v.tag.to_be_bytes();
                 ((&tag == b"slnt" && v.value.abs() > 1e-4)
                     || (&tag == b"ital" && v.value > 1e-4))
-                    && face
-                        .variation_axes()
-                        .into_iter()
-                        .any(|axis| axis.tag == v.tag)
+                    && var_axes.iter().any(|axis| axis.tag == v.tag)
             });
         let mut outline = Outline {
-            units_per_em: face.units_per_em(),
-            weight_axis: face.tables().fvar.is_some_and(|table| {
-                table
-                    .axes
-                    .into_iter()
-                    .any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
-            }),
-            us_weight: face.weight().to_number(),
-            italic_face: face.is_italic() || face.is_oblique() || has_var_slant,
+            units_per_em: i32::from(face.units_per_em()),
+            weight_axis: face.has_axis(*b"wght"),
+            us_weight: face.weight_number(),
+            italic_face: face.is_slanted() || has_var_slant,
             ..Outline::default()
         };
         #[cfg(target_os = "macos")]
@@ -3502,16 +3458,16 @@ impl Fonts {
             let (commands, advance) = macos_outlines::outline(
                 font_id == SKETCH_UI_DISPLAY_ID,
                 glyph,
-                face.units_per_em(),
+                i32::from(face.units_per_em()),
             )
             .ok_or_else(|| "Local CoreText outline unavailable".to_string())?;
             outline.commands = commands;
             outline.local_advance = Some(advance);
         } else {
-            face.outline_glyph(ttf_parser::GlyphId(glyph), &mut outline);
+            face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
         }
         #[cfg(not(target_os = "macos"))]
-        face.outline_glyph(ttf_parser::GlyphId(glyph), &mut outline);
+        face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
         Ok(self
             .outlines
             .write()
@@ -3523,7 +3479,7 @@ impl Fonts {
         font_id: &str,
         glyph: u16,
         weight: f32,
-        axes: &[rustybuzz::Variation],
+        axes: &[futureox_design_text::Variation],
     ) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
         let key = self.outline_key_for_id(font_id, glyph, weight, axes)?;
         if let Some(outline) = self
@@ -3545,7 +3501,7 @@ impl Fonts {
             .face_with(&glyph.font_id, glyph.weight, &glyph.vars)
             .ok()?;
         face.borrow_face()
-            .glyph_hor_advance(ttf_parser::GlyphId(glyph.id))
+            .glyph_hor_advance(futureox_design_text::GlyphId16(glyph.id))
     }
     /// Returns true when PDF 1.7 Type0/CIDFont text operators cannot reproduce
     /// this glyph exactly (TTC collections, CFF2 outlines, non-default variable
@@ -4161,7 +4117,7 @@ impl Fonts {
     /// family (e.g. Segoe UI Symbol) and finally to the embedded default's
     /// `.notdef` box instead of a silent blank. COLRv0 layer compositing
     /// remains a tracked gap.
-    fn face_covers_char(face: &ttf_parser::Face<'_>, c: char) -> bool {
+    fn face_covers_char(face: &futureox_design_text::ShapingFace, c: char) -> bool {
         if c.is_control() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
             return true;
         }
@@ -4176,13 +4132,7 @@ impl Fonts {
         }
         // Only color-capable faces need an outline probe. Probing every glyph
         // in an ordinary text face would add a shaping-time cost for no gain.
-        let color_tables = face.tables();
-        if color_tables.sbix.is_none()
-            && color_tables.cbdt.is_none()
-            && color_tables.ebdt.is_none()
-            && color_tables.bdat.is_none()
-            && color_tables.svg.is_none()
-        {
+        if !face.has_bitmap_or_svg_tables() {
             return true;
         }
         // A mapped glyph can still be bitmap/SVG-only. Admitting it would make
@@ -4205,10 +4155,10 @@ impl Fonts {
         if text.is_empty() {
             return Ok(vec![]);
         }
-        let features: Vec<rustybuzz::Feature> = style
+        let features: Vec<futureox_design_text::Feature> = style
             .features
             .iter()
-            .map(|f| rustybuzz::Feature::from_str(f))
+            .map(|f| futureox_design_text::Feature::from_str(f))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "Invalid text style".to_string())?;
         let mut small_caps_features = None;
@@ -4369,81 +4319,87 @@ impl Fonts {
                     .transpose()?;
                 let variations = range_axes.as_ref().unwrap_or(&variations);
                 let run_feature_list = run.and_then(|r| r.features.as_deref());
-                let mut merged_run_features: Option<Vec<rustybuzz::Feature>> = None;
+                let mut merged_run_features: Option<Vec<futureox_design_text::Feature>> = None;
                 if let Some(raw_run_feats) = run_feature_list {
                     // Explicit empty run features (`run.features: []`) clear
                     // inherited layer features instead of falling back to them.
-                    let mut combined: Vec<rustybuzz::Feature> = if raw_run_feats.is_empty() {
-                        Vec::new()
-                    } else {
-                        let parsed_run: Vec<rustybuzz::Feature> = raw_run_feats
-                            .iter()
-                            .map(|s| {
-                                rustybuzz::Feature::from_str(s)
-                                    .map_err(|_| "Invalid OpenType feature".to_owned())
-                            })
-                            .collect::<Result<_, _>>()?;
-                        let mut combined: Vec<rustybuzz::Feature> = features
-                            .iter()
-                            .filter(|base_f| !parsed_run.iter().any(|rf| rf.tag == base_f.tag))
-                            .cloned()
-                            .collect();
-                        combined.extend(parsed_run);
-                        combined
-                    };
+                    let mut combined: Vec<futureox_design_text::Feature> =
+                        if raw_run_feats.is_empty() {
+                            Vec::new()
+                        } else {
+                            let parsed_run: Vec<futureox_design_text::Feature> = raw_run_feats
+                                .iter()
+                                .map(|s| {
+                                    futureox_design_text::Feature::from_str(s)
+                                        .map_err(|_| "Invalid OpenType feature".to_owned())
+                                })
+                                .collect::<Result<_, _>>()?;
+                            let mut combined: Vec<futureox_design_text::Feature> = features
+                                .iter()
+                                .filter(|base_f| !parsed_run.iter().any(|rf| rf.tag == base_f.tag))
+                                .cloned()
+                                .collect();
+                            combined.extend(parsed_run);
+                            combined
+                        };
                     if matches!(case, TextCase::SmallCaps | TextCase::SmallCapsForced) {
-                        combined.push(rustybuzz::Feature::from_str("smcp").unwrap());
+                        combined.push(futureox_design_text::Feature::from_str("smcp").unwrap());
                     }
                     if case == TextCase::SmallCapsForced {
-                        combined.push(rustybuzz::Feature::from_str("c2sc").unwrap());
+                        combined.push(futureox_design_text::Feature::from_str("c2sc").unwrap());
                     }
                     merged_run_features = Some(combined);
                 }
-                let features: &[rustybuzz::Feature] = if let Some(ref custom) = merged_run_features
-                {
-                    custom
-                } else {
-                    match case {
-                        TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
-                            let mut features = features.clone();
-                            features.push(rustybuzz::Feature::from_str("smcp").unwrap());
-                            features
-                        }),
-                        TextCase::SmallCapsForced => {
-                            forced_caps_features.get_or_insert_with(|| {
+                let features: &[futureox_design_text::Feature] =
+                    if let Some(ref custom) = merged_run_features {
+                        custom
+                    } else {
+                        match case {
+                            TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
                                 let mut features = features.clone();
-                                features.push(rustybuzz::Feature::from_str("smcp").unwrap());
-                                features.push(rustybuzz::Feature::from_str("c2sc").unwrap());
                                 features
-                            })
+                                    .push(futureox_design_text::Feature::from_str("smcp").unwrap());
+                                features
+                            }),
+                            TextCase::SmallCapsForced => {
+                                forced_caps_features.get_or_insert_with(|| {
+                                    let mut features = features.clone();
+                                    features.push(
+                                        futureox_design_text::Feature::from_str("smcp").unwrap(),
+                                    );
+                                    features.push(
+                                        futureox_design_text::Feature::from_str("c2sc").unwrap(),
+                                    );
+                                    features
+                                })
+                            }
+                            _ => &features,
                         }
-                        _ => &features,
-                    }
-                };
+                    };
                 let is_system_fallback =
                     self.local.sketch_system_fallbacks.iter().any(|fb| fb == id);
-                let mut resolved_variations: Option<Vec<rustybuzz::Variation>> = None;
+                let mut resolved_variations: Option<Vec<futureox_design_text::Variation>> = None;
                 if !variations
                     .iter()
-                    .any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                    .any(|v| v.tag == futureox_design_text::Tag::new(b"opsz"))
                     && let Ok(base_face) = self.face(id, weight)
                     && let Some(opsz_axis) = base_face
                         .borrow_face()
                         .variation_axes()
                         .into_iter()
-                        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                        .find(|axis| axis.tag == futureox_design_text::Tag::new(b"opsz"))
                 {
                     let opsz = (size as f32).clamp(opsz_axis.min_value, opsz_axis.max_value);
                     if is_system_fallback || (opsz - opsz_axis.def_value).abs() > 1e-4 {
                         let mut v = variations.clone();
-                        v.push(rustybuzz::Variation {
-                            tag: ttf_parser::Tag::from_bytes(b"opsz"),
+                        v.push(futureox_design_text::Variation {
+                            tag: futureox_design_text::Tag::new(b"opsz"),
                             value: opsz,
                         });
                         resolved_variations = Some(v);
                     }
                 }
-                let active_variations: &[rustybuzz::Variation] =
+                let active_variations: &[futureox_design_text::Variation] =
                     resolved_variations.as_deref().unwrap_or(variations);
                 let face = self.face_with(id, weight, active_variations)?;
                 let em = f64::from(face.borrow_face().units_per_em());
@@ -4488,16 +4444,16 @@ impl Fonts {
                             }
                             None => (&text[start..end], None, false),
                         };
-                    let mut buffer = rustybuzz::UnicodeBuffer::new();
+                    let mut buffer = futureox_design_text::UnicodeBuffer::new();
                     buffer.push_str(seg_slice);
                     buffer.guess_segment_properties();
                     buffer.set_direction(if rtl {
-                        rustybuzz::Direction::RightToLeft
+                        futureox_design_text::Direction::RightToLeft
                     } else {
-                        rustybuzz::Direction::LeftToRight
+                        futureox_design_text::Direction::LeftToRight
                     });
                     let split_figma_advance = figma_advances
-                        && buffer.script() == rustybuzz::script::LATIN
+                        && buffer.script() == Some(futureox_design_text::Script::LATIN)
                         && face.borrow_face().is_variable();
                     let shaped = self.shape_run(&face, seg_slice, features, buffer)?;
                     for (index, (glyph, p)) in
@@ -4522,7 +4478,9 @@ impl Fonts {
                             let grid_advance = if split_figma_advance
                                 && let Some(nominal) = face
                                     .borrow_face()
-                                    .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                                    .glyph_hor_advance(futureox_design_text::GlyphId16(
+                                        glyph.glyph_id as u16,
+                                    ))
                             {
                                 let nominal = f64::from(nominal);
                                 figma_grid(nominal) + figma_grid(advance - nominal)
@@ -4593,20 +4551,22 @@ impl Fonts {
                                     && run_feature_list.is_none_or(<[String]>::is_empty)
                                     && active_variations.is_empty()
                                     && face.borrow_face().glyph_index(character)
-                                        == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                                        == Some(futureox_design_text::GlyphId16(
+                                            glyph.glyph_id as u16,
+                                        ))
                                     && let Some((target, width, height, left)) = sketch_latin_metrics(
                                         character,
                                         size,
                                         weight,
                                         face.borrow_face(),
-                                        ttf_parser::GlyphId(glyph.glyph_id as u16),
+                                        futureox_design_text::GlyphId16(glyph.glyph_id as u16),
                                     )
                                 {
                                     // Keep any pair positioning from the shaper. Only
                                     // replace the advance of the unpositioned glyph.
                                     let natural = face
                                         .borrow_face()
-                                        .glyph_hor_advance(ttf_parser::GlyphId(
+                                        .glyph_hor_advance(futureox_design_text::GlyphId16(
                                             glyph.glyph_id as u16,
                                         ))
                                         .map(|units| f64::from(units) * scale)
@@ -4644,7 +4604,7 @@ impl Fonts {
                             ink_offset = Point::new(ink_offset.x * small, ink_offset.y * small);
                             if let Some(upper_units) = face
                                 .borrow_face()
-                                .glyph_hor_advance(ttf_parser::GlyphId(upper_id))
+                                .glyph_hor_advance(futureox_design_text::GlyphId16(upper_id))
                             {
                                 let upper_raw = if figma_advances {
                                     figma_grid(f64::from(upper_units)) * (size / 1024.)
@@ -6129,7 +6089,9 @@ impl Fonts {
             return glyph.advance;
         };
         let face = face.borrow_face();
-        let Some(bounds) = face.glyph_bounding_box(ttf_parser::GlyphId(glyph.id)) else {
+        let Some(bounds) =
+            face.glyph_bounding_box(futureox_design_text::GlyphId16(glyph.id))
+        else {
             return glyph.advance;
         };
         glyph.x + f64::from(bounds.x_max) * glyph.size / f64::from(face.units_per_em())

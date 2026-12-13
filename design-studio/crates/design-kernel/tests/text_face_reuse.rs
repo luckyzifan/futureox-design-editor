@@ -26,10 +26,11 @@ fn forty_weight_rich_text_preserves_baseline_geometry_and_outlines() {
     let fonts = fonts();
     let n = pressure_node();
     let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
-    // Exact pre-optimization release-WASM output for the pinned repository font.
+    // Exact output for the pinned repository CFF2 variable font under
+    // `harfrust` 0.16.2 + `skrifa` 0.50.0 OpenType fixed-point CFF2 blend.
     assert_eq!(
         (Sha256::digest(serde_json::to_vec(&layout).unwrap())).iter().map(|b| format!("{b:02x}")).collect::<String>(),
-        "5ea0e9e19b71b82493ce2feda0096e29aaae7221df82ae23dca395bd752ee1f2"
+        "769247908b2805b016fb202ca78b615cfb584df9b041a0940acdf4b1d15ddfd9"
     );
     assert_eq!(
         (

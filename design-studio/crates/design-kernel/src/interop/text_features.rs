@@ -240,7 +240,7 @@ pub(super) fn import(
 }
 
 fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Selector> {
-    let features: Vec<rustybuzz::Feature> = raw_features
+    let features: Vec<futureox_design_text::Feature> = raw_features
         .iter()
         .filter_map(|f| f.parse().ok())
         .collect();
@@ -251,7 +251,9 @@ fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Sel
                 .iter()
                 .filter(|other| other.tag == f.tag)
                 .all(|other| other.start == 0 && other.end == u32::MAX && other.value == f.value);
-        let pair = PAIRS.iter().find(|p| p.0.as_bytes() == f.tag.to_bytes());
+        let pair = PAIRS
+            .iter()
+            .find(|p| p.0.as_bytes() == f.tag.to_be_bytes());
         if let Some(&(_, kind, on)) = pair
             && consistent
         {
@@ -264,7 +266,7 @@ fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Sel
             }
         } else if let Some(&(_, kind, value)) = EXCLUSIVE
             .iter()
-            .find(|p| p.0.as_bytes() == f.tag.to_bytes())
+            .find(|p| p.0.as_bytes() == f.tag.to_be_bytes())
             && consistent
             && f.value == 1
         {

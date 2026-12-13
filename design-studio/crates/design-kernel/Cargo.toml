@@ -45,7 +45,7 @@ fig-zstd = ["document-interop", "futureox-design-formats/fig-zstd"]
 extra-raster-formats = ["image/webp", "image/gif", "image/tiff", "futureox-design-color/extra-raster-formats"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
-mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]
+mapped-source-snapshot = ["dep:rkyv", "dep:memmap2", "dep:ouroboros"]
 # Measurement-only example. Lib tests compile the same module via cfg(test).
 frame-split-profile = []
 fast-rgba8 = ["futureox-design-color/fast-rgba8"]
@@ -60,6 +60,7 @@ futureox-design-color = { path = "../design-color" }
 futureox-design-raster = { path = "../design-raster" }
 futureox-design-runtime = { path = "../design-runtime", default-features = false }
 futureox-design-gpu-packet = { path = "../design-gpu-packet" }
+futureox-design-text = { path = "../design-text" }
 serde.workspace = true
 serde_json.workspace = true
 zmij = "1.0.23"
@@ -72,8 +73,6 @@ flo_curves.workspace = true
 moxcms.workspace = true
 base64.workspace = true
 ttf-parser.workspace = true
-rustybuzz.workspace = true
-ouroboros = "=0.18.5"
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
@@ -91,6 +90,7 @@ splash-glyph = { path = "../splash-glyph" }
 sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
 memmap2 = { version = "=0.9.11", optional = true }
+ouroboros = { version = "=0.18.5", optional = true }
 # Native bins (design-prepare/render/sketch_import) use mimalloc; the WASM lib
 # never links it (target-gated), so wasm32 builds are unaffected.
 mimalloc = "0.1.52"

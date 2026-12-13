@@ -63,6 +63,13 @@ impl ttf_parser::OutlineBuilder for Outline {
     fn curve_to(&mut self,a:f32,b:f32,c:f32,d:f32,x:f32,y:f32) { self.commands.push(Command::Cubic(a,b,c,d,x,y)); }
     fn close(&mut self) { self.commands.push(Command::Close); }
 }
+impl futureox_design_text::PathSink for Outline {
+    fn move_to(&mut self,x:f32,y:f32) { self.commands.push(Command::Move(x,y)); }
+    fn line_to(&mut self,x:f32,y:f32) { self.commands.push(Command::Line(x,y)); }
+    fn quad_to(&mut self,a:f32,b:f32,x:f32,y:f32) { self.commands.push(Command::Quad(a,b,x,y)); }
+    fn curve_to(&mut self,a:f32,b:f32,c:f32,d:f32,x:f32,y:f32) { self.commands.push(Command::Cubic(a,b,c,d,x,y)); }
+    fn close(&mut self) { self.commands.push(Command::Close); }
+}
 pub(crate) struct Cache { inner: ReadCache<Key, Outline>, builds: u64 }
 impl Default for Cache {
     fn default() -> Self { Self { inner: ReadCache::new(Self::LIMIT, Self::MAX_ENTRIES), builds: 0 } }

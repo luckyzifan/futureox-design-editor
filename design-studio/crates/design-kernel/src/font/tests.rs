@@ -1622,16 +1622,16 @@ mod persistent_font_cache_tests {
             })
             .collect()
     }
-    fn buffer(text: &str, rtl: bool, language: &str) -> rustybuzz::UnicodeBuffer {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+    fn buffer(text: &str, rtl: bool, language: &str) -> futureox_design_text::UnicodeBuffer {
+        let mut buffer = futureox_design_text::UnicodeBuffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
         buffer.set_direction(if rtl {
-            rustybuzz::Direction::RightToLeft
+            futureox_design_text::Direction::RightToLeft
         } else {
-            rustybuzz::Direction::LeftToRight
+            futureox_design_text::Direction::LeftToRight
         });
-        buffer.set_language(language.parse().unwrap());
+        buffer.set_language(Some(language.parse().unwrap()));
         buffer
     }
 
@@ -1703,14 +1703,14 @@ mod persistent_font_cache_tests {
         ));
         let b = fonts.face("default", 800.).unwrap();
         assert!(!Arc::ptr_eq(&a, &b));
-        let axes = [rustybuzz::Variation {
-            tag: ttf_parser::Tag::from_bytes(b"wdth"),
+        let axes = [futureox_design_text::Variation {
+            tag: futureox_design_text::Tag::new(b"wdth"),
             value: 75.,
         }];
         let c = fonts.face_with("default", 400., &axes).unwrap();
         assert!(!Arc::ptr_eq(&a, &c));
         let text = "AV ffi 字";
-        let features = vec![rustybuzz::Feature::from_str("kern[0:2]=0").unwrap()];
+        let features = vec![futureox_design_text::Feature::from_str("kern[0:2]=0").unwrap()];
         let first = fonts
             .shape_run(&a, text, &features, buffer(text, false, "en"))
             .unwrap();
@@ -1728,7 +1728,7 @@ mod persistent_font_cache_tests {
             (&c, features.clone(), false, "en"),
             (
                 &a,
-                vec![rustybuzz::Feature::from_str("kern[1:3]=0").unwrap()],
+                vec![futureox_design_text::Feature::from_str("kern[1:3]=0").unwrap()],
                 false,
                 "en",
             ),
@@ -1738,8 +1738,10 @@ mod persistent_font_cache_tests {
                 .shape_run(face, text, &features, buffer(text, rtl, language))
                 .unwrap();
             assert!(!Arc::ptr_eq(&first, &cached));
-            let direct =
-                rustybuzz::shape(face.borrow_face(), &features, buffer(text, rtl, language));
+            let mut direct = buffer(text, rtl, language);
+            face.borrow_face()
+                .shape_direct(&features, &mut direct)
+                .unwrap();
             assert_eq!(
                 shaped_signature(&cached),
                 shaped_signature(&ShapedRun {
@@ -1749,7 +1751,7 @@ mod persistent_font_cache_tests {
             );
         }
         let mut changed_script = buffer(text, false, "en");
-        changed_script.set_script(rustybuzz::script::ARABIC);
+        changed_script.set_script(Some(futureox_design_text::Script::ARABIC));
         assert!(!Arc::ptr_eq(
             &first,
             &fonts
@@ -1778,7 +1780,8 @@ mod persistent_font_cache_tests {
             let cached = fonts
                 .shape_run(&face, text, &[], buffer(text, false, "en"))
                 .unwrap();
-            let direct = rustybuzz::shape(face.borrow_face(), &[], buffer(text, false, "en"));
+            let mut direct = buffer(text, false, "en");
+            face.borrow_face().shape_direct(&[], &mut direct).unwrap();
             assert_eq!(
                 shaped_signature(&cached),
                 shaped_signature(&ShapedRun {
@@ -3867,8 +3870,8 @@ mod fig_text_flow_tests {
 
     #[test]
     fn cluster_admission_requires_a_paintable_glyph() {
-        let noto = fallback_test_fonts().1;
-        let face = ttf_parser::Face::parse(&noto, 0).unwrap();
+        let noto = Arc::new(fallback_test_fonts().1);
+        let face = futureox_design_text::ShapingFace::parse(noto, 0, &[]).unwrap();
         assert!(Fonts::face_covers_char(&face, '你'));
         assert!(Fonts::face_covers_char(&face, ' '));
         assert!(Fonts::face_covers_char(&face, '\u{200d}'));

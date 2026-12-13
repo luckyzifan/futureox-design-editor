@@ -3580,7 +3580,7 @@ pub(crate) fn styled_text_runs(
                     let off = format!("-{tag}");
                     run_features.retain(|f| f != tag && f != &off);
                     let feat = if on { tag.to_owned() } else { off };
-                    if feat.parse::<rustybuzz::Feature>().is_ok() {
+                    if feat.parse::<futureox_design_text::Feature>().is_ok() {
                         run_features.push(feat);
                     } else {
                         *valid = false;

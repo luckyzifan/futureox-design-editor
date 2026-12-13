@@ -415,7 +415,7 @@ impl TextStyle {
             || self
                 .features
                 .iter()
-                .any(|f| rustybuzz::Feature::from_str(f).is_err())
+                .any(|f| futureox_design_text::Feature::from_str(f).is_err())
             || !valid_list(&self.list, self.list_level, false)
         {
             return Err("Invalid text style".into());
@@ -474,7 +474,10 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|axes| !valid_run_variations(axes))
             || run.features.as_deref().is_some_and(|fs| {
-                fs.len() > 16 || fs.iter().any(|f| rustybuzz::Feature::from_str(f).is_err())
+                fs.len() > 16
+                    || fs
+                        .iter()
+                        .any(|f| futureox_design_text::Feature::from_str(f).is_err())
             })
             || run
                 .color

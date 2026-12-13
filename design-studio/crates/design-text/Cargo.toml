@@ -1,0 +1,12 @@
+[package]
+name = "futureox-design-text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+harfrust.workspace = true
+skrifa.workspace = true
+
+

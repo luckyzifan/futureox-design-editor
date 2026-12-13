@@ -75,7 +75,8 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     // promoting a range to a whole-layer setting. Tags absent from Kiwi's
     // OpenTypeFeature enum (tnum/pnum/lnum/onum/frac/smcp/c2sc/sups/subs)
     // ride Figma's native fontVariant* fields.
-    let parsed: Vec<rustybuzz::Feature> = features.iter().filter_map(|s| s.parse().ok()).collect();
+    let parsed: Vec<futureox_design_text::Feature> =
+        features.iter().filter_map(|s| s.parse().ok()).collect();
     let (mut on, mut off) = (Vec::new(), Vec::new());
     let (mut smcp, mut c2sc) = (false, false);
     for (i, feature) in parsed.iter().enumerate() {
@@ -90,7 +91,7 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
         {
             continue;
         }
-        let mut tag = feature.tag.to_bytes();
+        let mut tag = feature.tag.to_be_bytes();
         // Feature tags are case-sensitive. FIG imports use lowercase.
         if tag.iter().any(u8::is_ascii_uppercase) {
             continue;
