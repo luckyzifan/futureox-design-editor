@@ -1,0 +1,186 @@
+/** Local file-browser organization. Folder membership and stars live beside the
+ * documents; they never change document bytes. Drafts are saved designs that
+ * have not been moved into a folder, matching the public Figma file browser. */
+
+export type HomeFolder = { id: string; name: string }
+export type HomeOrganization = {
+  folders: HomeFolder[]
+  membership: Record<string, string>
+  starred: string[]
+}
+export type HomeSection = 'recent' | 'drafts' | 'starred' | 'projects' | 'templates' | 'libraries' | 'trash'
+export type HomeFileFormat = 'fd' | 'fig' | 'sketch'
+export type HomeSortKey = 'updated' | 'name'
+export type HomeSortDirection = 'asc' | 'desc'
+
+export const HOME_ORGANIZATION_KEY = 'futureox.home.organization.v1'
+export const EMPTY_HOME_ORGANIZATION: HomeOrganization = { folders: [], membership: {}, starred: [] }
+const MAX_FOLDERS = 32
+const MAX_NAME = 80
+const MAX_STARRED = 500
+const MAX_MEMBERSHIPS = 2000
+const ID = /^[0-9a-zA-Z._:-]{1,80}$/
+
+export function homeFileFormat(name: string, explicit?: HomeFileFormat): HomeFileFormat {
+  if (explicit) return explicit
+  const lower = name.trim().toLowerCase()
+  if (lower.endsWith('.fig')) return 'fig'
+  if (lower.endsWith('.sketch')) return 'sketch'
+  return 'fd'
+}
+
+export function homeUsesFinderReveal(platform: string): boolean {
+  return /Mac|iPhone|iPad/i.test(platform)
+}
+
+function cleanName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return
+  const name = value.replace(/[\u0000-\u001f]/g, '').trim()
+  if (!name || name.length > MAX_NAME) return
+  return name
+}
+
+function cleanId(value: unknown): string | undefined {
+  return typeof value === 'string' && ID.test(value) ? value : undefined
+}
+
+/** Corrupt or oversized organization data becomes an empty browser, not a throw. */
+export function parseHomeOrganization(raw: unknown): HomeOrganization {
+  if (!raw || typeof raw !== 'object') return { folders: [], membership: {}, starred: [] }
+  const record = raw as { folders?: unknown; membership?: unknown; starred?: unknown }
+  const folders: HomeFolder[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(record.folders)) {
+    for (const item of record.folders) {
+      if (folders.length >= MAX_FOLDERS || !item || typeof item !== 'object') continue
+      const id = cleanId((item as { id?: unknown }).id)
+      const name = cleanName((item as { name?: unknown }).name)
+      if (!id || !name || seen.has(id)) continue
+      seen.add(id)
+      folders.push({ id, name })
+    }
+  }
+  const membership: Record<string, string> = {}
+  if (record.membership && typeof record.membership === 'object') {
+    for (const [key, value] of Object.entries(record.membership)) {
+      if (Object.keys(membership).length >= MAX_MEMBERSHIPS) break
+      const id = cleanId(key)
+      const folder = cleanId(value)
+      if (!id || !folder || !seen.has(folder)) continue
+      membership[id] = folder
+    }
+  }
+  const starred: string[] = []
+  if (Array.isArray(record.starred)) {
+    const have = new Set<string>()
+    for (const item of record.starred) {
+      if (starred.length >= MAX_STARRED) break
+      const id = cleanId(item)
+      if (!id || have.has(id)) continue
+      have.add(id)
+      starred.push(id)
+    }
+  }
+  return { folders, membership, starred }
+}
+
+export function loadHomeOrganization(storage: Pick<Storage, 'getItem'> | null | undefined): HomeOrganization {
+  if (!storage) return { folders: [], membership: {}, starred: [] }
+  try { return parseHomeOrganization(JSON.parse(storage.getItem(HOME_ORGANIZATION_KEY) || 'null')) }
+  catch { return { folders: [], membership: {}, starred: [] } }
+}
+
+export function saveHomeOrganization(storage: Pick<Storage, 'setItem'>, organization: HomeOrganization) {
+  storage.setItem(HOME_ORGANIZATION_KEY, JSON.stringify(parseHomeOrganization(organization)))
+}
+
+export function createHomeFolder(organization: HomeOrganization, name: string, id: string): HomeOrganization {
+  const clean = cleanName(name)
+  const folderId = cleanId(id)
+  if (!clean || !folderId) return organization
+  if (organization.folders.length >= MAX_FOLDERS || organization.folders.some(folder => folder.id === folderId)) return organization
+  return { ...organization, folders: [...organization.folders, { id: folderId, name: clean }] }
+}
+
+export function renameHomeFolder(organization: HomeOrganization, id: string, name: string): HomeOrganization {
+  const clean = cleanName(name)
+  if (!clean) return organization
+  return { ...organization, folders: organization.folders.map(folder => folder.id === id ? { ...folder, name: clean } : folder) }
+}
+
+/** Deleting a folder returns its designs to Drafts. It does not delete designs. */
+export function deleteHomeFolder(organization: HomeOrganization, id: string): HomeOrganization {
+  const membership: Record<string, string> = {}
+  for (const [file, folder] of Object.entries(organization.membership)) if (folder !== id) membership[file] = folder
+  return { ...organization, folders: organization.folders.filter(folder => folder.id !== id), membership }
+}
+
+export function moveHomeEntries(organization: HomeOrganization, ids: readonly string[], folderId: string | null): HomeOrganization {
+  const membership = { ...organization.membership }
+  const known = folderId === null || organization.folders.some(folder => folder.id === folderId)
+  if (!known) return organization
+  for (const id of ids) {
+    const clean = cleanId(id)
+    if (!clean) continue
+    if (folderId === null) delete membership[clean]
+    else if (Object.keys(membership).length < MAX_MEMBERSHIPS || membership[clean]) membership[clean] = folderId
+  }
+  return { ...organization, membership }
+}
+
+export function toggleHomeStar(organization: HomeOrganization, id: string): HomeOrganization {
+  const clean = cleanId(id)
+  if (!clean) return organization
+  if (organization.starred.includes(clean)) return { ...organization, starred: organization.starred.filter(item => item !== clean) }
+  if (organization.starred.length >= MAX_STARRED) return organization
+  return { ...organization, starred: [...organization.starred, clean] }
+}
+
+export type HomeListEntry = { id: string; name: string; updatedAt: number; deleted: boolean; format?: HomeFileFormat }
+
+export function visibleHomeEntries<T extends HomeListEntry>(entries: readonly T[], options: {
+  section: HomeSection
+  folderId?: string | null
+  query: string
+  format: 'all' | HomeFileFormat
+  sort: HomeSortKey
+  direction: HomeSortDirection
+  organization: HomeOrganization
+  locale: string
+}): T[] {
+  const query = options.query.trim().toLocaleLowerCase()
+  const visible = entries.filter(entry => {
+    if (options.section === 'trash') { if (!entry.deleted) return false }
+    else if (entry.deleted || options.section === 'templates' || options.section === 'libraries') return false
+    else if (options.section === 'drafts' && options.organization.membership[entry.id]) return false
+    else if (options.section === 'starred' && !options.organization.starred.includes(entry.id)) return false
+    else if (options.section === 'projects') {
+      if (!options.folderId || options.organization.membership[entry.id] !== options.folderId) return false
+    }
+    if (options.format !== 'all' && homeFileFormat(entry.name, entry.format) !== options.format) return false
+    return !query || entry.name.toLocaleLowerCase().includes(query)
+  })
+  const direction = options.direction === 'asc' ? 1 : -1
+  const locale = options.locale === 'en' ? 'en' : 'zh-Hans'
+  return [...visible].sort((a, b) => {
+    const compared = options.sort === 'name'
+      ? a.name.localeCompare(b.name, locale) || a.updatedAt - b.updatedAt
+      : a.updatedAt - b.updatedAt || a.name.localeCompare(b.name, locale)
+    return compared * direction
+  })
+}
+
+export function defaultHomeSortDirection(sort: HomeSortKey): HomeSortDirection {
+  return sort === 'name' ? 'asc' : 'desc'
+}
+
+export function nextHomeSelection(selected: readonly string[], orderedIds: readonly string[], id: string, shift: boolean, anchor: string | null) {
+  if (shift && anchor && orderedIds.includes(anchor) && orderedIds.includes(id)) {
+    const start = orderedIds.indexOf(anchor)
+    const end = orderedIds.indexOf(id)
+    const [from, to] = start < end ? [start, end] : [end, start]
+    return { selected: [...new Set([...selected, ...orderedIds.slice(from, to + 1)])], anchor }
+  }
+  const next = selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id]
+  return { selected: next, anchor: id }
+}

@@ -24,8 +24,10 @@ import type { DesktopBridge } from './desktop'
 import type { HomeSource } from './local-home-source'
 
 const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const footerStatusSource = 'const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)'
 const footerExpression = 'translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)'
-const footerWired = appSource.includes(`{${footerExpression}}`)
+const footerWired = appSource.includes(`{${footerExpression}}`) ||
+  (appSource.includes(footerStatusSource) && appSource.includes('translateProfessional(canvasStatusLabel(statusMessage), locale)'))
 
 let dom: JSDOM, root: Root, editor: Editor | undefined
 const sessions: DesktopSession[] = []
@@ -102,7 +104,7 @@ function sampleHome() {
     newDesign: textOf('.local-home-actions button:nth-of-type(1)'),
     openDesign: textOf('.local-home-actions button:nth-of-type(2)'),
     refresh: textOf('.local-home-filter > button'),
-    settings: textOf('.local-home-sidebar nav button:nth-of-type(2)'),
+    settings: textOf('.local-home-sidebar [data-home-nav="settings"]'),
     searchLabel: labelOf('input'),
     searchPlaceholder: document.querySelector('input')?.getAttribute('placeholder') ?? '',
     searchValue: (document.querySelector('input') as HTMLInputElement | null)?.value ?? '',
@@ -421,7 +423,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(document.body.textContent).toContain('◇ Create component from selection')
     expect(document.body.textContent).toContain('Click to insert, or drag onto the canvas')
-    expect(document.body.textContent).toContain('◇ Frame A')
+    expect(document.body.textContent).toContain(`${uiMode === 'figma' ? '❖' : '◇'} Frame A`)
     expect(document.body.textContent).toContain('Large')
     expect(document.body.textContent).not.toContain('搜索组件')
     expect(document.body.textContent).not.toContain('噪声图片预设')
@@ -449,7 +451,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(document.querySelector('input[aria-label="搜索组件"]')).toBe(search)
     expect(document.body.textContent).toContain('◇ 从选择创建组件')
-    expect(document.body.textContent).toContain('◇ Frame A')
+    expect(document.body.textContent).toContain(`${uiMode === 'figma' ? '❖' : '◇'} Frame A`)
     expect(document.body.textContent).toContain('Large')
     expect(editor.state.doc.nodes[shape.id].name).toBe('Frame A')
     expect(editor.state.doc.name).toBe('未命名设计')

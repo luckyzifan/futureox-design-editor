@@ -556,6 +556,8 @@ export interface DesktopBridge {
   readonly videoEncode?: VideoEncodeBridge
   nativeRenderStats?(): Promise<string | null>
   reclaimMemory?(): Promise<{ status: 'ok' | 'skipped'; reason?: string; clearedAt?: number }>
+  /** Shows the local document library in the OS file manager. No path is returned. */
+  revealWorkspaceLibrary?(request?: { id?: string }): Promise<DesktopResult>
   listCatalog(): Promise<DesktopResult<{ projects: CatalogProject[]; directories: CatalogDirectory[]; files: CatalogFile[] }>>
   selectCatalogDirectory(): Promise<DesktopResult<{ project: CatalogProject; directory: CatalogDirectory }>>
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>
