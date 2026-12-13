@@ -11,6 +11,7 @@ members = [
     "crates/design-formats",
     "crates/design-gpu-packet",
     "crates/design-text",
+    "crates/design-model",
     "crates/design-kernel",
     "crates/design-gpu",
     "crates/design-desktop-backend",

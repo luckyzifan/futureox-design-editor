@@ -44,7 +44,7 @@ pub fn has_embedded_image_prefix(uri: &str) -> bool {
     declared_kind(uri).is_some()
 }
 
-pub(crate) struct Container {
+pub struct Container {
     pub gif: bool,
     pub tiff_orientation: Option<Orientation>,
 }
@@ -52,7 +52,7 @@ pub(crate) struct Container {
 /// Reject a declared GIF/TIFF whose bytes are a different format, and reject a
 /// PNG/JPEG/WebP declaration that is actually a GIF or TIFF. Other corrupt
 /// PNG/JPEG/WebP bytes keep the existing decoder error.
-pub(crate) fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String> {
+pub fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String> {
     if is_bigtiff(bytes) {
         return Err("BigTIFF is not a supported single-page TIFF".into());
     }
@@ -70,7 +70,7 @@ pub(crate) fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(),
     }
 }
 
-pub(crate) fn inspect_container(bytes: &[u8]) -> Result<Container, String> {
+pub fn inspect_container(bytes: &[u8]) -> Result<Container, String> {
     if is_bigtiff(bytes) {
         return Err("BigTIFF is not a supported single-page TIFF".into());
     }
@@ -92,7 +92,7 @@ pub(crate) fn inspect_container(bytes: &[u8]) -> Result<Container, String> {
     })
 }
 
-pub(crate) fn decode_failure(container: &Container, error: impl std::fmt::Display) -> String {
+pub fn decode_failure(container: &Container, error: impl std::fmt::Display) -> String {
     if container.gif {
         format!("GIF decode failed: {error}")
     } else if container.tiff_orientation.is_some() {
@@ -116,7 +116,7 @@ fn is_bigtiff(bytes: &[u8]) -> bool {
 
 /// Walk only the primary IFD. A non-zero next-IFD pointer is a further page
 /// and is rejected before any pixel buffer is allocated.
-pub(crate) fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
+pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
     if !is_classic_tiff(bytes) {
         return Err("TIFF bytes do not match the declared image type".into());
     }

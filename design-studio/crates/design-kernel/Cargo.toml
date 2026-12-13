@@ -61,6 +61,7 @@ futureox-design-raster = { path = "../design-raster" }
 futureox-design-runtime = { path = "../design-runtime", default-features = false }
 futureox-design-gpu-packet = { path = "../design-gpu-packet" }
 futureox-design-text = { path = "../design-text" }
+futureox-design-model = { path = "../design-model" }
 serde.workspace = true
 serde_json.workspace = true
 zmij = "1.0.23"

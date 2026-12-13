@@ -747,6 +747,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-gpu-packet",
+ "futureox-design-model",
  "futureox-design-native-accel",
  "futureox-design-noise",
  "futureox-design-raster",
@@ -794,6 +795,18 @@ dependencies = [
  "futureox-design-native-accel",
  "futureox-design-runtime",
  "serde_json",
+]
+
+[[package]]
+name = "futureox-design-model"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-geometry",
+ "futureox-design-text",
+ "image",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

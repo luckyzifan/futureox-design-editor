@@ -1,0 +1,1150 @@
+use super::*;
+
+impl Fonts {
+    /// Enable locally owned UI glyphs for the native desktop rendering lanes.
+    /// Portable, PDF embedding and ordinary authored font resources keep their
+    /// existing font book. Missing system faces leave portable fallback active.
+    pub fn enable_local_sketch_ui(&mut self) {
+        self.local_sketch_ui = cfg!(target_os = "macos");
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+    }
+    /// Allow installed or host-supplied faces to satisfy `sketchSourceFonts`.
+    /// The document and its portable font table are never modified.
+    pub fn enable_local_source_fonts(&mut self) {
+        self.local_source_fonts = true;
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn local_source_fonts_enabled(&self) -> bool {
+        self.local_source_fonts
+    }
+    pub(super) fn local_sketch_ui(&self, id: &str) -> Option<&'static FontData> {
+        self.local_sketch_ui
+            .then(|| system_sketch_ui_face(id))
+            .flatten()
+    }
+    pub(super) fn shaping_face_data(&self, id: &str) -> Option<&FontData> {
+        self.named
+            .get(id)
+            .or_else(|| self.local.faces.get(id))
+            .or_else(|| self.local_sketch_ui(id))
+    }
+    pub(super) fn local_face_id(&self, name: &str) -> Option<&str> {
+        if !self.local_source_fonts {
+            return None;
+        }
+        self.local
+            .names
+            .get(&compact_font_name(name))
+            .map(String::as_str)
+    }
+    /// Toggle rendering-side glyph-origin quantisation (see the field
+    /// documentation); layout and caret geometry never move.
+    pub fn set_glyph_origin_quantization(&mut self, on: bool) {
+        if self.quantize_glyph_origins != on {
+            self.quantize_glyph_origins = on;
+            self.refresh_resources_stamp();
+        }
+    }
+    pub fn glyph_origin_quantization(&self) -> bool {
+        self.quantize_glyph_origins
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn owned_face_bytes(&self, font_id: &str) -> Option<(Arc<Vec<u8>>, u32, [u8; 32])> {
+        if font_id.is_empty() || font_id == "default" {
+            if self.data.is_empty() {
+                return None;
+            }
+            return Some((Arc::clone(&self.data), 0, self.data_digest));
+        }
+        if let Some(data) = self.local.faces.get(font_id) {
+            return Some((Arc::clone(&data.bytes), data.index, data.digest));
+        }
+        let data = self.named.get(font_id)?;
+        Some((Arc::clone(&data.bytes), data.index, data.digest))
+    }
+    pub(crate) fn source_stamp(&self) -> FontSourceStamp {
+        FontSourceStamp {
+            default: self.data_digest,
+            quantized: self.quantize_glyph_origins,
+            local_sketch_ui: self.local_sketch_ui,
+            local_source_fonts: self.local_source_fonts,
+            sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
+            platform_fallbacks: self.local.platform_fallbacks.clone(),
+            local: self
+                .local
+                .faces
+                .iter()
+                .map(|(id, font)| (id.clone(), (font.digest, font.index)))
+                .collect(),
+            named: self
+                .named
+                .iter()
+                .map(|(id, font)| (id.clone(), (font.digest, font.index)))
+                .collect(),
+        }
+    }
+    pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
+        check_font(data)?;
+        let (is_variable, noto, pingfang) =
+            ttf_parser::Face::parse(data, 0)
+                .ok()
+                .map_or((false, false, false), |face| {
+                    (
+                        face.is_variable(),
+                        is_noto_sans_sc(&face),
+                        is_pingfang_sc(&face),
+                    )
+                });
+        self.data = Arc::new(data.to_vec());
+        self.data_digest = futureox_design_native_accel::sha256_digest(data);
+        self.default_is_variable = is_variable;
+        self.default_is_noto_sans_sc = noto;
+        self.default_is_pingfang_sc = pingfang;
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+        Ok(())
+    }
+    /// Install one runtime-only host face. It is addressable by source name
+    /// and is not a document resource.
+    pub fn install_local_font(
+        &mut self,
+        family: &str,
+        postscript: Option<&str>,
+        data: &[u8],
+        index: u32,
+    ) -> Result<String, String> {
+        if data.len() > MAX_HOST_FONT_BYTES {
+            return Err("Host font file exceeds 20 MiB".into());
+        }
+        let face = ttf_parser::Face::parse(data, index)
+            .map_err(|_| format!("Font face {index} missing from host font"))?;
+        let mut keys = face_name_keys(&face);
+        for name in std::iter::once(family).chain(postscript) {
+            let key = compact_font_name(name);
+            if !key.is_empty() {
+                keys.insert(key);
+            }
+        }
+        self.install_local_face(Arc::new(data.to_vec()), index, keys)
+    }
+    /// Document-scoped host transport used by the WASM renderer. The payload
+    /// is the complete face set for the current document. A new payload
+    /// replaces the previous document's faces, including an empty array.
+    pub fn install_local_fonts_json(&mut self, json: &str) -> Result<usize, String> {
+        let inputs: Vec<LocalFontInput> =
+            serde_json::from_str(json).map_err(|_| "Invalid local font payload")?;
+        if inputs.len() > MAX_HOST_FONTS + MAX_PLATFORM_FONTS {
+            return Err(format!(
+                "At most {} host fonts are supported",
+                MAX_HOST_FONTS + MAX_PLATFORM_FONTS
+            ));
+        }
+        // A face whose file an earlier payload entry carried shares the
+        // resident bytes instead of a second base64 copy.
+        enum Prepared {
+            Full { bytes: Arc<Vec<u8>>, index: u32 },
+            Shared { digest: [u8; 32], index: u32 },
+        }
+        let mut prepared = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            if input.family.trim().is_empty()
+                || input.family.chars().count() > 200
+                || input
+                    .postscript
+                    .as_deref()
+                    .is_some_and(|name| name.is_empty() || name.chars().count() > 200)
+            {
+                return Err("Invalid host font identity".into());
+            }
+            // Host-supplied identity keys apply to shared entries too; their
+            // name table is only reachable through the resident face.
+            let mut host_keys = BTreeSet::new();
+            for name in std::iter::once(input.family.as_str()).chain(input.postscript.as_deref()) {
+                let key = compact_font_name(name);
+                if !key.is_empty() {
+                    host_keys.insert(key);
+                }
+            }
+            let source = if let Some(share) = input.share_digest.as_deref() {
+                if !input.data.is_empty() {
+                    return Err("Ambiguous host font payload".into());
+                }
+                let digest = parse_hex_digest(share).ok_or("Invalid shared font digest")?;
+                Prepared::Shared { digest, index: input.index }
+            } else {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(input.data.as_bytes())
+                    .map_err(|_| "Invalid host font base64")?;
+                if bytes.len() > MAX_HOST_FONT_BYTES {
+                    return Err("Host font file exceeds 20 MiB".into());
+                }
+                let face = ttf_parser::Face::parse(&bytes, input.index)
+                    .map_err(|_| format!("Font face {} missing from host font", input.index))?;
+                host_keys.extend(face_name_keys(&face));
+                Prepared::Full { bytes: Arc::new(bytes), index: input.index }
+            };
+            prepared.push((
+                source,
+                host_keys,
+                input.sketch_system_fallback,
+                input.platform_fallback,
+            ));
+        }
+        // Document faces are replaced, but the host-owned platform fallback set
+        // belongs to the renderer session: every later document payload keeps
+        // it, so the host transfers those faces once instead of per document.
+        let previous_source = self.local_source_fonts;
+        let previous = std::mem::take(&mut self.local);
+        self.local = Self::platform_fallbacks_from(&previous);
+        self.clear_derived_path_caches();
+        if prepared.is_empty() {
+            self.refresh_resources_stamp();
+            return Ok(self.local.faces.len());
+        }
+        self.local_source_fonts = true;
+        for (source, keys, system_fallback, platform_fallback) in prepared {
+            let (bytes, index) = match source {
+                Prepared::Full { bytes, index } => (bytes, index),
+                Prepared::Shared { digest, index } => {
+                    let Some(face) = self
+                        .local
+                        .faces
+                        .values()
+                        .find(|face| face.digest == digest)
+                        .map(|face| Arc::clone(&face.bytes))
+                    else {
+                        self.local = previous;
+                        self.local_source_fonts = previous_source;
+                        self.refresh_resources_stamp();
+                        return Err("Shared host font bytes are unavailable".into());
+                    };
+                    (face, index)
+                }
+            };
+            let installed = if system_fallback {
+                self.install_sketch_system_fallback_face(bytes, index)
+            } else if platform_fallback {
+                self.install_platform_fallback_face(bytes, index, keys)
+            } else {
+                self.install_local_face(bytes, index, keys)
+            };
+            if let Err(error) = installed {
+                self.local = previous;
+                self.local_source_fonts = previous_source;
+                self.refresh_resources_stamp();
+                return Err(error);
+            }
+        }
+        self.refresh_resources_stamp();
+        Ok(self.local.faces.len())
+    }
+    pub(super) fn install_sketch_system_fallback_face(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+    ) -> Result<String, String> {
+        let (is_variable, pingfang) = {
+            let parsed = ttf_parser::Face::parse(&bytes, index)
+                .map_err(|_| format!("Font face {index} missing from host font"))?;
+            (parsed.is_variable(), is_pingfang_sc(&parsed))
+        };
+        self.local_source_fonts = true;
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            if self.document_face_count() >= MAX_HOST_FONTS {
+                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            }
+            let total = self
+                .local
+                .total_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| "Host font budget overflow".to_string())?;
+            if total > MAX_HOST_FONT_TOTAL_BYTES {
+                return Err("Host fonts exceed their total byte budget".into());
+            }
+            self.local.total_bytes = total;
+            self.local.faces.insert(
+                id.clone(),
+                FontData {
+                    bytes,
+                    digest,
+                    index,
+                    source_b64: None,
+                    is_variable,
+                    is_pingfang_sc: pingfang,
+                },
+            );
+        }
+        if !self
+            .local
+            .sketch_system_fallbacks
+            .iter()
+            .any(|existing| existing == &id)
+        {
+            self.local.sketch_system_fallbacks.push(id.clone());
+        }
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+        Ok(id)
+    }
+    pub(super) fn document_face_count(&self) -> usize {
+        let platform: BTreeSet<&str> = self
+            .local
+            .platform_fallbacks
+            .iter()
+            .map(String::as_str)
+            .collect();
+        self.local
+            .faces
+            .keys()
+            .filter(|id| !platform.contains(id.as_str()))
+            .count()
+    }
+    pub(super) fn install_local_face(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+        keys: BTreeSet<String>,
+    ) -> Result<String, String> {
+        if keys.is_empty() {
+            return Err("Host font has no usable name".into());
+        }
+        self.local_source_fonts = true;
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
+        let id = host_font_id(digest, index);
+        if self.local.faces.contains_key(&id) {
+            for key in keys {
+                self.local.names.entry(key).or_insert_with(|| id.clone());
+            }
+            self.clear_derived_path_caches();
+            self.refresh_resources_stamp();
+            return Ok(id);
+        }
+        if self.document_face_count() >= MAX_HOST_FONTS {
+            return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+        }
+        let total = self
+            .local
+            .total_bytes
+            .checked_add(bytes.len())
+            .ok_or_else(|| "Host font budget overflow".to_string())?;
+        if total > MAX_HOST_FONT_TOTAL_BYTES {
+            return Err("Host fonts exceed their total byte budget".into());
+        }
+        for key in keys {
+            self.local.names.entry(key).or_insert_with(|| id.clone());
+        }
+        self.local.total_bytes = total;
+        self.local
+            .faces
+            .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+        Ok(id)
+    }
+    pub(super) fn install_platform_fallback_face(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+        keys: BTreeSet<String>,
+    ) -> Result<String, String> {
+        if keys.is_empty() {
+            return Err("Host font has no usable name".into());
+        }
+        self.local_source_fonts = true;
+        let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            // Platform fallbacks have their own face and payload budget and
+            // must not consume the document-font slots.
+            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FONTS {
+                return Err(format!(
+                    "At most {MAX_PLATFORM_FONTS} platform fallback fonts are supported"
+                ));
+            }
+            // Sibling faces of one file (TTC Regular+Bold, shared payload
+            // entries) reuse the resident allocation and are charged once.
+            let resident = self
+                .local
+                .faces
+                .values()
+                .find(|face| face.digest == digest)
+                .map(|face| Arc::clone(&face.bytes));
+            let bytes = match resident {
+                Some(bytes) => bytes,
+                None => {
+                    let platform_total = self
+                        .local
+                        .platform_bytes
+                        .checked_add(bytes.len())
+                        .ok_or_else(|| "Platform font budget overflow".to_string())?;
+                    if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                        return Err("Platform fallback fonts exceed their total byte budget".into());
+                    }
+                    self.local.platform_bytes = platform_total;
+                    bytes
+                }
+            };
+            self.local
+                .faces
+                .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        }
+        for key in keys {
+            self.local.names.entry(key).or_insert_with(|| id.clone());
+        }
+        if !self
+            .local
+            .platform_fallbacks
+            .iter()
+            .any(|existing| existing == &id)
+        {
+            self.local.platform_fallbacks.push(id.clone());
+        }
+        // Family membership is the face's own family name, so regular and
+        // bold siblings group identically on the native and WASM lanes.
+        self.local.register_platform_family_face(&id);
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
+        Ok(id)
+    }
+    /// Drop document-scoped host faces and keep the host-installed platform
+    /// fallback set with its priority order. `install_local_fonts_json` calls
+    /// this for every new document payload, on native and WASM lanes alike.
+    pub(super) fn platform_fallbacks_from(previous: &LocalFonts) -> LocalFonts {
+        let mut kept = LocalFonts::default();
+        for id in &previous.platform_fallbacks {
+            if let Some(face) = previous.faces.get(id) {
+                kept.platform_bytes += face.bytes.len();
+                kept.faces.insert(id.clone(), face.clone());
+                kept.platform_fallbacks.push(id.clone());
+            }
+        }
+        kept.rebuild_platform_families();
+        kept
+    }
+    /// Copy this document's retained Sketch source names. When the set changes,
+    /// native hosts drop the previous document's faces and resolve the new
+    /// names. WASM keeps faces already supplied by the host; the next
+    /// `load_local_fonts` payload replaces them.
+    pub(crate) fn adopt_sketch_source_fonts(&mut self, document: &crate::scene::Document) -> bool {
+        let names = sketch_source_names_by_node(document);
+        if names == self.source_names {
+            return false;
+        }
+        self.source_names = names;
+        self.clear_derived_path_caches();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.local_source_fonts {
+            // Keep the host's platform fallback faces and order across document reloads.
+            let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
+            let mut local = LocalFonts::default();
+            for id in &platform_fallbacks {
+                if let Some(face) = self.local.faces.remove(id) {
+                    local.platform_bytes += face.bytes.len();
+                    local.faces.insert(id.clone(), face);
+                }
+            }
+            local.platform_fallbacks = platform_fallbacks;
+            self.local = local;
+            let _ = self.resolve_sketch_source_fonts();
+        }
+        self.refresh_resources_stamp();
+        true
+    }
+    pub(super) fn retained_source_font_names_all(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for source in self.source_names.values() {
+            if let Some(name) = &source.style {
+                names.insert(name.clone());
+            }
+            names.extend(source.runs.values().cloned());
+            names.extend(source.fallbacks.iter().cloned());
+        }
+        names
+    }
+    pub(super) fn retained_source_font_names(&self) -> BTreeSet<String> {
+        let mut names = self.retained_source_font_names_all();
+        names.retain(|name| self.local_face_id(name).is_none());
+        names
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn resolve_sketch_source_fonts(&mut self) -> usize {
+        if !self.local_source_fonts {
+            return 0;
+        }
+        let names = self.retained_source_font_names();
+        if names.is_empty() {
+            return 0;
+        }
+        let installed = self.install_indexed_names(local_sources::system(), &names);
+        #[cfg(target_os = "macos")]
+        if !self.retained_source_font_names().is_empty() {
+            for (bytes, index) in macos_sketch_system_fallback_faces() {
+                let _ = self.install_sketch_system_fallback_face(Arc::clone(bytes), *index);
+            }
+        }
+        installed
+    }
+    /// Faces already resolved for the current document. The payload matches
+    /// `load_local_fonts` so a WASM renderer installs the same runtime faces
+    /// the native lane used. Switching documents produces a new payload.
+    pub(crate) fn host_font_payload_json(&self) -> String {
+        const MAX_PAYLOAD_BYTES: usize = 24 * 1024 * 1024;
+        if !self.local_source_fonts {
+            return "[]".into();
+        }
+        let names = self.retained_source_font_names_all();
+        if names.is_empty() {
+            return "[]".into();
+        }
+        let mut entries = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut total = 0usize;
+        for name in &names {
+            if entries.len() >= MAX_HOST_FONTS || name.is_empty() || name.chars().count() > 200 {
+                continue;
+            }
+            let Some(id) = self.local_face_id(name).map(str::to_owned) else {
+                continue;
+            };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(face) = self.local.faces.get(&id) else {
+                continue;
+            };
+            if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
+                continue;
+            }
+            let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                continue;
+            };
+            let family = face_name_value(
+                &parsed,
+                &[
+                    ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                    ttf_parser::name_id::FAMILY,
+                ],
+            )
+            .unwrap_or_else(|| name.clone());
+            let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+            let mut entry = serde_json::Map::new();
+            entry.insert("family".into(), serde_json::json!(family));
+            if let Some(postscript) = postscript {
+                entry.insert("postscript".into(), serde_json::json!(postscript));
+            }
+            entry.insert(
+                "data".into(),
+                serde_json::json!(
+                    base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                ),
+            );
+            entry.insert("index".into(), serde_json::json!(face.index));
+            total += face.bytes.len();
+            entries.push(serde_json::Value::Object(entry));
+        }
+        if !self.retained_source_font_names().is_empty() {
+            for id in &self.local.sketch_system_fallbacks {
+                if entries.len() >= MAX_HOST_FONTS || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(face) = self.local.faces.get(id) else {
+                    continue;
+                };
+                if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
+                    continue;
+                }
+                let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                    continue;
+                };
+                let family = face_name_value(
+                    &parsed,
+                    &[
+                        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                        ttf_parser::name_id::FAMILY,
+                    ],
+                )
+                .unwrap_or_else(|| "System Font".into());
+                let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+                let mut entry = serde_json::Map::new();
+                entry.insert("family".into(), serde_json::json!(family));
+                if let Some(postscript) = postscript {
+                    entry.insert("postscript".into(), serde_json::json!(postscript));
+                }
+                entry.insert(
+                    "data".into(),
+                    serde_json::json!(
+                        base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                    ),
+                );
+                entry.insert("index".into(), serde_json::json!(face.index));
+                entry.insert("sketchSystemFallback".into(), serde_json::json!(true));
+                total += face.bytes.len();
+                entries.push(serde_json::Value::Object(entry));
+            }
+        }
+        serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into())
+    }
+    /// Host-resolved platform fallback faces for the WASM renderer. The order
+    /// is the host's priority list, so the WASM lane reproduces the native
+    /// fallback chain instead of replacing every uncovered glyph with the
+    /// embedded Noto Sans SC face. Faces that do not fit the transfer budget
+    /// are counted in `dropped`; hosts report that instead of truncating
+    /// silently. Sibling faces of one font file (TTC Regular+Bold) travel
+    /// once: later entries reference the first by `shareDigest`. This payload
+    /// is session-scoped: the renderer installs it once and
+    /// `install_local_fonts_json` keeps it across document payloads.
+    pub(crate) fn host_platform_font_payload_json(&self) -> PlatformFontPayload {
+        self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
+    }
+    pub(super) fn host_platform_font_payload_json_within(&self, limit: usize) -> PlatformFontPayload {
+        let mut report = PlatformFontPayload {
+            json: "[]".into(),
+            faces: 0,
+            dropped: 0,
+            bytes: 0,
+        };
+        if !self.local_source_fonts || self.local.platform_fallbacks.is_empty() {
+            return report;
+        }
+        let mut entries = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut carried_files: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut dropped_files: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut total = 0usize;
+        for id in &self.local.platform_fallbacks {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(face) = self.local.faces.get(id) else {
+                report.dropped += 1;
+                continue;
+            };
+            // A sibling of a carried file adds no bytes; a sibling of a
+            // dropped file must drop too or its reference would dangle.
+            let shared = carried_files.contains(&face.digest);
+            if entries.len() >= MAX_PLATFORM_FONTS {
+                report.dropped += 1;
+                continue;
+            }
+            if !shared
+                && (face.bytes.len() > MAX_HOST_FONT_BYTES || total + face.bytes.len() > limit)
+            {
+                report.dropped += 1;
+                dropped_files.insert(face.digest);
+                continue;
+            }
+            if dropped_files.contains(&face.digest) {
+                report.dropped += 1;
+                continue;
+            }
+            let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
+                report.dropped += 1;
+                dropped_files.insert(face.digest);
+                continue;
+            };
+            let family = face_name_value(
+                &parsed,
+                &[
+                    ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                    ttf_parser::name_id::FAMILY,
+                ],
+            )
+            .unwrap_or_else(|| "System Font".into());
+            let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+            let mut entry = serde_json::Map::new();
+            entry.insert("family".into(), serde_json::json!(family));
+            if let Some(postscript) = postscript {
+                entry.insert("postscript".into(), serde_json::json!(postscript));
+            }
+            if shared {
+                let digest = face.digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                entry.insert("shareDigest".into(), serde_json::json!(digest));
+            } else {
+                entry.insert(
+                    "data".into(),
+                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                );
+                carried_files.insert(face.digest);
+                total += face.bytes.len();
+            }
+            entry.insert("index".into(), serde_json::json!(face.index));
+            entry.insert("platformFallback".into(), serde_json::json!(true));
+            entries.push(serde_json::Value::Object(entry));
+        }
+        report.json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+        report.faces = entries.len();
+        report.bytes = total;
+        if report.faces == 0 {
+            report.json = "[]".into();
+        }
+        report
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn resolve_sketch_source_fonts_from_dirs(
+        &mut self,
+        dirs: &[std::path::PathBuf],
+    ) -> usize {
+        if !self.local_source_fonts {
+            return 0;
+        }
+        if !self.local.sketch_system_fallbacks.is_empty() {
+            let referenced: BTreeSet<String> = self.local.names.values().cloned().collect();
+            for id in std::mem::take(&mut self.local.sketch_system_fallbacks) {
+                if !referenced.contains(&id)
+                    && let Some(removed) = self.local.faces.remove(&id)
+                {
+                    self.local.total_bytes =
+                        self.local.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+            self.clear_derived_path_caches();
+            self.refresh_resources_stamp();
+        }
+        let names = self.retained_source_font_names();
+        if names.is_empty() {
+            return 0;
+        }
+        self.install_source_fonts_from_dirs(dirs, &names)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn install_source_fonts_from_dirs(
+        &mut self,
+        dirs: &[std::path::PathBuf],
+        names: &BTreeSet<String>,
+    ) -> usize {
+        self.install_indexed_names(&local_sources::index(dirs), names)
+    }
+    /// Install host-owned platform fallback faces from trusted directories.
+    /// The host supplies both the directories and the ordered family list;
+    /// nothing here is derived from document content.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
+            return 0;
+        };
+        if spec.families.is_empty() || spec.families.len() > MAX_PLATFORM_FAMILIES {
+            return 0;
+        }
+        let mut dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        if dirs.is_empty() {
+            return 0;
+        }
+        // Installers may register families outside the standard directories
+        // (`WINDIR\Fonts`, per-user Fonts). Those bounded, deduplicated
+        // registry directories join the trusted roots here, so a registered
+        // fallback family is reachable; the host spec stays the primary
+        // source and the total stays capped at eight directories.
+        for root in local_sources::system_roots() {
+            if dirs.len() >= 8 {
+                break;
+            }
+            if dirs.iter().all(|existing| existing != &root) {
+                dirs.push(root);
+            }
+        }
+        let mut families: Vec<String> = Vec::new();
+        for family in spec.families {
+            let family = family.trim().to_string();
+            if !family.is_empty()
+                && family.chars().count() <= 200
+                && !families.iter().any(|existing| existing == &family)
+            {
+                families.push(family);
+            }
+        }
+        if families.is_empty() {
+            return 0;
+        }
+        self.local_source_fonts = true;
+        let index = local_sources::index(&dirs);
+        let installed = self.install_indexed_names_ordered(&index, &families, true);
+        if std::env::var_os("FUTUREOX_FONT_FALLBACK_DIAGNOSTICS").is_some() {
+            let dropped = families
+                .iter()
+                .filter(|family| self.local_face_id(family).is_none())
+                .count();
+            eprintln!(
+                "font-fallbacks requested={} installed={} dropped={}",
+                families.len(),
+                installed,
+                dropped
+            );
+        }
+        if installed > 0 {
+            // The host list is the fallback priority; restore it after the
+            // name-index install (which works in sorted name order).
+            let mut ordered = Vec::with_capacity(self.local.platform_fallbacks.len());
+            for family in &families {
+                if let Some(id) = self.local_face_id(family).map(str::to_owned)
+                    && !ordered.iter().any(|existing| existing == &id)
+                {
+                    ordered.push(id);
+                }
+            }
+            for id in std::mem::take(&mut self.local.platform_fallbacks) {
+                if !ordered.iter().any(|existing| existing == &id) {
+                    ordered.push(id);
+                }
+            }
+            self.local.platform_fallbacks = ordered;
+            // The install loop visits names in sorted order; regroup so the
+            // shaping chain follows the host family priority again.
+            self.local.rebuild_platform_families();
+            self.refresh_resources_stamp();
+        }
+        installed
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn install_indexed_names(
+        &mut self,
+        index: &local_sources::Index,
+        names: &BTreeSet<String>,
+    ) -> usize {
+        self.install_indexed_names_mode(index, names, false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn install_indexed_names_ordered(
+        &mut self,
+        index: &local_sources::Index,
+        families: &[String],
+        platform_fallback: bool,
+    ) -> usize {
+        // Budget is spent in read order, so the host's declared family order
+        // must drive candidate order; the name index itself is name-sorted.
+        let priority = |name: &str| {
+            families
+                .iter()
+                .position(|family| family == name)
+                .unwrap_or(usize::MAX)
+        };
+        let wanted: BTreeSet<String> = families.iter().cloned().collect();
+        let mut first = index.candidates(&wanted);
+        first.sort_by_key(|(name, _)| priority(name));
+        let mut installed = self.install_source_candidates_mode(first, platform_fallback);
+        let missing: BTreeSet<String> = wanted
+            .iter()
+            .filter(|name| self.local_face_id(name).is_none())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let mut second = index.name_table_candidates(&missing);
+            second.sort_by_key(|(name, _)| priority(name));
+            installed += self.install_source_candidates_mode(second, platform_fallback);
+        }
+        installed
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn install_indexed_names_mode(
+        &mut self,
+        index: &local_sources::Index,
+        names: &BTreeSet<String>,
+        platform_fallback: bool,
+    ) -> usize {
+        let mut installed = self.install_source_candidates_mode(index.candidates(names), platform_fallback);
+        // A family still missing its regular face — or, in platform mode, a
+        // real bold sibling the versioned file stems cannot name — may sit
+        // behind a file name the stem index cannot match; the cached `name`
+        // tables decide. Stem hits never read them for document faces.
+        let missing: BTreeSet<String> = names
+            .iter()
+            .filter(|name| {
+                if self.local_face_id(name).is_none() {
+                    return true;
+                }
+                platform_fallback && !self.local.platform_family_has_bold(name)
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            installed += self.install_source_candidates_mode(
+                index.name_table_candidates(&missing),
+                platform_fallback,
+            );
+        }
+        installed
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn install_source_candidates_mode(
+        &mut self,
+        candidates: Vec<(String, std::path::PathBuf)>,
+        platform_fallback: bool,
+    ) -> usize {
+        // Platform mode may read two faces per family (regular + bold sibling)
+        // across the whole script family list. Reads are transient (only the
+        // installed faces stay resident under MAX_PLATFORM_PAYLOAD_BYTES), so
+        // the read budget allows the stem pass and the name-table pass of the
+        // same session to touch the same large collections again.
+        let read_budget = if platform_fallback {
+            2 * MAX_PLATFORM_PAYLOAD_BYTES
+        } else {
+            64 * 1024 * 1024
+        };
+        let mut read_bytes = 0usize;
+        let mut files: HashMap<std::path::PathBuf, Arc<Vec<u8>>> = HashMap::new();
+        // Platform names carry up to two slots: [regular-ish, bold-ish].
+        let mut best: BTreeMap<String, [Option<SourceFaceChoice>; 2]> = BTreeMap::new();
+        for (name, path) in candidates {
+            let want_regular = self.local_face_id(&name).is_none();
+            let want_bold = platform_fallback && !self.local.platform_family_has_bold(&name);
+            if !want_regular && !want_bold {
+                continue;
+            }
+            // Per-kind counting keeps the document allowance intact: platform
+            // fallback faces never consume the document-font slots, and vice
+            // versa.
+            let (installed, limit) = if platform_fallback {
+                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FONTS)
+            } else {
+                (self.document_face_count(), MAX_HOST_FONTS)
+            };
+            if installed + best.len() >= limit && !best.contains_key(&name) {
+                continue;
+            }
+            let data = if let Some(data) = files.get(&path) {
+                Arc::clone(data)
+            } else {
+                if read_bytes >= read_budget {
+                    continue;
+                }
+                let Ok(metadata) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else { continue };
+                if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > read_budget {
+                    continue;
+                }
+                read_bytes += bytes.len();
+                let data = Arc::new(bytes);
+                files.insert(path.clone(), Arc::clone(&data));
+                data
+            };
+            let wanted = compact_font_name(&name);
+            let faces = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(256);
+            for index in 0..faces {
+                let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
+                let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                let weight = face.weight().to_number();
+                let italic = face.is_italic() || face.is_oblique();
+                let candidate = |keys: BTreeSet<String>| SourceFaceChoice {
+                    rank,
+                    italic,
+                    weight,
+                    path: path.clone(),
+                    index,
+                    keys,
+                };
+                let slots = best.entry(name.clone()).or_default();
+                if want_regular && !(platform_fallback && rank == 3 && bold_or_italic_style(&face)) {
+                    let replace = match &slots[0] {
+                        None => true,
+                        Some(current) => source_choice_preferred(
+                            platform_fallback,
+                            400,
+                            &candidate(BTreeSet::new()),
+                            current,
+                        ),
+                    };
+                    if replace {
+                        slots[0] = Some(candidate(face_name_keys(&face)));
+                    }
+                }
+                if want_bold && weight >= 600 {
+                    let replace = match &slots[1] {
+                        None => true,
+                        Some(current) => source_choice_preferred(
+                            platform_fallback,
+                            700,
+                            &candidate(BTreeSet::new()),
+                            current,
+                        ),
+                    };
+                    if replace {
+                        slots[1] = Some(candidate(face_name_keys(&face)));
+                    }
+                }
+            }
+            // Reading a file that no chosen face will use must not spend the
+            // transfer budget; otherwise bold/oversized siblings starve later
+            // families even though they were never installed.
+            if !best.values().flatten().flatten().any(|choice| choice.path == path)
+                && let Some(data) = files.remove(&path)
+            {
+                read_bytes = read_bytes.saturating_sub(data.len());
+            }
+        }
+        let mut installed = 0usize;
+        // Install every family's regular face first and bold siblings second,
+        // so a bounded budget always spends coverage before weight fidelity.
+        for slot in 0..2usize {
+            for (name, slots) in &best {
+                let Some(choice) = slots[slot].as_ref() else { continue };
+                if slot == 1 {
+                    let regular = slots[0].as_ref();
+                    if regular.is_some_and(|regular| {
+                        regular.path == choice.path && regular.index == choice.index
+                    }) {
+                        continue;
+                    }
+                    let base = regular
+                        .map(|regular| regular.weight)
+                        .or_else(|| self.local.platform_family_primary_weight(name))
+                        .unwrap_or(0);
+                    // Bold means meaningfully bolder than the resolved face;
+                    // an equal-weight sibling is not worth its transfer cost.
+                    if choice.weight < 600 || choice.weight < base.saturating_add(100) {
+                        continue;
+                    }
+                }
+                let Some(data) = files.get(&choice.path).cloned() else { continue };
+                let installed_face = if platform_fallback {
+                    self.install_platform_fallback_face(data, choice.index, choice.keys.clone())
+                } else {
+                    self.install_local_face(data, choice.index, choice.keys.clone())
+                };
+                if installed_face.is_ok() {
+                    installed += 1;
+                }
+            }
+        }
+        installed
+    }
+    pub fn with_resources(
+        &self,
+        resources: &BTreeMap<String, FontResource>,
+    ) -> Result<Self, String> {
+        if resources.len() > 32 {
+            return Err("Document exceeds 32 fonts".into());
+        }
+        if resources.is_empty() && self.named.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut next = Self {
+            data: self.data.clone(),
+            data_digest: self.data_digest,
+            default_is_variable: self.default_is_variable,
+            default_is_noto_sans_sc: self.default_is_noto_sans_sc,
+            default_is_pingfang_sc: self.default_is_pingfang_sc,
+            outlines: self.outlines.clone(),
+            text_paths: Default::default(),
+            rich_text_spans: Default::default(),
+            faces: self.faces.clone(),
+            shaped_runs: self.shaped_runs.clone(),
+            shape_plans: self.shape_plans.clone(),
+            measures: self.measures.clone(),
+            named: BTreeMap::new(),
+            local: self.local.clone(),
+            local_source_fonts: self.local_source_fonts,
+            source_names: self.source_names.clone(),
+            local_sketch_ui: self.local_sketch_ui,
+            quantize_glyph_origins: self.quantize_glyph_origins,
+            resources_stamp: self.resources_stamp,
+        };
+        let mut total = 0;
+        let mut unchanged = resources.len() == self.named.len();
+        for (id, resource) in resources {
+            if id == "default"
+                || id.starts_with('\0')
+                || !valid_font_id(id)
+                || resource.family.trim().is_empty()
+                || resource.family.encode_utf16().count() > 200
+            {
+                return Err("Invalid font resource identity".into());
+            }
+            let cached_fast = self.named.get(id).filter(|f| {
+                f.index == resource.index
+                    && f.source_b64.as_ref().is_some_and(|b64| {
+                        Arc::ptr_eq(b64, &resource.data)
+                            || (b64.len() == resource.data.len()
+                                && b64.as_bytes() == resource.data.as_bytes())
+                    })
+            });
+            let font = if let Some(cached) = cached_fast {
+                cached.clone()
+            } else {
+                let digest = futureox_design_native_accel::sha256_digest(resource.data.as_bytes());
+                if let Some(cached) = self
+                    .named
+                    .get(id)
+                    .filter(|f| f.digest == digest && f.index == resource.index)
+                {
+                    let mut reused = cached.clone();
+                    reused.source_b64 = Some(Arc::clone(&resource.data));
+                    reused
+                } else {
+                    unchanged = false;
+                    if resource.data.len() > 28 * 1024 * 1024 {
+                        return Err("Font resource exceeds 20 MB decoded budget".into());
+                    }
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(resource.data.as_bytes())
+                        .map_err(|_| "Invalid font base64")?;
+                    if bytes.len() > 20 * 1024 * 1024 {
+                        return Err("Font resource exceeds 20 MB".into());
+                    }
+                    // Validate the exact face the index selects: a collection with
+                    // a stale index must fail at install, not on first glyph.
+                    let parsed = ttf_parser::Face::parse(&bytes, resource.index).map_err(|_| {
+                        format!("Font face {} missing from resource {id}", resource.index)
+                    })?;
+                    let is_variable = parsed.is_variable();
+                    let pingfang = is_pingfang_sc(&parsed);
+                    FontData {
+                        bytes: Arc::new(bytes),
+                        digest,
+                        index: resource.index,
+                        source_b64: Some(Arc::clone(&resource.data)),
+                        is_variable,
+                        is_pingfang_sc: pingfang,
+                    }
+                }
+            };
+            total += font.bytes.len();
+            if total > 24 * 1024 * 1024 {
+                return Err("Document font resources exceed 24 MB".into());
+            }
+            next.named.insert(id.clone(), font);
+        }
+        if unchanged {
+            next.text_paths = self.text_paths.clone();
+            next.rich_text_spans = self.rich_text_spans.clone();
+        } else {
+            next.refresh_resources_stamp();
+        }
+        Ok(next)
+    }
+    /// Raw font file bytes of one resource, shared with the vector PDF
+    /// exporter's whole-file embedding.
+    pub(crate) fn bytes(&self, id: &str) -> Result<&[u8], String> {
+        if id == "default" {
+            Ok(&self.data)
+        } else if let Some(font) = self.local.faces.get(id) {
+            Ok(font.bytes.as_slice())
+        } else {
+            self.named
+                .get(id)
+                .map(|f| f.bytes.as_slice())
+                .ok_or_else(|| format!("Missing font resource: {id}"))
+        }
+    }
+    /// PDF text operators embed whole font files. Host faces stay out of that
+    /// embedding. Raster and SVG outlines keep the resolved faces on `self`.
+    pub(crate) fn portable_text(&self) -> Self {
+        if !self.local_source_fonts {
+            return self.clone();
+        }
+        let mut portable = self.clone();
+        portable.local_source_fonts = false;
+        portable.refresh_resources_stamp();
+        portable
+    }
+}

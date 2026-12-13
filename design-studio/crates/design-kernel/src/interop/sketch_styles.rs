@@ -1,0 +1,1198 @@
+use super::*;
+
+pub(super) fn point_to_point(v: &Value) -> crate::math::Point {
+    let (x, y) = point_xy(v);
+    crate::math::Point::new(x, y)
+}
+
+/// Native Sketch detach oracle (100→200): bit 4 flexes leading margin,
+/// bit 2 flexes size, bit 1 flexes trailing margin. Bits 3 and 6 pin one edge
+/// (start or end) while scaling size with the parent; `sketchLegacyConstraints`
+/// retains the 6-bit mask for proportional extent solving and lossless export.
+pub(super) fn constraint_anchor(bits: u64) -> crate::layout::Anchor {
+    match bits {
+        1 | 3 => crate::layout::Anchor::Start,
+        2 => crate::layout::Anchor::Stretch,
+        4 | 6 => crate::layout::Anchor::End,
+        _ => crate::layout::Anchor::Scale,
+    }
+}
+
+pub(super) fn sketch_pin_anchor(code: u64) -> Option<crate::layout::Anchor> {
+    use crate::layout::Anchor;
+    match code {
+        1 => Some(Anchor::Start),
+        4 => Some(Anchor::End),
+        5 => Some(Anchor::Stretch),
+        _ => None,
+    }
+}
+
+pub(super) const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
+pub(super) const SKETCH_FADE: &str = "sketchSourceFade";
+pub(crate) const FADE_WARNING: &str = "Sketch Fade is preserved in .sketch files but unavailable in this canvas, inspector and image exports.";
+
+pub(super) fn sketch_fade(style: &Value) -> Option<Value> {
+    let context = style.get("contextSettings")?;
+    let gradient = context.get("gradient").filter(|v| v.is_object())?;
+    Some(
+        json!({"isProgressive": context.get("isProgressive").is_some_and(sketch_flag), "gradient": gradient}),
+    )
+}
+
+pub(super) fn restore_fade(context: &mut Value, fade: &Value) {
+    if let Some(gradient) = fade.get("gradient").filter(|v| v.is_object()) {
+        context["gradient"] = gradient.clone();
+        context["isProgressive"] = json!(fade.get("isProgressive").is_some_and(sketch_flag));
+    }
+}
+pub(super) const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
+pub(super) fn bool_at(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
+/// `backgroundColor`, and does not take the frame fill from `style.fills`.
+/// Official Sketch does paint `style.fills`. Copying the first visible normal
+/// solid into the background fields keeps both readers on the same color.
+/// The marker records that the background is that copy, so a matching style
+/// fill is not inserted again when this archive is opened here.
+pub(super) const SKETCH_FRAME_BACKGROUND_MIRROR: &str = "sketchFrameBackgroundMirrored";
+
+pub(super) fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<Value> {
+    let fill = fill?;
+    if fill.get("image").is_some()
+        || fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0
+        || !bool_at(fill, "isEnabled")
+    {
+        return None;
+    }
+    let blend = fill
+        .pointer("/contextSettings/blendMode")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if blend != 0 {
+        return None;
+    }
+    let opacity = fill
+        .pointer("/contextSettings/opacity")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.);
+    if !opacity.is_finite() || (opacity - 1.).abs() > 1e-9 {
+        return None;
+    }
+    fill.get("color").filter(|color| color.is_object()).cloned()
+}
+
+pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
+    let pointer = format!("/userInfo/com.futureox.design-kernel/{SKETCH_FRAME_BACKGROUND_MIRROR}");
+    if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(background) = layer
+        .get("backgroundColor")
+        .filter(|color| color.is_object())
+    else {
+        return false;
+    };
+    let Some(fill) = layer.pointer("/style/fills/0") else {
+        return false;
+    };
+    bool_at(fill, "isEnabled")
+        && fill.get("image").is_none()
+        && fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) == 0
+        && fill.get("color") == Some(background)
+}
+/// Sketch stores side *insets* relative to the border thickness. These
+/// belong to the border, unlike Figma's one set of weights for the layer.
+pub(super) const SKETCH_SIDE_INSETS: [&str; 4] = ["topInset", "rightInset", "bottomInset", "leftInset"];
+
+pub(crate) fn sketch_border_weights(
+    border: &Value,
+) -> std::result::Result<Option<Box<[f64; 4]>>, &'static str> {
+    let Some(sides) = border.get("sides").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let error = "invalid-sketch-border-sides";
+    if !sides.is_object()
+        || sides
+            .get("_class")
+            .is_some_and(|v| v != "MSImmutableStyleBorderSides")
+    {
+        return Err(error);
+    }
+    let width = border
+        .get("thickness")
+        .and_then(Value::as_f64)
+        .filter(|w| (0. ..=10000.).contains(w))
+        .ok_or(error)?;
+    let mut weights = [0.; 4];
+    for (out, field) in weights.iter_mut().zip(SKETCH_SIDE_INSETS) {
+        let inset = match sides.get(field) {
+            Some(value) => value.as_f64().ok_or(error)?,
+            None => 0.,
+        };
+        *out = (width - inset).max(0.);
+        if *out > 10000. {
+            return Err(error);
+        }
+    }
+    Ok(Some(Box::new(weights)))
+}
+
+pub(super) fn write_sketch_sides(border: &mut Value, weights: [f64; 4], width: f64) {
+    let thickness = weights.iter().copied().fold(width, f64::max);
+    let mut sides = json!({"_class":"MSImmutableStyleBorderSides"});
+    for (field, weight) in SKETCH_SIDE_INSETS.into_iter().zip(weights) {
+        sides[field] = json!(thickness - weight);
+    }
+    border["thickness"] = json!(thickness);
+    border["sides"] = sides;
+}
+
+/// Sketch continuous corners (`MSCornerStyle::Smooth` / `pointRadiusBehaviour == 2`).
+/// Real Sketch archives `pointRadiusBehaviour = 1` on ordinary circular rectangles
+/// and `2` on V1Smooth (`smoothing = 0.6`), or `style.corners.style = 1` in Marina.
+/// Plural `pointsRadiusBehaviour` (`1` or `2`) is also accepted for compatibility.
+pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
+    if let Some(corners) = style.get("corners")
+        && corners.get("style").and_then(Value::as_i64) == Some(1)
+    {
+        return corners
+            .get("smoothing")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0. && *v <= 1.)
+            .unwrap_or(0.6);
+    }
+    if layer.get("pointRadiusBehaviour").and_then(Value::as_i64) == Some(2)
+        || layer
+            .get("pointsRadiusBehaviour")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| matches!(v, 1 | 2))
+    {
+        return 0.6;
+    }
+    0.
+}
+
+pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
+    use crate::scene::CornerStyle::*;
+    match node.corner_style {
+        Some(Angled) => 2,
+        Some(InsideSquare) => 3,
+        Some(InsideArc) if point => 1,
+        Some(InsideArc) => 4,
+        None => u8::from(!point && node.smoothing > 0.),
+    }
+}
+
+pub(crate) fn sketch_rectangle_style(
+    node: &mut Node,
+    layer: &Value,
+    style: &Value,
+    notes: &mut Vec<String>,
+) {
+    node.smoothing = sketch_smooth_corner_value(layer, style);
+    node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
+    if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
+        if points.iter().any(|p| {
+            p["cornerStyle"]
+                .as_i64()
+                .is_some_and(|v| !(0..=4).contains(&v))
+        }) {
+            notes.push("unknown-rectangle-point-corner-style".into());
+        }
+        // Native point styles address the corner reached by the outgoing
+        // segment. Radii, in contrast, address the current point.
+        let styles = std::array::from_fn(|i| {
+            cut_corner_style(
+                points[(i + 3) % 4]["cornerStyle"].as_i64().unwrap_or(0),
+                true,
+            )
+        });
+        if styles != [styles[0]; 4] {
+            node.corner_styles = Some(Box::new(styles));
+            // Individual borders follow the common style (not the mixed
+            // point silhouette) in a modern Sketch archive.
+            node.corner_style =
+                cut_corner_style(style["corners"]["style"].as_i64().unwrap_or(0), false);
+        } else {
+            node.corner_style = styles[0];
+        }
+    }
+    if node.corner_style.is_some() {
+        node.smoothing = 0.;
+    }
+    // Legacy archives can describe the same circular rectangle with four
+    // equal point radii, optionally accompanied by a matching fixedRadius.
+    // Keep this rendering receipt separate from the archive's style record.
+    let explicit_style = style.pointer("/corners/style").and_then(Value::as_i64);
+    let circular_legacy = style.get("corners").is_none()
+        && match layer.get("fixedRadius") {
+            Some(fixed) => fixed
+                .as_f64()
+                .is_some_and(|radius| radius > 0. && node.radii == [radius; 4]),
+            None => layer["points"].as_array().is_some_and(|points| {
+                let radius = node.radii[0];
+                radius > 0.
+                    && points.len() == 4
+                    && node.radii == [radius; 4]
+                    && points.iter().all(|point| point["cornerRadius"].as_f64() == Some(radius))
+            }),
+        };
+    if node.radii.iter().any(|r| *r > 0.) {
+        if explicit_style == Some(0) {
+            node.bindings
+                .insert(crate::sketch_round::RECEIPT.into(), "true".into());
+        } else if circular_legacy
+            && node.smoothing == 0.
+            && node.corner_style.is_none()
+            && node.corner_styles.is_none()
+        {
+            node.bindings
+                .insert(crate::sketch_round::IMPLICIT_RECEIPT.into(), node.radii[0].to_string());
+        }
+    }
+}
+
+pub(crate) fn sketch_radius(radius: f64) -> f64 {
+    if (radius / f64::from(f32::MAX) - 1.).abs() <= 1e-15 {
+        MAX_SKETCH_RADIUS
+    } else {
+        radius
+    }
+}
+
+pub(super) fn export_sketch_radius(radius: f64) -> f64 {
+    if radius == MAX_SKETCH_RADIUS {
+        f64::from(f32::MAX)
+    } else {
+        radius
+    }
+}
+
+pub(super) fn sketch_corner_list(radii: [f64; 4]) -> Vec<f64> {
+    let values = radii.map(export_sketch_radius);
+    if values == [values[0]; 4] {
+        vec![values[0]]
+    } else {
+        values.to_vec()
+    }
+}
+
+/// Frame and Graphic have no curve points. Sketch repeats the compact radius
+/// list clockwise starting at the top left (including two- and three-entry
+/// lists). Rectangles still use their individual point radii.
+pub(super) fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
+    let source = corners.get("radii")?.as_array()?;
+    if source.is_empty() || source.len() > 4 {
+        return None;
+    }
+    let mut radii = [0.; 4];
+    for (i, radius) in radii.iter_mut().enumerate() {
+        *radius = source[i % source.len()]
+            .as_f64()
+            .map(sketch_radius)
+            .filter(|r| (0. ..=MAX_SKETCH_RADIUS).contains(r))?;
+    }
+    Some(radii)
+}
+
+/// Retain only the typed native corner options. Bindings from imported FD
+/// files are untrusted too, so export uses the same projection.
+pub(super) fn sketch_corner_receipt(corners: &Value) -> Value {
+    let mut receipt = json!({"_class":"MSImmutableStyleCorners", "radii":corners["radii"]});
+    if let Some(style) = corners
+        .get("style")
+        .and_then(Value::as_u64)
+        .filter(|v| *v <= 4)
+    {
+        receipt["style"] = json!(style);
+    }
+    if let Some(smooth) = corners
+        .get("smoothing")
+        .and_then(Value::as_f64)
+        .filter(|v| (0. ..=1.).contains(v))
+    {
+        receipt["smoothing"] = json!(smooth);
+    }
+    if let Some(auto) = sketch_bool(corners.get("prefersConcentric")) {
+        receipt["prefersConcentric"] = json!(auto);
+    }
+    receipt
+}
+
+pub(crate) fn sketch_container_corners(
+    node: &mut Node,
+    style: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Value> {
+    let corners = style.get("corners")?;
+    node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
+    let Some(radii) = sketch_container_radii(corners) else {
+        if corners
+            .get("radii")
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+        {
+            notes.push("invalid-container-corner-radii".into());
+        }
+        return None;
+    };
+    node.radii = radii;
+    node.corner_style = cut_corner_style(corners["style"].as_i64().unwrap_or(0), false);
+    node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
+    if corners
+        .get("style")
+        .and_then(Value::as_i64)
+        .is_some_and(|v| !matches!(v, 0..=4))
+    {
+        notes.push("unknown-container-corner-shape".into());
+    }
+    Some(sketch_corner_receipt(corners))
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
+    smoothing != 0.
+        && match kind {
+            "rectangle" | "rect" => (smoothing - 0.6).abs() >= 1e-6,
+            "section" | "slice" => true,
+            _ => false,
+        }
+}
+
+pub(super) fn sketch_flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_u64() == Some(1),
+        _ => false,
+    }
+}
+
+/// Sketch archives the miter limit on `style.miterLimit`. Real files use 10.
+/// A missing field stays at the historical renderer cap of 4. Out-of-range
+/// values are reported and also stay at 4. `borderOptions.miterLimit` is not
+/// read: previous exports wrote a constant 10 there while the stroke stayed 4.
+pub(crate) fn sketch_style_miter_limit(style: &Value, lossy: &mut Vec<String>) -> f64 {
+    match crate::fig::authored_miter_limit(style.get("miterLimit")) {
+        Ok(limit) => limit,
+        Err(note) => {
+            lossy.push(note);
+            crate::stroke::default_miter_limit()
+        }
+    }
+}
+
+/// Sketch 2026 writes `centerDashes` as a bool. Older files omit it, which
+/// keeps the historical uncentered dash. A 0/1 number is accepted as well.
+pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
+    match options.get("centerDashes") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_f64() == Some(1.),
+        _ => false,
+    }
+}
+
+/// Archived borderOptions marker code → kernel stroke marker. The enum is
+/// the Sketch 74–93 / fig2sketch archive set (fig2sketch `MarkerType`, 8
+/// values): 0=None, 1=FilledArrow, 2=Line, 3=OpenCircle, 4=FilledCircle,
+/// 5=OpenSquare, 6=FilledSquare, 7=OpenArrow. The 2025 public schema
+/// re-numbers 0=OpenArrow and drops None — imported against the archive
+/// set the real corpus uses; approximations are reported, never silent.
+pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
+    use crate::stroke::Marker;
+    match code {
+        0 => Marker::None,
+        // FilledArrow's filled head renders closest to the equilateral
+        // kernel triangle marker.
+        1 => Marker::Triangle,
+        // Sketch "Line" is a perpendicular tick across the endpoint — the
+        // kernel Bar marker.
+        2 => Marker::Bar,
+        3 => {
+            note_lossy(lossy, "marker-open-circle->filled-circle");
+            Marker::Circle
+        }
+        4 => Marker::Circle,
+        5 => {
+            note_lossy(lossy, "marker-open-square->filled-square");
+            Marker::Square
+        }
+        6 => Marker::Square,
+        7 => Marker::Arrow,
+        other => {
+            note_lossy(lossy, &format!("marker-type-{other}-unsupported"));
+            Marker::None
+        }
+    }
+}
+
+/// Kernel stroke marker → archived borderOptions code (inverse of
+/// `marker_of`; markers without a Sketch home are noted, never dropped
+/// silently into a different shape).
+pub(super) fn marker_code(marker: crate::stroke::Marker, lossy: &mut Vec<String>) -> i64 {
+    use crate::stroke::Marker;
+    match marker {
+        Marker::None => 0,
+        Marker::Arrow => 7,
+        Marker::Triangle => 1,
+        Marker::Circle => 4,
+        Marker::Square => 6,
+        Marker::Bar => 2,
+        Marker::Diamond => {
+            note_lossy(lossy, "marker-diamond-not-expressible");
+            0
+        }
+    }
+}
+
+pub(super) fn sketch_css_color(color: &Value, space: ColorSpace, alpha: f64) -> String {
+    let resolved = adaptable_resolved(color);
+    format!(
+        "color({} {} {} {} / {})",
+        if space == ColorSpace::DisplayP3 {
+            "display-p3"
+        } else {
+            "srgb"
+        },
+        f64_at(resolved, "red"),
+        f64_at(resolved, "green"),
+        f64_at(resolved, "blue"),
+        alpha
+    )
+}
+
+// ---------------------------------------------------------------------------
+// P0-4: MSAdaptableColor (05-style.md §3, 24-c1-c11-completion.md C9)
+//
+// Sketch 2023+ colors can adapt between light/dark appearances. There is
+// no independent resolvedColor symbol — recoloring is driven by
+// `updatableColors` on the layer/style — so the
+// kernel keeps both appearance values verbatim in bindings and feeds the
+// light (default appearance) value into the single-color paint/text paths.
+// The exact archived key set is not documented, so detection accepts the
+// class marker plus the observed dual-value key pairs, and fidelity rides
+// the raw JSON rather than a re-derived structure.
+// ---------------------------------------------------------------------------
+
+/// True when a color dict carries appearance-adaptive payloads.
+pub(super) fn adaptable_is_adaptable(color: &Value) -> bool {
+    color
+        .get("_class")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains("AdaptableColor"))
+        || (color.get("light").is_some_and(Value::is_object)
+            && color.get("dark").is_some_and(Value::is_object))
+        || (color.get("lightColor").is_some_and(Value::is_object)
+            && color.get("darkColor").is_some_and(Value::is_object))
+}
+
+/// Record one color slot's fidelity payloads: the raw MSAdaptableColor JSON
+/// (`sketchAdaptableColor.<slot>`) and/or the swatch reference
+/// (`sketchSwatchID.<slot>`, 05-style.md §3 swatchID 关联).
+pub(super) fn adaptable_collect_color(out: &mut Vec<(String, String)>, slot: &str, color: &Value) {
+    if adaptable_is_adaptable(color) {
+        out.push((
+            format!("sketchAdaptableColor.{slot}"),
+            serde_json::to_string(color).unwrap_or_default(),
+        ));
+    }
+    if let Some(swatch_id) = color.get("swatchID").and_then(Value::as_str) {
+        out.push((format!("sketchSwatchID.{slot}"), swatch_id.into()));
+    }
+}
+
+/// Walk the color slots of an archived style dict (fills/borders/shadows
+/// plus gradient stops). Slot grammar: `fill.N[.stop.M]` / `border.N` /
+/// `shadow.N` / `innerShadow.N`; the exporter splices originals back at the
+/// same slots.
+pub(super) fn adaptable_collect_style(style: &Value, out: &mut Vec<(String, String)>) {
+    for (array, prefix) in [
+        ("fills", "fill"),
+        ("borders", "border"),
+        ("shadows", "shadow"),
+        ("innerShadows", "innerShadow"),
+    ] {
+        let Some(parts) = style.get(array).and_then(Value::as_array) else {
+            continue;
+        };
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(color) = part.get("color") {
+                adaptable_collect_color(out, &format!("{prefix}.{i}"), color);
+            }
+            if let Some(stops) = part
+                .get("gradient")
+                .and_then(|g| g.get("stops"))
+                .and_then(Value::as_array)
+            {
+                for (j, stop) in stops.iter().enumerate() {
+                    if let Some(color) = stop.get("color") {
+                        adaptable_collect_color(out, &format!("{prefix}.{i}.stop.{j}"), color);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Locate the color dict addressed by a slot inside an exported style dict.
+pub(super) fn adaptable_slot_in_style<'a>(style: &'a mut Value, slot: &str) -> Option<&'a mut Value> {
+    let mut parts = slot.split('.');
+    let array = match parts.next()? {
+        "fill" => "fills",
+        "border" => "borders",
+        "shadow" => "shadows",
+        "innerShadow" => "innerShadows",
+        _ => return None,
+    };
+    let index: usize = parts.next()?.parse().ok()?;
+    let part = style.get_mut(array)?.get_mut(index)?;
+    match parts.next() {
+        None => part.get_mut("color"),
+        Some("stop") => {
+            let stop: usize = parts.next()?.parse().ok()?;
+            part.get_mut("gradient")?
+                .get_mut("stops")?
+                .get_mut(stop)?
+                .get_mut("color")
+        }
+        _ => None,
+    }
+}
+
+/// Locate the color dict addressed by a slot inside an exported layer dict:
+/// style parts delegate to the style, `run.N` addresses the attributed
+/// string's color attribute, `background` the artboard background color.
+pub(super) fn adaptable_slot_in_layer<'a>(
+    layer: &'a mut Map<String, Value>,
+    slot: &str,
+) -> Option<&'a mut Value> {
+    match slot.split('.').next()? {
+        "background" => layer.get_mut("backgroundColor"),
+        "run" => {
+            let index: usize = slot.split('.').nth(1)?.parse().ok()?;
+            layer
+                .get_mut("attributedString")?
+                .get_mut("attributes")?
+                .get_mut(index)?
+                .get_mut("attributes")?
+                .get_mut("MSAttributedStringColorAttribute")
+        }
+        _ => adaptable_slot_in_style(layer.get_mut("style")?, slot),
+    }
+}
+
+pub(super) fn adaptable_model(node: &Node, slot: &str) -> Option<Value> {
+    let mut parts = slot.split('.');
+    let kind = parts.next()?;
+    if kind == "background" {
+        return Some(json!(node.fills.first()?));
+    }
+    let i: usize = parts.next()?.parse().ok()?;
+    Some(match kind {
+        "fill" => json!(node.fills.get(i)?),
+        "border" => json!(node.strokes.get(i)?),
+        "shadow" => json!(
+            node.effects
+                .iter()
+                .filter(|e| e.kind == "shadow")
+                .nth_back(i)?
+        ),
+        "innerShadow" => json!(
+            node.effects
+                .iter()
+                .filter(|e| e.kind == "inner-shadow")
+                .nth(i)?
+        ),
+        // Font resolution happens after initial import. Color restoration depends
+        // on the authored range and color, not the resolved local font identity.
+        "run" => {
+            let r = node.text_runs.get(i)?;
+            json!([r.start, r.end, r.color])
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn adaptable_capture(node: &mut Node) {
+    let entries: Vec<_> = node
+        .bindings
+        .keys()
+        .filter_map(|key| {
+            let slot = key.strip_prefix("sketchAdaptableColor.")?;
+            Some((
+                format!("sketchColorModel.{slot}"),
+                adaptable_model(node, slot)?.to_string(),
+            ))
+        })
+        .collect();
+    node.bindings.extend(entries);
+}
+
+pub(super) fn adaptable_unchanged(node: &Node, slot: &str) -> bool {
+    node.bindings
+        .get(&format!("sketchColorModel.{slot}"))
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        .zip(adaptable_model(node, slot))
+        .is_some_and(|(a, b)| a == b)
+}
+
+/// Export side of P0-4: splice preserved color payloads back into the layer
+/// dict and restore `updatableColors` on the layer and its style. Stale
+/// slots (document edited after import) are skipped rather than blocking
+/// the export.
+pub(super) fn adaptable_apply_layer(layer: &mut Map<String, Value>, node: &Node) {
+    let bindings = &node.bindings;
+    for (key, raw) in bindings {
+        if let Some(slot) = key.strip_prefix("sketchAdaptableColor.") {
+            match slot {
+                "updatableColors" | "styleUpdatableColors" => {
+                    if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                        if slot == "updatableColors" {
+                            layer.insert("updatableColors".into(), value);
+                        } else if let Some(style) = layer.get_mut("style") {
+                            style["updatableColors"] = value;
+                        }
+                    }
+                }
+                _ => {
+                    if adaptable_unchanged(node, slot)
+                        && let Ok(value) = serde_json::from_str::<Value>(raw)
+                    {
+                        let fill = slot
+                            .strip_prefix("fill.")
+                            .and_then(|i| i.parse::<usize>().ok())
+                            .and_then(|i| node.fills.get(i))
+                            .filter(|paint| paint.kind == "solid");
+                        if let Some(target) = adaptable_slot_in_layer(layer, slot) {
+                            // A legacy FD can store opacity separately on a
+                            // retained adaptable fill. Apply that factor to
+                            // both appearances before restoring the payload.
+                            let mut value = value;
+                            if let Some(paint) = fill.filter(|p| p.opacity != 1.)
+                                && let Ok((_, _, intrinsic)) =
+                                    crate::color::parse(&paint.color, ColorSpace::Srgb)
+                                && (intrinsic - color_alpha(&value)).abs() <= 1e-7
+                            {
+                                scale_adaptable_alpha(&mut value, paint.opacity);
+                            }
+                            *target = value;
+                        }
+                    }
+                }
+            }
+        } else if let Some(slot) = key.strip_prefix("sketchSwatchID.") {
+            if let Some(target) = adaptable_slot_in_layer(layer, slot)
+                && let Some(object) = target.as_object_mut()
+            {
+                object.insert("swatchID".into(), json!(raw));
+            }
+        }
+    }
+}
+
+pub(super) fn scale_adaptable_alpha(color: &mut Value, factor: f64) {
+    if let Some(alpha) = color["alpha"].as_f64() {
+        color["alpha"] = json!(alpha * factor);
+    }
+    for key in ["light", "dark", "lightColor", "darkColor", "color"] {
+        if let Some(child) = color.get_mut(key) {
+            scale_adaptable_alpha(child, factor);
+        }
+    }
+}
+
+/// Sketch stores blend modes as enum integers (0 = Normal, …).
+pub(super) fn blend_code(blend: &str) -> u64 {
+    match blend {
+        "multiply" => 2,
+        "darken" => 1,
+        "color-burn" => 3,
+        "lighten" => 4,
+        "screen" => 5,
+        "color-dodge" => 6,
+        "overlay" => 7,
+        "soft-light" => 8,
+        "hard-light" => 9,
+        "difference" => 10,
+        "exclusion" => 11,
+        "hue" => 12,
+        "saturation" => 13,
+        "color" => 14,
+        "luminosity" => 15,
+        "linear-burn" | "plus-darker" => 16,
+        "linear-dodge" => 17,
+        _ => 0,
+    }
+}
+
+pub(super) fn blend_from_code(code: u64) -> String {
+    match code {
+        1 => "darken",
+        2 => "multiply",
+        3 => "color-burn",
+        4 => "lighten",
+        5 => "screen",
+        6 => "color-dodge",
+        7 => "overlay",
+        8 => "soft-light",
+        9 => "hard-light",
+        10 => "difference",
+        11 => "exclusion",
+        12 => "hue",
+        13 => "saturation",
+        14 => "color",
+        15 => "luminosity",
+        16 => "linear-burn",
+        17 => "linear-dodge",
+        _ => "normal",
+    }
+    .into()
+}
+
+pub(super) fn blend_of(style: &Value) -> (f64, String) {
+    let ctx = style.get("contextSettings").unwrap_or(&Value::Null);
+    let opacity = ctx.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
+    let blend = match ctx.get("blendMode") {
+        Some(Value::Number(n)) => blend_from_code(n.as_u64().unwrap_or(0)),
+        Some(Value::String(s)) => s.to_lowercase(),
+        _ => "normal".into(),
+    };
+    (opacity, blend)
+}
+
+pub(super) fn solid_paint(color: &Value, base_opacity: f64, blend: &str, space: ColorSpace) -> Paint {
+    let mut paint = blank_paint("solid");
+    paint.color = gradient_stop_color(color, space);
+    paint.opacity = base_opacity;
+    paint.blend = blend.into();
+    paint
+}
+
+/// A plain bitmap is drawn into its whole layer frame. Restrict this mapping
+/// to the default crop rectangle; cropped archives keep their existing path.
+pub(super) fn sketch_bitmap_uses_full_image(layer: &Value) -> bool {
+    match layer.get("clippingMask") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(mask)) if mask.len() <= 80 => {
+            let values = mask
+                .split(|c: char| c == '{' || c == '}' || c == ',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>();
+            values.is_ok_and(|values| values == [0., 0., 1., 1.])
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn sketch_blurs(style: &Value) -> Vec<&Value> {
+    if let Some(blurs) = style.get("blurs").and_then(Value::as_array) {
+        blurs.iter().collect()
+    } else {
+        style.get("blur").into_iter().collect()
+    }
+}
+pub(crate) fn sketch_blur_enabled(blur: &Value) -> bool {
+    // Real Sketch archives can encode this NSNumber flag as JSON 0/1.
+    // Keep this compatibility local to blur dictionaries; arbitrary numbers
+    // and strings are not boolean admission for other document properties.
+    matches!(blur.get("isEnabled"), Some(Value::Bool(true)))
+        || blur.get("isEnabled").and_then(Value::as_u64) == Some(1)
+}
+
+/// Old Sketch files sometimes have a blur dictionary on a plain group
+/// even though only its children render effects. The modern array can
+/// carry real group effects; don't erase those or treat Frames as groups.
+pub(super) fn sketch_plain_group(layer: &Value) -> bool {
+    layer["_class"] == "group"
+        && !matches!(layer["groupBehavior"].as_i64(), Some(1 | 2))
+        && layer["clippingBehavior"].as_i64() != Some(1)
+}
+
+pub(crate) fn legacy_sketch_group_blur(layer: &Value, style: &Value) -> bool {
+    sketch_plain_group(layer)
+        && style.get("blurs").and_then(Value::as_array).is_none()
+        && style.get("blur").is_some_and(sketch_blur_enabled)
+}
+
+pub(crate) fn sketch_fixed_line_baseline(spacing: Option<i64>) -> &'static str {
+    match spacing {
+        Some(0 | 1) => "sketch-font-leading",
+        Some(3) => "sketch-fixed-advance",
+        _ => "nearest-point",
+    }
+}
+
+pub(crate) fn sketch_vertical_alignment(layer: &Value, attributes: &Value) -> Option<i64> {
+    layer
+        .pointer("/style/textStyle/verticalAlignment")
+        .and_then(Value::as_i64)
+        .or_else(|| attributes["textStyleVerticalAlignmentKey"].as_i64())
+}
+
+pub(super) fn sketch_overlay_placement(settings: &Value) -> bool {
+    settings["_class"] == "MSImmutableFlowOverlaySettings"
+        && matches!(settings["overlayType"].as_i64(), Some(0 | 1))
+        && ["sourceAnchor", "overlayAnchor"].iter().all(|field| {
+            sketch_point(&settings[*field])
+                .is_some_and(|point| point.iter().all(|n| (0. ..=1.).contains(n)))
+        })
+        && sketch_point(&settings["offset"])
+            .is_some_and(|point| point.iter().all(|n| n.abs() <= 1_000_000.))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SketchProgressiveBlur {
+    NotProgressive,
+    Ramp(f64, crate::scene::GradientBlurParameters),
+}
+
+pub(super) fn sketch_progressive_enabled(blur: &Value) -> bool {
+    // Modern archives and legacy Plugin API aliases both occur in saved files.
+    blur.get("progressive").and_then(Value::as_bool) == Some(true)
+        || blur.get("isProgressive").and_then(Value::as_bool) == Some(true)
+            && matches!(blur.get("type").and_then(Value::as_i64), Some(0 | 3))
+}
+
+pub(crate) fn sketch_progressive_blur(
+    blur: &Value,
+    size: Option<[f64; 2]>,
+) -> std::result::Result<SketchProgressiveBlur, &'static str> {
+    use crate::scene::{
+        BlurRampShape, BlurStop, GradientBlurParameters, MAX_BLUR_STOPS, SketchBlurRamp,
+    };
+    if !sketch_progressive_enabled(blur) {
+        return Ok(SketchProgressiveBlur::NotProgressive);
+    }
+    let kind = blur.get("type").and_then(Value::as_i64).unwrap_or(0);
+    if !matches!(kind, 0 | 3) {
+        return Err("progressive-blur-unsupported-effect");
+    }
+    let gradient = blur
+        .get("gradient")
+        .ok_or("progressive-blur-gradient-missing")?;
+    let shape = match gradient.get("gradientType").and_then(Value::as_u64) {
+        Some(0) => BlurRampShape::Linear,
+        Some(1) => BlurRampShape::Radial,
+        _ => return Err("progressive-blur-unsupported-gradient"),
+    };
+    let from = gradient
+        .get("from")
+        .and_then(sketch_point)
+        .ok_or("progressive-blur-endpoints-missing")?;
+    let to = gradient
+        .get("to")
+        .and_then(sketch_point)
+        .ok_or("progressive-blur-endpoints-missing")?;
+    let stops = gradient
+        .get("stops")
+        .and_then(Value::as_array)
+        .ok_or("progressive-blur-stops-missing")?;
+    if !(2..=MAX_BLUR_STOPS).contains(&stops.len()) {
+        return Err("progressive-blur-stop-count-outside-model");
+    }
+    let mut indexed = Vec::with_capacity(stops.len());
+    for stop in stops {
+        let offset = stop
+            .get("position")
+            .and_then(Value::as_f64)
+            .filter(|offset| (0. ..=1.).contains(offset))
+            .ok_or("progressive-blur-stop-offset-outside-unit-interval")?;
+        let direct = stop.get("alpha").and_then(Value::as_f64);
+        let color = stop.pointer("/color/alpha").and_then(Value::as_f64);
+        let strength = match (direct, color) {
+            (Some(left), Some(right)) if left != right => {
+                return Err("progressive-blur-stop-alpha-conflict");
+            }
+            (Some(alpha), _) | (_, Some(alpha)) if (0. ..=1.).contains(&alpha) => alpha,
+            _ => return Err("progressive-blur-stop-alpha-outside-unit-interval"),
+        };
+        indexed.push(BlurStop { offset, strength });
+    }
+    indexed.sort_by(|left, right| left.offset.total_cmp(&right.offset));
+    let radius = match blur.get("radius") {
+        None => 0.,
+        Some(value) => value
+            .as_f64()
+            .filter(|r| (0. ..=1000.).contains(r))
+            .ok_or("progressive-blur-radius-outside-model")?,
+    };
+    let size = size.ok_or("progressive-blur-needs-layer-bounds")?;
+    let local = |point: [f64; 2]| [point[0] * size[0], point[1] * size[1]];
+    let (start, end) = (local(from), local(to));
+    if !start.iter().chain(&end).all(|value| value.abs() <= 1e7) {
+        return Err("progressive-blur-endpoints-outside-model");
+    }
+    let ellipse = gradient
+        .get("elipseLength")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.);
+    if !(0. ..=1e6).contains(&ellipse) {
+        return Err("progressive-blur-ellipse-outside-model");
+    }
+    // Sketch evaluates the radius field even with only two stops. A constant
+    // ramp still uses the progressive kernel's narrower support.
+    Ok(SketchProgressiveBlur::Ramp(
+        radius,
+        GradientBlurParameters {
+            start,
+            end,
+            start_count: 1.,
+            end_count: 1.,
+            smooth: true,
+            sketch: Some(SketchBlurRamp {
+                shape,
+                ellipse,
+                stops: indexed,
+            }),
+        },
+    ))
+}
+
+pub(super) fn sketch_progressive_note(blur: &Value, size: Option<[f64; 2]>) -> Option<&'static str> {
+    sketch_progressive_blur(blur, size).err()
+}
+
+pub(super) fn sketch_zoom_parameters(blur: &Value) -> Option<crate::zoom_blur::ZoomBlur> {
+    let amount = match blur.get("radius") {
+        None => 0.,
+        Some(value) => value.as_f64()?,
+    };
+    let center = match blur.get("center") {
+        None => [0.5, 0.5],
+        Some(Value::String(value)) => {
+            let inside = value.trim().strip_prefix('{')?.strip_suffix('}')?;
+            let (x, y) = inside.split_once(',')?;
+            [x.trim().parse().ok()?, y.trim().parse().ok()?]
+        }
+        Some(value) => [value.get("x")?.as_f64()?, value.get("y")?.as_f64()?],
+    };
+    let params = crate::zoom_blur::ZoomBlur { amount, center };
+    params.validate().then_some(params)
+}
+pub(super) fn modern_blur(mut blur: Value) -> Value {
+    if let Some(object) = blur.as_object_mut() {
+        object.entry("layeringType").or_insert(json!(0));
+    }
+    blur
+}
+
+// Native Custom Glass stores a unit depth, whereas our optical model uses
+// document pixels. Anchor the portable preview at the two defaults (.5 and
+// 8). The original native dictionary and the authored FD receipt are kept
+// independently, including values outside this preview projection.
+pub(super) const SKETCH_GLASS_DEPTH_SCALE: f64 = 16.;
+pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
+    let custom = blur.get("isCustomGlass").and_then(Value::as_bool) != Some(false);
+    let number = |key: &str, default: f64, max: f64| {
+        let v = match blur.get(key) {
+            Some(v) => v.as_f64()?,
+            None => default,
+        };
+        (v.is_finite() && (0. ..=max).contains(&v)).then_some(v)
+    };
+    let light = match blur.get("skipLightingEffects") {
+        Some(v) => !v.as_bool()?,
+        None => true,
+    };
+    let controls = if custom {
+        crate::color_controls::ColorControls {
+            space: Some(space),
+            brightness: number("brightness", 1., 2.)? - 1.,
+            saturation: number("saturation", 1., 2.)?,
+            ..Default::default()
+        }
+    } else {
+        crate::color_controls::ColorControls {
+            space: Some(space),
+            ..Default::default()
+        }
+    };
+    let (depth, refraction, dispersion, light_intensity) = if custom {
+        (
+            number("depth", 0.5, 1.)? * SKETCH_GLASS_DEPTH_SCALE,
+            number("distortion", 0.5, 1.)?,
+            number("chromaticAberrationMultiplier", 0., 1.)?,
+            if light { 0.5 } else { 0. },
+        )
+    } else {
+        // Sketch 2025 default Liquid Glass (non-custom) uses balanced optical defaults.
+        (
+            0.5 * SKETCH_GLASS_DEPTH_SCALE,
+            0.5,
+            0.0,
+            if light { 0.5 } else { 0. },
+        )
+    };
+    Some(Effect {
+        id: String::new(),
+        kind: "glass".into(),
+        visible: sketch_blur_enabled(blur),
+        radius: number("radius", 0., 1000.)?,
+        x: 0.,
+        y: 0.,
+        spread: 0.,
+        color: "#000000".into(),
+        opacity: 1.,
+        blend: "normal".into(),
+        amount: 0.,
+        glass: Some(crate::scene::GlassParameters {
+            depth,
+            refraction,
+            dispersion,
+            bevel_size: None,
+            splay: None,
+            light_angle: 45.,
+            light_intensity,
+        }),
+        color_controls: (!controls.is_identity()).then_some(controls),
+        texture: None,
+        noise: None,
+        gradient_blur: None,
+        inactive_gradient_blur: None,
+        zoom_blur: None,
+        motion_angle: 0.,
+        motion_zoom_origin: None,
+        show_shadow_behind_node: None,
+        shadow_knockout: false,
+        sketch_backdrop: true,
+    })
+}
+
+pub(super) fn sketch_blur_value(e: &Effect) -> Value {
+    let [x, y] = e
+        .zoom_blur
+        .map(|zoom| zoom.center)
+        .or(e.motion_zoom_origin)
+        .unwrap_or([0.5, 0.5]);
+    let mut value = json!({"_class":"blur","isEnabled":e.visible,
+        "center": format!("{{{x}, {y}}}"),
+        "motionAngle":if e.motion_angle == 0. { 0. } else { -e.motion_angle },
+        "radius":e.zoom_blur.map_or(e.radius.max(0.),|z|z.amount),
+        "saturation":e.color_controls.map_or(1.,|c|c.saturation),
+        "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
+    if let Some(g) = &e.glass {
+        value["type"] = json!(4);
+        value["isCustomGlass"] = json!(true);
+        value["brightness"] =
+            json!((1. + e.color_controls.map_or(0., |c| c.brightness)).clamp(0., 2.));
+        value["saturation"] = json!(e.color_controls.map_or(1., |c| c.saturation).clamp(0., 2.));
+        value["depth"] = json!((g.depth / SKETCH_GLASS_DEPTH_SCALE).clamp(0., 1.));
+        value["distortion"] = json!(g.refraction.clamp(0., 1.));
+        value["chromaticAberrationMultiplier"] = json!(g.dispersion.clamp(0., 1.));
+        value["skipLightingEffects"] = json!(g.light_intensity == 0.);
+        value["isProgressive"] = json!(false);
+    }
+    value
+}
+
+pub(super) fn modern_blurs(first: &Value, additional: Vec<Value>) -> Value {
+    Value::Array(
+        std::iter::once(modern_blur(first.clone()))
+            .chain(additional)
+            .collect(),
+    )
+}
+
+// Patch only the modeled native controls that actually changed. In
+// particular, editing frost must not quantize a small original unit depth or
+// discard disabled effects and future optional native fields.
+pub(super) fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<Vec<Value>> {
+    let old: Vec<Effect> = serde_json::from_value(source.get("effects")?.clone()).ok()?;
+    let current = blur_projection(current);
+    if old.len() != current.len() {
+        return None;
+    }
+    let mut parts = source.get("blurs")?.as_array()?.clone();
+    let mut matched = parts
+        .iter_mut()
+        .filter(|b| sketch_blur_enabled(b) || b.get("type").and_then(Value::as_i64) == Some(4));
+    for (before, after) in old.iter().zip(&current) {
+        let raw = matched.next()?;
+        if before == after {
+            continue;
+        }
+        if before.glass.is_none() || after.glass.is_none() || raw["type"] != 4 {
+            return None;
+        }
+        let baseline = sketch_blur_value(before);
+        let update = sketch_blur_value(after);
+        for (key, value) in update.as_object()? {
+            if baseline.get(key) != Some(value) {
+                raw[key] = value.clone();
+            }
+        }
+    }
+    if matched.next().is_some() {
+        return None;
+    }
+    Some(parts)
+}
+// Old FD files may contain admitted paints in the former noise-retention
+// list. Do not resurrect or duplicate those paints on compatibility export.
+pub(super) fn inactive_retained_noise(node: &Node, part: &Value, borders: bool) -> bool {
+    if part.get("image").is_some() {
+        return false;
+    }
+    match part.get("fillType").and_then(Value::as_u64).unwrap_or(0) {
+        0 => part.get("color").is_some(),
+        1..=3 => node
+            .bindings
+            .get(if borders {
+                "sketchSourceStrokeGradients"
+            } else {
+                "sketchSourceGradients"
+            })
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .is_some_and(|m| {
+                part.get("gradient")
+                    .is_some_and(|g| m.values().any(|v| v.get("gradient") == Some(g)))
+            }),
+        _ => false,
+    }
+}
+pub(super) fn copy_inactive_noise(source: &Value, target: Option<&mut Value>) {
+    if let Some(target) = target.and_then(Value::as_object_mut) {
+        for key in ["noiseIndex", "noiseIntensity", "noiseFillType"] {
+            if let Some(value) = source.get(key) {
+                target.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
+pub(super) fn native_effect_projection(style: &Value) -> Value {
+    json!({"blurs":sketch_blurs(style).into_iter().cloned().map(modern_blur).collect::<Vec<_>>(),"shadows":style.get("shadows"),"innerShadows":style.get("innerShadows"),"colorControls":style.get("colorControls")})
+}
+
+pub(super) fn restored_effect_model(owner: &Value, style: &Value) -> Option<Vec<Effect>> {
+    let receipt = owner.pointer("/userInfo/com.futureox.design-kernel/legacyEffectModel")?;
+    if receipt.get("native") != Some(&native_effect_projection(style)) {
+        return None;
+    }
+    let effects: Vec<Effect> = serde_json::from_value(receipt.get("effects")?.clone()).ok()?;
+    (effects.len() <= 16 && effects.iter().all(|e| e.validate_material().is_ok()))
+        .then_some(effects)
+}
+
+pub(super) fn is_sketch_blur(effect: &Effect) -> bool {
+    matches!(
+        effect.kind.as_str(),
+        "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "background-blur" | "glass"
+    )
+}
+
+pub(super) fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
+    effects
+        .iter()
+        .filter(|effect| is_sketch_blur(effect))
+        .cloned()
+        .map(|mut effect| {
+            effect.id.clear();
+            effect
+        })
+        .collect()
+}
+

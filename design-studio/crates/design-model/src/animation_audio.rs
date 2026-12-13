@@ -35,7 +35,7 @@ pub struct AudioTrack {
     pub muted: bool,
 }
 
-pub(crate) fn validate(
+pub fn validate(
     assets: &BTreeMap<String, AudioAsset>,
     tracks: &[AudioTrack],
     clip_ms: f64,
@@ -47,8 +47,10 @@ pub(crate) fn validate(
     for (id, asset) in assets {
         chars += asset.data.len();
         if chars > MAX_CLIP_CHARS
-            || id.is_empty() || id.len() > 128
-            || asset.data.len() < 16 || asset.data.len() > MAX_ASSET_CHARS
+            || id.is_empty()
+            || id.len() > 128
+            || asset.data.len() < 16
+            || asset.data.len() > MAX_ASSET_CHARS
             || !asset.data.len().is_multiple_of(4)
             || !(1. ..=600000.).contains(&asset.duration_ms)
         {
@@ -56,7 +58,9 @@ pub(crate) fn validate(
         }
         let literal = asset.data.trim_end_matches('=');
         if asset.data.len() - literal.len() > 2
-            || !literal.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'/' || byte == b'+')
+            || !literal
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'/' || byte == b'+')
         {
             return Err("Motion audio must be embedded base64".into());
         }
@@ -64,11 +68,18 @@ pub(crate) fn validate(
     let mut ids = HashSet::new();
     let mut referenced = HashSet::new();
     for track in tracks {
-        let asset = assets.get(&track.asset_id).ok_or("Motion audio asset is missing")?;
-        if track.id.is_empty() || track.id.len() > 128 || !ids.insert(&track.id)
-            || track.name.trim().is_empty() || track.name.len() > 255
-            || !track.start_ms.is_finite() || !track.offset_ms.is_finite()
-            || track.start_ms < 0. || track.offset_ms < 0.
+        let asset = assets
+            .get(&track.asset_id)
+            .ok_or("Motion audio asset is missing")?;
+        if track.id.is_empty()
+            || track.id.len() > 128
+            || !ids.insert(&track.id)
+            || track.name.trim().is_empty()
+            || track.name.len() > 255
+            || !track.start_ms.is_finite()
+            || !track.offset_ms.is_finite()
+            || track.start_ms < 0.
+            || track.offset_ms < 0.
             || !(1. ..=600000.).contains(&track.duration_ms)
             || track.start_ms + track.duration_ms > clip_ms + 1e-6
             || track.offset_ms + track.duration_ms > asset.duration_ms + 1e-6
