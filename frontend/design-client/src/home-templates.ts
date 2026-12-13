@@ -1,4 +1,4 @@
-import { blank, node, validateDocument, type DesignDocument } from './model'
+import { blankForLocale, node, validateDocument, type DesignDocument } from './model'
 
 /** Blank starter frames at publicly documented device and icon sizes.
  * These are not copies of Sketch or Figma template artwork. */
@@ -18,17 +18,21 @@ export function homeTemplate(id: string) {
   return homeTemplates.find(template => template.id === id)
 }
 
-export function documentFromHomeTemplate(id: string): DesignDocument {
+export function documentFromHomeTemplate(id: string, locale: 'zh-CN' | 'en' = 'zh-CN'): DesignDocument {
   const template = homeTemplate(id)
-  if (!template) throw new Error('未知的起步模板')
-  const document = blank(template.name)
+  if (!template) throw new Error(locale === 'en' ? 'Unknown starter template' : '未知的起步模板')
+  const localizedName = locale === 'en' ? template.name : ({
+    ios: 'iOS', macos: 'macOS', web: '网页', presentation: '演示文稿', 'icon-grid': '图标网格',
+  } as Record<string, string>)[template.id] ?? template.name
+  const document = blankForLocale(locale, localizedName)
   const page = document.pages[0]
-  if (!page) throw new Error('起步模板没有页面')
+  if (!page) throw new Error(locale === 'en' ? 'The starter template has no page' : '起步模板没有页面')
   if ('sizes' in template) {
     let x = 0
     for (const size of template.sizes) {
       const frame = node('frame', x, 0, size, size)
       frame.name = `${size}`
+      frame.blend = 'pass-through'
       document.nodes[frame.id] = frame
       page.children.push(frame.id)
       x += size + 80
@@ -36,6 +40,7 @@ export function documentFromHomeTemplate(id: string): DesignDocument {
   } else {
     const frame = node('frame', 0, 0, template.width, template.height)
     frame.name = template.frame
+    frame.blend = 'pass-through'
     document.nodes[frame.id] = frame
     page.children.push(frame.id)
   }

@@ -186,6 +186,7 @@ const usesZoomBlur = (e: Effect) => e.kind === 'zoom-blur'
 function findDocumentEffect(d: DesignDocument, nodes: DesignNode[], match: (e: Effect) => boolean): Effect | undefined {
   const find = (list: unknown): Effect | undefined => Array.isArray(list) ? list.find(e => e && match(e)) : undefined
   for (const n of nodes) {
+    if (!n) continue
     const own = find(n.effects)
     if (own) return own
     if (n.instance?.overrides) for (const o of Object.values(n.instance.overrides)) {
@@ -214,32 +215,32 @@ export function hasSchema19Features(d: DesignDocument): boolean {
 }
 export function hasSchema21Features(d: DesignDocument): boolean {
   const runs = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
-  return Object.values(d.nodes).some(n => runs(n.textRuns) || Object.values(n.instance?.overrides || {}).some(o => runs(o.textRuns)))
+  return Object.values(d.nodes).some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
 }
 export function hasSchema22Features(d: DesignDocument): boolean {
-  return Object.values(d.nodes).some(node => node.layout?.reverseFlow === true)
+  return Object.values(d.nodes).some(node => node?.layout?.reverseFlow === true)
 }
 export function hasSchema37Features(d: DesignDocument): boolean {
   const marked = (style: { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | null | undefined) =>
     !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
-  return Object.values(d.nodes).some(node => marked(node.textStyle) ||
-    Object.values(node.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
+  return Object.values(d.nodes).some(node => marked(node?.textStyle) ||
+    Object.values(node?.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
     || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }))
 }
 export function hasSchema33Features(d: DesignDocument): boolean {
   const listed = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
     !!style && (style.list !== undefined || style.listLevel !== undefined)
   const runs = (value: unknown) => Array.isArray(value) && value.some(run => listed(run?.paragraph))
-  return Object.values(d.nodes).some(node => listed(node.textStyle) || runs(node.textRuns) ||
-    Object.values(node.instance?.overrides || {}).some(override => listed(override.textStyle as { list?: unknown } | undefined) || runs(override.textRuns)))
+  return Object.values(d.nodes).some(node => listed(node?.textStyle) || runs(node?.textRuns) ||
+    Object.values(node?.instance?.overrides || {}).some(override => listed(override.textStyle as { list?: unknown } | undefined) || runs(override.textRuns)))
 }
 export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const action = (a: import('./prototype').PrototypeAction): boolean => a.transitionStyle !== undefined || !!a.thenActions?.some(action) || !!a.elseActions?.some(action)
   if (Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action) || !!e.endActions?.some(action)))) return true
   const style = (s: any) => s?.verticalAlign !== undefined && s.verticalAlign !== 'top'
   const runs = (r: any) => Array.isArray(r) && r.some(r=>r?.paragraph != null)
-  return nodes.some(n => style(n.textStyle) || runs(n.textRuns) ||
-    (n.instance?.overrides && Object.values(n.instance.overrides).some(o => style(o.textStyle) || runs(o.textRuns))))
+  return nodes.some(n => n && (style(n.textStyle) || runs(n.textRuns) ||
+    (n.instance?.overrides && Object.values(n.instance.overrides).some(o => style(o.textStyle) || runs(o.textRuns)))))
     || Object.values(d.designSystem?.styles||{}).some(s=>s.kind==='text'&&style(s.value))
 }
 export type ZoomBlur = {amount:number;center:[number,number]}
@@ -786,6 +787,23 @@ export const defaultNodeNames: Readonly<Record<Kind, string>> = {
   vector: '矢量',
   text: '文字',
 }
+const defaultNodeNamesEn: Readonly<Record<Kind, string>> = {
+  slice: 'Slice',
+  frame: 'Frame',
+  section: 'Section',
+  group: 'Group',
+  rectangle: 'Rectangle',
+  ellipse: 'Ellipse',
+  polygon: 'Polygon',
+  star: 'Star',
+  line: 'Line',
+  vector: 'Vector',
+  text: 'Text',
+}
+/** New-layer default name in the current interface language. */
+export function defaultNodeName(kind: Kind, locale: 'zh-CN' | 'en') {
+  return locale === 'en' ? defaultNodeNamesEn[kind] : defaultNodeNames[kind]
+}
 export function node(kind: Kind, x = 0, y = 0, width = 160, height = 120): DesignNode {
   return {
     id: uid(),
@@ -959,24 +977,24 @@ export function copyName(name: string, suffix: string) {
   return result + suffix
 }
 /** Empty node maps are legacy-compatible; an explicit override (even {}) has semantics. */
-export function hasLocalTools(d:DesignDocument){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || Object.values(d.nodes).some(n=>!!n.board||!!n.connector||!!n.textPath||!!n.pathOffset||n.kind==='slice'||n.network?.filledFaces!==undefined||n.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
-export function hasRulerGuides(d:DesignDocument){return d.pages.some(p=>!!p.guides?.length)||Object.values(d.nodes).some(n=>!!n.guides?.length)}
+export function hasLocalTools(d:DesignDocument){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || Object.values(d.nodes).some(n=>!!n?.board||!!n?.connector||!!n?.textPath||!!n?.pathOffset||n?.kind==='slice'||n?.network?.filledFaces!==undefined||n?.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
+export function hasRulerGuides(d:DesignDocument){return d.pages.some(p=>!!p.guides?.length)||Object.values(d.nodes).some(n=>!!n?.guides?.length)}
 /** Frame guides and prototype overflow are frame-level schema 12 fields. */
 export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>): boolean {
   return Object.values(d.nodes).some(n => n?.layoutGrid != null || n?.layoutGrids?.length || n?.prototypeOverflow != null)
 }
 export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean {
   const hasSettings = (effect: Effect) => !!(effect.gradientBlur || effect.inactiveGradientBlur)
-  return Object.values(d.nodes).some(n => n.effects.some(hasSettings) ||
-    Object.values(n.instance?.overrides || {}).some(o => Array.isArray(o.effects) && o.effects.some(hasSettings))) ||
+  return Object.values(d.nodes).some(n => n?.effects?.some(hasSettings) ||
+    Object.values(n?.instance?.overrides || {}).some(o => Array.isArray(o.effects) && o.effects.some(hasSettings))) ||
     !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(hasSettings)))) ||
     Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(hasSettings))
 }
 export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'>): boolean {
   return Object.values(d.nodes).some(
     (n) =>
-      Object.keys(n.variableModes || {}).length > 0 ||
-      Object.values(n.instance?.overrides || {}).some(
+      Object.keys(n?.variableModes || {}).length > 0 ||
+      Object.values(n?.instance?.overrides || {}).some(
         (fields) => isObject(fields) && Object.hasOwn(fields, 'variableModes'),
       ),
   )
@@ -1383,6 +1401,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   let hasRepeat = false
   for (let index = 0; index < nodes.length; index++) {
     const id = nodeIds[index], n = nodes[index]
+    if (!isObject(n)) throw new Error(`图层数据无效：${id}`)
     if (n.sketchData !== undefined) validateSketchDataBinding(n.sketchData, d.designSystem?.sketchDatasets, d.schemaVersion)
     if (n.sketchLayerStyleOverridden !== undefined && (typeof n.sketchLayerStyleOverridden !== 'boolean' ||
         n.sketchLayerStyleOverridden && d.schemaVersion < 26)) throw new Error('图层样式覆盖需要设计文件版本 26')
@@ -2029,10 +2048,10 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
 export function hasStrokeMarkers(d: DesignDocument): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&
     ((s.startMarker != null && s.startMarker !== 'none') || (s.endMarker != null && s.endMarker !== 'none')))
-  return Object.values(d.nodes).some(n => marked(n.strokes) || Object.values(n.instance?.overrides || {}).some(o => marked(o.strokes))) ||
+  return Object.values(d.nodes).some(n => marked(n?.strokes) || Object.values(n?.instance?.overrides || {}).some(o => marked(o.strokes))) ||
     !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => marked(k.value.strokes))))
 }
 
 export function hasLayerExports(d: DesignDocument): boolean {
-  return Object.values(d.nodes).some(n => n.exportSettings?.length || Object.values(n.instance?.overrides || {}).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
+  return Object.values(d.nodes).some(n => n?.exportSettings?.length || Object.values(n?.instance?.overrides || {}).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
 }

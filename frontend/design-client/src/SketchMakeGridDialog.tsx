@@ -70,6 +70,7 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      if (document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
       onClose()

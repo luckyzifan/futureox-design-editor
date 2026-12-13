@@ -1,5 +1,6 @@
 import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
 import { ColorSwatchPicker } from './ColorInput'
+import { opaqueHexColor } from './color-field'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
 import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport } from './export-metadata'
@@ -115,7 +116,7 @@ export function SketchOverlayOptions({ editor, frame, source, english }: {
               onChange={e => tint({ enabled: e.currentTarget.checked })} />
           </label>
           <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
-            onChange={color => tint({ color, enabled: true })} />
+            onChange={color => tint({ color: opaqueHexColor(color) ?? backdrop.color, enabled: true })} />
         </div>
         <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
           backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>

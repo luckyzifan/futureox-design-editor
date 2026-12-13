@@ -5,7 +5,7 @@ import type { Editor } from './engine'
 import { createPresetFrame } from './frame-presets'
 import { usePropertyText } from './property-interface-messages'
 
-const iconSizes = [16, 32, 128, 180, 512] as const
+const iconSizes = [16, 32, 64, 128, 180, 256, 512, 1024] as const
 
 export function GraphicTemplatePanel({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
@@ -21,6 +21,7 @@ export function GraphicTemplatePanel({ editor }: { editor: Editor }) {
             onClick={() => {
               const result = createPresetFrame(editor, {name:`${size}x${size}`, width:size, height:size}, 'graphic')
               if (!result.ok) setError(result.error || '')
+              else setError('')
             }}>
             <span className="graphic-template-preview"><SquareDashed size={24}/></span>
             <span>{size}×{size}</span>

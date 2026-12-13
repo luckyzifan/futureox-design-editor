@@ -73,7 +73,7 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
       }}
     >
       <title>{label}</title>
-      <circle cx={half} cy={half} r={r} fill="var(--workspace-field, #f3f3f3)" stroke="var(--workspace-border, #d0d4dc)" strokeWidth="1.25" />
+      <circle cx={half} cy={half} r={r} fill="var(--workspace-field, #f3f3f3)" stroke="var(--angle-dial-border, #6f6f7a)" strokeWidth="1.25" />
       <line x1={half} y1={half} x2={tipX} y2={tipY} stroke="var(--workspace-accent, #0d99ff)" strokeWidth="1.6" strokeLinecap="round" />
       <circle cx={half} cy={half} r={1.6} fill="var(--workspace-accent, #0d99ff)" />
     </svg>

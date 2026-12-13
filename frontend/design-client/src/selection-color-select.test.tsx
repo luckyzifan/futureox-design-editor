@@ -321,7 +321,9 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
   expect(artboard, 'artboard 117').toBeTruthy()
   editor.select([artboard!.id, artboard!.children[0]])
   const groups = selectionColors(editor.state.doc, [artboard!.id]).filter(group => displayColorHex(group.color) === '#2B74FF')
-  expect(groups.length).toBeGreaterThan(1)
+  // `#2B74FF` and `color(srgb …)` now normalize into one row with every use.
+  expect(groups.length).toBeGreaterThan(0)
+  expect(groups.some(group => group.uses.length > 1) || groups.length > 1).toBe(true)
   const authored = editor.state.doc
   const version = editor.state.version
   await render()

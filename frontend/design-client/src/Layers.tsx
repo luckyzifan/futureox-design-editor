@@ -1390,7 +1390,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
           <details className="sketch-layer-filters" onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+            // Clicking the popover's own padding blurs to the document body.
+            // Keep it open while the pointer is still over the control.
+            if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover'))
+              event.currentTarget.open = false
           }} onKeyDown={event => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return
             event.preventDefault()

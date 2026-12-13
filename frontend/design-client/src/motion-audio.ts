@@ -35,11 +35,29 @@ function isAacWithOptionalId3(bytes: Uint8Array) {
   return isAdtsSync(bytes, offset)
 }
 
+function hasLeadingZeroPadding(bytes: Uint8Array, limit: number) {
+  let offset = 0
+  while (offset < limit && offset < bytes.length && bytes[offset] === 0) offset++
+  return offset
+}
+
 export function hasSupportedAudioHeader(format: MotionAudioAsset['format'], head: Uint8Array) {
   const signature = String.fromCharCode(...head.subarray(0, 12))
-  if (format === 'wav') return signature.startsWith('RIFF') && signature.slice(8) === 'WAVE'
-  if (format === 'aac') return isAacWithOptionalId3(head)
-  return signature.startsWith('ID3') || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
+  if (format === 'wav') {
+    // RF64/BW64 are 64-bit WAV variants with the same WAVE payload.
+    const container = signature.slice(0, 4)
+    return (container === 'RIFF' || container === 'RF64' || container === 'BW64') && signature.slice(8, 12) === 'WAVE'
+  }
+  if (format === 'aac') {
+    // ADIF is a legal AAC stream header even though browsers mostly emit ADTS.
+    if (signature.startsWith('ADIF')) return true
+    return isAacWithOptionalId3(head)
+  }
+  // MP3/M2A: ID3v2, an MPEG frame sync at byte 0, or up to 4 bytes of legal
+  // zero padding before the first frame sync (seen on some encoders).
+  if (signature.startsWith('ID3')) return true
+  const offset = hasLeadingZeroPadding(head, 4)
+  return isAdtsSync(head, offset)
 }
 
 async function decodeSource(context: BaseAudioContext, bytes: Uint8Array, format: MotionAudioAsset['format']) {
@@ -82,7 +100,10 @@ async function decodeTracks(context: BaseAudioContext, clip: AnimationClip, trac
     const asset = Object.hasOwn(assets, id) && assets[id]
     if (!asset) throw Error('Motion audio source is missing')
     const buffer = await decode(context, asset)
-    if (Math.abs(buffer.duration * 1000 - asset.durationMs) > 3)
+    // MP3/AAC decoders apply encoder priming/padding differently across
+    // platforms. A 3 ms budget rejected valid files on other OSes; 50 ms stays
+    // far below a single animation frame and still detects wrong assets.
+    if (Math.abs(buffer.duration * 1000 - asset.durationMs) > 50)
       throw Error('Motion audio duration differs from the saved source')
     decodedBytes += buffer.length * buffer.numberOfChannels * 4
     if (decodedBytes > MAX_DECODED_AUDIO_BYTES) throw Error('Motion audio exceeds the decoded memory budget')
@@ -190,7 +211,7 @@ function encodeWave(buffer: AudioBuffer) {
 export async function mixMotionAudio(clip: AnimationClip, durationMs: number) {
   const tracks = (clip.motion?.audio ?? []).filter(track => !track.muted && track.volume > 0)
   if (!tracks.length) return
-  if (!(durationMs > 0 && durationMs <= 8000)) throw Error('Motion audio export duration is outside the preview range')
+  if (!(durationMs > 0 && durationMs <= 600_000)) throw Error('Motion audio export duration is outside the preview range')
   const context = new OfflineAudioContext(2, Math.ceil(durationMs * AUDIO_SAMPLE_RATE / 1000), AUDIO_SAMPLE_RATE)
   const buffers = await decodeTracks(context, clip, tracks)
   if (clip.repeat === 'loop' || clip.repeat === 'alternate') {

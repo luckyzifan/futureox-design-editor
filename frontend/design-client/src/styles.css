@@ -243,6 +243,15 @@ input[type="checkbox"] {
 }
 select {
   max-width: 100%;
+  height: 28px;
+  padding: 0 24px 0 8px;
+  border-radius: 8px;
+  line-height: 1;
+}
+select:disabled {
+  opacity: 0.5;
+  color: var(--workspace-muted, #6b7280);
+  cursor: not-allowed;
 }
 svg {
   flex-shrink: 0;
@@ -2894,11 +2903,13 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-mode { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) 48px auto; gap: 4px; align-items: center; }
 .property-color-mode > button { height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: #f3f3f3; transition: background-color 120ms ease; }
 .property-color-mode > button:hover:not(:disabled) { background: #e6e6e6; }
-.property-color-menu { position: absolute; left: 0; bottom: 34px; z-index: 2; display: grid; min-width: 88px; padding: 4px; border-radius: 8px; background: #1e1e1e; color: #fff; box-shadow: 0 8px 24px #0005; }
+.property-color-menu { position: absolute; left: 0; bottom: 34px; z-index: 2; display: grid; min-width: 88px; padding: 4px; border-radius: 8px; background: var(--workspace-panel, #1e1e1e); color: var(--workspace-text, #fff); box-shadow: 0 8px 24px #0005; }
 .property-color-menu button { border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; padding: 6px 8px; transition: background-color 120ms ease; }
 .property-color-menu button:not([aria-selected="true"]):hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
-.property-color-menu button[aria-selected="true"] { background: #0d99ff; }
-.property-color-channels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.property-color-menu button[aria-selected="true"] { background: var(--workspace-accent, #0d99ff); color: #fff; }
+.property-color-channels { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.property-color-channels label { min-width: 0; }
+.property-color-channels input { width: 100%; min-width: 0; padding: 0 4px; }
 .property-color-popover .property-color-hex,
 .property-color-popover .property-color-alpha,
 .property-color-popover .property-color-channels label { font-size: 0; gap: 0; }
@@ -2912,6 +2923,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .popover-gradient-tools .gradient-stop-bar { flex: 1 1 110px; height: 18px; margin: 0; }
 .popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
 .popover-gradient-angle { display: inline-flex; align-items: center; gap: 4px; flex: 1 0 100%; }
+.property-color-popover .popover-gradient-angle-input { width: 54px; min-width: 54px; border: 1px solid var(--workspace-border, #ddd); }
 .popover-gradient-angle-input { width: 54px; height: 24px; padding: 0 5px; font-size: 11px; border-radius: 5px; background: var(--workspace-field, #f3f3f3); border: 1px solid var(--workspace-border, #ddd); color: var(--workspace-text, inherit); }
 .angle-dial { flex: none; cursor: pointer; touch-action: none; border-radius: 50%; }
 .angle-dial:focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 1px; }
@@ -3998,7 +4010,10 @@ html[data-reduced-motion=true] .animation-modal * {
   border-color: var(--workspace-accent);
   background: var(--workspace-selected);
 }
-.blur-settings-body { display: grid; gap: 6px; padding: 10px 12px 12px; grid-template-columns: minmax(0, 1fr); }
+.blur-settings-body { display: grid; gap: 6px; padding: 10px 12px 14px; grid-template-columns: minmax(0, 1fr); }
+.blur-settings-popover .blur-settings-body { grid-template-columns: minmax(0, 1fr) !important; height: auto; min-height: 0; }
+.blur-settings-popover .blur-settings-body > * { min-width: 0; }
+.blur-settings-popover .angle-field-row { flex-wrap: nowrap; }
 .blur-settings-modes {
   display: flex;
   padding: 2px;
@@ -4757,4 +4772,18 @@ html[data-reduced-motion="true"] :is(
   animation-duration: .01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: .01ms !important;
+}
+
+/* Inline text-tool validation must stay legible on the canvas and over the
+   floating toolbar in both light and dark chrome. */
+.rich-text-editor .rich-text-error {
+  margin-top: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid #fecaca;
+  background: #fff1f2;
+  color: #b42318;
+  font-size: 11px;
+  line-height: 1.35;
+  max-width: 280px;
 }

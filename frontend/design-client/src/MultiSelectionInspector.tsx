@@ -412,22 +412,22 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           <label className="check-row sketch-stack-switch">
             <input type="checkbox" role="switch" className="sketch-style-check"
               ref={el => { if (el) el.indeterminate = visibleMixed }}
-              aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+              aria-label={en ? 'Selected layers visibility' : '所选图层可见性'}
               aria-checked={visibleMixed ? 'mixed' : visible === true}
               checked={visible === true}
               disabled={editor.state.busy || editor.interactionActive}
               onChange={() => update('切换可见性', (node) => { node.visible = visible !== true })} />
-            <span>{visibleMixed ? (en ? 'Visibility (Mixed)' : '可见性（混合）') : tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</span>
+            <span>{visibleMixed ? (en ? 'Visibility (Mixed)' : '可见性（混合）') : visible === true ? (en ? 'Visible' : '可见') : (en ? 'Hidden' : '隐藏')}</span>
           </label>
           <label className="check-row sketch-stack-switch">
             <input type="checkbox" role="switch" className="sketch-style-check"
               ref={el => { if (el) el.indeterminate = lockedMixed }}
-              aria-label={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+              aria-label={en ? 'Selected layers lock state' : '所选图层锁定状态'}
               aria-checked={lockedMixed ? 'mixed' : locked === true}
               checked={locked === true}
               disabled={editor.state.busy || editor.interactionActive}
               onChange={() => update('切换锁定', (node) => { node.locked = locked !== true })} />
-            <span>{lockedMixed ? (en ? 'Locked (Mixed)' : '锁定（混合）') : tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</span>
+            <span>{lockedMixed ? (en ? 'Locked (Mixed)' : '锁定（混合）') : locked === true ? (en ? 'Locked' : '已锁定') : (en ? 'Unlocked' : '未锁定')}</span>
           </label>
         </div> : <div className="selection-actions">
           <button type="button" disabled={editor.state.busy || editor.interactionActive}

@@ -317,9 +317,10 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
                   }
                 }}>
                 <DraftInput editor={editor} autoFocus onFocus={event => event.currentTarget.select()}
-                  aria-label={en ? 'Document name' : '文档名称'} value={editor.state.doc.name}
-                  normalize={value => value.trim()} validate={value => !!value && editor.state.doc.id === tab.id}
-                  onCommit={name => editor.change('重命名文档', draft => { draft.name = name })} />
+                  aria-label={en ? 'Document name' : '文档名称'} value={editor.state.doc.name} maxLength={200}
+                  normalize={value => value.trim().replace(/[\u0000-\u001f\u007f]/g, '')}
+                  validate={value => { const name = value.trim(); return !!name && Array.from(name).length <= 200 && !/[\u0000-\u001f\u007f]/.test(name) && editor.state.doc.id === tab.id }}
+                  onCommit={name => { const result = editor.change('重命名文档', draft => { draft.name = name }); if (result?.status === 'rejected') editor.notify(result.message) }} />
               </span>
             : <button type="button" role="tab" aria-selected={selected} disabled={busy || (!tab.persisted && tab.id !== activeId)}
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}

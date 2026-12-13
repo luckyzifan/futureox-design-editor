@@ -36,11 +36,13 @@ export type LiveGeometry = {
   page: string
   documentId: string
   patches: Readonly<Record<string, LiveGeometryPatch>>
+  /** Live K-tool multiplier sampled from the gesture, before any baked box. */
+  factor?: number
 }
 export function sameLiveGeometry(a: LiveGeometry | null, b: LiveGeometry | null) {
   if (a === b) return true
   if (!a || !b) return false
-  if (a.session !== b.session || a.page !== b.page || a.documentId !== b.documentId) return false
+  if (a.session !== b.session || a.page !== b.page || a.documentId !== b.documentId || a.factor !== b.factor) return false
   const keys = Object.keys(a.patches)
   if (keys.length !== Object.keys(b.patches).length) return false
   return keys.every(id => {

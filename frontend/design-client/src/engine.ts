@@ -1248,12 +1248,14 @@ export class Editor {
       const d = certifiedPose ?? (local ? authored : produceDocumentDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
         if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored))) draft.schemaVersion = 15
-        if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry))draft.schemaVersion=16
+        if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry ||
+          n.booleanOperation === 'compoundEvenodd' || n.booleanOperation === 'compoundNonzero'))draft.schemaVersion=16
         if(draft.schemaVersion < 17 && hasSchema17Features(featureDocOf(authored)))draft.schemaVersion=17
         if(draft.schemaVersion < 18 && hasSchema18Features(featureDocOf(authored)))draft.schemaVersion=18
         if(draft.schemaVersion < 20 && hasSchema20Features(featureDocOf(authored)))draft.schemaVersion=20
         if(draft.schemaVersion < 21 && hasSchema21Features(featureDocOf(authored)))draft.schemaVersion=21
         if(draft.schemaVersion < 22 && hasSchema22Features(featureDocOf(authored)))draft.schemaVersion=22
+        if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
         if(draft.schemaVersion < 24 && featureNodesOf(authored).some(n => n.spatial)) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
         if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
@@ -1265,6 +1267,8 @@ export class Editor {
         if (draft.schemaVersion < 31 && featureNodesOf(authored).some(n => n.layout?.stackingOrder)) draft.schemaVersion = 31
         if (draft.schemaVersion < 32 && featureNodesOf(authored).some(n => n.sketchTemplate)) draft.schemaVersion = 32
         if (draft.schemaVersion < 33 && hasSchema33Features(featureDocOf(authored))) draft.schemaVersion = 33
+        if (draft.schemaVersion < 34 && featureNodesOf(authored).some(n =>
+          [...(n.fills || []), ...(n.strokes || []).map(s => s.paint)].some(p => p?.video))) draft.schemaVersion = 34
         if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored))) draft.schemaVersion = 37
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
         if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
@@ -1866,7 +1870,7 @@ export class Editor {
         if (candidate.schemaVersion < 6 && hasLocalVariableModes(featureDocOf())) candidate.schemaVersion = Math.max(candidate.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
         if (candidate.schemaVersion < 7 && featureNodesOf().some(n => n.arc || n.cornerRadius || n.constrainProportions)) candidate.schemaVersion = Math.max(7, candidate.schemaVersion) as 7 | 8 | 9 | 10
         if (candidate.schemaVersion < 9 && hasGradientBlur(featureDocOf())) candidate.schemaVersion = Math.max(9,candidate.schemaVersion) as 9 | 10
-        if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
+        if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
         return move ? this.movePreviewDocument(candidate, move, true) : candidate
@@ -2425,8 +2429,18 @@ export class Editor {
       '绘制铅笔路径',
       (d) => {
         d.nodes[n.id] = cloneValue(n)
-        d.pages.find((p) => p.id === this.state.page)!.children.push(n.id)
+        const page = d.pages.find((p) => p.id === this.state.page)!
+        page.children.push(n.id)
         if (n.vectorBrush && d.schemaVersion < 15) d.schemaVersion = 15
+        // Freehand strokes nest like every other created layer and must not be
+        // swallowed by an unrelated open page mask.
+        const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
+        const parent = canvasDropFrame(d, page.id, [n.id], center)
+        if (parent) {
+          page.children.splice(page.children.indexOf(n.id), 1)
+          d.nodes[parent].children.push(n.id)
+          d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
+        } else breakOpenPageMaskChain(d, page.children, d.nodes[n.id])
         // Tilt samples, composite brush layers and individual side strokes need
         // schema 38. The generic post-change upgrade runs after this callback,
         // so validateDocument rejected and silently dropped the new stroke.
@@ -2790,7 +2804,7 @@ export class Editor {
       if (candidate.schemaVersion < 6 && hasLocalVariableModes(candidate)) candidate.schemaVersion = Math.max(candidate.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
       if (candidate.schemaVersion < 7 && Object.values(candidate.nodes).some(n => n.arc || n.cornerRadius || n.constrainProportions)) candidate.schemaVersion = Math.max(7, candidate.schemaVersion) as 7 | 8 | 9 | 10
       if (candidate.schemaVersion < 9 && hasGradientBlur(candidate)) candidate.schemaVersion = Math.max(9,candidate.schemaVersion) as 9 | 10
-      if(candidate.schemaVersion < 10 && hasLocalTools(candidate))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(candidate as DesignDocument))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(candidate as DesignDocument))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(candidate as DesignDocument))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(candidate as DesignDocument))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(candidate))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && Object.values(candidate.nodes).some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(candidate))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(candidate))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(candidate))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(candidate))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(candidate))candidate.schemaVersion=19
+      if(candidate.schemaVersion < 10 && hasLocalTools(candidate))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(candidate as DesignDocument))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(candidate as DesignDocument))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(candidate as DesignDocument))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(candidate as DesignDocument))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(candidate))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && Object.values(candidate.nodes).some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(candidate))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(candidate))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(candidate))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(candidate))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(candidate))candidate.schemaVersion=19
       if (candidate.schemaVersion < 22 && hasSchema22Features(candidate)) candidate.schemaVersion = 22
       if (candidate.schemaVersion < 8 && (hasStrokeMarkers(candidate) || hasLayerExports(candidate))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
       this.set({ doc: kernelLayout(candidate) })

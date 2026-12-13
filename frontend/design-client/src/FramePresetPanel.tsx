@@ -28,11 +28,13 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
     }
   },[])
   const title = intent === 'apply' ? (uiMode === 'sketch' ? '选择模板' : '画框尺寸预设') : '设备与尺寸画板'
-  function commit(value:{name:string;width:number;height:number}) {
+  function commit(value:{name:string;width:number;height:number}, allowSwap = true) {
     if (session.generation !== editor.sessionGeneration || session.page !== editor.state.page || (intent === 'apply' && (session.frame !== editor.state.selection[0] || !session.frame))) {
       setError(intent === 'apply' ? '所选画板已变化，请关闭后重新打开' : '页面已变化，请关闭后重新打开'); return
     }
-    const sized = swap ? {...value,width:value.height,height:value.width} : value
+    // Orientation only reorders preset dimensions. An explicitly typed custom
+    // width/height must be created exactly as entered.
+    const sized = allowSwap && swap ? {...value,width:value.height,height:value.width} : value
     if (intent === 'apply') {
       const result = applyFrameSizePreset(editor, sized, session.frame)
       if (result.ok) onClose(); else setError(result.error || '画板尺寸未应用')
@@ -52,7 +54,8 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
       </header>
       <div className="frame-preset-body">
         <div className="frame-preset-toolbar">
-          <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}/>
+          <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}
+            onKeyDown={e=>{ if(e.key==='ArrowDown' && presets.length){e.preventDefault(); dialog.current?.querySelector<HTMLButtonElement>('.frame-preset-list button')?.focus()} }}/>
           <select aria-label={tr('预设分类')} value={activeCategory} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(categories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
         </div>
         <div className="frame-preset-subbar">
@@ -69,7 +72,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
               : '逻辑设计尺寸，不模拟设备硬件。新画板放在当前页面最右侧，不嵌入选中图层。')}</p>
           </div>
         </details>
-        {intent === 'create' && <form className="frame-preset-custom" onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)})}}>
+        {intent === 'create' && <form className="frame-preset-custom" onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)}, false)}}>
           <label>{tr('名称')}<input aria-label={tr('自定义画板名称')} maxLength={200} value={name} onChange={e=>setCustomName(e.target.value)}/></label>
           <label>{tr('宽')}<input aria-label={tr('自定义画板宽')} type="number" min="1" max="100000" step="1" value={width} onChange={e=>setWidth(e.target.value)}/></label>
           <label>{tr('高')}<input aria-label={tr('自定义画板高')} type="number" min="1" max="100000" step="1" value={height} onChange={e=>setHeight(e.target.value)}/></label>

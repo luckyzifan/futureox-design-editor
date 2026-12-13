@@ -5,6 +5,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { pxToRulerUnit, rulerUnitToPx, useRulerUnit } from './ruler-units'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { ColorSwatchPicker } from './ColorInput'
+import { opaqueHexColor } from './color-field'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import {
@@ -183,8 +184,13 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
               label={role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}
               value={palette[role]}
               onChange={value => {
-                if (isSquare) setSquare(previous => ({ ...previous, [role]: value }))
-                else update({ [role]: value })
+                // The picker emits color(srgb … / a) when opacity is lowered.
+                // Sketch grids store opaque #rrggbb, so normalize instead of
+                // rejecting every value that is not a six-digit hex.
+                const color = opaqueHexColor(value)
+                if (!color) return
+                if (isSquare) setSquare(previous => ({ ...previous, [role]: color }))
+                else update({ [role]: color })
               }}
             />
           </label>)}</div>

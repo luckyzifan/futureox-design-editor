@@ -2,6 +2,7 @@ import { ActionSource } from './canvas-action-diagnostics'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import {apply,matrixString} from './geometry'
 import { propertyUnits } from './property-units'
+import { translateProperty } from './property-interface-messages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Matrix, type TextRun } from './model'
 import { adjacentGraphemeBoundary, graphemeBoundaries, replaceText, replaceTextRange, styleTextRange } from './text'
@@ -205,6 +206,8 @@ export function CanvasTextEditor({
   viewport = { width: 1000, height: 800 },
   onClose,
   isCurrent,
+  discardIfEmpty = false,
+  newLayer = false,
 }: {
   onPreview: (node: DesignNode | null, fonts?: DesignDocument['fonts']) => void
   document: DesignDocument
@@ -214,6 +217,10 @@ export function CanvasTextEditor({
   viewport?: { width: number; height: number }
   onClose: (restoreCanvasFocus?: boolean) => void
   isCurrent?: () => boolean
+  /** A layer created by the text tool is removed when the field stays empty. */
+  discardIfEmpty?: boolean
+  /** Amend the creation history entry so new text + first input undo in one. */
+  newLayer?: boolean
 }) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -322,6 +329,20 @@ export function CanvasTextEditor({
       if (restoreCanvasFocus) finishAfterFont.current = true
       return false
     }
+    // A text tool click creates a placeholder layer immediately. Escaping or
+    // clearing the field must remove that layer instead of leaving an invisible
+    // ghost, and its first commit stays part of the creation undo step.
+    if (discardIfEmpty && !latest.current.text.trim()) {
+      if (editor.state.doc.nodes[node.id]) editor.removeNodes([node.id], '删除空白文字')
+      diagnostic.cancel()
+      fontRequests.invalidate()
+      pendingFont.current = undefined
+      finishAfterFont.current = false
+      done.current = true
+      pendingEditsChanged(editor)
+      onClose(restoreCanvasFocus)
+      return true
+    }
     const changed = draftChanged()
     if (!cancel && changed) {
       diagnostic.start()
@@ -351,6 +372,8 @@ export function CanvasTextEditor({
           storeRemappedSourceFonts(doc, n.id, editedSource.current)
         },
         '编辑富文本',
+        undefined,
+        newLayer,
       )
       const committed = editor.state.doc.nodes[node.id]
       const versionUpdated = resultVersion !== editor.state.version
@@ -540,7 +563,7 @@ export function CanvasTextEditor({
       const primaryCandidate = pickPrimaryImportedFace(faces, currentWeight, false)!
       const existingMerged = { ...editor.state.doc.fonts, ...draftFonts.current }
       const { accepted } = boundedBatchFacesForDocument(existingMerged, faces, primaryCandidate.id)
-      if (accepted.length === 0) throw new Error('字体资源超过 32 项')
+      if (accepted.length === 0) throw new Error(translateProperty('字体资源超过 32 项', locale))
       let nextDraftFonts = { ...(draftFonts.current ?? {}) }
       for (const face of accepted) {
         const check = { ...editor.state.doc.fonts, ...nextDraftFonts }
@@ -852,7 +875,7 @@ export function CanvasTextEditor({
     <div
       ref={root}
       className="rich-text-editor"
-      style={{ position: 'absolute', inset: 0, zIndex: 20, pointerEvents: 'none' }}
+      style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation()
@@ -1222,7 +1245,7 @@ export function CanvasTextEditor({
         }}
       />
       </div>
-      {error && <div role="alert" style={{ position: 'absolute', left: toolbarLeft, top: toolbarTop + toolbarSize.height, pointerEvents: 'auto' }}>{tr(error)}</div>}
+      {error && <div role="alert" className="rich-text-error" style={{ position: 'absolute', left: toolbarLeft, top: toolbarTop + toolbarSize.height, pointerEvents: 'auto' }}>{tr(error)}</div>}
     </div>
   )
 }

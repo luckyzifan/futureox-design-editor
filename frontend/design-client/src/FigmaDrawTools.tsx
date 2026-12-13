@@ -43,7 +43,7 @@ export function DrawPencilToolbar({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const pencil = editor.state.pencil
-  const updateWidth = (width: number) => editor.set({ pencil: { ...editor.state.pencil, width } })
+  const updateWidth = (width: number) => editor.set({ pencil: { ...editor.state.pencil, width: Math.max(0.5, Math.min(200, width)) } })
   return <div className="draw-pencil-tools" role="group" aria-label={label('铅笔工具栏', 'Pencil toolbar')}>
     <Pencil size={15} aria-hidden="true" />
     <label className="draw-pencil-color" title={label('描边颜色', 'Stroke color')}>
@@ -55,9 +55,9 @@ export function DrawPencilToolbar({ editor }: { editor: Editor }) {
     </label>
     <PendingEditContext.Provider value={null}>
       <NumberField label={label('描边粗细', 'Stroke weight')} value={pencil.width} unit="number"
-        min={0.25} max={256} step={0.25} onChange={updateWidth} />
+        min={0.5} max={200} step={0.25} onChange={updateWidth} />
     </PendingEditContext.Provider>
-    <input type="range" min={0.25} max={64} step={0.25} value={Math.min(64, pencil.width)}
+    <input type="range" min={0.5} max={200} step={0.25} value={Math.min(200, pencil.width)}
       aria-label={label('描边粗细滑块', 'Stroke weight slider')} onChange={event => updateWidth(event.target.valueAsNumber)} />
   </div>
 }

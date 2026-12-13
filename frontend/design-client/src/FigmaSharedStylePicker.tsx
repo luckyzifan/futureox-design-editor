@@ -121,6 +121,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   const controlRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [newName, setNewName] = useState('')
@@ -172,11 +173,13 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
 
   useEffect(() => {
     if (!open) return
+    searchRef.current?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (target && !popoverRef.current?.contains(target) && !controlRef.current?.contains(target)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('[aria-modal="true"]')) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -264,6 +267,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
           onKeyDown={event => event.stopPropagation()}
         >
           <input
+            ref={searchRef}
             aria-label={en ? `Search ${enTitle.toLowerCase()}` : `搜索${zhTitle}`}
             placeholder={en ? 'Search styles…' : '搜索样式…'}
             value={search}

@@ -8,7 +8,7 @@ import { commitPendingEdits } from './pending-edits'
 import { createShapeSeed } from './shape-creation'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 
-export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', watch: '手表', social: '社交媒体', plugin: '插件' } as const
+export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表', paper: '纸张', social: '社交媒体', plugin: '插件' } as const
 export const frameCategories = {
   phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表',
   paper: '纸张', social: '社交媒体', plugin: 'Figma 社区', archive: '归档',
@@ -209,7 +209,7 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
     if (frame.graphic) {
       Object.assign(frame, {width:size.width, height:size.height, transform:[1,0,0,1,x,y]})
     }
-    frame.name = size.name || '自定义画板'
+    frame.name = size.name || (interfacePreference.getSnapshot().locale === 'en' ? 'Custom frame' : '自定义画板')
     const result = editor.change(frame.graphic ? '创建图形模板' : '创建设备画板', draft => {
       if (frame.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
       draft.nodes[frame.id] = frame

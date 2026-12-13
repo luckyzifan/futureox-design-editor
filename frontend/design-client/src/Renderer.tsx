@@ -6,6 +6,7 @@ import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/pi
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
 import { individualStrokeWeights } from './stroke-profile'
+import { shadowLocalOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Point, Stroke } from './model'
 import {
@@ -60,9 +61,15 @@ export function gradientLine(angle: number) {
   return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
 }
 function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp }) {
-  const stops=()=>compatible
-    ? compatible.stops.map((s,i)=><stop key={i} {...s}/>)
-    : p.stops.map((s,i)=><stop key={i} offset={s.offset} {...svgStop(s.color)}/>)
+  const stops=()=>{
+    // SVG requires non-decreasing offsets. Authored stops may be stored in
+    // any order; emitting them verbatim clamps the first offset and collapses
+    // the gradient to one color in browsers.
+    const sorted=[...p.stops].sort((a,b)=>a.offset-b.offset)
+    return compatible
+      ? compatible.stops.map((s,i)=><stop key={i} {...s}/>)
+      : sorted.map((s,i)=><stop key={i} offset={s.offset} {...svgStop(s.color)}/>)
+  }
   const geometry={
     ...(p.kind==='linear' ? (p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle)) : {}),
     gradientTransform:p.transform?matrixString(p.transform):undefined,
@@ -146,6 +153,7 @@ function svgP3Node(node: DesignNode): DesignNode {
     ...node, fills:node.fills.map(paint),
     strokes:node.strokes.map(s=>({...s,paint:paint(s.paint)})),
     textRuns:node.textRuns?.map(run=>run.color ? {...run,color:color(run.color)} : run),
+    effects:node.effects.map(effect => ({...effect, color: color(effect.color)})),
   }
 }
 const hasSvgPaintDef = (p: Paint) => p.kind === 'linear' || p.kind === 'radial' || p.kind === 'image'
@@ -157,7 +165,7 @@ function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
 }
-function Filter({ id, effects }: { id: string; effects: Effect[] }) {
+function Filter({ id, effects, width, height, matrix }: { id: string; effects: Effect[]; width: number; height: number; matrix: Matrix }) {
   let input = 'SourceGraphic'
   let shadowBasis = 'SourceGraphic'
   const children: React.ReactNode[] = []
@@ -207,7 +215,7 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
           stdDeviation={Math.max(0, e.radius) / 2}
           result={`${out}blur`}
         />,
-        <feOffset key={`${i}o`} in={`${out}blur`} dx={e.x} dy={e.y} result={`${out}offset`} />,
+        <feOffset key={`${i}o`} in={`${out}blur`} dx={shadowLocalOffset(matrix, e.x, e.y).x} dy={shadowLocalOffset(matrix, e.x, e.y).y} result={`${out}offset`} />,
       )
       if (e.kind === 'inner-shadow')
         children.push(
@@ -222,7 +230,7 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
       children.push(
         <feFlood
           key={`${i}f`}
-          floodColor={e.color}
+          floodColor={svgColor(e.color)}
           floodOpacity={e.opacity}
           result={`${out}color`}
         />,
@@ -316,8 +324,15 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
       shadowBasis = out
     }
   }
+  // A percentage filter region is relative to the bounding box: on a 1px line
+  // `-100% .. 300%` is only 3px tall and clips ordinary offset shadows. Use an
+  // explicit user-space box padded by the largest offset/blur/spread.
+  const padding = Math.max(16, ...effects.filter(e => e.visible).map(e =>
+    Math.abs(e.x) + Math.abs(e.y) + e.radius * 3 + Math.abs(e.spread) * 3 + 16))
   return (
-    <filter id={id} x="-100%" y="-100%" width="300%" height="300%" colorInterpolationFilters="sRGB">
+    <filter id={id} filterUnits="userSpaceOnUse"
+      x={-padding} y={-padding} width={width + padding * 2} height={height + padding * 2}
+      colorInterpolationFilters="sRGB">
       {children}
     </filter>
   )
@@ -580,7 +595,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                   <use href={`#visual-${mask.id}`} />
                 </mask>
               )}
-              {n.effects.some(e => e.visible && !['background-blur', 'glass'].includes(e.kind)) && <Filter id={`effects-${id}`} effects={n.effects} />}
+              {n.effects.some(e => e.visible && !['background-blur', 'glass'].includes(e.kind)) && <Filter id={`effects-${id}`} effects={n.effects} width={n.width} height={n.height} matrix={matrix} />}
               {background && (
                 <>
                   <filter

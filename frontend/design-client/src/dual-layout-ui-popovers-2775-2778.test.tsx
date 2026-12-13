@@ -541,10 +541,17 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
         <SettingsDialog editor={editor} onClose={() => {}} />
       </PendingEditContext.Provider>,
     )
-    const tabs = [...document.querySelectorAll('[role="tab"]')].map(el => el.textContent)
-    expect(tabs.some(t => t?.includes('Layers'))).toBe(true)
+    const figmaTabs = [...document.querySelectorAll('[role="tab"]')].map(el => el.textContent)
+    expect(figmaTabs.some(t => t?.includes('Layers'))).toBe(false)
 
     await act(async () => interfacePreference.set({ uiMode: 'sketch', locale: 'en' }))
+    await renderNode(
+      <PendingEditContext.Provider value={editor}>
+        <SettingsDialog editor={editor} onClose={() => {}} />
+      </PendingEditContext.Provider>,
+    )
+    const sketchTabs = [...document.querySelectorAll('[role="tab"]')].map(el => el.textContent)
+    expect(sketchTabs.some(t => t?.includes('Layers'))).toBe(true)
     await renderNode(
       <PendingEditContext.Provider value={editor}>
         <PageList editor={editor} onRename={() => {}} defaultExpanded />
@@ -1115,8 +1122,8 @@ describe('#2778 Micro-Controls: Rotation/Flip Buttons, Section Guard & Switch Ac
         <MultiSelectionInspector editor={editor} nodes={[editor.state.doc.nodes[a.id], editor.state.doc.nodes[b.id]]} />
       </PendingEditContext.Provider>,
     )
-    const visSwitch = mount.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Show selected layers"]')!
-    const lockSwitch = mount.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Lock selected layers"]')!
+    const visSwitch = mount.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Selected layers visibility"]')!
+    const lockSwitch = mount.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Selected layers lock state"]')!
     expect(visSwitch.indeterminate).toBe(true)
     expect(visSwitch.getAttribute('aria-checked')).toBe('mixed')
     expect(lockSwitch.indeterminate).toBe(true)

@@ -344,15 +344,21 @@ export function TextStylePanel({
       const batch = installAndApplyImportedFonts(editor, ids, faces, {
         detachSharedStyle: detachFontStyle,
         preferredWeight: style.weight,
+        preferredItalic: style.italic,
+        locale,
       })
       if (batch.editResult && (batch.editResult.status === 'blocked' || batch.editResult.status === 'rejected')) {
         editor.notify(batch.editResult.message)
       } else if (batch.installedCount > 1) {
-        const names = batch.families.join('、')
+        const names = batch.families.join(locale === 'en' ? ', ' : '、')
         editor.notify(
-          batch.skippedCap > 0
-            ? `已批量导入 ${batch.installedCount} 款字体切面（${names}）；超出 32 项上限已跳过 ${batch.skippedCap} 款`
-            : `已批量导入 ${batch.installedCount} 款字体切面（${names}）`,
+          locale === 'en'
+            ? batch.skippedCap > 0
+              ? `Imported ${batch.installedCount} font faces (${names}); skipped ${batch.skippedCap} over the 32-resource limit`
+              : `Imported ${batch.installedCount} font faces (${names})`
+            : batch.skippedCap > 0
+              ? `已批量导入 ${batch.installedCount} 款字体切面（${names}）；超出 32 项上限已跳过 ${batch.skippedCap} 款`
+              : `已批量导入 ${batch.installedCount} 款字体切面（${names}）`,
         )
       }
     } catch (error) {

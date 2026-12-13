@@ -6,6 +6,7 @@ import {
   paint,
   stroke,
   effect,
+  uid,
   type DesignNode,
   type Network,
   type Point,
@@ -20,6 +21,8 @@ export type PencilSettings = {
   color: string
   smoothing: number
   pressure: boolean
+  /** 0–1 layer opacity for new strokes. */
+  opacity?: number
   /** Use the layout defaults until the user chooses or samples an appearance. */
   cap?: PencilCap
   join?: 'miter' | 'round' | 'bevel'
@@ -71,12 +74,14 @@ export function freehandNode(
   zoom: number,
   tool?: FreehandTool,
   uiMode?: 'figma' | 'sketch',
+  locale: 'zh-CN' | 'en' = 'zh-CN',
 ): DesignNode {
   const cap = settings.cap
+  // Persisted pencil settings survive document switches. Clamp old tools that
+  // still hold 0.25 or 250 into the kernel's supported stroke range instead of
+  // rejecting every subsequent stroke with no visible feedback.
+  const width = Number.isFinite(settings.width) ? Math.max(0.5, Math.min(200, settings.width)) : 1
   if (
-    !Number.isFinite(settings.width) ||
-    settings.width < 0.5 ||
-    settings.width > 200 ||
     !/^#[0-9a-f]{6}$/i.test(settings.color) ||
     !Number.isFinite(settings.smoothing) || settings.smoothing <= 0 ||
     !Number.isFinite(zoom) || zoom <= 0 ||
@@ -89,10 +94,10 @@ export function freehandNode(
     Math.max(0.01, Math.min(20, settings.smoothing / zoom)),
   )
   if (fitted.dotPressure !== null) {
-    const size = Math.max(0.01, settings.width * fitted.dotPressure * 2)
+    const size = Math.max(0.01, width * fitted.dotPressure * 2)
     const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
     n.id = id
-    n.name = tool === 'brush' ? '画笔点' : '铅笔点'
+    n.name = locale === 'en' ? (tool === 'brush' ? 'Brush dot' : 'Pencil dot') : tool === 'brush' ? '画笔点' : '铅笔点'
     n.fills = [paint(settings.color)]
     if(tool==='marker')n.opacity=.4
     if(tool==='washi-tape')n.effects=[{...effect('noise'),opacity:.12,amount:.45}]
@@ -102,13 +107,25 @@ export function freehandNode(
   }
   const n = node('vector', fitted.origin.x, fitted.origin.y, fitted.width, fitted.height)
   n.id = id
-  n.name = tool === 'pencil' ? '铅笔路径' : pressure ? '压感手绘' : '手绘路径'
+  n.name = locale === 'en' ? (tool === 'pencil' ? 'Pencil path' : pressure ? 'Pressure path' : 'Freehand path') : tool === 'pencil' ? '铅笔路径' : pressure ? '压感手绘' : '手绘路径'
   n.network = fitted.network
   n.fills = []
-  if(tool==='marker'){n.name='马克笔路径';n.opacity=.4}
-  if(tool==='washi-tape'){n.name='和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
+  // A stroke that returns to its first sample closes into a filled loop. The
+  // tolerance follows the brush width in world units and never affects the
+  // fitted curve geometry itself.
+  const first = fitted.network.vertices[0]
+  const lastVertex = fitted.network.vertices[fitted.network.vertices.length - 1]
+  const closesLoop = !!first && !!lastVertex && fitted.network.edges.length >= 3 &&
+    Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y) <= Math.max(width * 1.5, 4 / zoom)
+  if (closesLoop) {
+    fitted.network.edges.push({ id: uid(), from: lastVertex!.id, to: first!.id })
+    n.fills = [paint(settings.color)]
+  }
+  n.opacity = Math.max(0, Math.min(1, settings.opacity ?? 1))
+  if(tool==='marker'){n.name=locale === 'en' ? 'Marker path' : '马克笔路径';n.opacity=.4}
+  if(tool==='washi-tape'){n.name=locale === 'en' ? 'Washi tape' : '和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
   const ends = pencilEnds(tool, settings, uiMode)
-  n.strokes = [{ ...stroke(settings.color, settings.width), ...(ends ?? {}), ...(pressure ? { widthProfile: fitted.widthProfile } : {}) }]
+  n.strokes = [{ ...stroke(settings.color, width), ...(ends ?? {}), ...(pressure ? { widthProfile: fitted.widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {
     applyDrawBrushStyle(n, settings)
     if (n.vectorBrush && samples.some(s => Boolean(s.tiltX) || Boolean(s.tiltY))) {

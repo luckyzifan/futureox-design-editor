@@ -12,7 +12,9 @@ import {
   fillNodeWithPlacedImage,
   placeImageAtPoint,
   placeImageInRect,
+  restorePlaceImageItem,
   type CropHandle,
+  type PlaceImageItem,
   type PlaceImageState,
 } from './image-editing'
 
@@ -266,8 +268,20 @@ export function PlaceImageStage({
   const [pointer, setPointer] = useState<Point | null>(null)
   const [dragBox, setDragBox] = useState<Bounds | null>(null)
   const drag = useRef<{ pointerId: number; startScreen: Point; startWorld: Point } | null>(null)
+  const lastPlaced = useRef<{ id: string; item: PlaceImageItem; queue: PlaceImageState } | null>(null)
   const current = placeState.items[0]
   const placedIndex = placeState.total - placeState.items.length + 1
+
+  useEffect(() => {
+    return editor.subscribe(() => {
+      const placed = lastPlaced.current
+      if (!placed) return
+      if (editor.state.doc.nodes[placed.id]) return
+      // The created layer was undone. Requeue its image at the head while the
+      // batch is still active so the progress bar and queue stay in sync.
+      if (restorePlaceImageItem(placed.queue, placed.item)) lastPlaced.current = null
+    })
+  }, [editor])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -326,7 +340,10 @@ export function PlaceImageStage({
         const endScreen = toScreen(event)
         const endWorld = screenToWorld(view, endScreen)
         const dist = Math.hypot(endScreen.x - active.startScreen.x, endScreen.y - active.startScreen.y)
-        commitNextPlaceImage(editor, placeState, nextItem => {
+        const before = editor.state.doc
+        const queued = placeState
+        const item = queued.items[0]
+        const placed = commitNextPlaceImage(editor, queued, nextItem => {
           const aspect = event.shiftKey ? null : nextItem.width / nextItem.height
           if (dist >= 6) return !!placeImageInRect(editor, nextItem, boxFromPoints(active.startWorld, endWorld, aspect))
           const hitId = hitNodeAt(endWorld)
@@ -334,6 +351,10 @@ export function PlaceImageStage({
             ? fillNodeWithPlacedImage(editor, hitId, nextItem)
             : !!placeImageAtPoint(editor, nextItem, endWorld)
         })
+        if (placed && item) {
+          const created = editor.state.selection[0]
+          if (created && !before.nodes[created]) lastPlaced.current = { id: created, item, queue: queued }
+        }
       }}
       onPointerCancel={() => {
         drag.current = null

@@ -98,11 +98,13 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
 }
 
 /** Place one local video as a rectangle whose fill keeps the original bytes and a poster frame. */
-export async function appendVideoFile(editor: Editor, file: File) {
+export async function appendVideoFile(editor: Editor, file: File, offset: { x: number; y: number } = { x: 0, y: 0 }) {
   if (editor.interactionActive || editor.state.busy) throw new Error('请结束当前操作后导入图片')
   const view = globalThis.document
   const canvas = view ? view.querySelector<HTMLElement>('[data-testid=canvas]') : null
   const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
+  anchor.x += offset.x
+  anchor.y += offset.y
   const session = editor.sessionGeneration, source = editor.state.doc, page = editor.state.page, version = editor.state.version
   const controller = new AbortController()
   const media = await readLocalVideoFill(file, source.colorManagement ? 8_388_608 : 16_777_216, controller.signal)

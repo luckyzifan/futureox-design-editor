@@ -208,6 +208,22 @@ impl Transform {
         let det = a * d - b * c;
         ((s + (s * s - 4. * det * det).max(0.).sqrt()) * 0.5).sqrt()
     }
+    /// Canvas-space shadow offset. Figma/Sketch keep the light direction in
+    /// world space, so rotation and flips must not rotate or mirror it. The
+    /// unrotated axis-aligned case keeps the historical projection exactly.
+    pub fn shadow_offset(self, x: f64, y: f64) -> Point {
+        let [a, b, c, d, _, _] = self.0;
+        if b == 0. && c == 0. && a > 0. && d > 0. {
+            return Point::new(a * x, d * y);
+        }
+        let determinant = a * d - b * c;
+        let scale = determinant.abs().sqrt();
+        if !scale.is_finite() || scale == 0. {
+            Point::default()
+        } else {
+            Point::new(x * scale, y * scale)
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rect {

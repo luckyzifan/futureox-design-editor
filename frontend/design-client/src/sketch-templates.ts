@@ -1,5 +1,6 @@
 import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { framePlacementRight } from './frame-presets'
 import { apply, bounds, boxPoints } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
@@ -13,7 +14,7 @@ export function sketchTemplates(doc:DesignDocument,graphic:boolean) {
   for (const [key,lib] of Object.entries(doc.designSystem?.libraries??{}))
     for(const id of Object.values(lib.nodeMap)) byId.set(id,key)
   return Object.values(doc.nodes).flatMap(node=>
-    node.sketchTemplate && !!node.graphic===graphic && !node.instanceOrigin && !node.instance && !node.component
+    node.sketchTemplate && !!node.graphic===graphic && !node.instanceOrigin && !node.instance && !node.component && !node.componentSet
       ? [{node,library:byId.get(node.id)}] : [])
 }
 
@@ -22,7 +23,12 @@ export function placeSketchTemplate(editor:Editor,templateId:string) {
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
       editor.state.page!==pageId || editor.sessionGeneration!==generation) return
   const source=editor.authoredDocument.nodes[templateId]
-  if (!source?.sketchTemplate || source.instanceOrigin || source.instance || source.component) return
+  if (!source?.sketchTemplate || source.instanceOrigin || source.instance || source.component) {
+    editor.notify(interfacePreference.getSnapshot().locale === 'en'
+      ? 'This template is no longer available'
+      : '该模板已不可用')
+    return
+  }
   const section=sketchTemplateSection(editor)
   let placedId=''
   const result=editor.change('置入画框模板',draft=>{

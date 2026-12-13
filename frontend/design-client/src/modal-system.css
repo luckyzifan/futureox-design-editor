@@ -212,7 +212,8 @@ body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .fea
 }
 
 .property-color-popover {
-  z-index: 960;
+  z-index: 1600;
+  pointer-events: auto;
 }
 
 /* Prevent HTML5 Top-Layer [popover] panels inside the editor shell from visually
@@ -1782,3 +1783,24 @@ fieldset.dialog-card > legend + * {
   min-width: 0;
 }
 
+
+/* Header-owned menus (file, view, workspace actions) must not be trapped below
+   the floating AI dock. Canvas HUDs sit above scrollbars but stay under chrome. */
+.editor-shell > .editor-header {
+  z-index: 90;
+}
+.sketch-prototype-popup,
+.prototype-interaction-popover,
+.comment-thread-popover {
+  z-index: 30;
+}
+.rotate-copies-floating-layer {
+  z-index: 50;
+}
+.alignment-more > div {
+  z-index: 43;
+}
+/* Top-Layer popovers beyond the base list, including the Nomi settings sheet. */
+body:has(:is(.modal-backdrop, .feature-backdrop, .settings-backdrop, .frame-preset-backdrop, .sketch-grid-backdrop, .nomi-settings-backdrop)) :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-context-menu, .figma-shared-style-popover, .page-menu) {
+  z-index: 1600;
+}

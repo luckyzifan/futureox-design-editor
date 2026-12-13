@@ -1,4 +1,4 @@
-.variables-panel { --variables-muted: var(--workspace-text-muted, #6b7280); font-size: 12px; }
+.variables-panel { --variables-muted: var(--workspace-muted, #6b7280); font-size: 12px; }
 .variables-panel p { color: var(--variables-muted); line-height: 1.6; margin: 5px 0 10px; }
 .variables-panel .variables-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 12px 0; }
 .variables-panel .variables-toolbar strong { font-size: 16px; }

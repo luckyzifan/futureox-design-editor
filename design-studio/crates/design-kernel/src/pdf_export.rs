@@ -627,6 +627,12 @@ fn visit_body(
     layer_opacity: f64,
     node_blend: &str,
 ) -> Result<(), String> {
+    // Vector PDF has no effect vocabulary. Silently returning a document
+    // without its visible shadows/glows violates the fail-closed export
+    // contract, so direct vector export must ask for a raster PDF instead.
+    if node.effects.iter().any(|e| e.visible) {
+        return Err("Use a raster PDF to preserve visible layer effects".into());
+    }
     if pdf.in_mask {
         if settings.is_some_and(|s| !s.uses_encoded_p3()) {
             return Err(

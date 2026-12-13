@@ -3,7 +3,7 @@ import type { DesignSystem, VariableCodeSyntax, VariableValue } from './design-s
 import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 
-type TokenKind = 'color' | 'number' | 'boolean' | 'string'
+type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 type ModeToken = {
   name: string
   kind: TokenKind
@@ -26,15 +26,25 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
     .filter(([, variable]) => variable.collection === collectionId)
     .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
   for (const [id, variable] of variables) {
-    if (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'boolean' && variable.kind !== 'string')
-      throw new Error(`变量「${variable.name}」不能写入模式文件`)
     const raw = variable.values[mode]
     const value = raw && typeof raw === 'object'
       ? referenceFor(system, raw.alias, collectionId)
       : raw
-    const token: Record<string, unknown> = { $type: variable.kind, $value: value }
+    // Native motion variables roundtrip as DTCG duration/cubicBezier tokens
+    // instead of aborting the whole mode export.
+    const motion = variable.kind === 'timing' || variable.kind === 'easing'
+    const dtcgType = variable.kind === 'timing' ? 'duration'
+      : variable.kind === 'easing' ? 'cubicBezier'
+      : variable.kind
+    if (!['color', 'number', 'boolean', 'string', 'duration', 'cubicBezier'].includes(dtcgType))
+      throw new Error(`变量「${variable.name}」不能写入模式文件`)
+    let dtcgValue: unknown = value
+    if (variable.kind === 'timing' && typeof value === 'number') dtcgValue = { value, unit: 'ms' }
+    if (variable.kind === 'easing' && typeof value === 'string') dtcgValue = cubicBezierValue(value) ?? value
+    const token: Record<string, unknown> = { $type: dtcgType, $value: dtcgValue }
     if (variable.description) token.$description = variable.description
     const extensions: Record<string, unknown> = { 'com.figma.variableId': id }
+    if (motion) extensions['com.futureox.variableKind'] = variable.kind
     const syntax = codeSyntaxRecord(variable.codeSyntax)
     if (syntax) extensions['com.figma.codeSyntax'] = syntax
     if (variable.scopes?.length) extensions['com.figma.scopes'] = [...variable.scopes]
@@ -69,13 +79,19 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
   const collection = system?.collections[collectionId]
   if (!system || !collection) throw new Error('变量集合不存在')
   let parsed: unknown
-  try { parsed = JSON.parse(json) } catch { throw new Error('模式文件不是 JSON') }
+  try { parsed = JSON.parse(json.replace(/^\uFEFF/, '')) } catch { throw new Error('模式文件不是 JSON') }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('模式文件格式无效')
   const root = parsed as Record<string, unknown>
   const extensions = root.$extensions
-  const mode = extensions && typeof extensions === 'object' && !Array.isArray(extensions)
+  const fileMode = extensions && typeof extensions === 'object' && !Array.isArray(extensions)
     ? (extensions as Record<string, unknown>)['com.figma.modeName'] : undefined
-  if (typeof mode !== 'string' || !mode || !collection.modes.includes(mode)) throw new Error('导出文件缺少模式名称')
+  // Standard W3C DTCG / Style Dictionary files have no Figma mode extension.
+  // Import into the collection's default mode, or create the named mode.
+  const mode = typeof fileMode === 'string' && fileMode
+    ? fileMode
+    : collection.defaultMode
+  if (!mode) throw new Error('变量集合没有默认模式')
+  if (!collection.modes.includes(mode)) collection.modes.push(mode)
   const tokens: ModeToken[] = []
   walkTokens(root, [], tokens)
   if (tokens.length > 4096) throw new Error('模式文件中的变量过多')
@@ -173,23 +189,85 @@ function codeSyntaxRecord(syntax: VariableCodeSyntax | undefined) {
   return Object.keys(record).length ? record : undefined
 }
 
-function walkTokens(node: unknown, prefix: string[], out: ModeToken[]) {
+function cubicBezierValue(value: string) {
+  const match = /^cubic-bezier\(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)$/.exec(value.trim())
+  if (!match) return
+  const points = match.slice(1).map(Number)
+  if (!points.every(Number.isFinite) || points[0] < 0 || points[0] > 1 || points[2] < 0 || points[2] > 1) return
+  return points
+}
+
+/** DTCG standard token types mapped onto the document's variable kinds. */
+function dtcgTokenKind(type: unknown): { kind: ModeToken['kind']; native?: 'timing' | 'easing' } | null {
+  if (type === 'color') return { kind: 'color' }
+  if (type === 'number' || type === 'fontWeight') return { kind: 'number' }
+  if (type === 'boolean') return { kind: 'boolean' }
+  if (type === 'string' || type === 'fontFamily' || type === 'dimension') return { kind: 'string' }
+  if (type === 'duration') return { kind: 'number' }
+  if (type === 'cubicBezier') return { kind: 'string' }
+  if (type === 'shadow' || type === 'border' || type === 'strokeStyle' || type === 'transition') return { kind: 'string' }
+  return null
+}
+
+function normalizeDtcgValue(type: unknown, value: unknown): unknown {
+  if (type === 'duration') {
+    if (typeof value === 'number') return value
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const entry = value as Record<string, unknown>
+      const amount = Number(entry.value)
+      if (!Number.isFinite(amount)) return value
+      return entry.unit === 's' ? amount * 1000 : amount
+    }
+  }
+  if (type === 'cubicBezier' && Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'number'))
+    return `cubic-bezier(${value.join(', ')})`
+  if (type === 'dimension' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const entry = value as Record<string, unknown>
+    if (entry.value !== undefined && typeof entry.unit === 'string') return `${entry.value}${entry.unit}`
+  }
+  if (type === 'fontFamily' && Array.isArray(value)) return value.map(String).join(', ')
+  if ((type === 'shadow' || type === 'border' || type === 'strokeStyle' || type === 'transition') && typeof value === 'object')
+    return JSON.stringify(value)
+  return value
+}
+
+function walkTokens(node: unknown, prefix: string[], out: ModeToken[], inheritedKind?: { kind: ModeToken['kind']; native?: 'timing' | 'easing' }, depth = 0) {
+  if (depth > 64) throw new Error('模式文件嵌套层级过深')
   if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('模式文件格式无效')
   const record = node as Record<string, unknown>
-  if ('$value' in record || '$type' in record) {
+  // W3C DTCG §5.2: a group-level `$type` is inherited by descendant tokens.
+  const declared = record.$type
+  let groupKind = inheritedKind
+  if (declared !== undefined) {
+    const mapped = dtcgTokenKind(declared)
+    if (!mapped) throw new Error('模式文件包含不支持的变量类型')
+    groupKind = mapped
+  }
+  if ('$value' in record) {
     if (!prefix.length) throw new Error('模式文件格式无效')
-    const kind = record.$type
-    if (kind !== 'color' && kind !== 'number' && kind !== 'boolean' && kind !== 'string')
+    if (!groupKind) throw new Error('模式文件中的变量缺少类型')
+    const extensions = record.$extensions
+    let nativeKind: 'timing' | 'easing' | undefined
+    if (extensions !== undefined) {
+      if (!extensions || typeof extensions !== 'object' || Array.isArray(extensions)) throw new Error('模式文件格式无效')
+      const extra = extensions as Record<string, unknown>
+      if (extra['com.futureox.variableKind'] === 'timing' || extra['com.futureox.variableKind'] === 'easing')
+        nativeKind = extra['com.futureox.variableKind'] as 'timing' | 'easing'
+    }
+    const kind = nativeKind ?? groupKind.native ?? groupKind.kind
+    if (kind !== 'color' && kind !== 'number' && kind !== 'boolean' && kind !== 'string' && kind !== 'timing' && kind !== 'easing')
       throw new Error('模式文件包含不支持的变量类型')
-    const token: ModeToken = { name: prefix.join('/'), kind, value: record.$value }
+    let value = normalizeDtcgValue(declared, record.$value)
+    if (nativeKind === 'easing' && typeof value === 'string' && !cubicBezierValue(value)) {
+      // Preserve an authored easing string verbatim.
+    }
+    const token: ModeToken = { name: prefix.join('/'), kind: kind as ModeToken['kind'], value }
     if ('$description' in record) {
       if (typeof record.$description !== 'string' || !validVariableDescription(record.$description.replace(/\r\n/g, '\n')))
         throw new Error('变量描述无效')
       token.description = record.$description.replace(/\r\n/g, '\n')
     }
-    const extensions = record.$extensions
     if (extensions !== undefined) {
-      if (!extensions || typeof extensions !== 'object' || Array.isArray(extensions)) throw new Error('模式文件格式无效')
       const extra = extensions as Record<string, unknown>
       const variableId = safeId(extra['com.figma.variableId'])
       if (variableId) token.variableId = variableId
@@ -201,10 +279,24 @@ function walkTokens(node: unknown, prefix: string[], out: ModeToken[]) {
     out.push(token)
     return
   }
+  if ('value' in record && 'type' in record) {
+    // Tokens Studio / Style Dictionary `{ value, type }` leaf form.
+    if (!prefix.length) throw new Error('模式文件格式无效')
+    const mapped = dtcgTokenKind(record.type)
+    if (!mapped) throw new Error('模式文件包含不支持的变量类型')
+    const token: ModeToken = { name: prefix.join('/'), kind: mapped.kind, value: normalizeDtcgValue(record.type, record.value) }
+    if (typeof record.description === 'string') token.description = record.description.replace(/\r\n/g, '\n')
+    out.push(token)
+    return
+  }
   for (const [key, child] of Object.entries(record)) {
-    if (key.startsWith('$')) continue
+    if (key.startsWith('$')) {
+      // A group's `$root` default token takes the group's own name.
+      if (key === '$root' && prefix.length) walkTokens(child, prefix, out, groupKind, depth + 1)
+      continue
+    }
     if (!key || key.includes('{') || key.includes('}')) throw new Error('模式文件格式无效')
-    walkTokens(child, [...prefix, key], out)
+    walkTokens(child, [...prefix, key], out, groupKind, depth + 1)
   }
 }
 
@@ -276,6 +368,8 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
   }
   if (token.kind === 'number' && typeof token.value === 'number' && Number.isFinite(token.value) && Math.abs(token.value) <= 1e7) return token.value
   if (token.kind === 'boolean' && typeof token.value === 'boolean') return token.value
+  if (token.kind === 'timing' && typeof token.value === 'number' && Number.isFinite(token.value) && token.value >= 0 && token.value <= 600000) return token.value
+  if (token.kind === 'easing' && typeof token.value === 'string' && cubicBezierValue(token.value)) return token.value
   if (token.kind === 'color') {
     const color = dtcgColor(token.value) ?? token.value
     if (typeof color === 'string' && validColor(color, !!managed)) return color

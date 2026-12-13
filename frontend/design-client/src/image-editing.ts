@@ -342,6 +342,20 @@ export function consumeNextPlaceImage(expected = placeState): PlaceImageItem | n
   return head
 }
 
+/** Undoing a placed layer within an active batch puts its image back at the
+ * head of the queue instead of permanently dropping it from the batch. */
+export function restorePlaceImageItem(expected: PlaceImageState, item: PlaceImageItem): boolean {
+  if (expected !== placeState || !placeState.total) return false
+  if (placeState.items.some(queued => queued === item || queued.uri === item.uri)) return false
+  placeState = {
+    ...placeState,
+    items: [item, ...placeState.items],
+    total: Math.max(placeState.total, placeState.items.length + 1),
+  }
+  emitPlace()
+  return true
+}
+
 export function clearPlaceImageQueue() {
   if (!placeState.items.length && placeState.total === 0) return
   placeState = { ...placeState, items: [], total: 0 }

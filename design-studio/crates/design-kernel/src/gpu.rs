@@ -1527,8 +1527,9 @@ fn integrated_leaf_output_bounds(n: &Node, p: &crate::geometry_snapshot::Prepare
     if effects.next().is_some() || effect.gradient_blur.is_some() || effect.spread != 0.
         || !matches!(effect.kind.as_str(), "blur" | "shadow") { return None; }
     let radius = effect.radius * p.matrix.max_scale();
-    let dx = p.matrix.0[0] * effect.x + p.matrix.0[2] * effect.y;
-    let dy = p.matrix.0[1] * effect.x + p.matrix.0[3] * effect.y;
+    let offset = p.matrix.shadow_offset(effect.x, effect.y);
+    let dx = offset.x;
+    let dy = offset.y;
     // Include uploaded f32 radius/offsets, coverage phase, bilinear neighbours
     // and outward conversion slack. Restricted coordinates retain exact pixel
     // centres and avoid claiming support from rounded large-coordinate math.

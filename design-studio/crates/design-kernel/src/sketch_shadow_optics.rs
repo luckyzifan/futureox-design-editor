@@ -196,10 +196,9 @@ pub(crate) fn spread_shape_contours(
     }
     if !matches!(
         node.kind.as_str(),
-        "rectangle" | "ellipse" | "polygon" | "star" | "vector"
-    ) || !node.render_children().is_empty()
+        "rectangle" | "ellipse" | "polygon" | "star" | "vector" | "frame" | "section"
+    ) || (node.kind != "frame" && node.kind != "section" && !node.render_children().is_empty())
         || node.mask
-        || node.clip
         || node.vector_brush.is_some()
         || node.dynamic_stroke.is_some()
         || node.path_offset != 0.
@@ -209,9 +208,14 @@ pub(crate) fn spread_shape_contours(
     }
     let full_silhouette = has_opaque_fill(node)
         || (fx.kind == "shadow"
+            && fx.show_shadow_behind_node == Some(true)
+            && node.has_visible_fill())
+        || (fx.kind == "shadow"
             && node.knock_out_outer_shadow(fx)
             && node.effective_shadow_paint_alpha(doc.color_management) < 1.);
-    if !full_silhouette || node.strokes.iter().any(|s| s.visible && s.width > 0.) {
+    // An inside stroke is clipped to the silhouette and cannot change the
+    // spread outline. Outside/center strokes still need the morphology path.
+    if !full_silhouette || node.strokes.iter().any(|s| s.visible && s.width > 0. && s.align != "inside") {
         return Ok(None);
     }
     for earlier in &node.effects {

@@ -383,6 +383,7 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   primary?: { label: string; title?: string; active: boolean; onClick: () => void }
 }) {
   const host = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null)
+  const { uiMode } = useInterfacePreferences()
   const id = useId(), change = useRef(onOpenChange), firstFocus = useRef<'first' | 'last'>('first')
   const focusPending = useRef(false)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
@@ -440,7 +441,7 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
     {primary && <button type="button" aria-label={primary.label} data-tooltip={primary.title || primary.label} aria-pressed={primary.active} className={primary.active ? 'active' : ''} onClick={() => { dismiss(); primary.onClick() }}>{icon}</button>}
     <button ref={trigger} type="button" className={[primary ? 'tool-picker-arrow' : undefined, className].filter(Boolean).join(' ') || undefined} data-tooltip={label} aria-label={label}
       disabled={disabled} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => change.current(!open)}>{primary ? <ChevronDown size={10} /> : icon}</button>
-    {open && createPortal(<div ref={menu} id={id} className="tool-popover-content" role="menu" aria-label={label} tabIndex={-1}
+    {open && createPortal(<div ref={menu} id={id} className="tool-popover-content" data-ui-mode={uiMode} role="menu" aria-label={label} tabIndex={-1}
       style={menuStyle(position, host.current)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => {
         event.stopPropagation()

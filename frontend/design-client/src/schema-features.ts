@@ -9,6 +9,7 @@ export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'
 /** Authored schema admission shared by edits and previews; not a renderer downgrade. */
 export function hasSchema15Features(d: DesignDocument): boolean {
   for (const n of Object.values(d.nodes)) {
+    if (!n) continue
     if (n.repeat !== undefined || n.vectorBrush !== undefined || n.dynamicStroke !== undefined ||
       Object.keys(n.component?.slots || {}).length || Object.keys(n.instance?.slotContents || {}).length ||
       (n.textStyle?.textCase !== undefined && n.textStyle.textCase !== 'original') ||
@@ -18,7 +19,8 @@ export function hasSchema15Features(d: DesignDocument): boolean {
     events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
 }
 
-export function hasTextRangeAxes(n: DesignDocument['nodes'][string]): boolean {
+export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {
+  if (!n) return false
   return !!n.textRuns?.some(run => run?.variations !== undefined) ||
     Object.values(n.instance?.overrides ?? {}).some(fields =>
       Array.isArray(fields?.textRuns) && fields.textRuns.some(run => run?.variations !== undefined))
@@ -42,6 +44,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
       Boolean((b as { tiltScale?: number }).tiltScale)
     )
   for (const n of Object.values(d.nodes)) {
+    if (!n) continue
     if (
       hasTextRangeAxes(n) ||
       n.sketchFade !== undefined ||

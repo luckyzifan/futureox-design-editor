@@ -60,6 +60,8 @@ interface Rgba {
   readonly g: number
   readonly b: number
   readonly a: number
+  /** Exact CIE Y of the authored space when channels are opaque. */
+  readonly y?: number
 }
 
 const DEFAULT_CANVAS_BG: Rgba = { r: 245, g: 245, b: 245, a: 1 }
@@ -126,11 +128,26 @@ export function parseCssColorUnclamped(raw: string | undefined): Rgba | null {
     const a = colorMatch[5] === undefined ? 1 : parseColorChannel(colorMatch[5])
     if (![c1, c2, c3, a].every(Number.isFinite)) return null
     const clampedA = Math.max(0, Math.min(1, a))
+    const opaque = clampedA >= 1
+    const srgbY = (r: number, g: number, b: number) =>
+      0.2126390058715104 * transferToLinear(r) +
+      0.715168678767756 * transferToLinear(g) +
+      0.0721923153607337 * transferToLinear(b)
+    const p3Y = (r: number, g: number, b: number) =>
+      0.2289745640697488 * transferToLinear(r) +
+      0.6917385218365064 * transferToLinear(g) +
+      0.079286914093745 * transferToLinear(b)
     if (space === 'srgb') {
-      return { r: c1 * 255, g: c2 * 255, b: c3 * 255, a: clampedA }
+      return { r: c1 * 255, g: c2 * 255, b: c3 * 255, a: clampedA, ...(opaque ? { y: srgbY(c1, c2, c3) } : {}) }
     }
     if (space === 'srgb-linear') {
-      return { r: linearToSrgb(c1) * 255, g: linearToSrgb(c2) * 255, b: linearToSrgb(c3) * 255, a: clampedA }
+      return {
+        r: linearToSrgb(c1) * 255,
+        g: linearToSrgb(c2) * 255,
+        b: linearToSrgb(c3) * 255,
+        a: clampedA,
+        ...(opaque ? { y: 0.2126390058715104 * c1 + 0.715168678767756 * c2 + 0.0721923153607337 * c3 } : {}),
+      }
     }
     const lr = space === 'display-p3' ? transferToLinear(c1) : c1
     const lg = space === 'display-p3' ? transferToLinear(c2) : c2
@@ -144,6 +161,14 @@ export function parseCssColorUnclamped(raw: string | undefined): Rgba | null {
       g: linearToSrgb(sg) * 255,
       b: linearToSrgb(sb) * 255,
       a: clampedA,
+      // Display P3 red is Y=0.22897; clamping through sRGB would report 0.2126.
+      ...(opaque
+        ? {
+            y: space === 'display-p3'
+              ? p3Y(c1, c2, c3)
+              : 0.2289745640697488 * c1 + 0.6917385218365064 * c2 + 0.079286914093745 * c3,
+          }
+        : {}),
     }
   }
   const m = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/.exec(s)
@@ -168,6 +193,7 @@ export function parseCssColor(raw: string | undefined): Rgba | null {
     g: Math.max(0, Math.min(255, parsed.g)),
     b: Math.max(0, Math.min(255, parsed.b)),
     a: parsed.a,
+    ...(parsed.y !== undefined ? { y: parsed.y } : {}),
   }
 }
 
@@ -195,12 +221,16 @@ export function relativeLuminance(rgb: { r: number; g: number; b: number }): num
   )
 }
 
+function luminanceOf(color: Rgba): number {
+  return color.y !== undefined ? Math.max(0, color.y) : relativeLuminance(color)
+}
+
 /** WCAG 2.1 contrast ratio in `[1, 21]`. */
 export function wcagContrastRatio(fg: Rgba, bg: Rgba): number {
   const opaqueBg = bg.a < 1 ? compositeOver(bg, DEFAULT_CANVAS_BG) : bg
   const effectiveFg = fg.a < 1 ? compositeOver(fg, opaqueBg) : fg
-  const l1 = relativeLuminance(effectiveFg)
-  const l2 = relativeLuminance(opaqueBg)
+  const l1 = luminanceOf(effectiveFg)
+  const l2 = luminanceOf(opaqueBg)
   const lighter = Math.max(l1, l2)
   const darker = Math.min(l1, l2)
   return (lighter + 0.05) / (darker + 0.05)
@@ -354,9 +384,8 @@ export function lintDesignDocument(
         }
 
         if (ownSolid) {
-          const isLarge = options.contrast
-            ? fontSize >= 24 || (fontSize >= 56 / 3 && weight >= 700)
-            : fontSize >= 18 || (fontSize >= 14 && weight >= 700)
+          // WCAG large text is 24px regular or 18.67px (56/3) bold in CSS px.
+          const isLarge = fontSize >= 24 || (fontSize >= 56 / 3 && weight >= 700)
           const minRatio = options.contrast === 'AAA' ? (isLarge ? 4.5 : 7) : (isLarge ? 3 : 4.5)
           const ratio = wcagContrastRatio(ownSolid, inheritedBg)
           if (ratio < minRatio) {

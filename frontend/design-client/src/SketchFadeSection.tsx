@@ -53,6 +53,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return
+      if (document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
       if (commitPendingEdits(editor)) {

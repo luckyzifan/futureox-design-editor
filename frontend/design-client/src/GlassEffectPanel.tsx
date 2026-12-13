@@ -70,6 +70,16 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     if (openOnCreate) { open(); onOpened() }
   }, [openOnCreate])
   useEffect(() => {
+    if (!expanded) return
+    // Native `popover=auto` light-dismiss closes on Escape; consume the key in
+    // capture so the canvas does not clear the selection behind the panel.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && popup.current?.matches(':popover-open')) event.stopPropagation()
+    }
+    document.addEventListener('keydown', escape, true)
+    return () => document.removeEventListener('keydown', escape, true)
+  }, [expanded])
+  useEffect(() => {
     const panel = popup.current, trigger = button.current
     if (!expanded || !panel || !trigger) return
     place()

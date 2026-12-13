@@ -69,6 +69,8 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      // A foreground modal (⌘K, dialogs) owns Escape; never close behind it.
+      if (document.querySelector('[aria-modal="true"]')) return
       if (document.querySelector('.property-color-popover')) return
       event.preventDefault()
       event.stopPropagation()

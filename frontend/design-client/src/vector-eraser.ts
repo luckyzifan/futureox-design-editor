@@ -530,7 +530,37 @@ function eraseOne(
   const erased = filled ? eraseFilledNetwork(source, local) : eraseStrokeNetwork(source, local)
   if (erased === 'unchanged') return 'unchanged'
   if (!erased) return { id, kind: 'delete' }
-  return { id, kind: 'update', node: materializeEditableNetwork(node, erased) }
+  const next = materializeEditableNetwork(node, erased)
+  compactNetworkBounds(next)
+  return { id, kind: 'update', node: next }
+}
+
+/** The eraser can remove an entire side of a shape. Rebase the remaining
+ * geometry onto a tight local origin so the layer box no longer contains a
+ * strip of empty space (and child-relative transforms stay meaningful). */
+function compactNetworkBounds(node: DesignNode) {
+  const network = node.network
+  if (!network?.vertices.length) return
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const include = (point: { x: number; y: number } | undefined) => {
+    if (!point) return
+    minX = Math.min(minX, point.x); minY = Math.min(minY, point.y)
+    maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y)
+  }
+  for (const vertex of network.vertices) include(vertex)
+  for (const edge of network.edges) { include(edge.c1); include(edge.c2) }
+  if (![minX, minY, maxX, maxY].every(Number.isFinite)) return
+  const width = Math.max(0.01, maxX - minX), height = Math.max(0.01, maxY - minY)
+  const [a, b, c, d] = node.transform
+  node.transform[4] += a * minX + c * minY
+  node.transform[5] += b * minX + d * minY
+  for (const vertex of network.vertices) { vertex.x -= minX; vertex.y -= minY }
+  for (const edge of network.edges) {
+    if (edge.c1) { edge.c1.x -= minX; edge.c1.y -= minY }
+    if (edge.c2) { edge.c2.x -= minX; edge.c2.y -= minY }
+  }
+  node.width = width
+  node.height = height
 }
 
 function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[]): Circle[] {

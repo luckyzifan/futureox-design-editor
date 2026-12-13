@@ -126,6 +126,17 @@ export function ViewControls({
     }
   }, [sketch])
   useLayoutEffect(() => {
+    if (!pixelOpen) return
+    // A canvas right-click must dismiss both levels of this menu and still
+    // reach the canvas context-menu handler. Do not prevent the event.
+    const dismiss = () => {
+      setPixelOpen(false)
+      if (menu.current?.open) menu.current.open = false
+    }
+    document.addEventListener('contextmenu', dismiss, true)
+    return () => document.removeEventListener('contextmenu', dismiss, true)
+  }, [pixelOpen])
+  useLayoutEffect(() => {
     const panel = pixelList.current, trigger = pixelTrigger.current
     const body = menu.current?.querySelector('.view-menu-body')
     if (!pixelOpen || !panel || !trigger || !body) return
@@ -200,6 +211,10 @@ export function ViewControls({
         items[next]?.scrollIntoView?.({ block: 'nearest' })
       }}
       onKeyDown={(e) => {
+        // Global ⌘K belongs to the command search even while this menu is
+        // open. Stopping every key left the compositor's menu permanently
+        // armed and blocked the palette.
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return
         if (e.key === 'Escape' && menu.current?.open) {
           e.stopPropagation(); closeMenu(true); e.preventDefault(); return
         }

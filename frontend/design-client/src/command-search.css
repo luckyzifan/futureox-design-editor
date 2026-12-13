@@ -21,7 +21,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* The nested filter menu must be able to extend past the compact dialog
+     rather than being clipped by rounded-corner overflow. */
+  overflow: visible;
   border: 1px solid var(--workspace-border);
   border-radius: 14px;
   background: var(--workspace-panel);

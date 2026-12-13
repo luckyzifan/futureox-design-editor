@@ -18,6 +18,7 @@ import { canvasBlurSceneEligible } from './canvas-blur-filter'
 import { MAX_GRADIENT_STOPS } from '../../model'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import { FastPathWork } from '../../../../design-desktop/src/render-pass-work.mjs'
+import { shadowWorldOffset } from '../../shadow-offset'
 import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientFusionWorthwhile } from './gradient-paint-over'
 import { gradientPhaseFieldLayout } from './gradient-phase-field'
 
@@ -4100,8 +4101,8 @@ export class GpuRenderer {
         n.passthrough || n.captureReplay || n.textureReplay || n.sourceFilterField ||
         n.effects.some(fx => fx.visible && fx !== effect))
       return false
-    const [a, b, c, d] = n.matrix
-    if (![a * effect.x + c * effect.y, b * effect.x + d * effect.y, effect.radius, effect.spread].every(Number.isFinite))
+    const offset = shadowWorldOffset(n.matrix, effect.x, effect.y)
+    if (![offset.x, offset.y, effect.radius, effect.spread].every(Number.isFinite))
       return false
     const unit = (value: number) => value >= 0 && value <= 1
     const boundedColor = (color: string) => this.color(color).every(unit) && unit(this.alpha(color))
@@ -4122,8 +4123,8 @@ export class GpuRenderer {
         n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
         !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
         fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
-    const [a, b, c, d] = n.matrix
-    return Math.abs(a * fx.x + c * fx.y) <= 1048576 && Math.abs(b * fx.x + d * fx.y) <= 1048576 &&
+    const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+    return Math.abs(offset.x) <= 1048576 && Math.abs(offset.y) <= 1048576 &&
       this.boundedShadowLeaf(n, fx)
   }
   private shadow(source: Surface, blurredAlpha: Surface, n: GpuNode, fx: Effect, composite = false, boundedCorners = false, second?:{effect:Effect;alpha:Surface}, outputRect = n.rect) {
@@ -4141,8 +4142,8 @@ export class GpuRenderer {
       u.set(
         [
           this.scene.integratedBlur ? 1 : 0,
-          n.matrix[0] * fx.x + n.matrix[2] * fx.y,
-          n.matrix[1] * fx.x + n.matrix[3] * fx.y,
+          shadowWorldOffset(n.matrix, fx.x, fx.y).x,
+          shadowWorldOffset(n.matrix, fx.x, fx.y).y,
           fx.kind === 'inner-shadow' ? 1 : 0,
         ],
         36,
@@ -5760,7 +5761,7 @@ export class GpuRenderer {
     if (effects.length !== 1 || fx.kind !== 'shadow' || fx.spread !== 0 || fx.gradientBlur) return
     const radius = fx.radius * scale(n.matrix)
     if (!Number.isInteger(radius) || Math.fround(radius) !== radius) return
-    const dx = n.matrix[0] * fx.x + n.matrix[2] * fx.y, dy = n.matrix[1] * fx.x + n.matrix[3] * fx.y
+    const offset = shadowWorldOffset(n.matrix, fx.x, fx.y), dx = offset.x, dy = offset.y
     const consumption = this.painterBox(n.shadowOutputBox)
     if (!consumption) return
     const output = intersect(consumption, targets[0].rect)
@@ -6715,8 +6716,8 @@ export class GpuRenderer {
           cast === undefined &&
           fx.radius === 0 &&
           fx.spread === 0 &&
-          Number.isInteger(n.matrix[0] * fx.x + n.matrix[2] * fx.y) &&
-          Number.isInteger(n.matrix[1] * fx.x + n.matrix[3] * fx.y)
+          Number.isInteger(shadowWorldOffset(n.matrix, fx.x, fx.y).x) &&
+          Number.isInteger(shadowWorldOffset(n.matrix, fx.x, fx.y).y)
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
         const sourceField = this.sourceShadowField(n, fx)
         let filteredAlpha: Surface | undefined
@@ -7533,8 +7534,8 @@ export class GpuRenderer {
           u.set([0, ...this.color(fx.color)], 28)
           u[32] = fx.opacity * this.alpha(fx.color)
           if (fx.shadowKnockout) u[41] = 1 / (n.shadowPaintAlpha ?? 1)
-          u.set([0, n.matrix[0] * fx.x + n.matrix[2] * fx.y,
-            n.matrix[1] * fx.x + n.matrix[3] * fx.y, inner ? 1 : 0], 36)
+          const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+          u.set([0, offset.x, offset.y, inner ? 1 : 0], 36)
         })
         if (filtered !== silhouette) this.release(filtered)
         const result = inner ? this.compose(shadow, layer, 'normal', 1, undefined, output)
@@ -7875,8 +7876,9 @@ export class GpuRenderer {
         const shadowOut = shrinkShadow ? consumedOutput! : n.rect
         let blurOutput: Rect | undefined
         if (shrinkShadow) {
-          const dx = n.matrix[0] * fx.x + n.matrix[2] * fx.y
-          const dy = n.matrix[1] * fx.x + n.matrix[3] * fx.y
+          const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+          const dx = offset.x
+          const dy = offset.y
           if (Number.isFinite(dx) && Number.isFinite(dy)) {
             const left = Math.floor(shadowOut.x - dx) - 2
             const top = Math.floor(shadowOut.y - dy) - 2

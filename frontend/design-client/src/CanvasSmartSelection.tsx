@@ -153,14 +153,14 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const screen=(p:Point)=>({x:p.x*view.zoom+view.x,y:p.y*view.zoom+view.y})
   const tidyCorner = visible && showTidy && areaBox ? screen({ x: areaBox.x + areaBox.width, y: areaBox.y + areaBox.height }) : null
   const tidyLeft = tidyCorner ? Math.max(8, Math.min(tidyCorner.x + 6, Math.max(8, size.width - 36))) : 0
-  const tidyTop = tidyCorner ? Math.max(8, Math.min(tidyCorner.y + 6, Math.max(8, size.height - 36))) : 0
+  const tidyTop = tidyCorner ? Math.max(8, Math.min(tidyCorner.y + 6, Math.max(8, size.height - (uiMode === 'figma' ? 64 : 8) - 36))) : 0
   const dragAxis = active.current?.axis
   const labelWidth = label ? Math.max(36, label.text.length * 7 + 14) : 0
   const labelPos = label ? (() => {
     const raw = screen(label.point)
     return {
       x: Math.max(8, Math.min(raw.x + 15, Math.max(8, size.width - labelWidth - 8))),
-      y: Math.max(8, Math.min(raw.y - 20, Math.max(8, size.height - 32))),
+      y: Math.max(8, Math.min(raw.y - 20, Math.max(8, size.height - 32 - (uiMode === 'figma' ? 64 : 8)))),
     }
   })() : null
   return <div ref={host} className="canvas-smart-selection" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>

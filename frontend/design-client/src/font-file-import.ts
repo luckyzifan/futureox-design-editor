@@ -8,7 +8,7 @@ import type { DesignDocument } from './model'
 import { translateProperty } from './property-interface-messages'
 import { bytesToBase64 as encodeBase64, digestToHex } from './shared/encoding'
 
-export const FONT_IMPORT_ACCEPT = '.ttf,.otf,.ttc,.otc'
+export const FONT_IMPORT_ACCEPT = '.ttf,.otf,.ttc,.otc,.woff,.woff2'
 export const MAX_IMPORT_FONT_BYTES = 20 * 1024 * 1024
 export const MAX_DOCUMENT_FONT_RESOURCES = 32
 
@@ -51,6 +51,13 @@ type RawKernelFace = {
   axes?: ParsedFontAxis[]
 }
 
+/** WOFF/WOFF2 are valid font containers but ttf-parser only reads SFNT bytes. */
+function isWoffContainer(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 4 &&
+    ((bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && bytes[3] === 0x46) ||
+      (bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && bytes[3] === 0x32))
+}
+
 async function sha256Hex(bytes: Uint8Array, request?: ImportRequest): Promise<string> {
   const digest = await (request
     ? importStep(request, () => crypto.subtle.digest('SHA-256', bytes as BufferSource))
@@ -70,8 +77,22 @@ export async function parseFontFileBytes(
   if (bytes.byteLength > MAX_IMPORT_FONT_BYTES) {
     throw new Error(translateProperty('字体文件超过 20 MB', locale))
   }
+  if (isWoffContainer(bytes)) {
+    // Fail closed with an actionable message instead of the raw English
+    // "Invalid font face" that ttf-parser would report for wOF2 bytes.
+    throw new Error(translateProperty('暂不支持 WOFF/WOFF2 字体，请先转换为 TTF/OTF', locale))
+  }
   await (request ? importStep(request, () => initializeKernelModule()) : initializeKernelModule())
-  const rawFaces = JSON.parse(font_faces_json(bytes)) as RawKernelFace[]
+  let rawFaces: RawKernelFace[]
+  try {
+    rawFaces = JSON.parse(font_faces_json(bytes)) as RawKernelFace[]
+  } catch (error) {
+    // Preserve the localized budget message, localize parser failures.
+    const message = error instanceof Error ? error.message : String(error)
+    if (/exceeds 20 MiB/i.test(message)) throw new Error(translateProperty('字体文件超过 20 MB', locale))
+    if (/collection exceeds 256 faces/i.test(message)) throw new Error(translateProperty('字体集合超过 256 个字形切面', locale))
+    throw new Error(translateProperty('无法解析字体文件', locale))
+  }
   if (!Array.isArray(rawFaces) || rawFaces.length === 0) {
     throw new Error(translateProperty('字体文件中没有可用字形', locale))
   }
@@ -217,8 +238,9 @@ export function installAndApplyImportedFonts(
   editor: Editor,
   ids: readonly string[],
   faces: readonly ImportedFontFace[],
-  options: FontEditOptions & { preferredWeight?: number; preferredItalic?: boolean } = {},
+  options: FontEditOptions & { preferredWeight?: number; preferredItalic?: boolean; locale?: 'zh-CN' | 'en' } = {},
 ): BatchFontImportResult {
+  const locale = options.locale ?? 'zh-CN'
   if (faces.length === 0) {
     return { installedCount: 0, skippedCap: 0, families: [] }
   }
@@ -233,7 +255,7 @@ export function installAndApplyImportedFonts(
     primaryCandidate.id,
   )
   if (accepted.length === 0) {
-    throw new Error('字体资源超过 32 项')
+    throw new Error(translateProperty('字体资源超过 32 项', locale))
   }
   const primary = accepted.find((f) => f.id === primaryCandidate.id) ?? accepted[0]!
   const families = [...new Set(accepted.map((f) => f.familyName))]
@@ -245,7 +267,12 @@ export function installAndApplyImportedFonts(
       editor,
       ids,
       primary.id,
-      { matchSourceFonts: true, detachSharedStyle: options.detachSharedStyle },
+      {
+        matchSourceFonts: true,
+        detachSharedStyle: options.detachSharedStyle,
+        weight: primary.weight,
+        italic: primary.italic,
+      },
       primary.resource,
     )
     return {
@@ -276,6 +303,8 @@ export function installAndApplyImportedFonts(
       {
         matchSourceFonts: true,
         detachSharedStyle: options.detachSharedStyle,
+        weight: primary.weight,
+        italic: primary.italic,
         extraResources: accepted.map((f) => ({ id: f.id, resource: f.resource })),
         extraSourceMatches: sourceMatches,
       },

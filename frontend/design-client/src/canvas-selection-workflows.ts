@@ -1,4 +1,4 @@
-import { allParents, apply, contours, intersects, pointInContours, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
+import { allParents, apply, contours, intersects, pointInContours, strokeWalks, walkPoints, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
@@ -53,33 +53,66 @@ function segmentCrosses(a: Point, b: Point, c: Point, d: Point): boolean {
     o3 === 0 && onSegment(c, a, d) || o4 === 0 && onSegment(c, b, d)
 }
 
-/** World outline for a leaf's actual directed geometry. Containers, groups
- * and booleans keep their authored frame bounds. */
-function marqueeOutline(document: DesignDocument, entry: SceneEntry): Point[] | null {
+/** A marquee outline is a list of independent subpaths. Open paths must not be
+ * treated as a closed filled contour, and separate subpaths must not be bridged
+ * into one polygon. Containers contribute their transformed oriented box so a
+ * rotated frame is hit by its actual rectangle, not its larger AABB. */
+type MarqueeOutline = { loops: { points: Point[]; closed: boolean }[]; filled: boolean }
+
+function marqueeOutline(document: DesignDocument, entry: SceneEntry): MarqueeOutline | null {
   const node = document.nodes[entry.id]
-  if (!node || node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
-      node.booleanOperation || node.component || node.instance || node.componentSet) return null
+  if (!node) return null
+  const container = node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
+    node.booleanOperation || node.component || node.instance || node.componentSet
+  if (container) {
+    // Unrotated containers keep the cheaper axis-aligned bounds path.
+    if (entry.matrix[1] === 0 && entry.matrix[2] === 0) return null
+    const corners = [
+      { x: 0, y: 0 }, { x: node.width, y: 0 },
+      { x: node.width, y: node.height }, { x: 0, y: node.height },
+    ].map(point => apply(entry.matrix, point))
+    return { loops: [{ points: corners, closed: true }], filled: true }
+  }
   if (node.kind === 'line' && !node.network)
-    return [{ x: 0, y: 0 }, { x: node.width, y: node.height }].map(point => apply(entry.matrix, point))
-  const loops = contours(node)
+    return {
+      loops: [{ points: [{ x: 0, y: 0 }, { x: node.width, y: node.height }].map(point => apply(entry.matrix, point)), closed: false }],
+      filled: false,
+    }
+  if (node.network) {
+    const loops = strokeWalks(node.network).map(walk => ({
+      points: walkPoints(node.network!, walk).map(point => apply(entry.matrix, point)),
+      closed: walk.closed,
+    })).filter(loop => loop.points.length >= 2)
+    if (loops.length) {
+      return {
+        loops,
+        filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0),
+      }
+    }
+  }
+  const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
   if (!loops.length) return null
-  return loops.flat().map(point => apply(entry.matrix, point))
+  return { loops, filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0) }
 }
 
-function outlineIntersectsArea(outline: readonly Point[], area: Bounds): boolean {
-  if (outline.some(point => insideBounds(point, area))) return true
+function outlineIntersectsArea(outline: MarqueeOutline, area: Bounds): boolean {
   const corners = [
     { x: area.x, y: area.y }, { x: area.x + area.width, y: area.y },
     { x: area.x + area.width, y: area.y + area.height }, { x: area.x, y: area.y + area.height },
   ]
-  if (outline.length >= 3 && corners.some(corner => pointInContours(corner, [outline as Point[]]))) return true
-  if (outline.length === 2)
-    return corners.some((corner, index) =>
-      segmentCrosses(outline[0], outline[1], corner, corners[(index + 1) % corners.length]))
-  for (let index = 0; index < outline.length; index++) {
-    const a = outline[index], b = outline[(index + 1) % outline.length]
-    for (let edge = 0; edge < corners.length; edge++)
-      if (segmentCrosses(a, b, corners[edge], corners[(edge + 1) % corners.length])) return true
+  for (const loop of outline.loops) {
+    const points = loop.points
+    if (points.some(point => insideBounds(point, area))) return true
+    if (outline.filled && loop.closed && points.length >= 3 &&
+        corners.some(corner => pointInContours(corner, [points]))) return true
+    // A marquee wholly inside a hollow stroke-only shape must not select it:
+    // only actual path segments count for unfilled contours.
+    const edges = points.length === 2 ? 1 : loop.closed ? points.length : points.length - 1
+    for (let index = 0; index < edges; index++) {
+      const a = points[index], b = points[(index + 1) % points.length]
+      for (let edge = 0; edge < corners.length; edge++)
+        if (segmentCrosses(a, b, corners[edge], corners[(edge + 1) % corners.length])) return true
+    }
   }
   return false
 }
@@ -91,7 +124,9 @@ function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bo
 
 function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Bounds): boolean {
   const outline = marqueeOutline(document, entry)
-  return outline ? outline.every(point => insideBounds(point, area)) : boundsInside(entry.bounds, area)
+  return outline
+    ? outline.loops.every(loop => loop.points.every(point => insideBounds(point, area)))
+    : boundsInside(entry.bounds, area)
 }
 
 /** Toggle matching layers inside the marquee. Null means the selection has no
@@ -147,7 +182,11 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
     if (matched !== null) return matched
   }
   const scopedFrame = !options.deep && options.scope && document.nodes[options.scope] ? options.scope : null
-  const scope = options.topLevel ? page : scopedFrame ?? marqueeScope(document, page, origin, parents)
+  // A new non-incremental marquee starts at the page roots even when the
+  // pointerdown cleared a selection that lived inside a frame. Additive/toggle
+  // marquees keep their origin scope.
+  const fresh = !options.deep && !options.additive && !options.toggle && !scopedFrame
+  const scope = options.topLevel ? page : fresh ? page : scopedFrame ?? marqueeScope(document, page, origin, parents)
   // Forced X starts inside an occupied hierarchy. Removing only its leaf
   // would accidentally promote its container when no other child intersects.
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])

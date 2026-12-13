@@ -19,14 +19,21 @@ export const download = (name: string, blob: Blob) => {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
+/** Browser download names cannot contain path/OS-reserved characters and a
+ * document already ending in `.fd` must not become `.fd.fd`. */
+export function documentDownloadName(name: string) {
+  const safe = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '')
+  const base = safe || 'design'
+  return /\.fd$/i.test(base) ? base : `${base}.fd`
+}
 export function exportDocument(doc: DesignDocument) {
-  download(`${doc.name}.fd`, new Blob([new Uint8Array(forma_encode_json(JSON.stringify(doc))).buffer], { type: 'application/vnd.futureox-desgin' }))
+  download(documentDownloadName(doc.name), new Blob([new Uint8Array(forma_encode_json(JSON.stringify(doc))).buffer], { type: 'application/vnd.futureox-desgin' }))
 }
 export async function exportDocumentAsync(doc: DesignDocument, signal?: AbortSignal) {
   const bytes = typeof Worker === 'function'
     ? await exportFdInWorker(doc, signal)
     : new Uint8Array(forma_encode_json(JSON.stringify(doc)))
-  download(`${doc.name}.fd`, new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.futureox-desgin' }))
+  download(documentDownloadName(doc.name), new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.futureox-desgin' }))
 }
 export async function readDocument(file: File) {
   return (await readDesignFile(file)).document
