@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::task::JoinSet;
 
-use crate::assistant::{local_turn, remote_turn, ModelTurn, ProviderFailure, ToolCall};
+use crate::assistant::{local_turn, remote_turn, ModelTurn, ProviderFailure, ToolCall, TurnPrivacy};
 use crate::items::{item_id, McpToolCallStatus, MessagePhase, TurnItem};
 use crate::operations::{expand_tool, DesignContext, Operation};
 use crate::providers::{Provider, ProviderKind};
@@ -29,6 +29,8 @@ pub struct TurnOutcome {
     pub failure: Option<ProviderFailure>,
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_turn(
     http: &reqwest::Client,
     provider: &Provider,
@@ -39,9 +41,51 @@ pub async fn run_turn(
     cancel: &AtomicBool,
     use_local_rules: bool,
 ) -> Result<TurnOutcome, String> {
-    run_turn_db(http, provider, message, earlier, ctx, prior, cancel, &crate::ccswitch::default_db().await, use_local_rules).await
+    let privacy = TurnPrivacy::default();
+    run_turn_db_with_privacy(
+        http,
+        provider,
+        message,
+        earlier,
+        ctx,
+        prior,
+        cancel,
+        &crate::ccswitch::default_db().await,
+        use_local_rules,
+        &privacy,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn_with_privacy(
+    http: &reqwest::Client,
+    provider: &Provider,
+    message: &str,
+    earlier: &str,
+    ctx: &DesignContext,
+    prior: &[TurnItem],
+    cancel: &AtomicBool,
+    use_local_rules: bool,
+    privacy: &TurnPrivacy,
+) -> Result<TurnOutcome, String> {
+    run_turn_db_with_privacy(
+        http,
+        provider,
+        message,
+        earlier,
+        ctx,
+        prior,
+        cancel,
+        &crate::ccswitch::default_db().await,
+        use_local_rules,
+        privacy,
+    )
+    .await
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_turn_db(
     http: &reqwest::Client,
     provider: &Provider,
@@ -52,6 +96,23 @@ pub async fn run_turn_db(
     cancel: &AtomicBool,
     switch_db: &std::path::Path,
     use_local_rules: bool,
+) -> Result<TurnOutcome, String> {
+    let privacy = TurnPrivacy::default();
+    run_turn_db_with_privacy(http, provider, message, earlier, ctx, prior, cancel, switch_db, use_local_rules, &privacy).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn_db_with_privacy(
+    http: &reqwest::Client,
+    provider: &Provider,
+    message: &str,
+    earlier: &str,
+    ctx: &DesignContext,
+    prior: &[TurnItem],
+    cancel: &AtomicBool,
+    switch_db: &std::path::Path,
+    use_local_rules: bool,
+    privacy: &TurnPrivacy,
 ) -> Result<TurnOutcome, String> {
     if message.trim().is_empty() || message.chars().count() > 4000 {
         return Err("message must be 1–4000 characters".into());
@@ -64,6 +125,7 @@ pub async fn run_turn_db(
     let mut target = ctx.target_page_id.clone().unwrap_or_else(|| ctx.current_page_id.clone());
     let mut summary = String::new();
     let mut active = provider.clone();
+    let mut active_force_remote = false;
     if use_local_rules {
         active.kind = ProviderKind::Local;
     }
@@ -71,17 +133,25 @@ pub async fn run_turn_db(
     if !use_local_rules && provider.kind == ProviderKind::CcSwitch {
         let mut connected = false;
         let mut last_failure = None;
-        for candidate in crate::ccswitch::candidate_providers(provider, switch_db).await {
+        for resolved in crate::ccswitch::candidate_providers_with_meta(provider, switch_db).await {
             if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
-            match sample(http, &candidate, message, earlier, &items, &skills, ctx).await {
+            let candidate = resolved.provider;
+            match sample(http, &candidate, message, earlier, &items, &skills, ctx, privacy, resolved.via_proxy).await {
                 Ok(turn) => {
                     assistant_name = format!("ccswitch:{}:{}", assistant_label(&candidate), candidate.name);
                     active = candidate;
+                    active_force_remote = resolved.via_proxy;
                     primed = Some(turn);
                     connected = true;
                     break;
                 }
-                Err(error) => last_failure = Some(error),
+                Err(error) => {
+                    let is_privacy_blocked = error.code == "privacy_blocked";
+                    last_failure = Some(error);
+                    if is_privacy_blocked {
+                        break;
+                    }
+                }
             }
         }
         if !connected {
@@ -92,7 +162,11 @@ pub async fn run_turn_db(
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        let sampled = if let Some(turn) = primed.take() { Ok(turn) } else { sample(http, &active, message, earlier, &items, &skills, ctx).await };
+        let sampled = if let Some(turn) = primed.take() {
+            Ok(turn)
+        } else {
+            sample(http, &active, message, earlier, &items, &skills, ctx, privacy, active_force_remote).await
+        };
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -141,11 +215,22 @@ fn failure_outcome(mut items: Vec<TurnItem>, skills: Vec<SkillId>, assistant: St
     }
 }
 
-async fn sample(http: &reqwest::Client, provider: &Provider, message: &str, earlier: &str, items: &[TurnItem], skills: &[SkillId], ctx: &DesignContext) -> Result<ModelTurn, ProviderFailure> {
+#[allow(clippy::too_many_arguments)]
+async fn sample(
+    http: &reqwest::Client,
+    provider: &Provider,
+    message: &str,
+    earlier: &str,
+    items: &[TurnItem],
+    skills: &[SkillId],
+    ctx: &DesignContext,
+    privacy: &TurnPrivacy,
+    force_remote: bool,
+) -> Result<ModelTurn, ProviderFailure> {
     if provider.kind == ProviderKind::Local {
         return Ok(local_turn(message, earlier, items, skills, ctx));
     }
-    remote_turn(http, provider, message, skills, items, ctx).await
+    remote_turn(http, provider, message, skills, items, ctx, privacy, force_remote).await
 }
 
 async fn execute_calls(calls: &[ToolCall], message: &str, ctx: &DesignContext, cancel: &AtomicBool) -> Result<(Vec<TurnItem>, Vec<Operation>, Option<String>, String), String> {

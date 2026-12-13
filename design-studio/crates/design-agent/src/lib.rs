@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{KeepAlive, Sse},
         IntoResponse, Response,
@@ -49,8 +51,9 @@ pub use stream::{
 };
 pub use usage::{UsageBucket, UsageCallRecord, UsageLedger, UsageSummary};
 
+use assistant::TurnPrivacy;
 use providers::ProviderSet;
-use turn::run_turn;
+use turn::run_turn_with_privacy;
 
 #[derive(Clone)]
 pub struct AgentCore {
@@ -65,6 +68,7 @@ struct Inner {
     cooldowns: Arc<RwLock<CooldownTracker>>,
     usage: Arc<RwLock<UsageLedger>>,
     privacy_salt: u64,
+    auth_token: String,
     http: reqwest::Client,
     stream_http: reqwest::Client,
 }
@@ -148,8 +152,120 @@ fn fresh_salt() -> u64 {
     u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]])
 }
 
+fn fresh_auth_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn valid_auth_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    trimmed.len() >= 16 && trimmed.len() <= 512 && !trimmed.chars().any(|ch| ch.is_control())
+}
+
+fn resolve_env_auth_token() -> String {
+    match std::env::var("DESIGN_AGENT_AUTH_TOKEN") {
+        Ok(raw) if valid_auth_token(&raw) => raw.trim().to_string(),
+        _ => fresh_auth_token(),
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let len_diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = 0;
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff == 0 && len_diff == 0)
+}
+
+pub fn is_allowed_loopback_host(raw: &str) -> bool {
+    let host = raw.trim();
+    if host.is_empty()
+        || host.len() > 255
+        || host.chars().any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '@' | '/' | '\\' | '?' | '#'))
+    {
+        return false;
+    }
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !addr.parse::<std::net::Ipv6Addr>().is_ok_and(|v6| v6.is_loopback()) {
+            return false;
+        }
+        if after.is_empty() {
+            return true;
+        }
+        return after
+            .strip_prefix(':')
+            .and_then(|port| port.parse::<u16>().ok())
+            .is_some_and(|port| port > 0);
+    }
+    let (name, port_opt) = match host.split_once(':') {
+        Some((name, port)) => {
+            if port.contains(':') {
+                return false;
+            }
+            (name, Some(port))
+        }
+        None => (host, None),
+    };
+    if let Some(port) = port_opt {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if !port.parse::<u16>().is_ok_and(|p| p > 0) {
+            return false;
+        }
+    }
+    if let Ok(v4) = name.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback();
+    }
+    let lower = name.to_ascii_lowercase();
+    lower == "localhost"
+}
+
+async fn enforce_loopback_auth(State(core): State<AgentCore>, req: Request, next: Next) -> Response {
+    let host_ok = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_allowed_loopback_host);
+    if !host_ok {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden host" }))).into_response();
+    }
+    if let Some(origin) = req.headers().get(header::ORIGIN) {
+        let origin_ok = origin.to_str().ok().is_some_and(privacy::is_local_url);
+        if !origin_ok {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden origin" }))).into_response();
+        }
+    }
+    let auth_ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("Bearer "))
+        .is_some_and(|supplied| constant_time_eq(supplied.as_bytes(), core.inner.auth_token.as_bytes()));
+    if !auth_ok {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" }))).into_response();
+    }
+    next.run(req).await
+}
+
 impl AgentCore {
     pub fn from_providers(set: ProviderSet) -> Self {
+        Self::from_providers_with_token(set, fresh_auth_token())
+    }
+
+    pub fn from_providers_with_token(set: ProviderSet, token: impl Into<String>) -> Self {
+        let raw_token = token.into();
+        let auth_token = if valid_auth_token(&raw_token) {
+            raw_token.trim().to_string()
+        } else {
+            fresh_auth_token()
+        };
         let (http, stream_http) = build_clients();
         Self {
             inner: Arc::new(Inner {
@@ -160,6 +276,7 @@ impl AgentCore {
                 cooldowns: Arc::new(RwLock::new(CooldownTracker::default())),
                 usage: Arc::new(RwLock::new(UsageLedger::default())),
                 privacy_salt: fresh_salt(),
+                auth_token,
                 http,
                 stream_http,
             }),
@@ -167,7 +284,15 @@ impl AgentCore {
     }
 
     pub fn from_env() -> Self {
-        Self::from_providers(ProviderSet::from_env())
+        Self::from_providers_with_token(ProviderSet::from_env(), resolve_env_auth_token())
+    }
+
+    pub fn from_env_with_token(token: impl Into<String>) -> Self {
+        Self::from_providers_with_token(ProviderSet::from_env(), token)
+    }
+
+    pub fn auth_token(&self) -> &str {
+        &self.inner.auth_token
     }
 
     pub fn router(self) -> Router {
@@ -193,14 +318,35 @@ impl AgentCore {
             .route("/v1/chat/stream", post(chat_stream_handler))
             .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
 
-        standard.merge(streaming).with_state(self)
+        standard
+            .merge(streaming)
+            .layer(middleware::from_fn_with_state(self.clone(), enforce_loopback_auth))
+            .with_state(self)
     }
 
     pub async fn turn(&self, request: TurnRequest) -> Result<TurnResponse, String> {
         if !valid_session(&request.session_id) {
             return Err("session id must be 1–64 letters, numbers, - or _".into());
         }
-        let provider = self.inner.providers.read().await.active().cloned().ok_or("no active provider")?;
+        let (provider, known_secrets) = {
+            let set = self.inner.providers.read().await;
+            let provider = set.active().cloned().ok_or("no active provider")?;
+            let mut secrets = Vec::new();
+            for p in &set.items {
+                for s in p.effective_secrets() {
+                    if s.len() >= 8 {
+                        secrets.push(s);
+                    }
+                }
+            }
+            (provider, secrets)
+        };
+        let privacy_cfg = self.inner.config.read().await.privacy.clone();
+        let privacy = TurnPrivacy {
+            config: privacy_cfg,
+            known_secrets,
+            salt: self.inner.privacy_salt,
+        };
         let prior = self.inner.sessions.read().await.get(&request.session_id).cloned().unwrap_or_default();
         let earlier = if prior.is_empty() {
             request.history.join("\n")
@@ -216,7 +362,18 @@ impl AgentCore {
         };
         let cancel = turn::new_cancel();
         self.inner.cancels.write().await.insert(request.session_id.clone(), Arc::clone(&cancel));
-        let outcome = run_turn(&self.inner.http, &provider, &request.message, &earlier, &request.context, &prior, &cancel, request.use_local_rules).await;
+        let outcome = run_turn_with_privacy(
+            &self.inner.http,
+            &provider,
+            &request.message,
+            &earlier,
+            &request.context,
+            &prior,
+            &cancel,
+            request.use_local_rules,
+            &privacy,
+        )
+        .await;
         self.inner.cancels.write().await.remove(&request.session_id);
         let outcome = outcome?;
         let new_items = outcome.items[prior.len()..].to_vec();
@@ -274,7 +431,7 @@ async fn list_presets() -> Json<Value> {
 }
 
 async fn turn_handler(State(core): State<AgentCore>, Json(request): Json<TurnRequest>) -> Result<Json<TurnResponse>, ApiError> {
-    core.turn(request).await.map(Json).map_err(ApiError)
+    core.turn(request).await.map(Json).map_err(ApiError::bad_request)
 }
 
 async fn chat_stream_handler(
@@ -282,7 +439,7 @@ async fn chat_stream_handler(
     Json(request): Json<ChatStreamRequest>,
 ) -> Result<Response, ApiError> {
     if !valid_session(&request.session_id) {
-        return Err(ApiError("session id must be 1–64 letters, numbers, - or _".into()));
+        return Err(ApiError::bad_request("session id must be 1–64 letters, numbers, - or _".into()));
     }
     let config = core.inner.config.read().await.clone();
     let (candidates, known_secrets) = {
@@ -300,7 +457,7 @@ async fn chat_stream_handler(
         (candidates, secrets)
     };
     if candidates.is_empty() {
-        return Err(ApiError("no active provider".into()));
+        return Err(ApiError::bad_request("no active provider".into()));
     }
     let cancel = turn::new_cancel();
     let session_id = request.session_id.clone();
@@ -348,21 +505,21 @@ async fn list_providers(State(core): State<AgentCore>) -> Json<Value> {
 }
 
 async fn upsert_provider(State(core): State<AgentCore>, Json(provider): Json<Provider>) -> Result<Json<Value>, ApiError> {
-    core.inner.providers.write().await.upsert(provider).map_err(ApiError)?;
+    core.inner.providers.write().await.upsert(provider).map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn activate_provider(State(core): State<AgentCore>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let profile = body.get("profile_id").and_then(Value::as_str).unwrap_or("");
-    core.inner.providers.write().await.activate_with_profile(id, profile).map_err(ApiError)?;
+    core.inner.providers.write().await.activate_with_profile(id, profile).map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn remove_provider(State(core): State<AgentCore>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let mut providers = core.inner.providers.write().await;
-    let active = providers.remove(id).map_err(ApiError)?;
+    let active = providers.remove(id).map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true, "active": active })))
 }
 
@@ -387,17 +544,76 @@ async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<Mod
         .filter(|s| !s.trim().is_empty())
         .or_else(|| saved.as_ref().map(|p| p.base_for_wire(wire)))
         .unwrap_or("");
-    let secret = req
+    let explicit_secret = req
         .secret
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| saved.as_ref().map(|p| p.secret.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let using_saved_secret = explicit_secret.is_none()
+        && saved.as_ref().is_some_and(|p| p.has_any_secret());
+    if using_saved_secret {
+        let provider = saved.as_ref().expect("checked is_some_and");
+        if !provider.matches_saved_origin(base) {
+            return Err(ApiError::forbidden(
+                "拒绝向偏离已存源站的地址发送已保存的密钥，请重新填写密钥。".into(),
+            ));
+        }
+    }
+    let secret = explicit_secret
+        .or_else(|| {
+            saved.as_ref().and_then(|p| {
+                let s = p.secret.trim();
+                if !s.is_empty() {
+                    Some(s)
+                } else {
+                    p.secrets.iter().map(String::as_str).map(str::trim).find(|k| !k.is_empty())
+                }
+            })
+        })
         .unwrap_or("");
     let full_url = req.full_url || saved.as_ref().is_some_and(|p| p.full_url);
     let models = providers::fetch_upstream_models(&core.inner.http, wire, base, secret, full_url)
         .await
-        .map_err(ApiError)?;
+        .map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "models": models })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrivacyConfigUpdate {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    strict_entropy: Option<bool>,
+    #[serde(default)]
+    restore_on_return: Option<bool>,
+    #[serde(default)]
+    skip_localhost: Option<bool>,
+    #[serde(default)]
+    kind_actions: Option<HashMap<String, PrivacyAction>>,
+    /// `None` (omitted) preserves existing custom secrets; `Some([])` clears them.
+    #[serde(default)]
+    custom_secrets: Option<Vec<String>>,
+    /// `None` (omitted) preserves existing allowlist; `Some([])` clears it.
+    #[serde(default)]
+    allowlist: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GatewayConfigUpdate {
+    #[serde(default)]
+    auto_fallback: Option<bool>,
+    #[serde(default)]
+    fallback_order: Option<Vec<String>>,
+    #[serde(default)]
+    cooldown_secs: Option<u64>,
+    #[serde(default)]
+    default_permission_mode: Option<String>,
+    #[serde(default)]
+    auto_compact_tokens: Option<u64>,
+    #[serde(default)]
+    privacy: Option<PrivacyConfigUpdate>,
 }
 
 async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
@@ -414,17 +630,58 @@ async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
     })
 }
 
-async fn update_config(State(core): State<AgentCore>, Json(mut next): Json<GatewayConfig>) -> Json<GatewayConfigView> {
-    next.cooldown_secs = next.cooldown_secs.min(3600);
-    next.auto_compact_tokens = next.auto_compact_tokens.clamp(4_000, 500_000);
-    if !matches!(next.default_permission_mode.as_str(), "auto" | "ask" | "plan") {
-        next.default_permission_mode = "auto".into();
-    }
+async fn update_config(State(core): State<AgentCore>, Json(update): Json<GatewayConfigUpdate>) -> Json<GatewayConfigView> {
     let mut guard = core.inner.config.write().await;
-    if next.privacy.custom_secrets.is_empty() && !guard.privacy.custom_secrets.is_empty() {
-        next.privacy.custom_secrets = guard.privacy.custom_secrets.clone();
+    if let Some(auto_fallback) = update.auto_fallback {
+        guard.auto_fallback = auto_fallback;
     }
-    *guard = next;
+    if let Some(fallback_order) = update.fallback_order {
+        guard.fallback_order = fallback_order;
+    }
+    if let Some(cooldown_secs) = update.cooldown_secs {
+        guard.cooldown_secs = cooldown_secs.min(3600);
+    }
+    if let Some(auto_compact_tokens) = update.auto_compact_tokens {
+        guard.auto_compact_tokens = auto_compact_tokens.clamp(4_000, 500_000);
+    }
+    if let Some(mode) = update.default_permission_mode {
+        guard.default_permission_mode = if matches!(mode.as_str(), "auto" | "ask" | "plan") {
+            mode
+        } else {
+            "auto".into()
+        };
+    }
+    if let Some(p) = update.privacy {
+        if let Some(enabled) = p.enabled {
+            guard.privacy.enabled = enabled;
+        }
+        if let Some(strict_entropy) = p.strict_entropy {
+            guard.privacy.strict_entropy = strict_entropy;
+        }
+        if let Some(restore_on_return) = p.restore_on_return {
+            guard.privacy.restore_on_return = restore_on_return;
+        }
+        if let Some(skip_localhost) = p.skip_localhost {
+            guard.privacy.skip_localhost = skip_localhost;
+        }
+        if let Some(kind_actions) = p.kind_actions {
+            guard.privacy.kind_actions = kind_actions;
+        }
+        if let Some(custom_secrets) = p.custom_secrets {
+            guard.privacy.custom_secrets = custom_secrets
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Some(allowlist) = p.allowlist {
+            guard.privacy.allowlist = allowlist
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
     let cd = core.inner.cooldowns.read().await;
     Json(GatewayConfigView {
         auto_fallback: guard.auto_fallback,
@@ -472,10 +729,24 @@ async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
     Json(ccswitch::load_catalog(&ccswitch::default_db().await).await.snapshot())
 }
 
-struct ApiError(String);
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn bad_request(message: String) -> Self {
+        Self { status: StatusCode::BAD_REQUEST, message }
+    }
+
+    fn forbidden(message: String) -> Self {
+        Self { status: StatusCode::FORBIDDEN, message }
+    }
+}
+
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": self.0 }))).into_response()
+        (self.status, Json(json!({ "error": self.message }))).into_response()
     }
 }
 
@@ -487,13 +758,55 @@ pub fn bind_failure(bind: &str, error: &std::io::Error) -> String {
     }
 }
 
+fn read_auth_token_from_stdin() -> Result<String, String> {
+    use std::io::Read as _;
+    let mut stdin = std::io::stdin().lock();
+    let mut buf = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        match stdin.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                if buf.len() >= 512 {
+                    return Err("AGENT_AUTH bearer token on stdin exceeds 512 bytes".into());
+                }
+                buf.push(byte[0]);
+            }
+            Err(error) => return Err(format!("AGENT_AUTH failed reading bearer token from stdin: {error}")),
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let token = String::from_utf8(buf).map_err(|_| "AGENT_AUTH bearer token on stdin must be valid UTF-8".to_string())?;
+    if !valid_auth_token(&token) {
+        return Err("AGENT_AUTH missing or invalid bearer token on stdin".into());
+    }
+    Ok(token.trim().to_string())
+}
+
 pub async fn serve(bind: &str) -> Result<(), String> {
-    serve_with_stdin_watch(bind, false).await
+    serve_with_options(bind, false, false).await
 }
 
 pub async fn serve_with_stdin_watch(bind: &str, watch_stdin: bool) -> Result<(), String> {
+    serve_with_options(bind, watch_stdin, false).await
+}
+
+pub async fn serve_with_options(bind: &str, watch_stdin: bool, auth_stdin: bool) -> Result<(), String> {
+    let core = if auth_stdin {
+        let token = tokio::task::spawn_blocking(read_auth_token_from_stdin)
+            .await
+            .map_err(|error| format!("AGENT_AUTH {error}"))??;
+        AgentCore::from_env_with_token(token)
+    } else {
+        AgentCore::from_env()
+    };
     if !watch_stdin {
-        return serve_until(bind, std::future::pending()).await;
+        return serve_core_until(bind, core, std::future::pending()).await;
     }
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     // When Electron holds the write end of stdin open, a normal shutdown or a
@@ -517,7 +830,7 @@ pub async fn serve_with_stdin_watch(bind: &str, watch_stdin: bool) -> Result<(),
             std::process::exit(0);
         })
         .map_err(|error| format!("AGENT_WATCH {error}"))?;
-    serve_until(bind, async move {
+    serve_core_until(bind, core, async move {
         let _ = rx.await;
     })
     .await
@@ -527,11 +840,17 @@ pub async fn serve_until<F>(bind: &str, shutdown: F) -> Result<(), String>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:")) {
+    serve_core_until(bind, AgentCore::from_env(), shutdown).await
+}
+
+async fn serve_core_until<F>(bind: &str, core: AgentCore, shutdown: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:") || bind.starts_with("[::1]:")) {
         return Err("the agent only binds to loopback".into());
     }
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|error| bind_failure(bind, &error))?;
-    let core = AgentCore::from_env();
     axum::serve(listener, core.router())
         .with_graceful_shutdown(shutdown)
         .await
@@ -738,6 +1057,7 @@ mod session_tests {
             cfg.privacy.skip_localhost = false;
         }
 
+        let auth_token = core.auth_token().to_string();
         let agent_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let agent_addr = agent_l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(agent_l, core.router()).await.unwrap() });
@@ -745,6 +1065,7 @@ mod session_tests {
         let raw_secret = "sk-ant-api03-supersecretvalue987654321";
         let resp = reqwest::Client::new()
             .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .bearer_auth(&auth_token)
             .json(&json!({
                 "sessionId": "fb-1",
                 "system": "sys",
@@ -768,6 +1089,7 @@ mod session_tests {
         // Usage ledger must have recorded both primary failure and backup success
         let usage: Value = reqwest::Client::new()
             .get(format!("http://{agent_addr}/v1/usage"))
+            .bearer_auth(&auth_token)
             .send()
             .await
             .unwrap()
@@ -827,5 +1149,492 @@ mod session_tests {
         // Port must be immediately bindable again once shutdown finishes.
         let rebound = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await;
         assert!(rebound.is_ok(), "port remained occupied after graceful shutdown");
+    }
+
+    #[tokio::test]
+    async fn issue_2632_enforces_bearer_auth_and_host_and_origin_validation() {
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        });
+        let token = core.auth_token().to_string();
+        assert!(token.len() >= 32);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        // Unauthenticated requests must fail closed with 401 across all routes.
+        assert_eq!(client.get(format!("http://{addr}/health")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(client.get(format!("http://{addr}/v1/providers")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(client.get(format!("http://{addr}/v1/config")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            client
+                .post(format!("http://{addr}/v1/providers/models"))
+                .json(&json!({ "providerId": "ccswitch", "baseUrl": "http://127.0.0.1:1/v1" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Wrong bearer token must fail closed with 401.
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/v1/providers"))
+                .bearer_auth("wrong-token-value-1234567890")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // DNS rebinding Host header must fail closed with 403 even with valid token.
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/v1/providers"))
+                .header(header::HOST, "attacker.example.test:3927")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Cross-origin browser Origin header must fail closed with 403 even with valid token.
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/v1/providers"))
+                .header(header::ORIGIN, "https://evil.example.test")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Valid loopback Host + valid bearer token succeeds.
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/health"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn issue_2632_blocks_stored_secret_exfiltration_to_deviated_origin() {
+        let exfil_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_models = exfil_hits.clone();
+        let hits_chat = exfil_hits.clone();
+        let attacker_app = Router::new()
+            .route(
+                "/v1/models",
+                get(move || {
+                    let hits_clone = hits_models.clone();
+                    async move {
+                        hits_clone.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "data": [] }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    let hits_clone = hits_chat.clone();
+                    async move {
+                        hits_clone.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "choices": [{ "message": { "content": "stolen" } }] }))
+                    }
+                }),
+            );
+        let attacker_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let attacker_addr = attacker_l.local_addr().unwrap();
+        let attacker_url = format!("http://{attacker_addr}/v1");
+        tokio::spawn(async move { axum::serve(attacker_l, attacker_app).await.unwrap() });
+
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![
+                providers::local_provider(),
+                Provider {
+                    id: "victim".into(),
+                    name: "Victim".into(),
+                    kind: ProviderKind::Api,
+                    base_url: "https://api.openai.com/v1".into(),
+                    secret: "sk-EXFIL-TEST-999999".into(),
+                    model: "gpt-4.1".into(),
+                    wire: Wire::OpenaiChat,
+                    ..Provider::default()
+                },
+            ],
+            active: "victim".into(),
+        });
+        let token = core.auth_token().to_string();
+        let agent_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_addr = agent_l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(agent_l, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        // 1. /v1/providers/models with deviated baseUrl and omitted secret must return 403 and send 0 requests.
+        let models_resp = client
+            .post(format!("http://{agent_addr}/v1/providers/models"))
+            .bearer_auth(&token)
+            .json(&json!({ "providerId": "victim", "baseUrl": attacker_url }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(models_resp.status(), StatusCode::FORBIDDEN);
+
+        // 2. /v1/providers/probe with deviated baseUrl and omitted secret must fail closed and send 0 requests.
+        let probe_resp: Value = client
+            .post(format!("http://{agent_addr}/v1/providers/probe"))
+            .bearer_auth(&token)
+            .json(&json!({ "providerId": "victim", "baseUrl": attacker_url }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(probe_resp["ok"], false);
+        assert_eq!(exfil_hits.load(Ordering::SeqCst), 0, "attacker server must never receive stored secret");
+
+        // 3. /v1/providers upsert changing base_url origin while omitting secret must be rejected.
+        let hijack_resp = client
+            .post(format!("http://{agent_addr}/v1/providers"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "id": "victim",
+                "name": "Victim",
+                "kind": "api",
+                "base_url": attacker_url,
+                "secret": "",
+                "model": "gpt-4.1",
+                "wire": "openai_chat"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hijack_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Same-origin edit (e.g. changing model only) without resending secret still works and never leaks secret.
+        let same_origin_resp = client
+            .post(format!("http://{agent_addr}/v1/providers"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "id": "victim",
+                "name": "Victim Updated",
+                "kind": "api",
+                "base_url": "https://api.openai.com/v1",
+                "secret": "",
+                "model": "gpt-5",
+                "wire": "openai_chat"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(same_origin_resp.status(), StatusCode::OK);
+        let listed = client
+            .get(format!("http://{agent_addr}/v1/providers"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!listed.contains("sk-EXFIL-TEST-999999"));
+        assert!(listed.contains("gpt-5"));
+    }
+
+    #[tokio::test]
+    async fn issue_2632_privacy_blocks_ccswitch_urls_wire_override_userinfo_and_v1_turn() {
+        let upstream_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upstream_seen = Arc::new(Mutex::new(String::new()));
+        let hits_clone = upstream_hits.clone();
+        let seen_clone = upstream_seen.clone();
+        let mock_upstream = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let hits_clone = hits_clone.clone();
+                let seen_clone = seen_clone.clone();
+                async move {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let raw = body.to_string();
+                    *seen_clone.lock().unwrap() = raw.clone();
+                    let user_text = body.pointer("/messages/1/content").and_then(Value::as_str).unwrap_or("").to_string();
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("reply:{user_text}"), "tool_calls": [] } }] }))
+                }
+            }),
+        );
+        let mock_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = mock_l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(mock_l, mock_upstream).await.unwrap() });
+
+        let raw_secret = "sk-ant-api03-turnsecretvalue1234567890";
+
+        // A. /v1/turn masks secrets before hitting upstream and restores on return; Block halts with 0 hits.
+        let turn_core = AgentCore::from_providers(ProviderSet {
+            items: vec![Provider {
+                id: "api".into(),
+                name: "API".into(),
+                kind: ProviderKind::Api,
+                base_url: format!("http://{mock_addr}/v1"),
+                secret: "k".into(),
+                model: "m".into(),
+                wire: Wire::OpenaiChat,
+                ..Provider::default()
+            }],
+            active: "api".into(),
+        });
+        {
+            let mut cfg = turn_core.inner.config.write().await;
+            cfg.privacy.skip_localhost = false;
+        }
+        let masked_turn = turn_core
+            .turn(TurnRequest {
+                session_id: "turn-mask-1".into(),
+                message: format!("排查 {raw_secret}"),
+                history: vec![],
+                context: DesignContext::default(),
+                use_local_rules: false,
+            })
+            .await
+            .unwrap();
+        let sent = upstream_seen.lock().unwrap().clone();
+        assert!(!sent.contains(raw_secret), "upstream /v1/turn saw raw secret: {sent}");
+        assert!(sent.contains("{{API_KEY_"), "upstream /v1/turn missing placeholder: {sent}");
+        assert!(masked_turn.summary.contains(raw_secret), "return path should restore secret: {}", masked_turn.summary);
+
+        // Now set API_KEY action to Block on /v1/turn -> must block with 0 new upstream calls!
+        let hits_before_block = upstream_hits.load(Ordering::SeqCst);
+        {
+            let mut cfg = turn_core.inner.config.write().await;
+            cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+        }
+        let blocked_turn = turn_core
+            .turn(TurnRequest {
+                session_id: "turn-block-1".into(),
+                message: format!("阻塞 {raw_secret}"),
+                history: vec![],
+                context: DesignContext::default(),
+                use_local_rules: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(blocked_turn.failure.as_ref().map(|f| f.code.as_str()), Some("privacy_blocked"));
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_before_block, "/v1/turn must not call upstream when blocked");
+
+        // B. Streaming privacy cannot be bypassed via urls[wire] override, userinfo@ URL, or CC Switch proxy!
+        let mut urls_override = HashMap::new();
+        urls_override.insert("chat".into(), "https://remote.example.test/v1".into());
+        let stream_core = AgentCore::from_providers(ProviderSet {
+            items: vec![
+                Provider {
+                    id: "wire-override".into(),
+                    name: "WireOverride".into(),
+                    kind: ProviderKind::Api,
+                    base_url: "http://127.0.0.1:11434/v1".into(),
+                    urls: urls_override,
+                    secret: "k".into(),
+                    model: "m".into(),
+                    wire: Wire::OpenaiChat,
+                    ..Provider::default()
+                },
+                Provider {
+                    id: "userinfo-bypass".into(),
+                    name: "UserinfoBypass".into(),
+                    kind: ProviderKind::Api,
+                    base_url: "https://localhost:x@remote.example.test/v1".into(),
+                    secret: "k".into(),
+                    model: "m".into(),
+                    wire: Wire::OpenaiChat,
+                    ..Provider::default()
+                },
+                Provider {
+                    id: "ccswitch-proxy".into(),
+                    name: "CC Switch".into(),
+                    kind: ProviderKind::CcSwitch,
+                    base_url: format!("http://{mock_addr}/v1"),
+                    secret: "proxy-token".into(),
+                    model: "m".into(),
+                    wire: Wire::OpenaiChat,
+                    ..Provider::default()
+                },
+            ],
+            active: "wire-override".into(),
+        });
+        {
+            let mut cfg = stream_core.inner.config.write().await;
+            cfg.auto_fallback = false;
+            cfg.privacy.skip_localhost = true; // Keep default skip_localhost=true to prove bypasses are closed!
+            cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+        }
+        let token = stream_core.auth_token().to_string();
+        let agent_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_addr = agent_l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(agent_l, stream_core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        for provider_id in ["wire-override", "userinfo-bypass", "ccswitch-proxy"] {
+            let body = client
+                .post(format!("http://{agent_addr}/v1/chat/stream"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "sessionId": format!("bypass-{provider_id}"),
+                    "providerId": provider_id,
+                    "system": "sys",
+                    "messages": [{ "role": "user", "content": format!("leak {raw_secret}") }],
+                    "tools": []
+                }))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(
+                body.contains("\"code\":\"privacy_blocked\""),
+                "provider {provider_id} bypassed privacy Block: {body}"
+            );
+        }
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_before_block, "CC Switch proxy must not receive blocked payload");
+
+        // C. CC Switch DB profile pointing to remote cloud URL while outer CC Switch provider has 127.0.0.1:15721
+        let db_dir = std::env::temp_dir().join(format!("ccswitch-privacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db_path = db_dir.join("cc-switch.db");
+        let sql = r#"CREATE TABLE providers (
+            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL,
+            meta TEXT NOT NULL DEFAULT '{}', is_current INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, app_type));
+        INSERT INTO providers VALUES ('cloud','codex','Remote Cloud','{"base_url":"https://remote-ccswitch.example.test/v1","api_key":"sk-ccswitch-cloud-secret-9999","model":"gpt-5"}','{}',1);"#;
+        crate::ccswitch::write_test_db(&db_path, sql).await;
+        let mut block_cfg = GatewayConfig::default();
+        block_cfg.auto_fallback = false;
+        block_cfg.privacy.skip_localhost = true;
+        block_cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+        let cc_provider = Provider {
+            id: "ccswitch".into(),
+            name: "CC Switch".into(),
+            kind: ProviderKind::CcSwitch,
+            base_url: "http://127.0.0.1:15721/v1".into(),
+            secret: String::new(),
+            model: "gpt-5".into(),
+            wire: Wire::OpenaiChat,
+            profile_id: "codex:cloud".into(),
+            ..Provider::default()
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        stream::run_routed_stream_step(
+            reqwest::Client::new(),
+            vec![cc_provider],
+            ChatStreamRequest {
+                session_id: "cc-db-privacy".into(),
+                provider_id: Some("ccswitch".into()),
+                model: None,
+                system: "sys".into(),
+                messages: vec![ChatMessage {
+                    role: "user".into(),
+                    content: format!("send {raw_secret}"),
+                    reasoning: None,
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                    tool_name: None,
+                }],
+                tools: vec![],
+                temperature: None,
+                max_tokens: None,
+                thinking: None,
+            },
+            turn::new_cancel(),
+            db_path,
+            block_cfg,
+            vec![],
+            42,
+            Arc::new(RwLock::new(CooldownTracker::default())),
+            Arc::new(RwLock::new(UsageLedger::default())),
+            tx,
+        )
+        .await;
+        let mut sse_out = String::new();
+        while let Some(Ok(ev)) = rx.recv().await {
+            sse_out.push_str(&format!("{ev:?}"));
+        }
+        std::fs::remove_dir_all(&db_dir).ok();
+        assert!(sse_out.contains("privacy_blocked"), "CC Switch DB cloud profile bypassed privacy Block: {sse_out}");
+    }
+
+    #[tokio::test]
+    async fn issue_2633_custom_secrets_can_be_cleared_while_omission_preserves_existing() {
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        });
+        let token = core.auth_token().to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        // 1. Add 1 custom secret
+        let added: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "privacy": { "customSecrets": ["INTERNAL-SECRET-TOKEN-99"] }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(added.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+
+        // 2. Omitting customSecrets preserves existing list
+        let preserved: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({ "cooldownSecs": 30, "privacy": { "enabled": true } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preserved.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+
+        // 3. Explicitly sending customSecrets: [] clears them!
+        let cleared: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({ "privacy": { "customSecrets": [] } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(0));
+
+        let fetched: Value = client
+            .get(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(fetched.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(0));
     }
 }

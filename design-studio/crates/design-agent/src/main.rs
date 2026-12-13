@@ -19,6 +19,10 @@ fn main() {
         std::env::var("DESIGN_AGENT_WATCH_STDIN").as_deref(),
         Ok("1" | "true")
     );
+    let auth_stdin = matches!(
+        std::env::var("DESIGN_AGENT_AUTH_STDIN").as_deref(),
+        Ok("1" | "true")
+    );
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -58,7 +62,7 @@ fn main() {
         }
         return;
     }
-    if let Err(error) = runtime.block_on(futureox_design_agent::serve_with_stdin_watch(&bind, watch_stdin)) {
+    if let Err(error) = runtime.block_on(futureox_design_agent::serve_with_options(&bind, watch_stdin, auth_stdin)) {
         fail(error, 1);
     }
 }

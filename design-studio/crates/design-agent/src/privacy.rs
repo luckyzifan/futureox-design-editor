@@ -122,20 +122,31 @@ pub struct MaskOutcome {
     pub restore_map: HashMap<String, String>,
 }
 
-/// Returns true if a base URL stays on the local machine / LAN loopback.
+/// Returns true ONLY when `url` parses as a strict `http(s)` loopback URL
+/// (`localhost`, `127.0.0.0/8`, `::1`, or IPv4-mapped loopback). Fails closed
+/// (`false`) on parse errors, non-http(s) schemes, and deceptive `userinfo@`
+/// prefixes such as `https://localhost:x@remote.example.test/v1`.
 pub fn is_local_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
-        .unwrap_or(&lower);
-    let host = rest.split('/').next().unwrap_or("");
-    let host_only = if host.starts_with('[') {
-        host.split(']').next().unwrap_or("").trim_start_matches('[')
-    } else {
-        host.split(':').next().unwrap_or("")
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
     };
-    matches!(host_only, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") || host_only.ends_with(".local")
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = &host[1..host.len() - 1];
+        return inner.parse::<std::net::Ipv6Addr>().is_ok_and(|v6| {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        });
+    }
+    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback();
+    }
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost" || lower == "localhost."
 }
 
 /// Deterministic salted base32 tag (8 lowercase chars) so identical secrets map to
@@ -214,26 +225,39 @@ fn shannon_entropy(s: &str) -> f64 {
     entropy
 }
 
+/// Aligns a byte index upward to the nearest valid UTF-8 char boundary (`<= text.len()`).
+fn ceil_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
 fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
     let bytes = text.as_bytes();
     // 1. PEM Private key blocks
     let mut cursor = 0;
-    while let Some(rel) = text[cursor..].find("-----BEGIN ") {
+    while cursor < text.len() {
+        let Some(rel) = text[cursor..].find("-----BEGIN ") else {
+            break;
+        };
         let start = cursor + rel;
         if let Some(hdr_end) = text[start..].find("PRIVATE KEY-----") {
             let after_hdr = start + hdr_end + "PRIVATE KEY-----".len();
             if let Some(end_rel) = text[after_hdr..].find("-----END ") {
                 let end_marker_start = after_hdr + end_rel;
-                let end = text[end_marker_start..]
+                let after_end_prefix = end_marker_start + "-----END ".len();
+                let end = text[after_end_prefix..]
                     .find("-----")
-                    .and_then(|_| text[end_marker_start + 9..].find("-----").map(|k| end_marker_start + 9 + k + 5))
-                    .unwrap_or((end_marker_start + 32).min(text.len()));
+                    .map(|k| after_end_prefix + k + 5)
+                    .unwrap_or_else(|| ceil_char_boundary(text, end_marker_start.saturating_add(32)));
                 spans.push(Span { start, end, kind: "PRIVATE_KEY" });
                 cursor = end;
                 continue;
             }
         }
-        cursor = start + 11;
+        cursor = start + "-----BEGIN ".len();
     }
 
     // 2. Fixed-prefix secret patterns (L2 low-false-positive prefixes)
@@ -322,6 +346,62 @@ fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
             s_idx = end;
         }
     }
+
+    // 5. HTTP(S) URLs with embedded `user:pass@host` credentials or secret query parameters
+    for scheme in ["https://", "http://"] {
+        let mut u_idx = 0;
+        while u_idx < text.len() {
+            let Some(rel) = text[u_idx..].find(scheme) else {
+                break;
+            };
+            let start = u_idx + rel;
+            let mut end = start + scheme.len();
+            while end < bytes.len()
+                && !bytes[end].is_ascii_whitespace()
+                && !matches!(bytes[end], b'"' | b'\'' | b'`' | b')' | b'>' | b']' | b'}' | b',' | b';')
+            {
+                end += 1;
+            }
+            let cand = &text[start..end];
+            if let Ok(parsed) = reqwest::Url::parse(cand) {
+                if !parsed.username().is_empty() && parsed.password().is_some_and(|p| !p.is_empty()) {
+                    spans.push(Span { start, end, kind: "CONNECTION_STRING" });
+                } else if let Some(q_rel) = cand.find('?') {
+                    let q_end_rel = cand[q_rel + 1..].find('#').map(|h| q_rel + 1 + h).unwrap_or(cand.len());
+                    let mut p = q_rel + 1;
+                    while p < q_end_rel {
+                        let seg_end = cand[p..q_end_rel].find('&').map(|a| p + a).unwrap_or(q_end_rel);
+                        let seg = &cand[p..seg_end];
+                        if let Some(eq) = seg.find('=') {
+                            let key = seg[..eq].trim().to_ascii_lowercase();
+                            let val_start = start + p + eq + 1;
+                            let val_end = start + seg_end;
+                            let val = &text[val_start..val_end];
+                            if matches!(
+                                key.as_str(),
+                                "api_key" | "apikey" | "key" | "token" | "access_token" | "secret" | "auth_token" | "auth" | "password" | "passwd"
+                            ) && val.len() >= 12
+                                && !val.starts_with("{{")
+                                && !is_uuid_or_hex_id(val)
+                            {
+                                spans.push(Span {
+                                    start: val_start,
+                                    end: val_end,
+                                    kind: if matches!(key.as_str(), "password" | "passwd") {
+                                        "PASSWORD"
+                                    } else {
+                                        "TOKEN"
+                                    },
+                                });
+                            }
+                        }
+                        p = seg_end.saturating_add(1);
+                    }
+                }
+            }
+            u_idx = end;
+        }
+    }
 }
 
 fn find_entropy_spans(text: &str, spans: &mut Vec<Span>) {
@@ -404,6 +484,9 @@ pub fn mask_text(
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let mut merged: Vec<Span> = Vec::new();
     for sp in spans {
+        if sp.start > sp.end || !text.is_char_boundary(sp.start) || !text.is_char_boundary(sp.end) {
+            continue;
+        }
         if let Some(last) = merged.last() {
             if sp.start < last.end {
                 continue;
@@ -458,6 +541,165 @@ pub fn mask_text(
     out.push_str(&text[last_idx..]);
 
     MaskOutcome { text: out, hits, blocked_kinds, restore_map }
+}
+
+/// Outcome of masking an outbound `system` + `messages` payload.
+#[derive(Debug, Clone, Default)]
+pub struct MessagesPrivacyOutcome {
+    pub redacted_count: usize,
+    pub blocked_kinds: Vec<String>,
+    pub restore_map: HashMap<String, String>,
+}
+
+/// Recursively masks string leaf values inside a JSON value (such as tool call arguments).
+pub fn mask_json_value(
+    value: &mut serde_json::Value,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+    restore_map: &mut HashMap<String, String>,
+    blocked_kinds: &mut Vec<String>,
+) -> usize {
+    match value {
+        serde_json::Value::String(s) => {
+            if s.len() < 8 {
+                return 0;
+            }
+            let out = mask_text(s, cfg, known_secrets, salt);
+            if out.hits.is_empty() {
+                return 0;
+            }
+            *s = out.text;
+            restore_map.extend(out.restore_map);
+            for k in out.blocked_kinds {
+                if !blocked_kinds.contains(&k) {
+                    blocked_kinds.push(k);
+                }
+            }
+            out.hits.len()
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .map(|item| mask_json_value(item, cfg, known_secrets, salt, restore_map, blocked_kinds))
+            .sum(),
+        serde_json::Value::Object(map) => map
+            .values_mut()
+            .map(|v| mask_json_value(v, cfg, known_secrets, salt, restore_map, blocked_kinds))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Recursively restores placeholders in all string leaves of a JSON value.
+pub fn restore_json_value(value: &mut serde_json::Value, restore_map: &HashMap<String, String>) {
+    if restore_map.is_empty() {
+        return;
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            if s.contains("{{") {
+                *s = restore_full(s, restore_map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                restore_json_value(item, restore_map);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values_mut() {
+                restore_json_value(v, restore_map);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mask_content_value(
+    value: &mut serde_json::Value,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+    restore_map: &mut HashMap<String, String>,
+    blocked_kinds: &mut Vec<String>,
+) -> usize {
+    match value {
+        serde_json::Value::String(_) => mask_json_value(value, cfg, known_secrets, salt, restore_map, blocked_kinds),
+        serde_json::Value::Array(blocks) => blocks
+            .iter_mut()
+            .map(|block| mask_content_value(block, cfg, known_secrets, salt, restore_map, blocked_kinds))
+            .sum(),
+        serde_json::Value::Object(map) => {
+            let mut count = 0;
+            for (k, v) in map.iter_mut() {
+                // Skip structural block metadata keys so roles/ids/types stay intact.
+                if matches!(k.as_str(), "type" | "id" | "tool_use_id" | "tool_call_id" | "name" | "role") {
+                    continue;
+                }
+                count += mask_json_value(v, cfg, known_secrets, salt, restore_map, blocked_kinds);
+            }
+            count
+        }
+        _ => 0,
+    }
+}
+
+/// Applies outbound privacy masking/blocking uniformly to a system prompt and
+/// OpenAI/Anthropic message array (used by `/v1/turn` remote calls).
+pub fn apply_privacy_to_messages(
+    system: &mut String,
+    messages: &mut [serde_json::Value],
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> MessagesPrivacyOutcome {
+    let mut outcome = MessagesPrivacyOutcome::default();
+    if !cfg.enabled {
+        return outcome;
+    }
+    if system.len() >= 8 {
+        let out = mask_text(system, cfg, known_secrets, salt);
+        if !out.hits.is_empty() {
+            *system = out.text;
+            outcome.redacted_count += out.hits.len();
+            outcome.restore_map.extend(out.restore_map);
+            for k in out.blocked_kinds {
+                if !outcome.blocked_kinds.contains(&k) {
+                    outcome.blocked_kinds.push(k);
+                }
+            }
+        }
+    }
+    for msg in messages {
+        let Some(obj) = msg.as_object_mut() else {
+            continue;
+        };
+        if let Some(content) = obj.get_mut("content") {
+            outcome.redacted_count += mask_content_value(
+                content,
+                cfg,
+                known_secrets,
+                salt,
+                &mut outcome.restore_map,
+                &mut outcome.blocked_kinds,
+            );
+        }
+        if let Some(tool_calls) = obj.get_mut("tool_calls").and_then(serde_json::Value::as_array_mut) {
+            for tc in tool_calls {
+                if let Some(args) = tc.pointer_mut("/function/arguments") {
+                    outcome.redacted_count += mask_json_value(
+                        args,
+                        cfg,
+                        known_secrets,
+                        salt,
+                        &mut outcome.restore_map,
+                        &mut outcome.blocked_kinds,
+                    );
+                }
+            }
+        }
+    }
+    outcome
 }
 
 /// Restores placeholders in complete strings (e.g. tool call JSON arguments).
@@ -559,6 +801,42 @@ mod tests {
         assert_eq!(out.blocked_kinds, vec!["API_KEY"]);
         assert!(is_local_url("http://localhost:11434/v1"));
         assert!(is_local_url("http://127.0.0.1:1234/v1"));
+        assert!(is_local_url("http://[::1]:11434/v1"));
+        assert!(is_local_url("http://[::ffff:127.0.0.1]:1234/v1"));
         assert!(!is_local_url("https://api.openai.com/v1"));
+        // #2632: userinfo@, deceptive subdomains, non-loopback, and invalid URLs must fail closed.
+        assert!(!is_local_url("https://localhost:x@remote.example.test/v1"));
+        assert!(!is_local_url("https://127.0.0.1:80@remote.example.test/v1"));
+        assert!(!is_local_url("https://localhost.evil.test/v1"));
+        assert!(!is_local_url("http://0.0.0.0:11434/v1"));
+        assert!(!is_local_url("http://evil.local/v1"));
+        assert!(!is_local_url("not-a-valid-url"));
+    }
+
+    #[test]
+    fn issue_2633_unclosed_pem_with_multibyte_utf8_never_panics() {
+        let cfg = PrivacyConfig::default();
+        let exact_repro = "-----BEGIN PRIVATE KEY-----x-----END 中文测试中文测试中文测试中文测试";
+        let out = mask_text(exact_repro, &cfg, &[], 7);
+        assert_eq!(out.hits.len(), 1);
+        assert_eq!(out.hits[0].kind, "PRIVATE_KEY");
+        assert!(out.text.contains("{{PRIVATE_KEY_"), "{}", out.text);
+
+        // Also test 4-byte emoji characters right across the +32 boundary
+        let emoji_repro = "-----BEGIN RSA PRIVATE KEY-----abc-----END 🔥🔥🔥🔥测试结束🎉🎉🎉🎉";
+        let out2 = mask_text(emoji_repro, &cfg, &[], 7);
+        assert_eq!(out2.hits.len(), 1);
+        assert_eq!(out2.hits[0].kind, "PRIVATE_KEY");
+    }
+
+    #[test]
+    fn masks_http_userinfo_and_query_token_secrets() {
+        let cfg = PrivacyConfig::default();
+        let text = "url1 https://admin:supersecretpass99@remote.example.test/v1 and url2 https://api.example.test/v1/models?api_key=live_secret_token_987654321&limit=10";
+        let out = mask_text(text, &cfg, &[], 11);
+        assert!(!out.text.contains("supersecretpass99"), "{}", out.text);
+        assert!(!out.text.contains("live_secret_token_987654321"), "{}", out.text);
+        assert!(out.text.contains("&limit=10"), "{}", out.text);
+        assert_eq!(restore_full(&out.text, &out.restore_map), text);
     }
 }

@@ -20,6 +20,12 @@ export function createAtomicJsonStore({
 }) {
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
   let cache = null
+  let tail = Promise.resolve()
+  const enqueue = task => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
 
   async function load() {
     if (cache) return cache
@@ -48,9 +54,11 @@ export function createAtomicJsonStore({
 
   async function persist(state) {
     const file = filePath()
-    if (!file) return
-    await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
+    if (file) {
+      await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
+    }
+    cache = state
   }
 
-  return { load, persist }
+  return { load, persist, enqueue }
 }

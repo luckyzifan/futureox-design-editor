@@ -3,11 +3,35 @@
 // Copyright (c) 2026 Cookieboty and contributors): only lightweight name +
 // description are injected upfront; full Markdown instructions are read on
 // demand when invoked via `/skill` or `design_skill_load`.
-import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { writeFileAtomic } from './atomic-replace.mjs'
 
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const STATE_FILENAME = '.skills-state.json'
+
+function sanitizeFrontmatterValue(raw, maxLen) {
+  return String(raw ?? '')
+    .replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function parseFrontmatterScalar(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (typeof parsed === 'string') return parsed
+    } catch {}
+    return trimmed.slice(1, -1)
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1)
+  }
+  return trimmed
+}
 
 const fail = (error, code = error?.code || 'SKILLS') => ({
   status: 'error',
@@ -97,7 +121,7 @@ export function parseSkillMarkdown(raw, fallbackName = '') {
       const m = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim())
       if (!m) continue
       const key = m[1].toLowerCase()
-      const val = m[2].trim().replace(/^['"]|['"]$/g, '')
+      const val = parseFrontmatterScalar(m[2])
       if (key === 'name' && val) name = val
       else if (key === 'title' && val) title = val
       else if (key === 'description' && val) description = val
@@ -112,7 +136,53 @@ export function parseSkillMarkdown(raw, fallbackName = '') {
 
 export function createDesignSkillsHost({ skillsDir } = {}) {
   const rootDir = () => typeof skillsDir === 'function' ? skillsDir() : skillsDir
-  const disabledSet = new Set()
+  const stateFilePath = () => {
+    const dir = rootDir()
+    return dir ? path.join(dir, STATE_FILENAME) : ''
+  }
+  let disabledSet = null
+  let tail = Promise.resolve()
+  const enqueue = task => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  async function loadDisabledSet() {
+    if (disabledSet) return disabledSet
+    const file = stateFilePath()
+    if (!file) {
+      disabledSet = new Set()
+      return disabledSet
+    }
+    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+    if (!raw.trim()) {
+      disabledSet = new Set()
+      return disabledSet
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw Object.assign(new Error('本机技能状态文件已损坏，未覆盖现有配置。'), { code: 'SKILL_STATE_CORRUPT' })
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw Object.assign(new Error('本机技能状态文件格式无效，未覆盖现有配置。'), { code: 'SKILL_STATE_CORRUPT' })
+    }
+    const entries = Array.isArray(parsed.disabled)
+      ? parsed.disabled.filter(name => typeof name === 'string' && SLUG_RE.test(name))
+      : []
+    disabledSet = new Set(entries)
+    return disabledSet
+  }
+
+  async function persistDisabledSet(nextSet) {
+    const file = stateFilePath()
+    if (file) {
+      await writeFileAtomic(file, JSON.stringify({ disabled: [...nextSet].sort() }, null, 2), { mode: 0o600 })
+    }
+    disabledSet = nextSet
+  }
 
   async function scanUserSkills() {
     const dir = rootDir()
@@ -123,6 +193,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
     const out = []
     for (const ent of entries) {
       if (!ent.isDirectory() || !SLUG_RE.test(ent.name)) continue
+      if (BUILTIN_DESIGN_SKILLS.some(s => s.name === ent.name)) continue
       const skillFile = path.join(dir, ent.name, 'SKILL.md')
       const stat = await lstat(skillFile).catch(() => null)
       if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_SKILL_BYTES) continue
@@ -146,13 +217,16 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
     const userSkills = await scanUserSkills()
     const byName = new Map()
     for (const s of BUILTIN_DESIGN_SKILLS) byName.set(s.name, s)
-    for (const s of userSkills) byName.set(s.name, s)
+    for (const s of userSkills) {
+      if (!byName.has(s.name)) byName.set(s.name, s)
+    }
     return [...byName.values()]
   }
 
   return {
     async list() {
       try {
+        const disabled = await loadDisabledSet()
         const list = await allSkills()
         return {
           status: 'ok',
@@ -161,7 +235,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
             title: s.title,
             description: s.description,
             builtin: s.builtin,
-            enabled: !disabledSet.has(s.name),
+            enabled: !disabled.has(s.name),
           })),
         }
       } catch (err) {
@@ -171,6 +245,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
 
     async load(value) {
       try {
+        const disabled = await loadDisabledSet()
         const name = String(value?.name || '').trim()
         const list = await allSkills()
         const found = list.find(s => s.name === name)
@@ -182,7 +257,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
             title: found.title,
             description: found.description,
             builtin: found.builtin,
-            enabled: !disabledSet.has(found.name),
+            enabled: !disabled.has(found.name),
             body: found.body,
           },
         }
@@ -192,55 +267,83 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
     },
 
     async save(value) {
-      try {
-        const dir = rootDir()
-        if (!dir) return fail(new Error('未配置技能存储目录'), 'SKILLS_NO_DIR')
-        const slug = String(value?.name || '').trim().toLowerCase()
-        if (!SLUG_RE.test(slug)) {
-          return fail(new Error('技能名称仅支持小写字母、数字、- 和 _（1–48 字符）'), 'SKILL_INVALID')
+      return enqueue(async () => {
+        try {
+          const dir = rootDir()
+          if (!dir) return fail(new Error('未配置技能存储目录'), 'SKILLS_NO_DIR')
+          const slug = String(value?.name || '').trim().toLowerCase()
+          if (!SLUG_RE.test(slug)) {
+            return fail(new Error('技能名称仅支持小写字母、数字、- 和 _（1–48 字符）'), 'SKILL_INVALID')
+          }
+          if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
+            return fail(new Error('内置设计技能不可覆盖，请使用新的自定义技能标识'), 'SKILL_BUILTIN')
+          }
+          const title = sanitizeFrontmatterValue(value?.title, 80) || slug
+          const description = sanitizeFrontmatterValue(value?.description, 240)
+          const body = String(value?.body || '').trim()
+          const content = `---\nname: ${JSON.stringify(slug)}\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}\n`
+          if (!body || Buffer.byteLength(content, 'utf8') > MAX_SKILL_BYTES) {
+            return fail(new Error('技能内容不能为空且含头部信息总大小不超过 64 KiB'), 'SKILL_INVALID')
+          }
+          await mkdir(dir, { recursive: true })
+          const targetDir = path.join(dir, slug)
+          const targetDirStat = await lstat(targetDir).catch(() => null)
+          if (targetDirStat && targetDirStat.isSymbolicLink()) {
+            return fail(new Error('技能目录不能为符号链接'), 'SKILL_INVALID')
+          }
+          await mkdir(targetDir, { recursive: true })
+          const targetFile = path.join(targetDir, 'SKILL.md')
+          const targetFileStat = await lstat(targetFile).catch(() => null)
+          if (targetFileStat && targetFileStat.isSymbolicLink()) {
+            return fail(new Error('技能文件不能为符号链接'), 'SKILL_INVALID')
+          }
+          await writeFileAtomic(targetFile, content, { mode: 0o600 })
+          return { status: 'ok', name: slug }
+        } catch (err) {
+          return fail(err)
         }
-        const title = String(value?.title || slug).trim().slice(0, 80)
-        const description = String(value?.description || '').trim().slice(0, 240)
-        const body = String(value?.body || '').trim()
-        if (!body || Buffer.byteLength(body, 'utf8') > MAX_SKILL_BYTES) {
-          return fail(new Error('技能内容不能为空且不超过 64 KiB'), 'SKILL_INVALID')
-        }
-        const content = `---\nname: ${slug}\ntitle: ${title}\ndescription: ${description}\n---\n\n${body}\n`
-        const targetDir = path.join(dir, slug)
-        await mkdir(targetDir, { recursive: true })
-        await writeFile(path.join(targetDir, 'SKILL.md'), content, 'utf8')
-        return { status: 'ok', name: slug }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async remove(value) {
-      try {
-        const dir = rootDir()
-        const slug = String(value?.name || '').trim().toLowerCase()
-        if (!SLUG_RE.test(slug)) return fail(new Error('技能名称不合法'), 'SKILL_INVALID')
-        if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
-          return fail(new Error('内置设计技能不可删除，可关闭启用开关'), 'SKILL_BUILTIN')
+      return enqueue(async () => {
+        try {
+          const dir = rootDir()
+          const slug = String(value?.name || '').trim().toLowerCase()
+          if (!SLUG_RE.test(slug)) return fail(new Error('技能名称不合法'), 'SKILL_INVALID')
+          if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
+            return fail(new Error('内置设计技能不可删除，可关闭启用开关'), 'SKILL_BUILTIN')
+          }
+          if (dir) await rm(path.join(dir, slug), { recursive: true, force: true })
+          const disabled = await loadDisabledSet()
+          if (disabled.has(slug)) {
+            const nextSet = new Set(disabled)
+            nextSet.delete(slug)
+            await persistDisabledSet(nextSet)
+          }
+          return { status: 'ok' }
+        } catch (err) {
+          return fail(err)
         }
-        if (dir) await rm(path.join(dir, slug), { recursive: true, force: true })
-        disabledSet.delete(slug)
-        return { status: 'ok' }
-      } catch (err) {
-        return fail(err)
-      }
+      })
     },
 
     async toggle(value) {
-      try {
-        const name = String(value?.name || '').trim()
-        const enabled = value?.enabled !== false
-        if (enabled) disabledSet.delete(name)
-        else disabledSet.add(name)
-        return { status: 'ok', name, enabled }
-      } catch (err) {
-        return fail(err)
-      }
+      return enqueue(async () => {
+        try {
+          const name = String(value?.name || '').trim().toLowerCase()
+          if (!SLUG_RE.test(name)) return fail(new Error('技能名称不合法'), 'SKILL_INVALID')
+          const enabled = value?.enabled !== false
+          const disabled = await loadDisabledSet()
+          const nextSet = new Set(disabled)
+          if (enabled) nextSet.delete(name)
+          else nextSet.add(name)
+          await persistDisabledSet(nextSet)
+          return { status: 'ok', name, enabled }
+        } catch (err) {
+          return fail(err)
+        }
+      })
     },
   }
 }

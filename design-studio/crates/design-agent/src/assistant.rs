@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::items::TurnItem;
 use crate::operations::DesignContext;
-use crate::providers::{anthropic_url, chat_url, tool_schema, Provider, ProviderKind, Wire};
+use crate::privacy::{apply_privacy_to_messages, is_local_url, restore_full, restore_json_value, PrivacyConfig};
+use crate::providers::{anthropic_url_opts, chat_url_opts, tool_schema, Provider, ProviderKind, Wire};
 use crate::skills::{route_skills, SkillId};
 
 #[derive(Debug, Clone)]
@@ -66,6 +67,34 @@ impl ProviderFailure {
     pub fn not_configured() -> Self {
         Self::new("not_configured", None, "这条模型连接没有可用地址。没有改动画布。可以重试，或改用本机规则模板。")
     }
+
+    pub fn privacy_blocked(blocked_kinds: &[String]) -> Self {
+        Self::new(
+            "privacy_blocked",
+            Some(400),
+            format!(
+                "外发保护已拦截：检测到设为拦截的敏感凭据（{}），请求未发往云端。可在「设置 → 路由与外发保护」调整动作。",
+                blocked_kinds.join(" / ")
+            ),
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnPrivacy {
+    pub config: PrivacyConfig,
+    pub known_secrets: Vec<String>,
+    pub salt: u64,
+}
+
+impl Default for TurnPrivacy {
+    fn default() -> Self {
+        Self {
+            config: PrivacyConfig::default(),
+            known_secrets: Vec::new(),
+            salt: 0,
+        }
+    }
 }
 
 fn provider_transport(error: reqwest::Error) -> ProviderFailure {
@@ -101,8 +130,18 @@ pub fn local_turn(latest: &str, earlier: &str, items: &[TurnItem], skills: &[Ski
     ModelTurn { plan: Some(plan), message: Some("按对话里选中的技能执行。".into()), tool_calls }
 }
 
-pub async fn remote_turn(http: &reqwest::Client, provider: &Provider, latest: &str, skills: &[SkillId], items: &[TurnItem], ctx: &DesignContext) -> Result<ModelTurn, ProviderFailure> {
-    if provider.kind == ProviderKind::Local || provider.base_url.is_empty() {
+pub async fn remote_turn(
+    http: &reqwest::Client,
+    provider: &Provider,
+    latest: &str,
+    skills: &[SkillId],
+    items: &[TurnItem],
+    ctx: &DesignContext,
+    privacy: &TurnPrivacy,
+    force_remote: bool,
+) -> Result<ModelTurn, ProviderFailure> {
+    let effective_base = provider.base_for_wire(provider.wire).trim();
+    if provider.kind == ProviderKind::Local || effective_base.is_empty() {
         return Err(ProviderFailure::not_configured());
     }
     let system = format!(
@@ -111,17 +150,63 @@ pub async fn remote_turn(http: &reqwest::Client, provider: &Provider, latest: &s
         skills.iter().map(|skill| skill.guide()).collect::<Vec<_>>().join("\n"),
         design_context_text(ctx)
     );
+    let is_local_target = !force_remote && privacy.config.skip_localhost && is_local_url(effective_base);
+    let apply_privacy = privacy.config.enabled && !is_local_target;
+    let mut all_secrets = privacy.known_secrets.clone();
+    for s in provider.effective_secrets() {
+        if s.len() >= 8 && !all_secrets.iter().any(|existing| existing == &s) {
+            all_secrets.push(s);
+        }
+    }
     let _ = latest;
     match provider.wire {
-        Wire::OpenaiChat | Wire::OpenaiResponses | Wire::Gemini => openai_turn(http, provider, &system, latest, items).await,
-        Wire::Anthropic => anthropic_turn(http, provider, &system, latest, items).await,
+        Wire::OpenaiChat | Wire::OpenaiResponses | Wire::Gemini => {
+            openai_turn(http, provider, effective_base, system, items, privacy, &all_secrets, apply_privacy).await
+        }
+        Wire::Anthropic => {
+            anthropic_turn(http, provider, effective_base, system, items, privacy, &all_secrets, apply_privacy).await
+        }
     }
 }
 
-async fn openai_turn(http: &reqwest::Client, provider: &Provider, system: &str, _latest: &str, items: &[TurnItem]) -> Result<ModelTurn, ProviderFailure> {
-    let messages = openai_messages(system, items);
+fn restore_model_turn(mut turn: ModelTurn, restore_map: &std::collections::HashMap<String, String>) -> ModelTurn {
+    if restore_map.is_empty() {
+        return turn;
+    }
+    if let Some(ref mut plan) = turn.plan {
+        *plan = restore_full(plan, restore_map);
+    }
+    if let Some(ref mut message) = turn.message {
+        *message = restore_full(message, restore_map);
+    }
+    for call in &mut turn.tool_calls {
+        restore_json_value(&mut call.arguments, restore_map);
+    }
+    turn
+}
+
+async fn openai_turn(
+    http: &reqwest::Client,
+    provider: &Provider,
+    effective_base: &str,
+    mut system: String,
+    items: &[TurnItem],
+    privacy: &TurnPrivacy,
+    known_secrets: &[String],
+    apply_privacy: bool,
+) -> Result<ModelTurn, ProviderFailure> {
+    let mut messages = openai_messages(&system, items);
+    let restore_map = if apply_privacy {
+        let out = apply_privacy_to_messages(&mut system, &mut messages, &privacy.config, known_secrets, privacy.salt);
+        if !out.blocked_kinds.is_empty() {
+            return Err(ProviderFailure::privacy_blocked(&out.blocked_kinds));
+        }
+        out.restore_map
+    } else {
+        std::collections::HashMap::new()
+    };
     let response = http
-        .post(chat_url(&provider.base_url))
+        .post(chat_url_opts(effective_base, provider.full_url))
         .bearer_auth(&provider.secret)
         .json(&json!({ "model": provider.model, "messages": messages, "tools": tool_schema(), "tool_choice": "auto" }))
         .send()
@@ -143,7 +228,12 @@ async fn openai_turn(http: &reqwest::Client, provider: &Provider, system: &str, 
         .and_then(Value::as_array)
         .map(|calls| calls.iter().filter_map(parse_openai_call).collect())
         .unwrap_or_default();
-    Ok(ModelTurn { plan: None, message: text, tool_calls })
+    let turn = ModelTurn { plan: None, message: text, tool_calls };
+    if privacy.config.restore_on_return {
+        Ok(restore_model_turn(turn, &restore_map))
+    } else {
+        Ok(turn)
+    }
 }
 
 fn parse_openai_call(value: &Value) -> Option<ToolCall> {
@@ -152,8 +242,26 @@ fn parse_openai_call(value: &Value) -> Option<ToolCall> {
     Some(ToolCall { id: value.get("id").and_then(Value::as_str).unwrap_or("call").to_string(), name, arguments })
 }
 
-async fn anthropic_turn(http: &reqwest::Client, provider: &Provider, system: &str, _latest: &str, items: &[TurnItem]) -> Result<ModelTurn, ProviderFailure> {
-    let messages = anthropic_messages(items);
+async fn anthropic_turn(
+    http: &reqwest::Client,
+    provider: &Provider,
+    effective_base: &str,
+    mut system: String,
+    items: &[TurnItem],
+    privacy: &TurnPrivacy,
+    known_secrets: &[String],
+    apply_privacy: bool,
+) -> Result<ModelTurn, ProviderFailure> {
+    let mut messages = anthropic_messages(items);
+    let restore_map = if apply_privacy {
+        let out = apply_privacy_to_messages(&mut system, &mut messages, &privacy.config, known_secrets, privacy.salt);
+        if !out.blocked_kinds.is_empty() {
+            return Err(ProviderFailure::privacy_blocked(&out.blocked_kinds));
+        }
+        out.restore_map
+    } else {
+        std::collections::HashMap::new()
+    };
     let tools = tool_schema()
         .as_array()
         .cloned()
@@ -168,7 +276,7 @@ async fn anthropic_turn(http: &reqwest::Client, provider: &Provider, system: &st
         })
         .collect::<Vec<_>>();
     let response = http
-        .post(anthropic_url(&provider.base_url))
+        .post(anthropic_url_opts(effective_base, provider.full_url))
         .header("x-api-key", &provider.secret)
         .header("anthropic-version", "2023-06-01")
         .json(&json!({ "model": provider.model, "max_tokens": 1024, "system": system, "messages": messages, "tools": tools }))
@@ -205,7 +313,12 @@ async fn anthropic_turn(http: &reqwest::Client, provider: &Provider, system: &st
             arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
         })
         .collect();
-    Ok(ModelTurn { plan: None, message: (!text.is_empty()).then_some(text), tool_calls })
+    let turn = ModelTurn { plan: None, message: (!text.is_empty()).then_some(text), tool_calls };
+    if privacy.config.restore_on_return {
+        Ok(restore_model_turn(turn, &restore_map))
+    } else {
+        Ok(turn)
+    }
 }
 
 pub fn skills_for(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<SkillId> {

@@ -6,6 +6,7 @@
 // event with no listener becomes an uncaught exception, so the listener is
 // attached synchronously before the first await.
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
@@ -43,11 +44,15 @@ function classifyExit(info, stderr, port) {
 export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40, platform = process.platform, killTree = killProcessTree } = {}) {
   let child = null
   let base = ''
+  let authToken = ''
   let starting = null
   let tail = Promise.resolve()
   let generation = 0
   const activeStreams = new Map()
   const root = () => `http://127.0.0.1:${port}`
+  const authHeaders = (extra = {}, tokenOverride = authToken) => (
+    tokenOverride ? { ...extra, authorization: `Bearer ${tokenOverride}` } : { ...extra }
+  )
   const store = () => typeof storePath === 'function' ? storePath() : storePath
   const cfgFile = () => (typeof configPath === 'function' ? configPath() : configPath) || (store() ? path.join(path.dirname(store()), 'design-agent-config.json') : '')
   const usageFile = () => (typeof usagePath === 'function' ? usagePath() : usagePath) || (store() ? path.join(path.dirname(store()), 'design-agent-usage.json') : '')
@@ -151,7 +156,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     }
   }
 
-  async function waitUntilReady(read) {
+  async function waitUntilReady(read, launchToken) {
     const deadline = Date.now() + readyTimeoutMs
     const summary = `设计助手没有在 ${Math.max(1, Math.round(readyTimeoutMs / 1000))} 秒内就绪`
     let last = summary
@@ -163,7 +168,16 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       const attempt = new AbortController()
       const attemptTimer = setTimeout(() => attempt.abort(), Math.min(400, Math.max(50, deadline - Date.now())))
       try {
-        const response = await fetchImpl(`${root()}/health`, { signal: attempt.signal })
+        const response = await fetchImpl(`${root()}/health`, {
+          headers: authHeaders({}, launchToken),
+          signal: attempt.signal,
+        })
+        if (response.status === 401) {
+          throw Object.assign(
+            new Error(`设计助手端口 ${port} 已被另一个进程占用，健康检查鉴权不匹配。`),
+            { code: 'AGENT_PORT', holderPid: null },
+          )
+        }
         if (!response.ok) throw Object.assign(new Error(`设计助手健康检查返回 ${response.status}`), { code: 'AGENT_HEALTH' })
         const body = await response.json().catch(() => null)
         if (body?.ok === true && body?.service === 'futureox-design-agent') {
@@ -192,9 +206,13 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function startOnce(token) {
     if (!bin) throw Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
-    // Keep stdin open as a pipe so OS pipe-close delivers immediate EOF to
+    // Generate a fresh per-launch 256-bit bearer token and pass it exclusively
+    // over the private stdin pipe (never via world-readable CLI arguments or
+    // process environ). Keeping stdin open also delivers immediate EOF to
     // design-agent if Electron crashes or is killed via Task Manager.
-    const childEnv = { ...env, DESIGN_AGENT_WATCH_STDIN: '1' }
+    const launchToken = randomBytes(32).toString('hex')
+    const childEnv = { ...env, DESIGN_AGENT_WATCH_STDIN: '1', DESIGN_AGENT_AUTH_STDIN: '1' }
+    delete childEnv.DESIGN_AGENT_AUTH_TOKEN
     const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = proc
     let stderr = ''
@@ -204,6 +222,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     proc.stdin?.on('error', () => {})
     proc.stdout?.on('error', () => {})
     proc.stderr?.on('error', () => {})
+    try { proc.stdin?.write(`${launchToken}\n`) } catch {}
     proc.stdout?.resume()
     proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-800) })
     proc.on('close', (code, signal) => {
@@ -211,12 +230,14 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       if (child === proc) {
         child = null
         if (base) base = ''
+        authToken = ''
       }
     })
     try {
-      await waitUntilReady(() => ({ spawnError, closed, stderr, pid: proc.pid }))
+      await waitUntilReady(() => ({ spawnError, closed, stderr, pid: proc.pid }), launchToken)
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
       await writeRecordedPid(proc.pid)
+      authToken = launchToken
       base = root()
       await restore().catch(() => {})
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
@@ -224,6 +245,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     } catch (error) {
       if (child === proc) child = null
       base = ''
+      authToken = ''
       stop(proc)
       throw error
     }
@@ -257,14 +279,19 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function request(method, pathname, body) {
     const url = `${await ensure()}${pathname}`
-    const response = await fetchImpl(url, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+    const headers = authHeaders(body === undefined ? {} : { 'content-type': 'application/json' })
+    const response = await fetchImpl(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) throw Object.assign(new Error(payload.error || `设计助手返回 ${response.status}`), { code: 'AGENT' })
     return payload
   }
 
   async function postDirect(pathname, body) {
-    const response = await fetchImpl(`${base}${pathname}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const response = await fetchImpl(`${base}${pathname}`, {
+      method: 'POST',
+      headers: authHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify(body),
+    })
     if (!response.ok) throw new Error(`设计助手返回 ${response.status}`)
   }
 
@@ -309,7 +336,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
 
   async function writeJsonAtomic(file, data) {
     if (!file) return
-    await writeFileAtomic(file, JSON.stringify(data))
+    await writeFileAtomic(file, JSON.stringify(data), { mode: 0o600 })
   }
 
   async function persistUsageSnapshot() {
@@ -342,7 +369,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   async function writeSaved(file, saved) {
-    await writeFileAtomic(file, JSON.stringify({ providers: saved.providers, active: saved.active }))
+    await writeFileAtomic(file, JSON.stringify({ providers: saved.providers, active: saved.active }), { mode: 0o600 })
   }
 
   async function replay(saved) {
@@ -483,6 +510,11 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
                   : prev.privacy?.customSecrets
                     ? { customSecrets: prev.privacy.customSecrets }
                     : {}),
+                ...(Array.isArray(value?.privacy?.allowlist)
+                  ? { allowlist: value.privacy.allowlist }
+                  : prev.privacy?.allowlist
+                    ? { allowlist: prev.privacy.allowlist }
+                    : {}),
               },
             }
             await writeJsonAtomic(cfile, merged)
@@ -529,7 +561,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         const url = `${await ensure()}/v1/chat/stream`
         const response = await fetchImpl(url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+          headers: authHeaders({ 'content-type': 'application/json', accept: 'text/event-stream' }),
           body: JSON.stringify(payload),
           signal: controller.signal,
         })
@@ -576,6 +608,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       const proc = child
       child = null
       base = ''
+      authToken = ''
       if (proc?.pid) void clearRecordedPid(proc.pid)
       stop(proc)
     },
