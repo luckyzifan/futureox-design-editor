@@ -643,3 +643,155 @@ fn hoisted_slide_box_1d_matches_2d_reference_across_fractional_origins_and_clamp
         }
     }
 }
+
+#[test]
+fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
+    let slide_blur = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
+    assert!(
+        slide_blur.contains("@compute @workgroup_size(16, 16)\nfn slideBoxTiled("),
+        "slide-blur.wgsl must expose 16x16 workgroup entry point slideBoxTiled"
+    );
+
+    let src_w = 41_i32;
+    let src_h = 35_i32;
+    let sample_tex = |tx: i32, ty: i32| -> [u32; 4] {
+        let seed = ((tx * 97 + ty * 193 + 29).rem_euclid(251)) as u32;
+        [
+            seed,
+            (seed * 5 + 13) & 255,
+            (seed * 11 + 41) & 255,
+            (seed * 17 + 7) & 255,
+        ]
+    };
+
+    // Unaligned output dimensions (37 x 33 -> spans 3 x 3 = 9 16x16 workgroups with partial edge tiles).
+    let out_w = 37_u32;
+    let out_h = 33_u32;
+    let origin = [-4.0_f32, -3.0_f32];
+    let src_origin = [-2.0_f32, 1.0_f32];
+    let src_extent = [src_w as f32, src_h as f32];
+    let clamp_lo = [src_origin[0] + 0.5, src_origin[1] + 0.5];
+    let clamp_hi = [
+        src_origin[0] + src_extent[0] - 0.5,
+        src_origin[1] + src_extent[1] - 0.5,
+    ];
+
+    let pack_u32 = |v: [u32; 4]| -> u32 {
+        (v[0] & 255) | ((v[1] & 255) << 8) | ((v[2] & 255) << 16) | ((v[3] & 255) << 24)
+    };
+    let unpack_u32 = |p: u32| -> [u32; 4] {
+        [p & 255, (p >> 8) & 255, (p >> 16) & 255, (p >> 24) & 255]
+    };
+
+    for horizontal in [true, false] {
+        for clamp_edges in [false, true] {
+            for radius in [1_i32, 7, 16, 56] {
+                let denom = (radius * 2 + 1) as u32;
+                let fixed_limit = if horizontal { src_h } else { src_w };
+                let var_limit = if horizontal { src_w } else { src_h };
+                let var_src_origin = if horizontal { src_origin[0] } else { src_origin[1] };
+                let var_clamp_lo = if horizontal { clamp_lo[0] } else { clamp_lo[1] };
+                let var_clamp_hi = if horizontal { clamp_hi[0] } else { clamp_hi[1] };
+                let fixed_origin = if horizontal { origin[1] } else { origin[0] };
+                let var_origin = (if horizontal { origin[0] } else { origin[1] }) + 0.5;
+                let lines_limit = if horizontal { out_h } else { out_w };
+                let apron_len = (16 + 2 * radius) as usize;
+
+                for wg_y in 0..out_h.div_ceil(16) {
+                    for wg_x in 0..out_w.div_ceil(16) {
+                        let mut shared_rgba8 = vec![0_u32; 2112];
+                        let tile_fixed_base = if horizontal { wg_y * 16 } else { wg_x * 16 };
+                        let tile_var_start =
+                            (if horizontal { wg_x * 16 } else { wg_y * 16 }) as i32 - radius;
+                        let total_samples = 16 * apron_len;
+
+                        for flat_lane in 0..256_usize {
+                            let mut idx = flat_lane;
+                            while idx < total_samples {
+                                let line_slot = idx / apron_len;
+                                let tap_slot = idx % apron_len;
+                                let line = tile_fixed_base + line_slot as u32;
+                                let mut packed = 0_u32;
+                                if line < lines_limit {
+                                    let mut fixed_q = fixed_origin + (line as f32 + 0.5);
+                                    if clamp_edges {
+                                        let lo = if horizontal { clamp_lo[1] } else { clamp_lo[0] };
+                                        let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
+                                        fixed_q = fixed_q.clamp(lo, hi);
+                                    }
+                                    let f_src = if horizontal { src_origin[1] } else { src_origin[0] };
+                                    let fixed_texel = (fixed_q - f_src).floor() as i32;
+                                    if fixed_texel >= 0 && fixed_texel < fixed_limit {
+                                        let var_coord = tile_var_start + tap_slot as i32;
+                                        let mut q = var_origin + var_coord as f32;
+                                        if clamp_edges {
+                                            q = q.clamp(var_clamp_lo, var_clamp_hi);
+                                        }
+                                        let var_texel = (q - var_src_origin).floor() as i32;
+                                        let rgba = if var_texel < 0 || var_texel >= var_limit {
+                                            [0; 4]
+                                        } else if horizontal {
+                                            sample_tex(var_texel, fixed_texel)
+                                        } else {
+                                            sample_tex(fixed_texel, var_texel)
+                                        };
+                                        packed = pack_u32(rgba);
+                                    }
+                                }
+                                shared_rgba8[line_slot * 132 + tap_slot] = packed;
+                                idx += 256;
+                            }
+                        }
+
+                        for ly in 0..16_u32 {
+                            for lx in 0..16_u32 {
+                                let gx = wg_x * 16 + lx;
+                                let gy = wg_y * 16 + ly;
+                                if gx >= out_w || gy >= out_h {
+                                    continue;
+                                }
+                                let my_line_slot = if horizontal { ly } else { lx } as usize;
+                                let my_var_offset = if horizontal { lx } else { ly } as usize;
+                                let base_slot = my_line_slot * 132 + my_var_offset;
+                                let mut sum = [0_u32; 4];
+                                for k in 0..(denom as usize) {
+                                    let tap = unpack_u32(shared_rgba8[base_slot + k]);
+                                    for c in 0..4 {
+                                        sum[c] += tap[c];
+                                    }
+                                }
+                                let tiled_q: [u32; 4] =
+                                    std::array::from_fn(|c| (sum[c] + denom / 2) / denom);
+
+                                // Direct 2D reference oracle for pixel (gx, gy).
+                                let mut ref_sum = [0_u32; 4];
+                                for r in -radius..=radius {
+                                    let mut px = origin[0] + gx as f32 + 0.5 + if horizontal { r as f32 } else { 0.0 };
+                                    let mut py = origin[1] + gy as f32 + 0.5 + if horizontal { 0.0 } else { r as f32 };
+                                    if clamp_edges {
+                                        px = px.clamp(clamp_lo[0], clamp_hi[0]);
+                                        py = py.clamp(clamp_lo[1], clamp_hi[1]);
+                                    }
+                                    let tx = (px - src_origin[0]).floor() as i32;
+                                    let ty = (py - src_origin[1]).floor() as i32;
+                                    if tx >= 0 && tx < src_w && ty >= 0 && ty < src_h {
+                                        let tap = sample_tex(tx, ty);
+                                        for c in 0..4 {
+                                            ref_sum[c] += tap[c];
+                                        }
+                                    }
+                                }
+                                let ref_q: [u32; 4] =
+                                    std::array::from_fn(|c| (ref_sum[c] + denom / 2) / denom);
+                                assert_eq!(
+                                    tiled_q, ref_q,
+                                    "slideBoxTiled mismatch horiz={horizontal} clamp={clamp_edges} r={radius} ({gx},{gy})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

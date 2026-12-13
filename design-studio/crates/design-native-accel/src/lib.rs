@@ -10,6 +10,7 @@
 pub mod android_font;
 pub mod apple_iosurface;
 pub mod gpu_buffer_simd;
+pub mod gpu_frame_slots;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod sha256_hw;
@@ -17,6 +18,11 @@ pub mod sha256_hw;
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+pub use gpu_frame_slots::{parse_dmabuf_fd, validate_dxgi_shm_name};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use gpu_frame_slots::LinuxDmaBufSlot;
+#[cfg(windows)]
+pub use gpu_frame_slots::WinDxgiSharedSlot;
 pub use gpu_buffer_simd::{
     append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
     scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice, unorm8_to_f32_vec,

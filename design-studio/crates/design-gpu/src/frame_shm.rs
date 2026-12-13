@@ -11,7 +11,13 @@
 //! atomic release fence before the control pipe reply.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use futureox_design_kernel::native_accel::AppleIoSurfaceSlot;
-use futureox_design_kernel::native_accel::MappedFrameBuffer;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use futureox_design_kernel::native_accel::LinuxDmaBufSlot;
+#[cfg(windows)]
+use futureox_design_kernel::native_accel::WinDxgiSharedSlot;
+use futureox_design_kernel::native_accel::{
+    MappedFrameBuffer, parse_dmabuf_fd, validate_dxgi_shm_name,
+};
 use std::fs::OpenOptions;
 use std::path::Path;
 
@@ -23,6 +29,10 @@ enum FrameSlotStorage {
     MappedFile(MappedFrameBuffer),
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     IoSurface(AppleIoSurfaceSlot),
+    #[cfg(windows)]
+    WinDxgi(WinDxgiSharedSlot),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    LinuxDmaBuf(LinuxDmaBufSlot),
 }
 
 pub struct FrameShm {
@@ -36,8 +46,16 @@ impl FrameShm {
     /// or truncating it. Fails closed on missing, relative, non-regular,
     /// undersized, or unsupported descriptors.
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(raw_id) = path.to_str().and_then(|s| s.strip_prefix("iosurface://")) {
-            return Self::open_iosurface_spec(raw_id);
+        if let Some(spec) = path.to_str() {
+            if let Some(raw_id) = spec.strip_prefix("iosurface://") {
+                return Self::open_iosurface_spec(raw_id);
+            }
+            if let Some(raw_name) = spec.strip_prefix("dxgi-shm://") {
+                return Self::open_dxgi_shm_spec(raw_name);
+            }
+            if let Some(raw_fd) = spec.strip_prefix("dmabuf://") {
+                return Self::open_dmabuf_spec(raw_fd);
+            }
         }
         if !path.is_absolute() {
             return Err("Frame shared memory path must be absolute".into());
@@ -96,6 +114,52 @@ impl FrameShm {
         }
     }
 
+    fn open_dxgi_shm_spec(raw_name: &str) -> Result<Self, String> {
+        let validated = validate_dxgi_shm_name(raw_name)?;
+        #[cfg(windows)]
+        {
+            let slot = WinDxgiSharedSlot::open(validated)?;
+            let len = slot.capacity() as u64;
+            if len < MIN_SLOT_BYTES {
+                return Err(format!(
+                    "Windows DXGI shared frame slot ({len} B) must be at least {MIN_SLOT_BYTES} bytes"
+                ));
+            }
+            return Ok(Self {
+                storage: FrameSlotStorage::WinDxgi(slot),
+                len,
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = validated;
+            Err("Windows DXGI shared frame slots are only supported on Windows".into())
+        }
+    }
+
+    fn open_dmabuf_spec(raw_fd: &str) -> Result<Self, String> {
+        let fd = parse_dmabuf_fd(raw_fd)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let slot = LinuxDmaBufSlot::import_fd(fd)?;
+            let len = slot.capacity() as u64;
+            if len < MIN_SLOT_BYTES {
+                return Err(format!(
+                    "Linux dma-buf frame slot ({len} B) must be at least {MIN_SLOT_BYTES} bytes"
+                ));
+            }
+            return Ok(Self {
+                storage: FrameSlotStorage::LinuxDmaBuf(slot),
+                len,
+            });
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = fd;
+            Err("Linux dma-buf frame slots are only supported on Linux and Android".into())
+        }
+    }
+
     /// Capacity of the host slot in bytes (never smaller than one 48 MiB frame).
     pub fn capacity(&self) -> u64 {
         self.len
@@ -115,6 +179,10 @@ impl FrameShm {
             FrameSlotStorage::MappedFile(mapping) => mapping.write_at(0, rgba),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             FrameSlotStorage::IoSurface(surface) => surface.write_linear_rgba8(rgba),
+            #[cfg(windows)]
+            FrameSlotStorage::WinDxgi(slot) => slot.write_rgba8(rgba),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FrameSlotStorage::LinuxDmaBuf(slot) => slot.write_rgba8(rgba),
         }
     }
 }
@@ -195,6 +263,12 @@ mod tests {
         assert!(FrameShm::open(Path::new("iosurface://")).is_err());
         assert!(FrameShm::open(Path::new("iosurface://0")).is_err());
         assert!(FrameShm::open(Path::new("iosurface://abc")).is_err());
+        assert!(FrameShm::open(Path::new("dxgi-shm://")).is_err());
+        assert!(FrameShm::open(Path::new("dxgi-shm://Global\\escape")).is_err());
+        assert!(FrameShm::open(Path::new("dmabuf://")).is_err());
+        assert!(FrameShm::open(Path::new("dmabuf://0")).is_err());
+        assert!(FrameShm::open(Path::new("dmabuf://2")).is_err());
+        assert!(FrameShm::open(Path::new("dmabuf://abc")).is_err());
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

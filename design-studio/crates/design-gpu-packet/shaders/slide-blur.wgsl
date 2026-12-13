@@ -127,3 +127,121 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     }
   }
 }
+
+// 16x16 2D workgroup shared-memory coalesced box blur (`radius <= 56`).
+// All 256 invocations cooperatively load the `16 x (16 + 2 * radius)` source
+// apron once into bank-conflict-padded `var<workgroup>` SRAM (`16 * 132 * 4B`
+// = 8,448 bytes, safely within WebGPU's 16 KiB minimum limit), then compute
+// all 256 output texels in parallel with 0-ULP byte parity against `slideBox`.
+const TILED_MAX_RADIUS: i32 = 56;
+const TILED_STRIDE: u32 = 132u;
+
+var<workgroup> shared_rgba8: array<u32, 2112>;
+
+fn pack_rgba8_u32(v: vec4<u32>) -> u32 {
+  return (v.x & 255u) | ((v.y & 255u) << 8u) | ((v.z & 255u) << 16u) | ((v.w & 255u) << 24u);
+}
+
+fn unpack_rgba8_u32(p: u32) -> vec4<u32> {
+  return vec4<u32>(p & 255u, (p >> 8u) & 255u, (p >> 16u) & 255u, (p >> 24u) & 255u);
+}
+
+@compute @workgroup_size(16, 16)
+fn slideBoxTiled(
+  @builtin(workgroup_id) group: vec3<u32>,
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+  let u0 = u(0u);
+  let u1 = u(1u);
+  let u9 = u(9u);
+  let horizontal = u9.y < 0.5;
+  let origin = u0.xy;
+  let width = u32(u0.z);
+  let height = u32(u0.w);
+  let radius = i32(u9.x);
+  if (radius <= 0 || radius > TILED_MAX_RADIUS || width == 0u || height == 0u) {
+    return;
+  }
+
+  let clamp_edges = u9.z > 0.5;
+  let src_origin = u1.xy;
+  let src_extent = u1.zw;
+  let src_size = vec2<i32>(vec2<f32>(src_extent));
+  let clamp_lo = src_origin + vec2<f32>(0.5);
+  let clamp_hi = src_origin + src_extent - vec2<f32>(0.5);
+  let fixed_limit = select(src_size.x, src_size.y, horizontal);
+  let var_limit = select(src_size.y, src_size.x, horizontal);
+  let var_src_origin = select(src_origin.y, src_origin.x, horizontal);
+  let var_clamp_lo = select(clamp_lo.y, clamp_lo.x, horizontal);
+  let var_clamp_hi = select(clamp_hi.y, clamp_hi.x, horizontal);
+  let fixed_origin = select(origin.x, origin.y, horizontal);
+  let var_origin = select(origin.y, origin.x, horizontal) + 0.5;
+
+  let lx = local_id.x;
+  let ly = local_id.y;
+  let flat_lane = ly * 16u + lx;
+  let apron_len = u32(16 + 2 * radius);
+  let total_samples = 16u * apron_len;
+  let tile_fixed_base = select(group.x * 16u, group.y * 16u, horizontal);
+  let tile_var_start = i32(select(group.y * 16u, group.x * 16u, horizontal)) - radius;
+  let lines_limit = select(width, height, horizontal);
+
+  var idx = flat_lane;
+  loop {
+    if (idx >= total_samples) {
+      break;
+    }
+    let line_slot = idx / apron_len;
+    let tap_slot = idx % apron_len;
+    let line = tile_fixed_base + line_slot;
+    var packed = 0u;
+    if (line < lines_limit) {
+      var fixed_q = fixed_origin + (f32(line) + 0.5);
+      if (clamp_edges) {
+        fixed_q = clamp(
+          fixed_q,
+          select(clamp_lo.x, clamp_lo.y, horizontal),
+          select(clamp_hi.x, clamp_hi.y, horizontal),
+        );
+      }
+      let fixed_texel = i32(floor(fixed_q - select(src_origin.x, src_origin.y, horizontal)));
+      if (fixed_texel >= 0 && fixed_texel < fixed_limit) {
+        let var_coord = tile_var_start + i32(tap_slot);
+        let rgba = blur_tap_1d(
+          var_origin + f32(var_coord),
+          var_src_origin,
+          var_clamp_lo,
+          var_clamp_hi,
+          var_limit,
+          fixed_texel,
+          horizontal,
+          clamp_edges,
+        );
+        packed = pack_rgba8_u32(rgba);
+      }
+    }
+    shared_rgba8[line_slot * TILED_STRIDE + tap_slot] = packed;
+    idx = idx + 256u;
+  }
+
+  workgroupBarrier();
+
+  let gx = group.x * 16u + lx;
+  let gy = group.y * 16u + ly;
+  if (gx >= width || gy >= height) {
+    return;
+  }
+
+  let my_line_slot = select(lx, ly, horizontal);
+  let my_var_offset = select(ly, lx, horizontal);
+  let base_slot = my_line_slot * TILED_STRIDE + my_var_offset;
+  let window = u32(radius * 2 + 1);
+  var sum = vec4<u32>(0u);
+  for (var k = 0u; k < window; k = k + 1u) {
+    sum = sum + unpack_rgba8_u32(shared_rgba8[base_slot + k]);
+  }
+  let denom_vec = vec4<u32>(window);
+  let half_denom = vec4<u32>(window / 2u);
+  let q = (sum + half_denom) / denom_vec;
+  textureStore(output_tex, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(q) / 255.0);
+}

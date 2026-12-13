@@ -15,6 +15,10 @@ fn main() {
         "csrc/android_font_ndk.c",
         "csrc/apple_iosurface.h",
         "csrc/apple_iosurface.c",
+        "csrc/linux_dmabuf.h",
+        "csrc/linux_dmabuf.c",
+        "csrc/win_dxgi_shared.hpp",
+        "csrc/win_dxgi_shared.cpp",
         "csrc/coretext_outline.c",
         "csrc/dwrite_outline.cpp",
     ] {
@@ -52,6 +56,9 @@ fn main() {
         // prepare role's pose transport (macos_lz4raw_compress) on macOS & iOS.
         println!("cargo::rustc-link-lib=dylib=compression");
     }
+    if target_os == "linux" || target_os == "android" {
+        c_build.file("csrc/linux_dmabuf.c");
+    }
 
     c_build.compile("futureox_native_accel");
 
@@ -65,6 +72,7 @@ fn main() {
         .opt_level(3);
     if target_os == "windows" {
         cpp_build.file("csrc/dwrite_outline.cpp");
+        cpp_build.file("csrc/win_dxgi_shared.cpp");
         println!("cargo::rustc-link-lib=dylib=dwrite");
     }
     if target_env == "msvc" {
