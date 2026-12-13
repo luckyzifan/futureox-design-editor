@@ -11,3 +11,39 @@ test('persistent transform slots preserve old f32 packing and update only change
   cache.begin();cache.set(0,[0,...a.slice(1)]);expect(cache.changed()!.offset).toBe(0)
   expect(()=>cache.set(4,a)).toThrow('slot')
 })
+
+import { afterEach, vi } from 'vitest'
+afterEach(() => vi.unstubAllEnvs())
+
+test.each([undefined, '0', 'true', '1'])('sparse uploads are strict opt-in and retain f32 bits (%s)', flag => {
+  vi.stubEnv('VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD', flag)
+  const cache = new ResidentUniforms(512), device = new Float32Array(512 * 64)
+  const write = vi.fn((offset: number, data: Float32Array) => device.set(data, offset / 4))
+  const values = [-0, .2, .3, 1, 0, 0, 1, 1, 200, 300, 0, 0]
+  cache.begin()
+  cache.set(511, values)
+  cache.set(0, values)
+  expect(cache.upload(write)).toBe(flag === '1' ? 512 : 512 * 256)
+  expect(write).toHaveBeenCalledTimes(flag === '1' ? 2 : 1)
+  expect(new Uint32Array(device.buffer)).toEqual(new Uint32Array(cache.data.buffer))
+  cache.begin()
+  cache.set(0, values)
+  expect(cache.upload(write)).toBe(0)
+  expect(cache.upload(write, 2)).toBe(512)
+})
+
+test('partial failure forces complete repair and fragmented writes collapse before submission', () => {
+  vi.stubEnv('VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD', '1')
+  const cache = new ResidentUniforms(512), values = Array(12).fill(.25)
+  cache.begin()
+  cache.set(0, values)
+  cache.set(480, values)
+  expect(() => cache.upload(offset => { if (offset) throw Error('rejected') })).toThrow('rejected')
+  cache.begin()
+  const write = vi.fn()
+  expect(cache.upload(write)).toBe(cache.data.byteLength)
+  cache.begin()
+  for (let i = 1; i < 10; i++) cache.set(i * 32, values)
+  expect(cache.upload(write)).toBe(257 * 256)
+  expect(write).toHaveBeenCalledTimes(2)
+})
