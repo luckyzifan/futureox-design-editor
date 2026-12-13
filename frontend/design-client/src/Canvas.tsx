@@ -2804,11 +2804,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection().length) {
-          const stackMove = mode === 'sketch' ? sketchStackArrowPlan(editor, e.key, e.shiftKey) : undefined
+          const stackMove = sketchStackArrowPlan(editor, e.key, e.shiftKey)
           if (stackMove) {
-            if (stackMove.size) nudge.step(e, '调整层叠顺序', () => editor.change('调整层叠顺序', draft => {
-              for (const [id, children] of stackMove) draft.nodes[id].children = children
-            }))
+            if (stackMove.size) {
+              const label = mode === 'sketch' ? '调整层叠顺序' : '调整自动布局顺序'
+              nudge.step(e, label, () => editor.change(label, draft => {
+                for (const [id, children] of stackMove) draft.nodes[id].children = children
+              }))
+            }
             return
           }
           nudge.step(e, '微移图层', () => editor.transformSelection(

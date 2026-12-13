@@ -25,6 +25,7 @@ import type { Editor } from './engine'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
+import { internalPageIds } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
@@ -674,6 +675,22 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         }
         const encoded = content.forma !== undefined ? content.forma : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)
         if (encoded !== undefined) { if (!encoded) throw new Error('剪贴板图层数据为空'); assertSize(encoded); normalized = encoded }
+        else if (content.figma) {
+          assertSize(content.figma)
+          const raw = content.figma.replace(/\s+/g, '')
+          if (!raw || raw.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new Error('剪贴板 Figma 数据无效')
+          const binary = atob(raw)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+          const { importFig } = await import('./import-fig')
+          if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+          const imported = importFig(bytes, '粘贴的 Figma 图层')
+          const hidden = new Set(internalPageIds(imported.document))
+          const sourcePage = imported.document.pages.find(p =>
+            p.children.length > 0 && p.name !== 'Internal Only Canvas' && !hidden.has(p.id))
+          if (!sourcePage) throw new Error('剪贴板 Figma 数据不包含可粘贴图层')
+          normalized = JSON.stringify({ format: 'forma-nodes', version: 1, document: imported.document, roots: sourcePage.children })
+        }
         else if (content.svg || /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content.text || '')) {
           const { importSvg } = await import('./import-svg')
           const input = content.svg || content.text!; assertSize(input)
