@@ -239,11 +239,14 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         const vals = withPose.map(n => n.spatial!.pose![k])
         const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
         return <label key={k} className="multi-style-field"><span>{tr(label)}</span>
-          <input aria-label={tr(label)} type="number" defaultValue={same ? String(vals[0]) : ''} placeholder={same ? undefined : tr('混合')}
-            onBlur={e => {
-              const v = Number(e.currentTarget.value)
-              if (!Number.isFinite(v)) return
-              const clamped = Math.max(min, Math.min(max, v))
+          <DraftInput aria-label={tr(label)} inputMode="decimal" spellCheck={false}
+            value={same ? String(vals[0]) : ''} placeholder={same ? undefined : tr('混合')}
+            editor={editor}
+            validate={value => value.trim() === '' || Number.isFinite(Number(value)) && Number(value) >= min && Number(value) <= max}
+            normalize={value => value.trim()}
+            onCommit={value => {
+              if (value.trim() === '') return
+              const clamped = Math.max(min, Math.min(max, Number(value)))
               editor.change(`批量修改 ${label}`, d => {
                 for (const target of withPose) {
                   const pose = d.nodes[target.id]?.spatial?.pose

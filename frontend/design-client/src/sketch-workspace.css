@@ -297,6 +297,9 @@
     background: var(--workspace-panel); box-shadow: var(--workspace-shadow);
     opacity: 0; pointer-events: none; accent-color: var(--workspace-accent);
   }
+  .sketch-appearance-opacity .number-field-with-slider::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 6px;
+  }
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }

@@ -69,8 +69,8 @@ export function pose(n: DesignNode): Pose {
     effects,
     ...(network ? { network } : {}),
     ...(source.vectorGeometry?{vectorGeometry:source.vectorGeometry}:{}),
-    ...(n.arc ? { arc: n.arc } : {}),
-    ...(n.cornerRadius ? { cornerRadius: n.cornerRadius } : {}),
+    ...(source.arc ? { arc: source.arc } : {}),
+    ...(source.cornerRadius ? { cornerRadius: source.cornerRadius } : {}),
     ...(layoutGap !== undefined ? { layoutGap } : {}),
   })
 }

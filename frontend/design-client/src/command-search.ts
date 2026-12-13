@@ -38,6 +38,7 @@ import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntri
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
+import { addSpatialEffect } from './SpatialEffectsPanel'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
@@ -69,7 +70,7 @@ export type CommandSearchAction =
   | { kind: 'insert-component'; id: string; session: number; page: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
   | { kind: 'geometry'; operation: 'union' | 'subtract' | 'intersect' | 'exclude' | 'divide' }
-  | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' }
+  | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective' }
   | { kind: 'paint'; target: 'fill' | 'stroke'; op: 'add' | 'clear' }
   | { kind: 'open-plugins'; grant?: string }
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
@@ -358,7 +359,21 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     const owned = mutable()
     if (owned) return owned
     if (action.effectKind === 'clear') {
-      return nodes.some(node => node.effects.length > 0) ? undefined : phrase(locale, '所选图层没有效果', 'Selected layers have no effects')
+      return nodes.some(node => node.effects.length > 0 || !!node.sketchFade || !!node.spatial)
+        ? undefined : phrase(locale, '所选图层没有效果', 'Selected layers have no effects')
+    }
+    if (action.effectKind === 'pose' || action.effectKind === 'perspective') {
+      if (action.effectKind === 'perspective') {
+        if (!nodes.some(node => node.kind === 'frame' && !node.graphic))
+          return phrase(locale, '透视需要画框', 'Perspective requires a frame')
+        if (nodes.every(node => !!node.spatial?.perspective))
+          return phrase(locale, '当前画框已有透视', 'Perspective is already applied')
+      } else if (nodes.every(node => !!node.spatial?.pose)) {
+        return phrase(locale, '当前图层已有 3D 变换', '3D transform is already applied')
+      } else if (nodes.some(node => ['slice', 'section'].includes(node.kind))) {
+        return phrase(locale, '此图层不支持 3D 变换', '3D transform is not available on this layer')
+      }
+      return undefined
     }
     if (action.effectKind === 'fade') {
       if (!nodes.some(node => canUseSketchFade(node))) {
@@ -760,7 +775,7 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'sketch-action', action: 'show-in-assets' },
     })
   }
-  const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear'; zh: string; en: string; aliases: readonly string[] }[] = [
+  const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; zh: string; en: string; aliases: readonly string[] }[] = [
     { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
     { id: 'effect-add-inner-shadow', effectKind: 'inner-shadow', zh: '添加内阴影', en: 'Add inner shadow', aliases: ['内阴影', 'inner shadow', 'shadow', '效果', 'effect'] },
     { id: 'effect-add-layer-blur', effectKind: 'blur', zh: '添加图层模糊', en: 'Add layer blur', aliases: ['模糊', '图层模糊', '高斯模糊', 'blur', 'layer blur', 'gaussian blur', '效果', 'effect'] },
@@ -769,6 +784,8 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
     { id: 'effect-add-fade', effectKind: 'fade', zh: '添加渐隐', en: 'Add Fade', aliases: ['淡化', '渐隐', '添加淡化', '添加淡出效果', 'fade', 'add fade', 'progressive alpha', '效果', 'effect'] },
     { id: 'effect-add-glass', effectKind: 'glass', zh: '添加玻璃效果', en: 'Add glass effect', aliases: ['玻璃', '液态玻璃', '毛玻璃', 'glass', 'liquid glass', '效果', 'effect'] },
     { id: 'effect-clear-all', effectKind: 'clear', zh: '清除全部效果', en: 'Remove all effects', aliases: ['删除效果', '移除效果', 'remove effects', 'clear effects'] },
+    { id: 'effect-add-3d-transform', effectKind: 'pose', zh: '添加 3D 变换', en: 'Add 3D transform', aliases: ['3d', '3d transform', '3d 变换', '透视变换', 'rotate x', 'rotate y'] },
+    { id: 'effect-add-perspective', effectKind: 'perspective', zh: '添加透视', en: 'Add perspective', aliases: ['perspective', '透视', 'camera', '相机'] },
   ]
   for (const item of quickEffects) {
     push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'effects', action: { kind: 'effect', effectKind: item.effectKind } })
@@ -856,7 +873,14 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const uiMode = interfacePreference.getSnapshot().uiMode
     const kind = entry.action.effectKind
     if (kind === 'clear') {
-      editor.update(ids, node => { node.effects = [] }, '清除效果')
+      editor.update(ids, (node, draft) => {
+        node.effects = []
+        delete node.sketchFade
+        delete node.spatial
+        if (draft.schemaVersion < 38) draft.schemaVersion = 38
+      }, '清除效果')
+    } else if (kind === 'pose' || kind === 'perspective') {
+      for (const id of ids) addSpatialEffect(editor, id, kind)
     } else if (kind === 'fade') {
       editor.updateProperties(ids, (node, draft) => {
         if (!canUseSketchFade(node) || node.sketchFade) return

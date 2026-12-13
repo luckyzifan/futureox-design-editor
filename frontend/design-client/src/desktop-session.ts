@@ -29,7 +29,7 @@ import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
-export type LeaveReason = 'open' | 'new' | 'recover' | 'close' | 'tab'
+export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'
 export type DesktopStatus = {
   dirty: boolean
   pristineBlank: boolean
@@ -44,6 +44,8 @@ export type DesktopStatus = {
   warning?: string
   recoveryWarning?: string
   conflict: boolean
+  /** Which store raised the last conflict. Source conflicts need disk actions. */
+  conflictSource?: 'source' | 'workspace'
   storage?: 'sqlite' | 'file'
   revision?: number
   /** Disk file this document was opened from; absent for library-only documents. */
@@ -51,7 +53,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -125,6 +127,29 @@ export class DesktopSession {
   }
   async closeWorkspaceTab(id: string) {
     let discardDraft = false
+    if (id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
+      if (this.active || this.closeSnapshot !== undefined) return false
+      const decision = await this.confirmLeave('tab')
+      if (decision === 'cancel') return false
+      if (decision === 'save') {
+        // Saving an inactive tab would write the visible canvas instead.
+        this.editor.notify('请先切换到该标签后再保存，已保留它')
+        return false
+      }
+      this.sourceDirtyDocuments.delete(id)
+      this.editedDocuments.delete(id)
+      this.editor.forgetDocumentHistory?.(id)
+      this.forgetWorkspaceSnapshot(id)
+      this.workspacePreviews.delete(id)
+      this.presentedWorkspaceRevisions.delete(id)
+      this.sourceBindings.delete(id)
+      this.sourceSavedGeneration.delete(id)
+      this.sourceSavedText.delete(id)
+      this.localDrafts.delete(id)
+      this.tabsValue = this.tabsValue.filter(t => t.id !== id)
+      this.tabListeners.forEach(listener => listener())
+      return true
+    }
     if (id === this.currentDocument.id) {
       // Closing the visible tab may drop edits that exist only on the canvas
       // (not yet in the source file) or a draft that was never explicitly saved.
@@ -160,8 +185,12 @@ export class DesktopSession {
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
+    this.editor.forgetDocumentHistory?.(id)
     this.sourceBindings.delete(id)
     this.sourceSavedGeneration.delete(id)
+    this.sourceSavedText.delete(id)
+    this.sourceDirtyDocuments.delete(id)
+    this.editedDocuments.delete(id)
     this.localDrafts.delete(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
@@ -172,6 +201,12 @@ export class DesktopSession {
   // resolves the path; the renderer only remembers which document it adopted.
   private readonly sourceBindings = new Map<string, { displayName: string; handle: string }>()
   private readonly sourceSavedGeneration = new Map<string, number>()
+  // Content-based disk dirtiness per document. It survives tab switches and
+  // version recovery; only an acknowledged source write or verified undo to
+  // the saved bytes clears it.
+  private readonly sourceDirtyDocuments = new Set<string>()
+  private readonly editedDocuments = new Set<string>()
+  private readonly sourceSavedText = new Map<string, DocumentText>()
   // Documents created as a pristine blank in this session. Closing one asks
   // whether to keep it instead of silently leaving an autosaved draft behind.
   private readonly localDrafts = new Set<string>()
@@ -585,7 +620,7 @@ export class DesktopSession {
     this.assertWorkspace(document, result)
     const prepared = cache ? retainPreparedDocument(document) : undefined
     const encoding = preparedDocumentEncoding(document)
-    if (!this.load(document, true, undefined, result.name,preserveView)) return false
+    if (!this.load(document, true, undefined, result.name, preserveView, true)) return false
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
       prepared?.document === this.currentDocument ? prepared : undefined, retained)
     this.workspaceHeads.set(result.id, result.revision)
@@ -619,6 +654,7 @@ export class DesktopSession {
   private error?: string
   private warning?: string
   private conflict = false
+  private conflictSource: 'source' | 'workspace' | undefined
   private started = false
   private disposed = false
   private readonly documentPreparations = new Set<AbortController>()
@@ -670,7 +706,11 @@ export class DesktopSession {
       const pending = hasPendingEdits(editor)
       const propertyEnded = this.hadPropertyPreview && !editor.propertyPreviewActive
       this.hadPropertyPreview = !!editor.propertyPreviewActive
-      if (pending || this.hadPending) this.advanceGeneration()
+      if (pending || this.hadPending) {
+        if (pending) this.editedDocuments.add(this.currentDocument.id)
+        if (pending && this.sourceBindings.has(this.currentDocument.id)) this.sourceDirtyDocuments.add(this.currentDocument.id)
+        this.advanceGeneration()
+      }
       this.hadPending = pending
       this.publish()
       this.resumeRecoveryAfterInput()
@@ -783,6 +823,14 @@ export class DesktopSession {
       this.baselineGeneration = snapshot.generation
       this.publish()
     }
+    // Undo can return the canvas to the exact bytes already on disk. Clear the
+    // source dirty badge only after byte equality, never from a generation.
+    const savedSource = this.sourceSavedText.get(snapshot.document.id)
+    if (savedSource && this.sourceDirtyDocuments.has(snapshot.document.id) && current() &&
+        await sameDocumentText(snapshot.encoding, savedSource) && current()) {
+      this.sourceDirtyDocuments.delete(snapshot.document.id)
+      this.publish()
+    }
   }
   private get isPristineBlank() {
     return this.pristineBlankGeneration === this.generation && !hasPendingEdits(this.editor) &&
@@ -804,6 +852,7 @@ export class DesktopSession {
       warning: this.warning,
       recoveryWarning: this.recoveryWarning,
       conflict: this.conflict,
+      conflictSource: this.conflict ? this.conflictSource : undefined,
       storage: this.supportsWorkspace ? 'sqlite' : 'file',
       revision: this.workspaceHeads.get(this.currentDocument.id),
       ...(source ? { sourceName: source.displayName, sourceDirty: this.sourceDirty } : {}),
@@ -812,9 +861,10 @@ export class DesktopSession {
 
   /** Edits after the last disk write for this source-bound document. */
   get sourceDirty() {
-    const saved = this.sourceSavedGeneration.get(this.currentDocument.id)
-    return saved !== undefined && saved !== this.generation
+    return this.sourceDirtyDocuments.has(this.currentDocument.id)
   }
+  /** macOS window edited dot reflects both the working copy and the disk source. */
+  private get windowDirty() { return this.dirty || this.sourceDirty }
 
   /** The disk file name bound to a tab, if it was opened from disk this session. */
   sourceNameFor(id: string) { return this.sourceBindings.get(id)?.displayName }
@@ -953,7 +1003,7 @@ export class DesktopSession {
         // Acknowledging exact older bytes never marks a newer edit as saved.
         if (!this.disposed && this.currentDocument.id === submitted.id) {
           this.baselineGeneration = submitted.generation; this.setBaselineText(submitted.encoding); this.baselineDocument = undefined
-          this.displayName = saved.name; this.error = undefined; this.conflict = false; this.publish()
+          this.displayName = saved.name; this.error = undefined; this.conflict = false; this.conflictSource = undefined; this.publish()
         }
         check()
         return metadata(saved)
@@ -1126,6 +1176,10 @@ export class DesktopSession {
       if (this.bridge.source) {
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
         this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
+        this.sourceDirtyDocuments.delete(adoptedId)
+        this.editedDocuments.delete(adoptedId)
+        const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
+        this.sourceSavedText.set(adoptedId, savedText)
       }
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
@@ -1281,6 +1335,16 @@ export class DesktopSession {
         this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试')
         return false
       }
+      const otherDirty = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id && this.tabNeedsConfirmation(tab.id))
+      if (otherDirty.length) {
+        const decision = await this.confirmLeave('close')
+        if (decision === 'cancel') return false
+        if (decision === 'save') {
+          this.editor.notify('请先切换到其他未保存标签后再保存，窗口已保留')
+          return false
+        }
+        for (const tab of otherDirty) this.sourceDirtyDocuments.delete(tab.id)
+      }
       const confirmedSnapshot = await this.leave('close')
       if (!this.authorized(confirmedSnapshot)) return false
       // A final fence covers edits arriving during asynchronous journal cleanup too.
@@ -1332,6 +1396,8 @@ export class DesktopSession {
     if (authored === this.currentDocument) this.residentEncoder = undefined
     this.currentDocument = authored
     this.currentVersion = this.editor.state.version
+    this.editedDocuments.add(this.currentDocument.id)
+    if (this.sourceBindings.has(this.currentDocument.id)) this.sourceDirtyDocuments.add(this.currentDocument.id)
     this.advanceGeneration()
     this.publish()
     if (this.started && !this.recoveryPaused && this.operation === 'idle') this.scheduleRecovery()
@@ -1339,9 +1405,9 @@ export class DesktopSession {
 
   private publish() {
     if (this.disposed) return
-    if (this.lastDirty !== this.dirty) {
-      this.lastDirty = this.dirty
-      void this.bridge.setDirty(this.dirty).catch((error) => {
+    if (this.lastDirty !== this.windowDirty) {
+      this.lastDirty = this.windowDirty
+      void this.bridge.setDirty(this.windowDirty).catch((error) => {
         this.editor.notify(`桌面关闭保护同步失败：${String(error)}`)
       })
     }
@@ -1376,7 +1442,7 @@ export class DesktopSession {
     this.operation = operation
     this.managedOpening = managedOpening
     this.error = undefined
-    this.conflict = false
+    this.conflict = false; this.conflictSource = undefined
     this.publish()
     // Enter the gate synchronously so repeated clicks cannot open multiple dialogs/writes.
     let completed = false
@@ -1474,7 +1540,7 @@ export class DesktopSession {
       throw new Error('原生文件响应无效；当前设计已保留')
   }
 
-  private load(document: DesignDocument | PreparedDocument, persisted: boolean, handle?: string, name?: string,preserveView=false) {
+  private load(document: DesignDocument | PreparedDocument, persisted: boolean, handle?: string, name?: string, preserveView=false, restoreHistory=false) {
     this.visitPreview = undefined
     this.previewHead = undefined
     this.workspaceDeltaBase = undefined
@@ -1493,7 +1559,8 @@ export class DesktopSession {
     const restoreSketchTab = !!this.bridge.workspace && interfacePreference.getSnapshot().uiMode === 'sketch'
     try {
       if (!documentStage(DocumentStage.adoption, () => restoreSketchTab
-        ? this.editor.load(document, preserveView, true) : this.editor.load(document, preserveView))) return false
+        ? this.editor.load(document, preserveView, true, restoreHistory)
+        : this.editor.load(document, preserveView, false, restoreHistory))) return false
     } finally { this.suppressObservation = false }
     // Editor.load publishes synchronously. A listener may edit even the same
     // root object or start another load while normal observation is suppressed.
@@ -1541,12 +1608,11 @@ export class DesktopSession {
     this.displayName = name
     this.warning = undefined
     this.error = undefined
-    this.conflict = false
-    // A freshly adopted snapshot is the new reference for a bound disk file;
-    // only edits after this point are reported as not written to the source.
-    if (this.sourceBindings.has(this.currentDocument.id))
-      this.sourceSavedGeneration.set(this.currentDocument.id, this.generation)
-    else this.sourceSavedGeneration.delete(this.currentDocument.id)
+    this.conflict = false; this.conflictSource = undefined
+    // A tab switch reloads the SQLite working copy. It is not evidence that
+    // the bound disk file was written, so source dirtiness and the last disk
+    // snapshot survive adoption unless an explicit disk open/save/revert clears
+    // them. Untouched source-bound documents simply have no dirty entry.
     this.publish()
     return true
   }
@@ -1565,6 +1631,7 @@ export class DesktopSession {
       const persisted = await this.persistCurrentWorkspace(this.operation === 'save')
       if (persisted) {
         this.localDrafts.delete(this.currentDocument.id)
+        this.editedDocuments.delete(this.currentDocument.id)
         await this.updateRecovery()
         this.editor.notify(this.dirty ? '先前版本已保存；当前修改正在保存' : '已保存到本机文档库')
       }
@@ -1598,7 +1665,12 @@ export class DesktopSession {
     if (this.bridge.source) {
       this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName })
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
+      this.sourceDirtyDocuments.delete(document.id)
+      this.editedDocuments.delete(document.id)
+      this.sourceSavedText.set(document.id, encoding)
     }
+    // Save As makes this working-copy draft reachable through its new file.
+    this.localDrafts.delete(document.id)
     if (!this.supportsWorkspace) {
       this.baselineGeneration = snapshotGeneration
       this.setBaselineText(encoding)
@@ -1638,6 +1710,9 @@ export class DesktopSession {
     // Only the exact submitted bytes reached the disk. A newer edit stays dirty to the source.
     if (this.sourceBindings.get(document.id) === binding) {
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
+      this.sourceDirtyDocuments.delete(document.id)
+      this.editedDocuments.delete(document.id)
+      this.sourceSavedText.set(document.id, encoding)
       this.localDrafts.delete(document.id)
       if (result.displayName) binding.displayName = result.displayName
     }
@@ -1673,10 +1748,11 @@ export class DesktopSession {
       if (!commitPendingEdits(this.editor)) return false
       const shown = this.generation
       if (this.dirty || this.sourceDirty) {
-        const decision = await this.confirmLeave('recover')
+        // Revert discards the canvas. The primary action must reload the disk
+        // snapshot, never write the unwanted edits back to the source file.
+        const decision = await this.confirmLeave('revert')
         if (decision === 'cancel') return false
         if (!this.authorized(shown)) return false
-        if (decision === 'save' && (!(await this.saveCurrent()) || this.dirty)) return false
       }
       const confirmed = this.generation
       const result = await source.open({ handle: binding.handle })
@@ -1692,6 +1768,10 @@ export class DesktopSession {
       if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
       this.sourceBindings.set(id, { handle: result.handle, displayName: result.displayName })
       this.sourceSavedGeneration.set(id, generation)
+      this.sourceDirtyDocuments.delete(id)
+      this.editedDocuments.delete(id)
+      const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
+      this.sourceSavedText.set(id, savedText)
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
       await this.updateRecovery()
       this.editor.notify('已恢复到上次保存的磁盘文件版本')
@@ -1733,7 +1813,7 @@ export class DesktopSession {
         this.residentEncoder?.releaseRetainedText()
         this.displayName = result.name
         this.error = undefined
-        this.conflict = false
+        this.conflict = false; this.conflictSource = undefined
         this.publish()
       }
       desktopPet.event('save')
@@ -1811,7 +1891,7 @@ export class DesktopSession {
         this.baselineDocument = undefined
         this.displayName = result.name
         this.error = undefined
-        this.conflict = false
+        this.conflict = false; this.conflictSource = undefined
       }
       if (this.currentDocument.id === older.id && await sameDocumentText(encoding, olderEncoding) &&
           !this.disposed && this.currentDocument.id === older.id) {
@@ -1852,7 +1932,7 @@ export class DesktopSession {
       this.baselineDocument = undefined
       this.displayName = result.name
       this.error = undefined
-      this.conflict = false
+      this.conflict = false; this.conflictSource = undefined
       this.publish()
     }
     return true
@@ -1921,6 +2001,13 @@ export class DesktopSession {
     return this.generation
   }
 
+  /** A non-current tab keeps its own disk dirtiness while the shared editor
+   * shows another document. */
+  private tabNeedsConfirmation(id: string) {
+    if (this.localDrafts.has(id)) return this.editedDocuments.has(id)
+    return this.sourceDirtyDocuments.has(id)
+  }
+
   /** Close, New and tab-close ask before discarding work that has no other
    * user-visible destination: edits not yet written to the source file, and
    * fresh drafts that were only autosaved into the recovery library. */
@@ -1955,8 +2042,11 @@ export class DesktopSession {
       this.workspaceHeads.delete(id)
     }
     this.localDrafts.delete(id)
+    this.editedDocuments.delete(id)
     this.sourceBindings.delete(id)
     this.sourceSavedGeneration.delete(id)
+    this.sourceSavedText.delete(id)
+    this.sourceDirtyDocuments.delete(id)
     this.forgetWorkspaceSnapshot(id)
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
@@ -2004,6 +2094,9 @@ export class DesktopSession {
     const message = unwrapSourceError(result.message)
     this.error = message
     this.conflict = result.status === 'conflict' || result.code === 'CONFLICT' || result.code === 'WORKSPACE_CONFLICT'
+    this.conflictSource = this.conflict
+      ? (result.code === 'CONFLICT' ? 'source' : 'workspace')
+      : undefined
     this.publish()
     this.editor.notify(this.conflict
       ? `文件已被外部修改。当前画布已保留，请另存为，或重新打开磁盘文件：${message}`

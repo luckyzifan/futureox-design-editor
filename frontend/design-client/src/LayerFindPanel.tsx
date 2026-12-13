@@ -126,9 +126,11 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       return
     }
     if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      // Buttons, toggles and result rows keep their native Enter/Space
+      // activation. Only the search input maps arrows and Enter navigation.
+      if (event.target !== input.current) return
       event.preventDefault()
       event.stopPropagation()
-      if (event.target !== input.current) return
       move(event.key === 'ArrowUp' || (event.key === 'Enter' && event.shiftKey) ? -1 : 1)
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {

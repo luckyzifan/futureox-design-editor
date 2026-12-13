@@ -120,3 +120,23 @@ test('Figma and Sketch layer trees render distinct semantic icons and Figma purp
   expect(kindOf(img.id)).toBe('image')
   expect(kindOf(boolGroup.id)).toBe('boolean')
 })
+
+test('large virtual lists keep one tabbable row after the focused row scrolls away', async () => {
+  const doc = blank('Large')
+  const layers = Array.from({ length: 160 }, (_, index) => {
+    const n = node('rectangle'); n.name = `Layer ${index}`; doc.nodes[n.id] = n; return n.id
+  })
+  doc.pages[0].children = layers
+  await act(async () => { expect(editor.load(doc)).toBe(true) })
+  const list = document.querySelector<HTMLElement>('.layer-list')!
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+  const tabbable = () => rows().filter(row => row.tabIndex === 0)
+  expect(tabbable()).toHaveLength(1)
+  const firstVisible = rows()[0].dataset.layerId
+  await act(async () => rows()[0].click())
+  expect(tabbable().map(row => row.dataset.layerId)).toEqual([firstVisible])
+  list.scrollTop = 25 * 100
+  await act(async () => list.dispatchEvent(new Event('scroll')))
+  expect(tabbable()).toHaveLength(1)
+  expect(tabbable()[0].dataset.layerId).not.toBe(firstVisible)
+})

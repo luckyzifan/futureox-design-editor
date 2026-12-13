@@ -474,6 +474,7 @@ export interface DesktopBridge {
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
+  setEditHistory?(state: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }): Promise<DesktopResult>
   setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; prototyping?: boolean; renameFormat?: boolean; grid?: boolean; rulers?: boolean; layout?: boolean; minimap?: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
@@ -552,6 +553,7 @@ export interface DesktopBridge {
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>
   openCatalogFile(request: { directoryHandle: string; fileId: string }): Promise<DesktopResult<DesktopFile>>
   openPendingDocument?(): Promise<DesktopResult<DesktopFile>>
+  openPendingImport?(): Promise<DesktopResult<{ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: unknown }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void

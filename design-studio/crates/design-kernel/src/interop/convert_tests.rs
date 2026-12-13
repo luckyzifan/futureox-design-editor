@@ -3904,6 +3904,44 @@ fn per_run_text_transform_maps_to_authored_text_case() {
 }
 
 #[test]
+fn sketch_2026_stack_item_alignment_and_size_bounds_round_trip() {
+    let frame = json!({"_class":"group","groupBehavior":1,"do_objectID":"stack",
+        "frame":{"width":320,"height":80},"topPadding":8,"rightPadding":8,"bottomPadding":8,"leftPadding":8,
+        "groupLayout":{"_class":"MSImmutableFlexGroupLayout","flexDirection":0,"allGuttersGap":8},
+        "layers":[
+            {"_class":"rectangle","do_objectID":"child","frame":{"width":80,"height":40},
+             "horizontalSizing":0,
+             "minSize":{"width":80.0},"maxSize":{"width":240.0},
+             "flexItem":{"_class":"MSImmutableFlexItem","alignSelf":1,"ignoreLayout":false,"preserveSpaceWhenHidden":false}}
+        ]});
+    let files = BTreeMap::from([
+        ("meta.json".into(), br#"{"version":196}"#.to_vec()),
+        ("document.json".into(), br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),
+        ("pages/p.json".into(), serde_json::to_vec(&json!({"_class":"page","layers":[frame]})).unwrap()),
+    ]);
+    let doc = import_sketch(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()).unwrap();
+    let sizing = doc.nodes["child"].sizing.as_ref().expect("stack child sizing");
+    assert_eq!(sizing.align_self, Some(crate::layout::Align::Center));
+    assert!((sizing.min_width - 80.).abs() < 1e-9);
+    assert!((sizing.max_width - 240.).abs() < 1e-9);
+
+    let bytes = export_sketch(&doc).unwrap();
+    let exported: Value = serde_json::from_slice(
+        read_zip(&bytes).unwrap().iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1,
+    ).unwrap();
+    let child = &exported["layers"][0]["layers"][0];
+    assert_eq!(child["flexItem"]["alignSelf"], json!(1));
+    assert_eq!(child["minSize"]["width"], json!(80.));
+    assert_eq!(child["maxSize"]["width"], json!(240.));
+
+    let back = import_sketch(&bytes).unwrap();
+    let sizing = back.nodes["child"].sizing.as_ref().expect("reimported sizing");
+    assert_eq!(sizing.align_self, Some(crate::layout::Align::Center));
+    assert!((sizing.min_width - 80.).abs() < 1e-9);
+    assert!((sizing.max_width - 240.).abs() < 1e-9);
+}
+
+#[test]
 fn modern_layout_fields_and_inferred_groups_round_trip() {
     let encoded = gap_test_files(
         json!([

@@ -291,7 +291,7 @@ export function PaintEditor({
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} paint={p} channel={channel} onKind={changeKind}
           blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
           onVideo={chooseVideo} isVideo={!!p.video}
-          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
+          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} editor={editor} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
@@ -546,7 +546,7 @@ export function PaintEditor({
           </section>}
           {p.image && <section className="image-adjust">
             <div className="image-adjust-heading">{tr("图片调整")}</div>
-            <ImageAdjustControls paint={p} onChange={onChange} />
+            <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />
           </section>}
         </>
       )}
@@ -554,18 +554,24 @@ export function PaintEditor({
   )
 }
 
-function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
+function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
   const { tr } = usePropertyText()
   const adjust = { ...defaultImageAdjust(), ...paint.adjust }
+  // One continuous drag is one undo step. Sliders have no natural draft input
+  // boundary, so open a transaction on pointer/key press and commit on release.
+  const begin = () => editor?.begin('调整图片')
+  const commit = () => { editor?.commit() }
   return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
       const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
-      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
+      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); commit() }}>
         <span>{tr(zh)}</span>
         <input type="range" min={-100} max={100} step={1} value={value}
+          onPointerDown={begin} onPointerUp={commit} onPointerCancel={commit}
+          onKeyDown={begin} onKeyUp={commit} onBlur={commit}
           onChange={event => set(Number(event.target.value))}
-          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); set(0) }} />
+          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); commit() }} />
         <span className="adjust-value">{value}</span>
       </label>
     })}

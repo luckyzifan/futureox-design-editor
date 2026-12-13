@@ -84,7 +84,7 @@ import {
 } from './sketch-typography'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
-import type { ShortcutProfile } from './shortcut-profiles'
+import { shortcutPlatform, type ShortcutProfile } from './shortcut-profiles'
 
 import { toolForCommand, unavailableReason, TOOL_COMMANDS } from './tool-registry'
 
@@ -424,6 +424,19 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     ['zoom-fit', 'zoom-selection', 'zoom-top-level-frame'].includes(command)
   const ownsPropertyPopover = ownedPropertyPreviewTarget(editor, active)
   const textCommand = command === 'select-all' ? 'selectAll' : (command === 'paste-in-place' || command === 'paste-over-selection') ? 'paste' : command
+  // The canvas rich-text editor keeps an unsaved draft and its own toolbar
+  // transactions. Native webContents.undo() cannot see either, so route the
+  // native Edit-menu chord back through that textarea's own handler.
+  if ((command === 'undo' || command === 'redo') && active instanceof HTMLElement &&
+      active.closest('[data-canvas-text-editor]')) {
+    active.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'z', code: 'KeyZ', bubbles: true, cancelable: true,
+      metaKey: shortcutPlatform() === 'mac', ctrlKey: shortcutPlatform() !== 'mac',
+      shiftKey: command === 'redo',
+    }))
+    action.result(ActionOutcome.observed, ActionReason.editingText)
+    return
+  }
   // Resolve focused text ownership before any document boundary. Native menus
   // must still copy/paste/select invalid or composing drafts without committing
   // them. Read-only controls retain the native text command's own semantics.

@@ -626,6 +626,10 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           : choice('stackCounterAlignItems', stackAlign, 'start'),
       }
     }
+    if (r.bordersTakeSpace !== undefined) {
+      if (typeof r.bordersTakeSpace !== 'boolean') unsupported('bordersTakeSpace', r.bordersTakeSpace)
+      if (r.bordersTakeSpace && n.layout) n.layout.bordersAffectLayout = true
+    }
     if (hasLayout && r.stackReverseZIndex === true) {
       reverseZ.add(n.id)
       n.layout!.stackingOrder = 'first-on-top'
@@ -728,8 +732,12 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     if (vAlign === 'stretch') { sizing.height = 'fill'; hasSizing = true }
     const nonStretchH = hAlign === 'stretch' ? null : hAlign
     const nonStretchV = vAlign === 'stretch' ? null : vAlign
-    if (nonStretchH && nonStretchV && nonStretchH !== nonStretchV)
-      unsupported('gridChildHorizontalAlign', `${String(r.gridChildHorizontalAlign)},${String(r.gridChildVerticalAlign)}`)
+    if (nonStretchH && nonStretchV && nonStretchH !== nonStretchV) {
+      // The authored model has one cross-axis alignment. Retain the
+      // horizontal value rather than rejecting an otherwise valid grid; the
+      // note makes the lossy axis explicit.
+      note?.(`gridChildHorizontalAlign=${String(r.gridChildHorizontalAlign)},gridChildVerticalAlign=${String(r.gridChildVerticalAlign)}`)
+    }
     const cellAlign = nonStretchH ?? nonStretchV
     if (cellAlign && cellAlign !== 'start') {
       sizing.alignSelf = cellAlign
@@ -742,20 +750,27 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   ] as const) {
     if (r[field]?.value === undefined) continue // OptionalVector with no value means no bound.
     const { x, y } = r[field].value
-    // Figma stores an absent maximum as +Infinity. The editable model already
-    // uses 1e7 as that unconstrained ceiling; the source sentinel is retained.
-    const axis = (value: number) => {
-      if (prefix === 'max' && value === Infinity) return 1e7
-      // An explicit zero minimum is below the editable floor. Keep 0.01 and the source zero.
-      if (prefix === 'min' && value === 0) return 0.01
-      if (!Number.isFinite(value) || value < 0.01 || value > 1e7) unsupported(field, `${x},${y}`)
+    // Figma stores an absent maximum as +Infinity (also serialized as the
+    // string sentinel). Binary32 may decode the editable 0.01 minimum as
+    // 0.009999999776482582, so accept the round-off band and normalize it
+    // back to the model floor. A bare `0` is an authored unconstrained axis
+    // in native FIG and also normalizes to 0.01.
+    const axis = (value: unknown): number | undefined => {
+      if (value === undefined) return undefined
+      if (prefix === 'max' && (value === Infinity || value === '+Infinity' || value === 'Infinity')) return 1e7
+      if (typeof value !== 'number') return unsupported(field, `${String(x)},${String(y)}`)
+      if (!Number.isFinite(value)) return unsupported(field, `${String(x)},${String(y)}`)
+      if (prefix === 'min' && value >= 0 && value <= 0.01 + 1e-6) return 0.01
+      if (value < 0.01 || value > 1e7) unsupported(field, `${String(x)},${String(y)}`)
       return value
     }
-    sizing[`${prefix}Width`] = axis(x)
-    sizing[`${prefix}Height`] = axis(y)
-    if (prefix === 'max' && (x === Infinity || y === Infinity))
-      note?.(`maxSize=${x === Infinity ? '+Infinity' : x},${y === Infinity ? '+Infinity' : y}`)
-    if (prefix === 'min' && (x === 0 || y === 0)) note?.(`minSize=${x},${y}`)
+    const minX = axis(x), minY = axis(y)
+    if (minX !== undefined) sizing[`${prefix}Width`] = minX
+    if (minY !== undefined) sizing[`${prefix}Height`] = minY
+    const isMaxInfinity = (value: unknown) => value === Infinity || value === '+Infinity' || value === 'Infinity'
+    if (prefix === 'max' && (isMaxInfinity(x) || isMaxInfinity(y)))
+      note?.(`maxSize=${isMaxInfinity(x) ? '+Infinity' : String(x)},${isMaxInfinity(y) ? '+Infinity' : String(y)}`)
+    if (prefix === 'min' && (x === 0 || y === 0)) note?.(`minSize=${String(x)},${String(y)}`)
     hasSizing = true
   }
   if (sizing.minWidth > sizing.maxWidth || sizing.minHeight > sizing.maxHeight)
@@ -2184,6 +2199,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
+  if (nodeList.some(n => n.layout?.bordersAffectLayout) && doc.schemaVersion < 30)
+    doc.schemaVersion = Math.max(30, doc.schemaVersion) as typeof doc.schemaVersion
   if (doc.prototype?.flows?.length) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_FLOW_SCHEMA) as typeof doc.schemaVersion
   if (hasExtendedPrototypeTriggers(doc)) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_TRIGGER_SCHEMA) as typeof doc.schemaVersion
   if (nodeList.some(n => n.spatial)) {
