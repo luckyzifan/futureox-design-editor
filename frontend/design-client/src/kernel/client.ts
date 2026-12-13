@@ -611,8 +611,14 @@ export class KernelClient {
   presentationInputOwner?:string
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
+    if (this.disposed) return
+    const blocked = this.ensureWorker()
+    if (blocked || !this.worker) {
+      this.onPresentation?.({ error: blocked?.message || 'GPU 显示线程不可用' })
+      return
+    }
     this.presentationAttached = true
-    this.worker!.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+    this.worker.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -690,6 +696,14 @@ export class KernelClient {
   private next = 0
   private displaySequence = 0
   private disposed = false
+  private resetTimestamps: number[] = []
+  private consecutiveResets = 0
+  private nextRestartAt = 0
+  private terminalError?: Error
+  private readonly maxConsecutiveResets: number
+  private readonly resetWindowMs: number
+  private readonly resetBackoffBaseMs: number
+  private readonly resetBackoffMaxMs: number
   /** Patch-damage sink. Assigned by the surface that owns this client; fires
    * before any tile message of the same request so residents can be evicted
    * before replacements arrive. */
@@ -727,7 +741,16 @@ export class KernelClient {
   >()
   private readonly hostFonts = wasmHostFontSource()
   private readonly stopMemoryPressure?: () => void
-  constructor() {
+  constructor(options?: {
+    maxConsecutiveResets?: number
+    resetWindowMs?: number
+    resetBackoffBaseMs?: number
+    resetBackoffMaxMs?: number
+  }) {
+    this.maxConsecutiveResets = Math.max(1, Math.trunc(options?.maxConsecutiveResets ?? 5))
+    this.resetWindowMs = Math.max(100, Math.trunc(options?.resetWindowMs ?? 10_000))
+    this.resetBackoffBaseMs = Math.max(0, Math.trunc(options?.resetBackoffBaseMs ?? 150))
+    this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
     activeClients.add(this)
     this.startWorker()
     this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
@@ -735,8 +758,29 @@ export class KernelClient {
       clearVerifiedBundledFontCache()
     })
   }
+  get fatalError(): Error | undefined {
+    return this.terminalError
+  }
+  private ensureWorker(): Error | undefined {
+    if (this.disposed) return new Error('渲染器已关闭')
+    if (this.terminalError) return this.terminalError
+    if (this.worker) return undefined
+    const remainingMs = this.nextRestartAt - Date.now()
+    if (remainingMs > 0) {
+      return Object.assign(new Error('渲染线程恢复冷却中，请稍后重试'), {
+        code: 'KERNEL_RESTART_BACKOFF',
+        retryAfterMs: remainingMs,
+      })
+    }
+    this.startWorker()
+    if (!this.worker) {
+      return this.terminalError ?? new Error('渲染线程未就绪')
+    }
+    return undefined
+  }
   private startWorker() {
-    if (this.worker || this.disposed) return
+    if (this.worker || this.disposed || this.terminalError) return
+    if (this.nextRestartAt > Date.now()) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
     this.workerBuildsPrograms = false
@@ -928,6 +972,11 @@ export class KernelClient {
         if (budget) recordRenderDiagnostic({ kind: 'error', errorCode: 'budget', ...budget })
         p.reject(error)
       } else {
+        // A successful round trip proves the current worker recovered; only
+        // consecutive failures within the reset window can trip the breaker.
+        this.consecutiveResets = 0
+        this.resetTimestamps.length = 0
+        this.nextRestartAt = 0
         if (e.data.gpuMemory === undefined && typeof e.data.compileMs === 'number')
           recordRenderProfile(p.channel === 'interaction' ? '交互准备' : '渲染请求', e.data, performance.now() - p.started)
         // Control-command replies (gpuMemory) carry no render accounting;
@@ -961,9 +1010,26 @@ export class KernelClient {
     this.frameMeasurements.reset();this.gridMeasurements.close()
     this.terminalDiagnostics.record('error',{reasonCode:this.disposed?3:2,renderResetCode:this.disposed?5:resetCode,...renderFailureFields(error)})
     this.navigationJournal.stop(/device lost|GPU device|设备已丢失/i.test(error.message) ? 5 : 4)
+    if (!this.disposed && !this.terminalError) {
+      const now = Date.now()
+      this.resetTimestamps = this.resetTimestamps.filter(ts => now - ts <= this.resetWindowMs)
+      this.resetTimestamps.push(now)
+      this.consecutiveResets++
+      if (this.consecutiveResets >= this.maxConsecutiveResets && this.resetTimestamps.length >= this.maxConsecutiveResets) {
+        this.terminalError = Object.assign(
+          new Error('渲染线程连续异常重置，已停止自动重启，请重新加载页面'),
+          { code: 'KERNEL_RESET_LOOP' },
+        )
+        this.nextRestartAt = Number.POSITIVE_INFINITY
+      } else if (this.consecutiveResets >= 2 && this.resetBackoffBaseMs > 0) {
+        const delayMs = Math.min(this.resetBackoffMaxMs, this.resetBackoffBaseMs * (2 ** (this.consecutiveResets - 2)))
+        this.nextRestartAt = now + delayMs
+      }
+    }
+    const effectiveError = this.terminalError ?? error
     if(this.presentationAttached&&!this.disposed){
       this.presentationAttached=false
-      this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
+      this.onPresentation?.({error:`GPU 显示线程已重置: ${effectiveError.message}`})
     }
     const retiringWorker = this.worker
     this.worker = undefined
@@ -997,7 +1063,7 @@ export class KernelClient {
     this.interactionSnapshot = undefined
     this.interactionPoseMutated = false
     this.sourceSnapshotToken = undefined
-    this.fail(error)
+    this.fail(effectiveError)
   }
   private renewPreviewWatchdogs() {
     // One worker serializes viewport requests and can yield to interaction.
@@ -1484,6 +1550,13 @@ export class KernelClient {
     if (this.disposed) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('渲染器已关闭')) }
     if (signal?.aborted) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('PREVIEW_CANCELLED')) }
     if (synchronize && this.synchronizationInputs.size >= 128) { rejectSubmission?.(); synchronize.settled?.(); return Promise.reject(new Error('Document synchronization input budget exceeded')) }
+    const workerBlocked = this.ensureWorker()
+    if (workerBlocked || !this.worker) {
+      rejectSubmission?.()
+      synchronize?.settled?.()
+      return Promise.reject(workerBlocked ?? new Error('渲染线程未就绪'))
+    }
+    const activeWorker = this.worker
     const id = ++this.next
     if (synchronize) this.synchronizationInputs.set(id, synchronize)
     let cleanup: (() => void) | undefined
@@ -1523,7 +1596,7 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        this.worker!.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
       } catch (error) {
         rejectSubmission?.()
         this.reset(error instanceof Error ? error : new Error(String(error)))

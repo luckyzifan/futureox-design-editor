@@ -13,7 +13,9 @@ class WorkerStub {
     documentRevision: number
   }[] = []
   onmessage?: (event: { data: unknown }) => void
-  onerror?: unknown
+  onerror?: ((event: { message?: string }) => void) | null
+  onmessageerror?: () => void
+  terminated = false
   constructor() {
     WorkerStub.instances.push(this)
   }
@@ -24,7 +26,7 @@ class WorkerStub {
     }
     this.messages.push(value)
   }
-  terminate() {}
+  terminate() { this.terminated = true }
   reply(index: number, error?: string) {
     this.onmessage?.({
       data: {
@@ -75,6 +77,55 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+test('control commands restart a reset worker and a crash storm fails closed', async () => {
+  const client = new KernelClient({
+    maxConsecutiveResets: 3,
+    resetWindowMs: 10_000,
+    resetBackoffBaseMs: 0,
+    resetBackoffMaxMs: 0,
+  })
+  try {
+    expect(WorkerStub.instances).toHaveLength(1)
+    WorkerStub.instances[0].onmessageerror?.()
+    expect(WorkerStub.instances[0].terminated).toBe(true)
+
+    // A control command must start a fresh worker instead of throwing on a
+    // missing worker after reset.
+    const snapshot = client.gpuMemorySnapshot()
+    expect(WorkerStub.instances).toHaveLength(2)
+    const request = WorkerStub.instances[1].messages.find(message => message.command === 'gpu-memory')
+    expect(request).toBeDefined()
+    WorkerStub.instances[1].onmessage?.({
+      data: {
+        id: request!.id,
+        buffer: new ArrayBuffer(0),
+        gpuMemory: { kernelBreakdown: null, backend: 'webgpu', driverStats: null, deviceLost: false },
+      },
+    })
+    await expect(snapshot).resolves.toMatchObject({ backend: 'webgpu' })
+    expect(client.fatalError).toBeUndefined()
+
+    // A successful reply clears the consecutive reset count.
+    WorkerStub.instances[1].onerror?.({ message: 'crash-1' })
+    const second = client.gpuMemorySnapshot()
+    expect(WorkerStub.instances).toHaveLength(3)
+    WorkerStub.instances[2].onerror?.({ message: 'crash-2' })
+    await expect(second).rejects.toThrow(/crash-2/)
+
+    const third = client.gpuMemorySnapshot()
+    expect(WorkerStub.instances).toHaveLength(4)
+    WorkerStub.instances[3].onerror?.({ message: 'crash-3' })
+    await expect(third).rejects.toThrow(/连续异常重置/)
+    expect(client.fatalError).toBeDefined()
+    expect((client.fatalError as Error & { code?: string }).code).toBe('KERNEL_RESET_LOOP')
+
+    const countBefore = WorkerStub.instances.length
+    await expect(client.gpuMemorySnapshot()).rejects.toThrow(/连续异常重置/)
+    expect(WorkerStub.instances).toHaveLength(countBefore)
+  } finally {
+    client.dispose()
+  }
 })
 test('native source rendering never serializes or transfers the full source document',async()=>{
  const client=new KernelClient(),source={owner:{documentId:'source',sessionEpoch:1},revision:0,token:'source-token',nodes:124447,pageId:'page',stageId:'stage'}
