@@ -30,6 +30,7 @@ import { renderFailureEnvelope, renderErrorWithBudget } from './render-diagnosti
 import { readAuthoredSnapshot } from './authored-snapshot'
 import {
   transcode_export_png as raw_transcode_export_png,
+  transcode_export_png_with_quality as raw_transcode_export_png_with_quality,
   VectorEngine,
   encode_png_rgba as raw_encode_png_rgba,
   encode_float_rgba8 as raw_encode_float_rgba8,
@@ -118,6 +119,7 @@ function announceGpuBuild(): void {
   if (diagnosticRequestId) self.postMessage({ id: diagnosticRequestId, gpuBuild: ++gpuBuildSequence })
 }
 const transcode_export_png = (...args: Parameters<typeof raw_transcode_export_png>) => failureAttempt(7, () => raw_transcode_export_png(...args))
+const transcode_export_png_with_quality = (...args: Parameters<typeof raw_transcode_export_png_with_quality>) => failureAttempt(7, () => raw_transcode_export_png_with_quality(...args))
 const encode_png_rgba = (...args: Parameters<typeof raw_encode_png_rgba>) => failureAttempt(7, () => raw_encode_png_rgba(...args))
 const encode_float_rgba8 = (...args: Parameters<typeof raw_encode_float_rgba8>) => failureAttempt(7, () => raw_encode_float_rgba8(...args))
 const color_encode_rgba8 = (...args: Parameters<typeof raw_color_encode_rgba8>) => failureAttempt(7, () => raw_color_encode_rgba8(...args))
@@ -4876,7 +4878,12 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       const header = request.png && request.options.exportRegion?.trimTransparentPixels
         ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : undefined
       const exportSize = header && { width: header.getUint32(16), height: header.getUint32(20) }
-      if (request.png && exportFormat) bytes = transcode_export_png(bytes, exportFormat, request.options.exportRegion?.scale ?? request.options.view.zoom)
+      if (request.png && exportFormat) {
+        const exportScale = request.options.exportRegion?.scale ?? request.options.view.zoom
+        bytes = typeof request.options.exportQuality === 'number'
+          ? transcode_export_png_with_quality(bytes, exportFormat, exportScale, request.options.exportQuality)
+          : transcode_export_png(bytes, exportFormat, exportScale)
+      }
       // Color encoding above is CPU sRGB SDR (clip). Explicit readback keeps
       // the original float buffer even when GPU presentation is disabled.
       const displayLinear =

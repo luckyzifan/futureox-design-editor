@@ -291,13 +291,14 @@ export function OffsetPathOriginalPreview({ editor, zoom }: { editor: Editor; zo
   }, [node])
   if (!node || !original) return null
   const paths = kernelSvgPaths(original)
-  if (!paths?.fill) return null
+  const d = paths?.stroke || paths?.fill
+  if (!d) return null
   let matrix: Matrix
   try { matrix = worldMatrix(state.doc, node.id) } catch { return null }
   if (!matrix.every(Number.isFinite)) return null
   return (
     <g data-testid="offset-path-original-preview" transform={matrixString(matrix)} pointerEvents="none">
-      <path d={paths.fill} fill="none" stroke="#0d99ff" strokeOpacity={0.7}
+      <path d={d} fill="none" stroke="#0d99ff" strokeOpacity={0.7}
         strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
     </g>
   )
@@ -316,17 +317,25 @@ export function MakeGridCanvasPreview({ editor, zoom, locale }: {
   )
   if (!preview || !current || !rects.length) return null
   const added = rects.filter(rect => !rect.existing).length
+  const matrix = rects[0].transform
+  const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1
+  const scale = ((Math.hypot(matrix[0], matrix[1]) + Math.hypot(matrix[2], matrix[3])) / 2) || 1
+  const strokeScale = pureTranslation ? zoom : zoom * scale
   return (
     <g data-testid="make-grid-preview-overlay" data-added-copies={added} pointerEvents="none">
-      {rects.map(rect => rect.existing ? (
-        <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-existing" data-row={rect.row} data-column={rect.column}
-          x={rect.x} y={rect.y} width={rect.width} height={rect.height}
-          fill="none" stroke="#0d99ff88" strokeWidth={1 / zoom} />
-      ) : (
-        <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-ghost" data-row={rect.row} data-column={rect.column}
-          x={rect.x} y={rect.y} width={rect.width} height={rect.height}
-          fill="#0d99ff14" stroke="#0d99ff" strokeWidth={1.25 / zoom} strokeDasharray={`${4 / zoom} ${2.5 / zoom}`} />
-      ))}
+      <g transform={pureTranslation ? undefined : matrixString(matrix)}>
+        {rects.map(rect => rect.existing ? (
+          <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-existing" data-row={rect.row} data-column={rect.column}
+            x={pureTranslation ? rect.x : rect.localX} y={pureTranslation ? rect.y : rect.localY}
+            width={pureTranslation ? rect.width : rect.localWidth} height={pureTranslation ? rect.height : rect.localHeight}
+            fill="none" stroke="#0d99ff88" strokeWidth={1 / strokeScale} />
+        ) : (
+          <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-ghost" data-row={rect.row} data-column={rect.column}
+            x={pureTranslation ? rect.x : rect.localX} y={pureTranslation ? rect.y : rect.localY}
+            width={pureTranslation ? rect.width : rect.localWidth} height={pureTranslation ? rect.height : rect.localHeight}
+            fill="#0d99ff14" stroke="#0d99ff" strokeWidth={1.25 / strokeScale} strokeDasharray={`${4 / strokeScale} ${2.5 / strokeScale}`} />
+        ))}
+      </g>
       <text x={rects[0].x} y={rects[0].y - 6 / zoom} fontSize={11 / zoom} fill="#0d99ff">
         {locale === 'en' ? `${preview.options.rows} × ${preview.options.columns} · ${added} new` : `${preview.options.rows} × ${preview.options.columns} · 新增 ${added}`}
       </text>

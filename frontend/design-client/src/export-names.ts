@@ -8,10 +8,15 @@ export function sanitizeWindowsReservedFilename(name: string) {
 }
 
 export function filename(name: string) {
-  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '_')
     .replace(/^[. ]+|[. ]+$/g, '')
     .slice(0, MAX_EXPORT_STEM_LENGTH)
-  return sanitizeWindowsReservedFilename(cleaned || 'design').slice(0, MAX_EXPORT_STEM_LENGTH)
+    .replace(/[\ud800-\udbff]$/, '')
+    .replace(/[. ]+$/g, '')
+  return sanitizeWindowsReservedFilename(cleaned || 'design')
+    .slice(0, MAX_EXPORT_STEM_LENGTH)
+    .replace(/[\ud800-\udbff]$/, '')
+    .replace(/[. ]+$/g, '') || 'design'
 }
 
 export function assetPathSegments(name: string): string[] {
@@ -35,18 +40,14 @@ export function safeAssetRelativePath(path: string): boolean {
 
 export function conflictingAssetPaths(paths: readonly string[]): Set<string> {
   const files = new Map<string, number>()
-  const directories = new Map<string, string>()
+  const directories = new Set<string>()
   const conflicted = new Set<string>()
   for (const path of paths) {
     const name = path.normalize('NFC')
     const file = assetPathKey(name)
     files.set(file, (files.get(file) ?? 0) + 1)
     for (let slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1)) {
-      const directory = name.slice(0, slash)
-      const key = assetPathKey(directory)
-      const previous = directories.get(key)
-      if (previous !== undefined && previous !== directory) conflicted.add(key)
-      directories.set(key, directory)
+      directories.add(assetPathKey(name.slice(0, slash)))
     }
   }
   for (const [file, count] of files) {

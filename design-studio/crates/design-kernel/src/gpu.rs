@@ -2732,14 +2732,27 @@ impl Compiler<'_> {
         let rgba8 = self.compatible;
         let sketch_bitmap_sampling = !rgba8 && self.doc.color_management.is_none()
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
+        let fill_empty = fill_path.commands.is_empty();
+        let has_open_subpath = !fill_empty
+            && stroke_path
+                .commands
+                .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                .any(|contour| {
+                    !contour.is_empty()
+                        && !matches!(contour.last(), Some(crate::path::Command::Close))
+                });
         for (index, s) in n
             .strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
-            let outline = if let Some(p) = prepared.as_ref() {
-                Arc::clone(&p.strokes[index])
+            let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some() || fill_empty;
+            let (outline, open_outline) = if let Some(p) = prepared.as_ref() {
+                (
+                    Arc::clone(&p.strokes[index]),
+                    p.open_strokes.get(index).cloned(),
+                )
             } else if let Some(mut outline) = crate::individual_stroke::expand_node_stroke(
                 n,
                 s,
@@ -2751,7 +2764,43 @@ impl Compiler<'_> {
                         *p = matrix.point(*p);
                     }
                 }
-                Arc::new(outline)
+                (Arc::new(outline), None)
+            } else if n.clips_separate_stroke_to_fill() && !fill_empty && s.align != "center" {
+                let tol = (0.125 / scale.max(1e-6)).max(1e-6);
+                let lines = stroke_path.flatten(Transform::default(), tol.min(1.))?;
+                let mut outline = stroke::expand_clipped_to_fill(&lines, s, tol, 0.)?;
+                for c in &mut outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                (Arc::new(outline), None)
+            } else if has_open_subpath && s.align != "center" {
+                let tol = (0.125 / scale.max(1e-6)).max(1e-6);
+                let lines = stroke_path.flatten(Transform::default(), tol.min(1.))?;
+                let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
+                    lines.into_iter().partition(|c| c.closed);
+                let mut closed_out = if closed_lines.is_empty() {
+                    Vec::new()
+                } else {
+                    stroke::expand(&closed_lines, s, tol, 0.)?
+                };
+                for c in &mut closed_out {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                let mut open_out = if open_lines.is_empty() {
+                    Vec::new()
+                } else {
+                    stroke::expand(&open_lines, s, tol, 0.)?
+                };
+                for c in &mut open_out {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                (Arc::new(closed_out), (!open_out.is_empty()).then(|| Arc::new(open_out)))
             } else {
                 let lines = stroke_path.flatten(
                     Transform::default(),
@@ -2764,25 +2813,49 @@ impl Compiler<'_> {
                         *p = matrix.point(*p);
                     }
                 }
-                Arc::new(outline)
+                (Arc::new(outline), None)
             };
-            let path = self.area_path(&outline, (id,index+1), rect, false,prepared.as_ref().map(|p|p.stroke_program_bounds[index]), Some(&outline))?;
-            strokes.push(GpuStroke {
-                path,
-                paint: GpuPaint::new(
-                    &s.paint,
-                    inverse,
-                    [n.width, n.height],
+            if !outline.is_empty() || open_outline.as_ref().is_none_or(|o| o.is_empty()) {
+                let path = self.area_path(&outline, (id,index+1), rect, false,prepared.as_ref().map(|p|p.stroke_program_bounds[index]), Some(&outline))?;
+                strokes.push(GpuStroke {
+                    path,
+                    paint: GpuPaint::new(
+                        &s.paint,
+                        inverse,
+                        [n.width, n.height],
+                        rect,
+                        rgba8 && self.profile.is_export(),
+                        self.doc.color_management,
+                    )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
+                    align: if pre_aligned {
+                        "center".into()
+                    } else {
+                        s.align.clone()
+                    },
+                });
+            }
+            if let Some(open) = open_outline.filter(|o| !o.is_empty()) {
+                let path = self.area_path(
+                    &open,
+                    (id, n.strokes.len() + index + 1),
                     rect,
-                    rgba8 && self.profile.is_export(),
-                    self.doc.color_management,
-                )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
-                align: if crate::individual_stroke::weights_for(n,s).is_some() {
-                    "center".into()
-                } else {
-                    s.align.clone()
-                },
-            });
+                    false,
+                    prepared.as_ref().map(|p| p.stroke_program_bounds[index]),
+                    Some(&open),
+                )?;
+                strokes.push(GpuStroke {
+                    path,
+                    paint: GpuPaint::new(
+                        &s.paint,
+                        inverse,
+                        [n.width, n.height],
+                        rect,
+                        rgba8 && self.profile.is_export(),
+                        self.doc.color_management,
+                    )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
+                    align: "center".into(),
+                });
+            }
         }
         let packet_children=if source_filter_field.as_ref().is_some_and(|f|f.gaussian&&!f.group_roots.is_empty()){vec![]}else{n.render_children().to_vec()};
         let opaque_coverage = opaque_interior(n, matrix, extent);
@@ -5594,7 +5667,7 @@ mod integrated_leaf_culling_tests {
             "effects":[{"kind":"shadow","radius":35,"x":10,"y":15,"spread":0,"color":"#fff"}]})).unwrap();
         let fill=Rect::new(-2985,-10325,7691,4330);
         let prepared=crate::geometry_snapshot::Prepared{support_culled:false,subtree_cullable:false,leaf_guard_bounds:None,fill_bounds:None,matrix:Transform([64.,0.,0.,64.,0.,0.]),
-            fill:Arc::new(Vec::new()),fill_program_bounds:fill,strokes:Vec::new(),stroke_program_bounds:Vec::new(),
+            fill:Arc::new(Vec::new()),fill_program_bounds:fill,strokes:Vec::new(),open_strokes:Vec::new(),stroke_program_bounds:Vec::new(),
             bounds:fill.expand(6080),halo:6080,segments:0};
         (node,prepared)
     }

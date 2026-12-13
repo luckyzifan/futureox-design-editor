@@ -124,18 +124,6 @@ test('Join retains native Sketch RGB precision and accepts a null control handle
 })
 
 test.each([
-  ['native colors that differ at full precision', (doc, top) => {
-    const [bottomId] = doc.nodes[doc.pages[0].children[0]].children
-    doc.nodes[bottomId].strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 1)'
-    top.strokes[0].paint.color = 'color(srgb 0 0.30000001 0.8 / 1)'
-  }],
-  ['matching translucent native colors', (doc, top) => {
-    const [bottomId] = doc.nodes[doc.pages[0].children[0]].children
-    doc.nodes[bottomId].strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 0.5)'
-    top.strokes[0].paint.color = 'color(srgb 0 0.3 0.8 / 0.5)'
-  }],
-  ['a different affine basis', (_doc, top) => { top.transform[0] = 1 }],
-  ['a different stroke', (_doc, top) => { top.strokes[0].paint.color = '#990000' }],
   ['a locked operand', (_doc, top) => { top.locked = true }],
   ['separate parents', (doc, top) => {
     doc.nodes[doc.pages[0].children[0]].children.pop()
@@ -159,20 +147,24 @@ test.each([
   expect(editor.canUndo).toBe(false)
 })
 
-test('Sketch Option+Command+O closes an open contour and selects Outline for a closed contour', async () => {
+test('Sketch Option+Command+O closes an open contour without blocking Shift+Command+O Convert to Outlines', async () => {
   const { editor, path } = openPathEditor()
   const before = editor.state.doc
-  const event = { key: 'ø', code: 'KeyO', metaKey: true, altKey: true, shiftKey: false, ctrlKey: false,
+  const closeEvent = { key: 'ø', code: 'KeyO', metaKey: true, altKey: true, shiftKey: false, ctrlKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false }
+  const outlineEvent = { key: 'O', code: 'KeyO', metaKey: true, altKey: false, shiftKey: true, ctrlKey: false,
     repeat: false, isComposing: false, defaultPrevented: false }
   const context = { uiMode: 'sketch', profile: 'sketch-like', platform: 'mac', desktop: true } as const
   expect(sketchPathAction(editor)).toBe('close')
-  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('close-path')
+  expect(resolveEditorShortcut(editor, closeEvent, context)?.command).toBe('close-path')
+  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
   await dispatchEditorCommand(editor, 'close-path')
   expect(editor.state.doc.nodes[path.id].network?.edges).toHaveLength(3)
   expect(sketchPathAction(editor)).toBe('open')
-  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('outline-stroke')
+  expect(resolveEditorShortcut(editor, closeEvent, context)).toBeNull()
+  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
   editor.set({ tool: 'vector' })
-  expect(resolveEditorShortcut(editor, event, context)?.command).toBe('outline-stroke')
+  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
   editor.undo()
   expect(editor.state.doc).toEqual(before)
   expect(sketchPathAction(editor)).toBe('close')

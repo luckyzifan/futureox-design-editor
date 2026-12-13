@@ -155,9 +155,13 @@ fn assemble(
             ispe, pixi_color, colr, hvcc_color, pixi_alpha, hvcc_alpha, aux,
         ],
     );
-    // Property indexes are 1-based. Colour: ispe, pixi, colr, hvcC.
-    // Alpha reuses ispe and adds its own pixi, hvcC and auxC.
-    let ipma = ipma_box(&[(1, &[1, 2, 3, 4]), (2, &[1, 5, 6, 7])]);
+    // Property indexes are 1-based. Colour: ispe, pixi, colr (descriptive, essential=0),
+    // hvcC (essential=1). Alpha reuses ispe and adds pixi (descriptive, essential=0),
+    // hvcC and auxC (essential=1), per ISO/IEC 23008-12 §6.5.3-§6.5.6.
+    let ipma = ipma_box(&[
+        (1, &[(1, false), (2, false), (3, false), (4, true)]),
+        (2, &[(1, false), (5, false), (6, true), (7, true)]),
+    ]);
     let iprp = container(b"iprp", &[ipco, ipma]);
 
     let color_extent = 4 + color.slice.len();
@@ -300,7 +304,10 @@ fn iprp_box(
             ispe, pixi_color, colr, hvcc_color, pixi_alpha, hvcc_alpha, aux,
         ],
     );
-    let ipma = ipma_box(&[(1, &[1, 2, 3, 4]), (2, &[1, 5, 6, 7])]);
+    let ipma = ipma_box(&[
+        (1, &[(1, false), (2, false), (3, false), (4, true)]),
+        (2, &[(1, false), (5, false), (6, true), (7, true)]),
+    ]);
     Ok(container(b"iprp", &[ipco, ipma]))
 }
 
@@ -320,14 +327,15 @@ fn iloc_box(items: &[(u16, u32, u32)]) -> Vec<u8> {
     full_box(b"iloc", 1, 0, &payload)
 }
 
-fn ipma_box(entries: &[(u16, &[u16])]) -> Vec<u8> {
+fn ipma_box(entries: &[(u16, &[(u16, bool)])]) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&(entries.len() as u32).to_be_bytes());
     for &(id, properties) in entries {
         payload.extend_from_slice(&id.to_be_bytes());
         payload.push(properties.len() as u8);
-        for index in properties {
-            payload.push(0x80 | (*index as u8));
+        for &(index, essential) in properties {
+            let bit = if essential { 0x80 } else { 0x00 };
+            payload.push(bit | (index as u8));
         }
     }
     full_box(b"ipma", 0, 0, &payload)
@@ -1044,6 +1052,25 @@ mod tests {
         let profile = crate::export::srgb_icc_profile().unwrap();
         let error = encode(&[], 1, 16_777_216, &profile, 1).unwrap_err();
         assert!(error.contains("32×32"), "{error}");
+    }
+
+    #[test]
+    fn ipma_marks_descriptive_ispe_pixi_colr_non_essential_2660() {
+        let profile = crate::export::srgb_icc_profile().unwrap();
+        let rgba = vec![200u8; 4 * 4 * 4];
+        let heic = encode(&rgba, 4, 4, &profile, 1).unwrap();
+        let top = iso_boxes(&heic);
+        let meta = payload_of(&top, b"meta");
+        let meta_children = iso_boxes(&meta[4..]);
+        let iprp = payload_of(&meta_children, b"iprp");
+        let iprp_children = iso_boxes(iprp);
+        let ipma = payload_of(&iprp_children, b"ipma");
+        // FullBox header (4 bytes) + entry_count u32 (4 bytes):
+        // item 1 (u16=1, count=4, props=[0x01, 0x02, 0x03, 0x84])
+        // item 2 (u16=2, count=4, props=[0x01, 0x05, 0x86, 0x87])
+        assert_eq!(u32::from_be_bytes(ipma[4..8].try_into().unwrap()), 2);
+        assert_eq!(&ipma[8..15], &[0, 1, 4, 0x01, 0x02, 0x03, 0x84]);
+        assert_eq!(&ipma[15..22], &[0, 2, 4, 0x01, 0x05, 0x86, 0x87]);
     }
 
     #[test]

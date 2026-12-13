@@ -61,7 +61,7 @@ pub fn boolean_with_rules(
         .map(|s| s.a.x.abs().max(s.a.y.abs()))
         .fold(1., f64::max);
     let eps = (magnitude * 1e-11).max(1e-8);
-    let snap = eps * 4.;
+    let weld_tol = eps * 2.;
     fn cut(s: &mut Segment, t: f64) {
         if (-1e-9..=1. + 1e-9).contains(&t) {
             s.cuts.push(t.clamp(0., 1.));
@@ -193,9 +193,7 @@ pub fn boolean_with_rules(
             }
         }
     };
-    type Key = (i64, i64);
-    let key = |p: Point| ((p.x / snap).round() as i64, (p.y / snap).round() as i64);
-    let mut edges: BTreeMap<(Key, Key), (Point, Point)> = BTreeMap::new();
+    let mut raw_edges: Vec<(Point, Point)> = Vec::new();
     let source_lines: Vec<_> = segments.iter().map(|s| (s.a, s.b)).collect();
     let lines = LineIndex::new(&source_lines);
     let coordinate_noise = 64. * f64::EPSILON * magnitude;
@@ -226,8 +224,93 @@ pub fn boolean_with_rules(
             if !l {
                 std::mem::swap(&mut a, &mut b);
             }
-            edges.insert((key(a), key(b)), (a, b));
+            raw_edges.push((a, b));
         }
+    }
+    // Weld endpoints with a translation-invariant 3x3 spatial neighbor search +
+    // union-find rather than axis-aligned grid rounding, which splits shared
+    // intersections across half-cell boundaries on micro-offset overlaps.
+    let mut endpoints: Vec<Point> = Vec::with_capacity(raw_edges.len() * 2);
+    for &(a, b) in &raw_edges {
+        endpoints.push(a);
+        endpoints.push(b);
+    }
+    let mut parent: Vec<usize> = (0..endpoints.len()).collect();
+    fn uf_find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let cell = weld_tol;
+    let weld_sq = weld_tol * weld_tol;
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::with_capacity(endpoints.len());
+    for (i, &p) in endpoints.iter().enumerate() {
+        let cx = (p.x / cell).floor() as i64;
+        let cy = (p.y / cell).floor() as i64;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
+                    for &j in bucket {
+                        let d = p - endpoints[j];
+                        if d.x * d.x + d.y * d.y <= weld_sq {
+                            let ra = uf_find(&mut parent, i);
+                            let rb = uf_find(&mut parent, j);
+                            if ra != rb {
+                                if ra < rb {
+                                    parent[rb] = ra;
+                                } else {
+                                    parent[ra] = rb;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry((cx, cy)).or_default().push(i);
+    }
+    // Assign deterministic coordinate-sorted keys to welded clusters so contour
+    // traversal always starts from the leftmost-lowest vertex (outer contour
+    // before inner holes), matching coordinate-ordered graph extraction.
+    let mut roots: Vec<(usize, Point)> = Vec::new();
+    for i in 0..endpoints.len() {
+        if uf_find(&mut parent, i) == i {
+            roots.push((i, endpoints[i]));
+        }
+    }
+    roots.sort_by(|a, b| {
+        a.1.x
+            .total_cmp(&b.1.x)
+            .then_with(|| a.1.y.total_cmp(&b.1.y))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut rank = vec![0usize; endpoints.len()];
+    for (r, &(root, _)) in roots.iter().enumerate() {
+        rank[root] = r;
+    }
+    type Key = usize;
+    let mut edges: BTreeMap<(Key, Key), (Point, Point)> = BTreeMap::new();
+    for (idx, &(a, b)) in raw_edges.iter().enumerate() {
+        let ka = rank[uf_find(&mut parent, idx * 2)];
+        let kb = rank[uf_find(&mut parent, idx * 2 + 1)];
+        if ka == kb {
+            continue;
+        }
+        edges.insert((ka, kb), (a, b));
+    }
+    // Cancel zero-width slits/hairs whose opposite edges collapsed onto the
+    // same welded vertex pair, keeping vertex in-degree == out-degree.
+    let pairs: Vec<(Key, Key)> = edges
+        .keys()
+        .copied()
+        .filter(|&(a, b)| a < b && edges.contains_key(&(b, a)))
+        .collect();
+    for (a, b) in pairs {
+        edges.remove(&(a, b));
+        edges.remove(&(b, a));
     }
     let mut outgoing: BTreeMap<Key, Vec<(Key, Key)>> = BTreeMap::new();
     for &(a, b) in edges.keys() {
@@ -469,5 +552,55 @@ mod clearance_tests {
             clearance_linear(&lines, Point::new(0., 0.), 0.5, 0.).to_bits()
         );
         assert_eq!(index.clearance(Point::new(100., 100.), 0.5, 0.), f64::INFINITY);
+    }
+
+    #[test]
+    fn micro_offset_subtraction_closes_all_200_sweeps_2684() {
+        use super::{Operation, boolean};
+        use crate::path::Contour;
+        let rect = |x: f64, y: f64, w: f64, h: f64| {
+            vec![Contour {
+                closed: true,
+                points: vec![
+                    Point::new(x, y),
+                    Point::new(x + w, y),
+                    Point::new(x + w, y + h),
+                    Point::new(x, y + h),
+                ],
+            }]
+        };
+        let base = rect(0., 0., 100., 100.);
+        for k in 0..200_i32 {
+            let delta = 1e-8 * f64::from(k - 100);
+            let shifted = rect(delta, delta, 100., 100.);
+            for op in [
+                Operation::Subtract,
+                Operation::Union,
+                Operation::Intersect,
+                Operation::Exclude,
+            ] {
+                let res = boolean(&[base.clone(), shifted.clone()], op);
+                assert!(
+                    res.is_ok(),
+                    "micro-offset k={k} delta={delta:e} op={op:?} failed: {:?}",
+                    res.err()
+                );
+            }
+        }
+        // Also test at non-zero translation origins (e.g. 500.1234567) to ensure
+        // translation invariance across grid-cell boundaries.
+        for origin in [0.0, 17.3456789, 512.0, -333.777] {
+            let a = rect(origin, origin, 100., 100.);
+            for k in -20..=20_i32 {
+                let delta = 1e-8 * f64::from(k);
+                let b = rect(origin + delta, origin + delta, 100., 100.);
+                let res = boolean(&[a.clone(), b], Operation::Subtract);
+                assert!(
+                    res.is_ok(),
+                    "origin={origin} k={k} failed: {:?}",
+                    res.err()
+                );
+            }
+        }
     }
 }

@@ -267,8 +267,29 @@ pub fn expand(
     tolerance: f64,
     dilation: f64,
 ) -> Result<Vec<Contour>, String> {
+    expand_with_open_mode(cs, s, tolerance, dilation, false)
+}
+
+/// Variant for explicit separate `vectorGeometry` strokes clipped against a
+/// non-empty fill outline: keeps `2x` expansion on aligned open centerlines.
+pub(crate) fn expand_clipped_to_fill(
+    cs: &[Contour],
+    s: &Stroke,
+    tolerance: f64,
+    dilation: f64,
+) -> Result<Vec<Contour>, String> {
+    expand_with_open_mode(cs, s, tolerance, dilation, true)
+}
+
+fn expand_with_open_mode(
+    cs: &[Contour],
+    s: &Stroke,
+    tolerance: f64,
+    dilation: f64,
+    double_open: bool,
+) -> Result<Vec<Contour>, String> {
     validate(s)?;
-    let mut result = expand_body(cs, s, tolerance, dilation)?;
+    let mut result = expand_body(cs, s, tolerance, dilation, double_open)?;
     let mut count = result.iter().map(|c| c.points.len()).sum();
     result.extend(super::markers::expand(
         cs, s, tolerance, dilation, &mut count,
@@ -280,6 +301,7 @@ fn expand_body(
     s: &Stroke,
     tolerance: f64,
     dilation: f64,
+    double_open: bool,
 ) -> Result<Vec<Contour>, String> {
     if !tolerance.is_finite()
         || tolerance <= 0.
@@ -288,7 +310,8 @@ fn expand_body(
     {
         return Err("Invalid stroke expansion tolerance".into());
     }
-    let width = s.width * if s.align == "center" { 1. } else { 2. };
+    let has_closed = double_open || cs.iter().any(|c| c.closed);
+    let width = s.width * if s.align == "center" || !has_closed { 1. } else { 2. };
     let synthesized_profile = s.width_profile.is_empty() && width + dilation * 2. > 20000.;
     let mut uniform;
     let s = if synthesized_profile {
@@ -310,7 +333,7 @@ fn expand_body(
         ..Budget::default()
     };
     if tolerance >= 1e-6 {
-        return expand_geometry(cs, s, tolerance, dilation, &pattern, &mut budget);
+        return expand_geometry(cs, s, tolerance, dilation, &pattern, &mut budget, double_open);
     }
     // An absolute short-edge epsilon must not swallow a device-visible segment.
     // Use one exact power-of-two unit change for each ENTIRE contour, including
@@ -370,6 +393,7 @@ fn expand_body(
             dilation,
             &pattern,
             &mut budget,
+            double_open,
         )?;
         for contour in &mut output {
             for point in &mut contour.points {
@@ -398,29 +422,67 @@ fn expand_geometry(
     dilation: f64,
     pattern: &[f64],
     budget: &mut Budget,
+    double_open: bool,
 ) -> Result<Vec<Contour>, String> {
-    let width = s.width * if s.align == "center" { 1. } else { 2. };
+    let all_open = !double_open && cs.iter().all(|c| !c.closed);
+    let all_closed = double_open || cs.iter().all(|c| c.closed);
     if s.width_profile.is_empty() {
-        let dashed = if s.center_dashes {
-            super::dash_centered(cs, pattern, s.dash_offset, &mut budget.dash)?
-        } else {
-            super::dash_geometry(cs, pattern, s.dash_offset, &mut budget.dash)?
-        };
-        return super::outline_geometry(
-            &dashed,
-            width + dilation * 2.,
-            &s.cap,
-            &s.join,
-            s.miter_limit,
-            tolerance,
-            &mut budget.output,
-        );
+        if s.align == "center" || all_open || all_closed {
+            let width = s.width * if s.align == "center" || all_open { 1. } else { 2. };
+            let dashed = if s.center_dashes {
+                super::dash_centered(cs, pattern, s.dash_offset, &mut budget.dash)?
+            } else {
+                super::dash_geometry(cs, pattern, s.dash_offset, &mut budget.dash)?
+            };
+            return super::outline_geometry(
+                &dashed,
+                width + dilation * 2.,
+                &s.cap,
+                &s.join,
+                s.miter_limit,
+                tolerance,
+                &mut budget.output,
+            );
+        }
+        let mut out = Vec::new();
+        for c in cs {
+            let width = s.width * if c.closed { 2. } else { 1. };
+            let dashed = if s.center_dashes {
+                super::dash_centered(
+                    std::slice::from_ref(c),
+                    pattern,
+                    s.dash_offset,
+                    &mut budget.dash,
+                )?
+            } else {
+                super::dash_geometry(
+                    std::slice::from_ref(c),
+                    pattern,
+                    s.dash_offset,
+                    &mut budget.dash,
+                )?
+            };
+            out.extend(super::outline_geometry(
+                &dashed,
+                width + dilation * 2.,
+                &s.cap,
+                &s.join,
+                s.miter_limit,
+                tolerance,
+                &mut budget.output,
+            )?);
+        }
+        return Ok(out);
     }
-    if width == 0. {
+    if s.width == 0. {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for c in cs {
+        let width = s.width * if s.align == "center" || (!double_open && !c.closed) { 1. } else { 2. };
+        if width == 0. {
+            continue;
+        }
         if c.closed {
             validate_seam(&s.width_profile)?;
         }
@@ -492,6 +554,97 @@ fn expand_geometry(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod regression_2684_tests {
+    use super::*;
+    use crate::scene::Stroke;
+
+    fn bounds_of(contours: &[Contour]) -> (f64, f64, f64, f64) {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for c in contours {
+            for p in &c.points {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+        }
+        (min_x, min_y, max_x, max_y)
+    }
+
+    fn stroke_json(value: serde_json::Value) -> Stroke {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn open_path_inside_and_outside_align_expand_at_1x_center_width_2684() {
+        let open = vec![Contour {
+            closed: false,
+            points: vec![Point::new(0., 50.), Point::new(100., 50.)],
+        }];
+        let make_stroke = |align: &str| {
+            stroke_json(serde_json::json!({
+                "visible": true, "width": 10.0, "align": align,
+                "cap": "butt", "join": "miter",
+                "paint": {"kind": "solid", "color": "#000000"}
+            }))
+        };
+        let center = expand(&open, &make_stroke("center"), 0.01, 0.).unwrap();
+        let inside = expand(&open, &make_stroke("inside"), 0.01, 0.).unwrap();
+        let outside = expand(&open, &make_stroke("outside"), 0.01, 0.).unwrap();
+        for (name, out) in [("center", &center), ("inside", &inside), ("outside", &outside)] {
+            let (min_x, min_y, max_x, max_y) = bounds_of(out);
+            assert!((min_x - 0.).abs() < 0.1, "{name} min_x={min_x}");
+            assert!((max_x - 100.).abs() < 0.1, "{name} max_x={max_x}");
+            assert!((min_y - 45.).abs() < 0.1, "{name} min_y={min_y}");
+            assert!((max_y - 55.).abs() < 0.1, "{name} max_y={max_y}");
+        }
+    }
+
+    #[test]
+    fn variable_width_miter_rejects_backward_bowtie_spike_2684() {
+        let l_shape = vec![Contour {
+            closed: false,
+            points: vec![
+                Point::new(0., 0.),
+                Point::new(100., 0.),
+                Point::new(100., 100.),
+            ],
+        }];
+        let acute = vec![Contour {
+            closed: false,
+            points: vec![
+                Point::new(0., 0.),
+                Point::new(100., 0.),
+                Point::new(20., 40.),
+            ],
+        }];
+        let s = stroke_json(serde_json::json!({
+            "visible": true, "width": 20.0, "align": "center",
+            "cap": "butt", "join": "miter", "miterLimit": 4.0,
+            "paint": {"kind": "solid", "color": "#000000"},
+            "widthProfile": [
+                {"position": 0.0, "left": 2.0, "right": 2.0},
+                {"position": 0.45, "left": 0.1, "right": 0.1},
+                {"position": 0.55, "left": 2.5, "right": 2.5},
+                {"position": 1.0, "left": 0.1, "right": 0.1}
+            ]
+        }));
+        for (name, cs) in [("90deg", &l_shape), ("acute", &acute)] {
+            let out = expand(cs, &s, 0.05, 0.).unwrap();
+            assert!(!out.is_empty());
+            let (min_x, min_y, max_x, max_y) = bounds_of(&out);
+            assert!(
+                min_x >= -45. && max_x <= 165. && min_y >= -65. && max_y <= 145.,
+                "{name} miter spike blew up bounds: ({min_x}, {min_y})..({max_x}, {max_y})"
+            );
+        }
+    }
 }
 
 fn split_dashes(
@@ -796,14 +949,21 @@ fn emit(
             let mut poly = vec![p.p, left];
             if s.join == "miter" && r > 0. {
                 // Intersect the actual tapered offset edges, not parallel lines
-                // at constant radius. This matters at large pressure gradients.
+                // at constant radius. Require a forward ray intersection
+                // (t >= 0, u <= 0) so diverging tapers fall back to bevel
+                // instead of emitting a backward bow-tie spike.
                 let da = left - (prev.p + a.normal() * (prev_r * sign));
                 let db = next.p + b.normal() * (next_r * sign) - right;
                 let cross = da.cross(db);
                 if cross.abs() > 1e-12 {
-                    let m = left + da * ((right - left).cross(db) / cross);
-                    if m.finite() && (m - p.p).length() <= r * s.miter_limit {
-                        poly.push(m);
+                    let diff = right - left;
+                    let t = diff.cross(db) / cross;
+                    let u = diff.cross(da) / cross;
+                    if t >= 0. && u <= 0. {
+                        let m = left + da * t;
+                        if m.finite() && (m - p.p).length() <= r * s.miter_limit {
+                            poly.push(m);
+                        }
                     }
                 }
             }

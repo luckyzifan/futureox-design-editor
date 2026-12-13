@@ -54,6 +54,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const clear = useRef<HTMLButtonElement>(null)
   const focusAfterSelection = useRef<'select-all' | 'clear' | null>(null)
   const selectionTouched = useRef(false)
+  const previousScope = useRef(scope)
   useModalOwnership(backdrop, closeButton)
 
   const pageId = scope === 'current-page' ? s.page : undefined
@@ -78,12 +79,22 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const visibleSelected = visibleEligible.filter(frame => checkedIds.has(frame.id)).length
 
   useEffect(() => {
+    if (previousScope.current !== scope) {
+      previousScope.current = scope
+      setManualOrder(null)
+      setCheckedIds(previous => {
+        if (selectionTouched.current && previous.size === 0) return previous
+        selectionTouched.current = false
+        return new Set(eligible)
+      })
+      return
+    }
     setCheckedIds(previous => {
       const kept = [...previous].filter(id => eligible.has(id))
       if (kept.length === previous.size && (kept.length || selectionTouched.current)) return previous
       return new Set(kept.length || selectionTouched.current ? kept : eligible)
     })
-  }, [eligible])
+  }, [eligible, scope])
 
   // A filter or bulk action can disable the focused button.
   useEffect(() => {
@@ -269,6 +280,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                   value={scope}
                   onChange={event => {
                     setScope(event.target.value as typeof scope)
+                    setManualOrder(null)
                     setStatus('')
                   }}
                 >

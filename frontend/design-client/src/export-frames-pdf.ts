@@ -35,6 +35,7 @@ export interface ExportablePdfFrame {
   layerIndex: number
   blocked?: FramePdfBlock
   worldToPage?: Matrix
+  rotated?: boolean
 }
 
 export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection'
@@ -65,31 +66,78 @@ function bytesToBase64DataUri(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${bytesToBase64(bytes)}`
 }
 
+function sortPageReadingOrder(
+  pageFrames: ExportablePdfFrame[],
+  axis: 'row' | 'column',
+): ExportablePdfFrame[] {
+  const primary = (frame: ExportablePdfFrame) => axis === 'row' ? frame.y : frame.x
+  const secondary = (frame: ExportablePdfFrame) => axis === 'row' ? frame.x : frame.y
+  const extent = (frame: ExportablePdfFrame) => axis === 'row' ? frame.height : frame.width
+  const byPrimary = [...pageFrames].sort((a, b) =>
+    primary(a) - primary(b)
+    || secondary(a) - secondary(b)
+    || a.layerIndex - b.layerIndex
+    || a.id.localeCompare(b.id),
+  )
+  const ordered: ExportablePdfFrame[] = []
+  let band: ExportablePdfFrame[] = []
+  let anchor: ExportablePdfFrame | null = null
+  const flush = () => {
+    if (!band.length) return
+    band.sort((a, b) =>
+      secondary(a) - secondary(b)
+      || primary(a) - primary(b)
+      || a.layerIndex - b.layerIndex
+      || a.id.localeCompare(b.id),
+    )
+    ordered.push(...band)
+    band = []
+    anchor = null
+  }
+  for (const frame of byPrimary) {
+    if (!anchor) {
+      anchor = frame
+      band.push(frame)
+      continue
+    }
+    const threshold = Math.max(8, Math.min(extent(anchor), extent(frame)) * 0.25)
+    if (primary(frame) - primary(anchor) <= threshold) {
+      band.push(frame)
+    } else {
+      flush()
+      anchor = frame
+      band.push(frame)
+    }
+  }
+  flush()
+  return ordered
+}
+
 export function sortExportablePdfFrames(
   frames: readonly ExportablePdfFrame[],
   order: FramePdfOrder,
 ): ExportablePdfFrame[] {
   const list = [...frames]
   if (order === 'layer-order') {
-    return list.sort((a, b) => a.layerIndex - b.layerIndex)
+    return list.sort((a, b) => a.layerIndex - b.layerIndex || a.id.localeCompare(b.id))
   }
   if (order === 'reverse-layer-order') {
-    return list.sort((a, b) => b.layerIndex - a.layerIndex)
+    return list.sort((a, b) => b.layerIndex - a.layerIndex || a.id.localeCompare(b.id))
   }
-  if (order === 'reading-column') {
-    return list.sort((a, b) => {
-      if (a.pageId !== b.pageId) return a.layerIndex - b.layerIndex
-      const threshold = Math.max(8, Math.min(a.width, b.width) * 0.25)
-      if (Math.abs(a.x - b.x) > threshold) return a.x - b.x
-      return a.y - b.y || a.layerIndex - b.layerIndex
-    })
+  const byPage = new Map<string, { minLayer: number; frames: ExportablePdfFrame[] }>()
+  for (const frame of list) {
+    const group = byPage.get(frame.pageId)
+    if (group) {
+      group.minLayer = Math.min(group.minLayer, frame.layerIndex)
+      group.frames.push(frame)
+    } else {
+      byPage.set(frame.pageId, { minLayer: frame.layerIndex, frames: [frame] })
+    }
   }
-  return list.sort((a, b) => {
-    if (a.pageId !== b.pageId) return a.layerIndex - b.layerIndex
-    const threshold = Math.max(8, Math.min(a.height, b.height) * 0.25)
-    if (Math.abs(a.y - b.y) > threshold) return a.y - b.y
-    return a.x - b.x || a.layerIndex - b.layerIndex
-  })
+  const axis = order === 'reading-column' ? 'column' : 'row'
+  return [...byPage.values()]
+    .sort((a, b) => a.minLayer - b.minLayer)
+    .flatMap(group => sortPageReadingOrder(group.frames, axis))
 }
 
 export function collectExportablePdfFrames(
@@ -148,6 +196,7 @@ export function collectExportablePdfFrames(
           ...(blocked ? { blocked } : {}),
           layerIndex: layerIndex++,
           ...(worldToPage ? { worldToPage } : {}),
+          ...(axes ? { rotated: true } : {}),
         })
       }
     }
@@ -208,11 +257,18 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     // writer (strokes and preserve3d depth ordering). Rasterize that frame.
     const spatialRaster = requiresSpatialRaster(laidOut, [frame.id])
     if (frame.vectorIssues.length > 0 || spatialRaster) {
+      // Unrotated frame fallbacks must rasterize at the frame's exact layer box
+      // so outer drop-shadow/blur expansion is never squashed into the PDF MediaBox.
+      // Rotated frames omit boundsMode so exportAxes projects them to their exact local axes.
       const rendered = await exportRasterBatch(
         inputDoc,
         frame.pageId,
         [rasterScale],
-        { kind: 'selection', nodeIds: [frame.id] },
+        {
+          kind: 'selection',
+          nodeIds: [frame.id],
+          ...(frame.rotated ? {} : { boundsMode: 'layer-box' as const }),
+        },
         colorOutput,
         options.signal,
         'png',

@@ -49,6 +49,9 @@ export function exportRequestKey(input: {
   gamut: string
   jpegQuality: number
   figmaTarget: string
+  pngDepth?: 8 | 16
+  exportArtboards?: boolean
+  chosenArtboards?: readonly string[] | null
   svgScale?: string
   svgPrecision?: string
   svgCompression?: string
@@ -68,10 +71,21 @@ export function exportRequestKey(input: {
     gamut: input.gamut,
     jpegQuality: input.jpegQuality,
     figmaTarget: input.figmaTarget,
+    pngDepth: input.format === 'png' ? (input.pngDepth ?? 8) : '',
+    exportArtboards: input.format === 'png' ? Boolean(input.exportArtboards) : false,
+    chosenArtboards: input.format === 'png' && input.exportArtboards
+      ? [...(input.chosenArtboards ?? [])]
+      : [],
     svg: input.format === 'svg'
       ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
       : '',
   })
+}
+
+function selectionExportTarget(doc: DesignDocument, selection: readonly string[]): ExportTarget {
+  return selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice'
+    ? sliceExportTarget(doc, selection[0])
+    : { kind: 'selection', nodeIds: [...selection] }
 }
 
 function snapshotExportDocument(doc: DesignDocument): DesignDocument {
@@ -133,6 +147,15 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current = []
   }, [])
+  const artboards = useMemo(
+    () => (uiMode === 'sketch' ? sketchExportArtboards(s.doc, s.page) : []),
+    [uiMode, s.doc, s.page],
+  )
+  const checkedArtboards = useMemo(
+    () => (chosenArtboards ?? artboards.map(board => board.id)).filter(id => Boolean(s.doc.nodes[id])),
+    [chosenArtboards, artboards, s.doc],
+  )
+  const separateArtboardsActive = exportArtboards && uiMode === 'sketch' && format === 'png'
   const producedKey = useRef('')
   const requestKey = exportRequestKey({
     kind,
@@ -147,6 +170,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     gamut,
     jpegQuality,
     figmaTarget,
+    pngDepth,
+    exportArtboards: separateArtboardsActive,
+    chosenArtboards: separateArtboardsActive ? checkedArtboards : [],
     svgScale,
     svgPrecision: precision,
     svgCompression: compression,
@@ -170,7 +196,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         kind === 'page'
           ? { kind }
           : kind === 'selection'
-            ? { kind, nodeIds: s.selection }
+            ? selectionExportTarget(s.doc, s.selection)
             : {
                 kind,
                 bounds: {
@@ -233,6 +259,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const committed = editor.state
     const controller = new AbortController()
     request.current = controller
+    const committedArtboards = separateArtboardsActive
+      ? (chosenArtboards ?? sketchExportArtboards(committed.doc, committed.page).map(board => board.id))
+          .filter(id => Boolean(committed.doc.nodes[id]))
+      : []
     producedKey.current = exportRequestKey({
       kind,
       selection: committed.selection,
@@ -246,6 +276,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       gamut,
       jpegQuality,
       figmaTarget,
+      pngDepth,
+      exportArtboards: separateArtboardsActive,
+      chosenArtboards: committedArtboards,
       svgScale,
       svgPrecision: precision,
       svgCompression: compression,
@@ -314,7 +347,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         kind === 'page'
           ? { kind, padding: Number(padding) }
           : kind === 'selection'
-            ? (selection.length===1 && document.nodes[selection[0]]?.kind==='slice' ? sliceExportTarget(document,selection[0]) : {kind, nodeIds:selection})
+            ? selectionExportTarget(document, selection)
             : {
                 kind,
                 bounds: {
@@ -385,7 +418,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
       const exportModule = await import('./export')
       if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
-      const { exportRasterBatch, rasterExportBounds, MAX_RASTER_BATCH_PIXELS } = exportModule
+      const { exportRasterBatch } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
       const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
       const depth = format === 'png' && !reference ? pngDepth : undefined
@@ -396,6 +429,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         : []
       if (separateArtboards && !artboardIds.length) throw new Error(tx('请勾选至少一个画板', 'Choose at least one artboard'))
       if (artboardIds.length) {
+        const { rasterExportBounds, MAX_RASTER_BATCH_PIXELS } = exportModule
         let totalPixels = 0
         for (const id of artboardIds) {
           const bounds = rasterExportBounds(document, page, { kind: 'selection', nodeIds: [id] })
@@ -423,22 +457,19 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setStatus(tx(`已生成 ${next.length} 个画板 PNG`, `Generated ${next.length} artboard PNG file${next.length === 1 ? '' : 's'}.`))
         return
       }
-      const customJpegQuality = format === 'jpeg' && jpegQuality < 100
-      let results = await exportRasterBatch(
-        document, page, sortedScales, target, colorOutput, controller.signal, customJpegQuality ? 'png' : format, undefined, reference, depth,
+      const results = await exportRasterBatch(
+        document,
+        page,
+        sortedScales,
+        target,
+        colorOutput,
+        controller.signal,
+        format,
+        undefined,
+        reference,
+        depth,
+        format === 'jpeg' ? jpegQuality : undefined,
       )
-      if (customJpegQuality) {
-        const { kernelTranscodeExportPngWithQuality } = await import('./kernel/picking')
-        results = await Promise.all(results.map(async (asset) => {
-          const pngBytes = new Uint8Array(await asset.blob.arrayBuffer())
-          const jpegBytes = kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', asset.scale, jpegQuality)
-          return {
-            ...asset,
-            name: asset.name.replace(/\.png$/i, '.jpg'),
-            blob: new Blob([new Uint8Array(jpegBytes)], { type: 'image/jpeg' }),
-          }
-        }))
-      }
       if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       const next = results.map((asset) => {
         const url = URL.createObjectURL(asset.blob)
@@ -525,6 +556,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         gamut,
         jpegQuality,
         figmaTarget,
+        pngDepth,
+        exportArtboards: separateArtboardsActive,
+        chosenArtboards: separateArtboardsActive ? checkedArtboards : [],
         svgScale,
         svgPrecision: precision,
         svgCompression: compression,
@@ -555,17 +589,22 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }
   const previewTarget = useMemo((): ExportTarget | null => {
     if (kind === 'assets') return null
+    if (separateArtboardsActive) {
+      return checkedArtboards.length ? { kind: 'selection', nodeIds: checkedArtboards } : null
+    }
     if (kind === 'page') {
       const pad = Number(padding)
       return { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
     }
-    if (kind === 'selection') return s.selection.length ? { kind: 'selection', nodeIds: s.selection } : null
+    if (kind === 'selection') return s.selection.length ? selectionExportTarget(s.doc, s.selection) : null
     const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return null
     return { kind: 'slice', bounds }
-  }, [kind, padding, region, s.selection])
-  const artboards = uiMode === 'sketch' ? sketchExportArtboards(s.doc, s.page) : []
-  const checkedArtboards = chosenArtboards ?? artboards.map(board => board.id)
+  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection])
+  const previewColorOutput = useMemo(
+    () => (gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined),
+    [gamut],
+  )
   const previewScale = scales.find(value => value > 0) ?? 1
   if(pickCanvas)return <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
     setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
@@ -688,9 +727,25 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             )}
           </fieldset>
 
-          {previewTarget && format !== 'sketch' && format !== 'fig' && format !== 'svg' && format !== 'pdf-vector' && (
+          {(previewTarget || separateArtboardsActive) && format !== 'sketch' && format !== 'fig' && format !== 'svg' && format !== 'pdf-vector' && (
             <div className="dialog-card export-preview-card">
-              <ExportLivePreview doc={s.doc} pageId={s.page} target={previewTarget} scale={previewScale} label={tx} />
+              {previewTarget ? (
+                <ExportLivePreview
+                  doc={s.doc}
+                  pageId={s.page}
+                  target={previewTarget}
+                  scale={previewScale}
+                  format={format}
+                  colorOutput={previewColorOutput}
+                  quality={format === 'jpeg' ? jpegQuality : undefined}
+                  label={tx}
+                />
+              ) : (
+                <figure className="export-live-preview">
+                  <span className="export-live-preview-empty" aria-hidden="true" />
+                  <figcaption>{tx('请勾选至少一个画板', 'Choose at least one artboard')}</figcaption>
+                </figure>
+              )}
               {uiMode === 'sketch' && format === 'png' && !!artboards.length && (
                 <fieldset className="export-artboard-grid" disabled={busy}>
                   <legend>{tx('画板', 'Artboards')}</legend>

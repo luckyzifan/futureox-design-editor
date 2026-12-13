@@ -2048,9 +2048,9 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     assert.equal(typeof flatten.click, 'function')
     const outline = () => top('Layer').submenu.find(item => item.label === 'Convert to Outlines')
     assert.equal(layer.find(item => item.label === 'Close Path').accelerator, 'Alt+Command+O')
-    assert.equal(outline().accelerator, undefined)
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
     assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled }), { status: 'ok' })
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Alt+O')
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
     assert.equal(prototype.find(item => item.label === 'Preview Prototype…').accelerator, 'CmdOrCtrl+P')
     const edit = top('Edit').submenu
     const deleteItem = edit.find(item => item.label === 'Delete')

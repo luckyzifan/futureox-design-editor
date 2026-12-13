@@ -861,7 +861,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
     const offset = sketchGradientStopOffset(ordered, at, key)
     if (offset === undefined || offset === ordered[at].offset) return
-    updateStops(ordered.map((entry, i) => i === at ? { ...entry, offset } : entry), at)
+    const moved = { ...ordered[at], offset }
+    const next = ordered
+      .map((entry, i) => i === at ? moved : entry)
+      .sort((a, b) => a.offset - b.offset)
+    updateStops(next, Math.max(0, next.indexOf(moved)))
   }
   const distribute = (index: number) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)

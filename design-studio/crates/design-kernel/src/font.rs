@@ -1088,6 +1088,8 @@ pub struct TextLayout {
     #[serde(skip)]
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) list_markers: Vec<ListMarker>,
+    #[serde(skip)]
+    pub(crate) list_marker_glyphs: Vec<Glyph>,
 }
 
 /// Node-local cap line of the first laid-out text line and baseline of the last.
@@ -5711,6 +5713,7 @@ impl Fonts {
             first_baseline,
             measurement,
             list_markers,
+            list_marker_glyphs,
         })
     }
 

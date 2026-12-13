@@ -3,8 +3,9 @@ import { prepareDuplication } from './commands/duplication-command'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
 import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-preview-channel'
+import { apply, boxPoints, worldMatrix } from './geometry'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import type { DesignDocument, Matrix } from './model'
 import { interactivePath } from './selection-hierarchy'
 
 export const MAX_GRID_CELLS = 256
@@ -14,6 +15,7 @@ const DEFAULT_GRID_GAP = 16
 export type MakeGridOptions = { rows: number; columns: number; gapX: number; gapY: number }
 type ExistingCell = { id: string; column: number; row: number; x: number; y: number }
 type GridSource = {
+  parentId: string
   originX: number; originY: number; cellWidth: number; cellHeight: number
   template: ExistingCell; cells: ExistingCell[]; existing: MakeGridOptions
 }
@@ -60,7 +62,7 @@ function gridSource(editor: Editor): GridSource | null {
       row: y.coordinates.findIndex(value => Math.abs(box.y - value) <= GRID_TOLERANCE),
     }))
     if (new Set(cells.map(cell => `${cell.row}:${cell.column}`)).size !== cells.length) return null
-    return { originX: x.coordinates[0], originY: y.coordinates[0], cellWidth, cellHeight, cells,
+    return { parentId: parent, originX: x.coordinates[0], originY: y.coordinates[0], cellWidth, cellHeight, cells,
       template: cells.at(-1)!, existing: { rows: y.coordinates.length, columns: x.coordinates.length, gapX: x.gap, gapY: y.gap } }
   } catch (error) {
     if (error instanceof SelectionCommandError) return null
@@ -119,6 +121,15 @@ export function requestMakeGrid(editor: Editor) {
   open({ document: doc, revision: version, session: editor.sessionGeneration, page, selection: [...selection], source })
 }
 
+/** World transform matrix of the Make Grid parent container (identity for top-level page). */
+export function makeGridPreviewMatrix(target: MakeGridTarget): Matrix {
+  const { parentId } = target.source
+  if (!parentId || parentId === target.page || !target.document.nodes[parentId]) {
+    return [1, 0, 0, 1, 0, 0]
+  }
+  return worldMatrix(target.document, parentId)
+}
+
 /** One world-space slot of the live Make Grid preview. Existing cells stay in
  * place; every other slot becomes a new copy when the grid is confirmed. */
 export type MakeGridPreviewRect = {
@@ -128,21 +139,44 @@ export type MakeGridPreviewRect = {
   y: number
   width: number
   height: number
+  localX: number
+  localY: number
+  localWidth: number
+  localHeight: number
+  transform: Matrix
   existing: boolean
 }
 
 export function computeMakeGridPreviewRects(target: MakeGridTarget, options: MakeGridOptions): MakeGridPreviewRect[] {
   if (!validMakeGridOptions(target, options)) return []
   const { originX, originY, cellWidth, cellHeight, cells } = target.source
+  const matrix = makeGridPreviewMatrix(target)
+  const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1
   const occupied = new Set(cells.map(cell => `${cell.row}:${cell.column}`))
   const rects: MakeGridPreviewRect[] = []
   for (let row = 0; row < options.rows; row++) {
     for (let column = 0; column < options.columns; column++) {
+      const localX = originX + column * (cellWidth + options.gapX)
+      const localY = originY + row * (cellHeight + options.gapY)
+      let x = localX + matrix[4]
+      let y = localY + matrix[5]
+      let width = cellWidth
+      let height = cellHeight
+      if (!pureTranslation) {
+        const corners = boxPoints({ x: localX, y: localY, width: cellWidth, height: cellHeight })
+          .map(point => apply(matrix, point))
+        const xs = corners.map(p => p.x)
+        const ys = corners.map(p => p.y)
+        x = Math.min(...xs)
+        y = Math.min(...ys)
+        width = Math.max(...xs) - x
+        height = Math.max(...ys) - y
+      }
       rects.push({
         column, row, existing: occupied.has(`${row}:${column}`),
-        x: originX + column * (cellWidth + options.gapX),
-        y: originY + row * (cellHeight + options.gapY),
-        width: cellWidth, height: cellHeight,
+        x, y, width, height,
+        localX, localY, localWidth: cellWidth, localHeight: cellHeight,
+        transform: matrix,
       })
     }
   }

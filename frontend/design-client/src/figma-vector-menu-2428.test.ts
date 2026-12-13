@@ -326,7 +326,7 @@ test('#2428 Simplify and Offset open a parameter target without mutation; apply 
     }
   } finally { editor.dispose() }
 })
-test('#2619 Simplify curves instead of skipping them, and accepts 0 as an unchanged command', () => {
+test('#2619/#2658 Simplify reduces curved anchors while preserving smooth cubic handles, and accepts 0 as unchanged', () => {
   const { editor, vector } = openPathEditor(chainNetwork(true))
   try {
     const target = figmaVectorOperationTarget(editor, 'simplify')!
@@ -336,9 +336,9 @@ test('#2619 Simplify curves instead of skipping them, and accepts 0 as an unchan
     expect(editor.authoredDocument).toBe(before)
     applyFigmaVectorOperation(editor, target, 10)
     const network = editor.authoredDocument.nodes[vector.id].network!
-    expect(network.edges).toHaveLength(3)
-    expect(network.edges.every(edge => !edge.c1 && !edge.c2)).toBe(true)
-    expect(network.vertices.length).toBeLessThanOrEqual(4)
+    expect(network.edges).toHaveLength(2)
+    expect(network.edges.some(edge => edge.c1 || edge.c2)).toBe(true)
+    expect(network.vertices).toHaveLength(3)
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
   } finally { editor.dispose() }

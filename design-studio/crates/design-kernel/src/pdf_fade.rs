@@ -33,7 +33,14 @@ pub(super) fn segmented<T: Copy>(
     mut stops: Vec<(f64, T)>,
     mut segment: impl FnMut(T, T) -> Result<String, String>,
 ) -> Result<String, String> {
-    let first = *stops.first().ok_or("Missing opacity stop")?;
+    if stops.is_empty() {
+        return Err("Missing opacity stop".into());
+    }
+    if !stops.iter().all(|(o, _)| (0. ..=1.).contains(o)) {
+        return Err("Invalid PDF gradient stops".into());
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let first = stops[0];
     let last = *stops.last().unwrap();
     if first.0 > 0. {
         stops.insert(0, (0., first.1));
@@ -57,6 +64,9 @@ pub(super) fn segmented<T: Copy>(
             bounds.push(a.to_string());
         }
         functions.push(segment(lo, hi)?);
+    }
+    if functions.is_empty() {
+        return segment(first.1, last.1);
     }
     if functions.len() == 1 {
         return Ok(functions.pop().unwrap());
@@ -184,9 +194,11 @@ pub(super) fn write_gradient(
     {
         return Err("Use a color-managed raster export for this gradient blend".into());
     }
-    let mut colors = Vec::with_capacity(paint.stops.len());
-    let mut alphas = Vec::with_capacity(paint.stops.len());
-    for stop in &paint.stops {
+    let mut sorted_stops: Vec<_> = paint.stops.iter().collect();
+    sorted_stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let mut colors = Vec::with_capacity(sorted_stops.len());
+    let mut alphas = Vec::with_capacity(sorted_stops.len());
+    for stop in sorted_stops {
         let (rgb, alpha) = if doc.color_management.is_none() {
             let [r, g, b, a] = crate::color::unmanaged_straight(&stop.color)?;
             ([r, g, b], a)

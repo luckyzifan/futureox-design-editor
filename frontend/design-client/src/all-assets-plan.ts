@@ -9,10 +9,12 @@ import type { DesignDocument, DesignNode, ExportSetting } from './model'
  * selection. This plan only reads those presets. Pixel sizes come from the
  * existing export bounds, not from an official template. */
 export const ALL_ASSETS_PIXEL_BUDGET = 64_000_000
+export const ALL_ASSETS_MAX_FILES = 2000
 export const ALL_ASSETS_ROUND_TRIP_REASON = '包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率'
 export const ALL_ASSETS_HIDDEN_REASON = '请选择当前页面的 1–1000 个可见图层'
 export const ALL_ASSETS_CONFLICT_REASON = '与其他所选预设的文件名冲突，未写入'
 export const ALL_ASSETS_BUDGET_REASON = '批量导出总尺寸超过 6400 万像素，请拆分批次'
+export const ALL_ASSETS_FILE_LIMIT_REASON = '批量导出文件数超过 2000 个上限，请拆分批次'
 export const ALL_ASSETS_CANCEL_REASON = '已取消导出'
 export const ALL_ASSETS_PATH_REASON = '导出路径无效或超过 200 个字符'
 
@@ -57,6 +59,15 @@ export function allAssetPath(
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
   const segments = assetPathSegments(nodeName)
   const leaf = segments.pop() ?? 'design'
+  if (mode === 'prefix' && setting.suffix.includes('/')) {
+    const lastSlash = setting.suffix.lastIndexOf('/')
+    const prefixDirs = assetPathSegments(setting.suffix.slice(0, lastSlash))
+    const leafPrefix = setting.suffix.slice(lastSlash + 1)
+    const leafStem = leafPrefix
+      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
+      : leaf
+    return [...prefixDirs, ...segments, `${filename(leafStem)}.${extension}`].join('/')
+  }
   segments.push(`${filename(formatLayerExportStem(leaf, setting, mode))}.${extension}`)
   return segments.join('/')
 }

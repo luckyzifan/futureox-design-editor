@@ -41,7 +41,7 @@ import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOpe
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
-import { changeSketchContainerType } from './sketch-container-commands'
+import { changeSketchContainerType, convertPageGroupsToFrames } from './sketch-container-commands'
 import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send'
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
@@ -1411,9 +1411,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             if (target.strokes.length < 16) target.strokes.push(stroke('#000000', 1))
             return
           }
-          // Tints live in the fill stack for containers and instances; only
-          // those layer kinds carry the tint semantics Sketch describes.
-          if (command === 'style-add-tint' && !(target.instance || container(target))) return
+          // Tints live in the fill stack only for plain groups and instances;
+          // frames/sections treat fills as opaque backgrounds. Plain groups
+          // render fills[0] as tint, so Add Fill must not paint a gray tint
+          // overlay over group children.
+          const isPlainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
+          if (command === 'style-add-tint' && !(target.instance || isPlainGroup)) return
+          if (command === 'style-add-fill' && isPlainGroup) return
           if (target.fills.length >= 16) return
           if (command === 'style-add-tint' && target.instance) {
             if (!target.fills.some(entry => entry.id === 'sketch-instance-tint'))
@@ -1451,16 +1455,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       case 'convert-groups-to-frames': {
         if (interfacePreference.getSnapshot().uiMode !== 'sketch' || !commitPendingEdits(editor)) break
-        const { doc, page } = editor.state
-        const children = doc.pages.find(entry => entry.id === page)?.children ?? []
-        const groups = children.filter(id => doc.nodes[id]?.kind === 'group')
-        if (!groups.length) {
-          editor.notify(interfacePreference.getSnapshot().locale === 'en'
-            ? 'This page has no groups to convert.' : '当前页面没有可转换的编组。')
-          break
-        }
-        editor.set({ selection: groups })
-        changeSketchContainerType(editor, 'frame')
+        convertPageGroupsToFrames(editor)
         break
       }
       case 'remove-fill':

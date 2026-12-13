@@ -1,20 +1,36 @@
 import { useEffect, useState } from 'react'
+import type { ColorOutput } from './color'
 import type { ExportTarget } from './export-metadata'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
 import type { DesignDocument } from './model'
 
 export function ExportLivePreview({
-  doc, pageId, target, scale, label,
+  doc,
+  pageId,
+  target,
+  scale,
+  format = 'png',
+  colorOutput,
+  quality,
+  label,
 }: {
   doc: DesignDocument
   pageId: string
   target: ExportTarget
   scale: number
+  format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic'
+  colorOutput?: ColorOutput
+  quality?: number
   label: (zh: string, en: string) => string
 }) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [src, setSrc] = useState('')
   const [note, setNote] = useState('')
+  const previewFormat: 'png' | 'jpeg' | 'webp' =
+    format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
+  const colorSpace = colorOutput?.space
+  const colorToneMap = colorOutput?.toneMap
+  const previewQuality = previewFormat === 'jpeg' ? quality : undefined
   useEffect(() => {
     const abort = new AbortController()
     let reader: FileReader | undefined
@@ -23,17 +39,39 @@ export function ExportLivePreview({
     setNote('')
     void (async () => {
       try {
-        const { rasterExportBounds, exportImage } = await import('./export')
-        if (abort.signal.aborted) return
-        const bounds = rasterExportBounds(doc, pageId, target)
+        const exportModule = await import('./export')
+        if (abort.signal.aborted || !('rasterExportBounds' in exportModule)) return
+        const { rasterExportBounds } = exportModule
+        if (typeof rasterExportBounds !== 'function') return
+        const bounds = rasterExportBounds(doc, pageId, target, format)
         const pixels = exportPixelSize(bounds, scale)
         if (abort.signal.aborted) return
         setSize(pixels)
-        if (import.meta.env.MODE === 'test') return
+        if (
+          import.meta.env.MODE === 'test' &&
+          (typeof Worker === 'undefined' || typeof FileReader === 'undefined')
+        ) {
+          return
+        }
+        if (!('exportImage' in exportModule)) return
+        const { exportImage } = exportModule
+        if (typeof exportImage !== 'function') return
         const fitted = previewRasterScale(bounds)
         if (fitted === undefined) return
         const previewScale = Math.min(scale, fitted)
-        const image = await exportImage(doc, pageId, 'png', previewScale, undefined, abort.signal, target)
+        const output = colorSpace && colorToneMap
+          ? { space: colorSpace, toneMap: colorToneMap }
+          : undefined
+        const image = await exportImage(
+          doc,
+          pageId,
+          previewFormat,
+          previewScale,
+          output,
+          abort.signal,
+          target,
+          previewQuality,
+        )
         if (abort.signal.aborted) return
         reader = new FileReader()
         reader.onload = () => {
@@ -48,7 +86,7 @@ export function ExportLivePreview({
       abort.abort()
       reader?.abort()
     }
-  }, [doc, pageId, target, scale])
+  }, [doc, pageId, target, scale, format, previewFormat, colorSpace, colorToneMap, previewQuality])
   return <figure className="export-live-preview">
     {src ? <img src={src} alt={label('导出目标预览', 'Export target preview')} /> : <span className="export-live-preview-empty" aria-hidden="true" />}
     <figcaption>

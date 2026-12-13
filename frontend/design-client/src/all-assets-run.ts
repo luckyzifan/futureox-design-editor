@@ -5,6 +5,8 @@ import {
   ALL_ASSETS_BUDGET_REASON,
   ALL_ASSETS_CANCEL_REASON,
   ALL_ASSETS_CONFLICT_REASON,
+  ALL_ASSETS_FILE_LIMIT_REASON,
+  ALL_ASSETS_MAX_FILES,
   ALL_ASSETS_PIXEL_BUDGET,
   type AllAssetPlan,
   type AllAssetScope,
@@ -147,8 +149,9 @@ export async function runAllAssets(input: {
     if (!task.executable || conflicts.has(assetPathKey(task.path))) continue
     pixels += task.pixelCount
   }
+  const overFileLimit = selected.length > ALL_ASSETS_MAX_FILES
   const overBudget = pixels > ALL_ASSETS_PIXEL_BUDGET
-  const session = customEncode || overBudget ? undefined : createExportSession(input.document, signal)
+  const session = customEncode || overBudget || overFileLimit ? undefined : createExportSession(input.document, signal)
   const items: AllAssetItem[] = []
   try {
     for (const task of selected) {
@@ -156,6 +159,7 @@ export async function runAllAssets(input: {
       const collision = task.executable && conflicts.has(assetPathKey(task.path))
       if (!task.executable) item = { task, status: 'blocked', message: task.blockReason || '该预设不能导出' }
       else if (collision) item = { task, status: 'conflict', message: ALL_ASSETS_CONFLICT_REASON }
+      else if (overFileLimit) item = { task, status: 'blocked', message: ALL_ASSETS_FILE_LIMIT_REASON }
       else if (overBudget) item = { task, status: 'blocked', message: ALL_ASSETS_BUDGET_REASON }
       else if (signal.aborted) item = { task, status: 'cancelled', message: ALL_ASSETS_CANCEL_REASON }
       else {
@@ -242,6 +246,8 @@ export function allAssetsManifest(run: AllAssetRun): AllAssetManifest {
 /** ZIP entries are the delivered bytes plus a manifest. A partial run stays partial in `complete`. */
 export function allAssetsZip(run: AllAssetRun): Uint8Array {
   const delivered = run.items.filter(item => item.status === 'delivered' && item.bytes)
+  if (delivered.length > ALL_ASSETS_MAX_FILES || run.items.length > ALL_ASSETS_MAX_FILES)
+    throw new Error(ALL_ASSETS_FILE_LIMIT_REASON)
   const paths = delivered.map(item => item.task.path)
   if (!paths.every(safeAssetRelativePath) || conflictingAssetPaths(paths).size)
     throw new Error('导出路径无效或重复，未打包')

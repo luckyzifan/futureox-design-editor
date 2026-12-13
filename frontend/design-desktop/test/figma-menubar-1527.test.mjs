@@ -225,7 +225,7 @@ test('native Sketch Path menu updates its command, accelerator and label for the
     assert.equal(pathItem('Close Path').enabled, true)
     assert.equal(pathItem('Close Path').accelerator, 'Alt+Command+O')
     assert.equal(pathItem('Close Path').registerAccelerator, false)
-    assert.equal(outline().accelerator, undefined)
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
     pathItem('Close Path').click()
     assert.equal(state.sent.at(-1)[1], 'close-path')
 
@@ -233,7 +233,7 @@ test('native Sketch Path menu updates its command, accelerator and label for the
     assert.equal(pathItem('Close Path'), undefined)
     assert.equal(pathItem('Open Path').enabled, true)
     assert.equal(pathItem('Open Path').accelerator, undefined)
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Alt+O')
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
     assert.equal(outline().registerAccelerator, false)
     pathItem('Open Path').click()
     assert.equal(state.sent.at(-1)[1], 'open-path')

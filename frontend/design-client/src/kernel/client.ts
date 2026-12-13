@@ -48,6 +48,7 @@ function figmaExportPngProfile(
     !png ||
     options.exportFormat ||
     !options.exportRegion ||
+    options.exportRegion.bitDepth === 16 ||
     options.rasterProfile ||
     document.colorManagement ||
     (document.rasterProfile && document.rasterProfile !== 'analytic') ||
@@ -324,6 +325,7 @@ export type KernelOptions = {
   interactiveEffects?: boolean
   checkerboard?: boolean
   exportFormat?: 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' | 'clipboard-png'
+  exportQuality?: number
   /** Exact interactive presentation may tile an oversized target without reducing density. */
   livePreview?: boolean
   /** Optional bounded four-sample viewport; unsupported scenes retain tiles. */
@@ -379,7 +381,7 @@ export type KernelOptions = {
   sdrTilePresentation?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
-  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed }
+  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed; bitDepth?: 8 | 16 }
   colorOutput?: import('../color').ColorOutput
   animation?: import('../animation').AnimationSample
   rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware' | 'figmaBrowser' | 'figmaMcp'

@@ -1,52 +1,105 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { useInterfacePreferences } from './interface-preference'
+import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode } from './model'
+import { PendingEditContext } from './pending-edit-context'
 
 /** Sketch Layer > Path > Offset inspector. The slider and number field preview
- * `pathOffset` live; Finish bakes the offset into exact vector geometry (no
- * un-baked field survives, so .sketch export stays valid) and Cancel restores
- * the value captured when the panel opened. */
+ * `pathOffset` live inside a single uncommitted preview transaction (zero undo
+ * history churn); Finish cancels the live preview and bakes the offset in one
+ * clean undo step so Undo never restores unbaked `pathOffset`, and Cancel
+ * rolls back cleanly with zero history entries. */
 export function SketchOffsetPathPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const [original] = useState<number | undefined>(() => node.pathOffset)
+  const [offset, setOffset] = useState<number>(() => node.pathOffset ?? 0)
   const [createCopy, setCreateCopy] = useState(true)
   const [failure, setFailure] = useState('')
-  const offset = node.pathOffset ?? 0
-  const disabled = editor.state.busy || editor.interactionActive
+  const previewing = useRef(false)
+  const isOpenPath = useMemo(() => {
+    const clone: DesignNode = { ...node }
+    delete clone.pathOffset
+    const paths = kernelSvgPaths(clone)
+    return !!paths && !paths.fill && !!paths.stroke
+  }, [node.id, node.kind, node.network, node.vectorGeometry])
+  useEffect(() => {
+    if (!previewing.current) setOffset(node.pathOffset ?? 0)
+  }, [node.pathOffset])
+  useEffect(() => () => {
+    if (previewing.current) {
+      previewing.current = false
+      editor.cancel()
+    }
+  }, [editor])
+  const disabled = editor.state.busy || (editor.interactionActive && !previewing.current)
   const apply = (value: number) => {
     setFailure('')
-    editor.update([node.id], target => { target.pathOffset = value }, '路径偏移距离')
+    if (isOpenPath && value < 0) {
+      setFailure(label('开放路径仅支持正偏移距离。', 'Open paths require a positive offset.'))
+      return
+    }
+    if (!previewing.current) {
+      editor.begin('路径偏移距离')
+      previewing.current = true
+    }
+    const patch: Partial<DesignNode> = { pathOffset: value }
+    if (!editor.preview({ [node.id]: patch })) {
+      setFailure(label('无法预览当前偏移距离。', 'Could not preview this offset amount.'))
+      return
+    }
+    setOffset(value)
   }
   const finish = async () => {
+    setFailure('')
+    const hadPreview = previewing.current
+    if (hadPreview) {
+      previewing.current = false
+      editor.cancel()
+    }
     const baked = await editor.bakePathOffset(node.id, offset, createCopy)
-    if (!baked) setFailure(label('无法烘焙路径偏移，原图层已保留。', 'Could not bake the offset. The layer is unchanged.'))
+    if (!baked) {
+      if (hadPreview) {
+        editor.begin('路径偏移距离')
+        previewing.current = true
+        editor.preview({ [node.id]: { pathOffset: offset } })
+      }
+      setFailure(label('无法烘焙路径偏移，原图层已保留。', 'Could not bake the offset. The layer is unchanged.'))
+    }
   }
   const cancel = () => {
     setFailure('')
-    editor.update([node.id], target => {
-      if (original === undefined) delete target.pathOffset
-      else target.pathOffset = original
-    }, '取消路径偏移')
+    if (previewing.current) {
+      previewing.current = false
+      editor.cancel()
+    } else if (node.pathOffset !== original) {
+      editor.update([node.id], target => {
+        if (original === undefined) delete target.pathOffset
+        else target.pathOffset = original
+      }, '取消路径偏移')
+    }
+    setOffset(original ?? 0)
     editor.set({ tool: 'select' })
   }
   return (
     <fieldset className="sketch-offset-path-panel" data-testid="sketch-offset-path-panel" disabled={disabled}>
       <legend>{label('偏移路径', 'OFFSET PATH')}</legend>
-      <NumberField
-        label={label('路径偏移距离', 'Path offset')}
-        historyLabel="路径偏移距离"
-        diagnosticFamily={2}
-        unit="number"
-        min={-10000}
-        max={10000}
-        step={1}
-        sliderLabel={label('路径偏移距离滑块', 'Path offset slider')}
-        value={offset}
-        onChange={apply}
-      />
+      <PendingEditContext.Provider value={null}>
+        <NumberField
+          label={label('路径偏移距离', 'Path offset')}
+          historyLabel="路径偏移距离"
+          diagnosticFamily={2}
+          unit="number"
+          min={isOpenPath ? 0 : -10000}
+          max={10000}
+          step={1}
+          sliderLabel={label('路径偏移距离滑块', 'Path offset slider')}
+          value={offset}
+          onChange={apply}
+        />
+      </PendingEditContext.Provider>
       <label className="sketch-check-row">
         <input type="checkbox" checked={createCopy} onChange={event => setCreateCopy(event.currentTarget.checked)} />
         {label('创建新图层（保留原路径）', 'Create new layer (keep the original)')}

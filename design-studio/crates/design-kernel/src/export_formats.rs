@@ -62,7 +62,7 @@ pub fn transcode_with_quality(
         let label = if format == "tiff" { "TIFF" } else { "HEIC" };
         let (w, h, rgba) = png_straight_rgba8(png, label)?;
         if format == "tiff" {
-            return encode_baseline_tiff(&rgba, w, h, &profile);
+            return encode_baseline_tiff(&rgba, w, h, scale, &profile);
         }
         let primaries = match space {
             crate::color::ColorSpace::DisplayP3 => 12,
@@ -147,8 +147,47 @@ fn tagged_space(png: &[u8]) -> Result<crate::color::ColorSpace, String> {
     Ok(ColorSpace::Srgb)
 }
 
+/// Walk JPEG marker segments prior to SOS/EOI and check whether an APP2
+/// segment already carries `ICC_PROFILE\0`. Avoids false positives on entropy-
+/// coded scan bytes.
+fn jpeg_has_icc_app2(jpeg: &[u8]) -> bool {
+    let mut at = 2;
+    while at + 1 < jpeg.len() {
+        if jpeg[at] != 0xFF {
+            return false;
+        }
+        while at < jpeg.len() && jpeg[at] == 0xFF {
+            at += 1;
+        }
+        if at >= jpeg.len() {
+            return false;
+        }
+        let marker = jpeg[at];
+        at += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            return false;
+        }
+        if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+        if at + 2 > jpeg.len() {
+            return false;
+        }
+        let len = u16::from_be_bytes([jpeg[at], jpeg[at + 1]]) as usize;
+        if len < 2 || at + len > jpeg.len() {
+            return false;
+        }
+        let payload = &jpeg[at + 2..at + len];
+        if marker == 0xE2 && payload.starts_with(b"ICC_PROFILE\0") {
+            return true;
+        }
+        at += len;
+    }
+    false
+}
+
 /// Insert an APP2 ICC profile after a leading JFIF APP0, otherwise immediately
-/// after SOI. A file that already carries `ICC_PROFILE` is left unchanged.
+/// after SOI. A file that already carries an APP2 `ICC_PROFILE` is left unchanged.
 fn tag_jpeg_srgb(jpeg: &[u8], icc: &[u8]) -> Result<Vec<u8>, String> {
     if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
         return Err("Expected JPEG".into());
@@ -156,7 +195,7 @@ fn tag_jpeg_srgb(jpeg: &[u8], icc: &[u8]) -> Result<Vec<u8>, String> {
     if icc.is_empty() || icc.len() > 65519 {
         return Err("sRGB ICC profile is empty or does not fit in one JPEG segment".into());
     }
-    if jpeg.windows(12).any(|window| window == b"ICC_PROFILE\0") {
+    if jpeg_has_icc_app2(jpeg) {
         return Ok(jpeg.to_vec());
     }
     let mut at = 2;
@@ -208,9 +247,6 @@ fn tag_webp_srgb(
     if !(1..=16_777_216).contains(&width) || !(1..=16_777_216).contains(&height) {
         return Err("WebP canvas is outside the 24-bit size".into());
     }
-    if webp.windows(4).any(|window| window == b"ICCP") {
-        return Ok(webp.to_vec());
-    }
     let mut chunks = Vec::new();
     let mut at = 12;
     while at + 8 <= webp.len() {
@@ -222,6 +258,9 @@ fn tag_webp_srgb(
         }
         chunks.push((tag, webp[at + 8..end].to_vec()));
         at = end + (size % 2);
+    }
+    if chunks.iter().any(|(tag, _)| tag == b"ICCP") {
+        return Ok(webp.to_vec());
     }
     let mut flags = if alpha { 0x30 } else { 0x20 };
     let mut body = Vec::new();
@@ -325,6 +364,22 @@ fn quantize_be_u16(samples: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn tiff_dpi_rational(scale: f64) -> (u32, u32) {
+    let mut num = (72. * scale * 1000.).round().clamp(1., u32::MAX as f64) as u32;
+    let mut den = 1000u32;
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    if a > 1 {
+        num /= a;
+        den /= a;
+    }
+    (num, den)
+}
+
 /// Classic TIFF (not BigTIFF): big-endian `MM 00 2A`, one strip, Compression 1,
 /// Photometric RGB, SamplesPerPixel 4, ExtraSamples 2 (unassociated alpha),
 /// 8 bits, and an RGB ICC profile (tag 34675).
@@ -332,6 +387,7 @@ fn encode_baseline_tiff(
     rgba: &[u8],
     width: u32,
     height: u32,
+    scale: f64,
     icc: &[u8],
 ) -> Result<Vec<u8>, String> {
     if icc.len() < 128 || &icc[36..40] != b"acsp" || &icc[16..20] != b"RGB " {
@@ -350,9 +406,10 @@ fn encode_baseline_tiff(
     for _ in 0..4 {
         bits_per_sample.extend_from_slice(&8u16.to_be_bytes());
     }
+    let (dpi_num, dpi_den) = tiff_dpi_rational(scale);
     let mut resolution = [0u8; 8];
-    resolution[..4].copy_from_slice(&72u32.to_be_bytes());
-    resolution[4..].copy_from_slice(&1u32.to_be_bytes());
+    resolution[..4].copy_from_slice(&dpi_num.to_be_bytes());
+    resolution[4..].copy_from_slice(&dpi_den.to_be_bytes());
 
     const ENTRIES: usize = 17;
     let ifd_bytes = 2 + ENTRIES * 12 + 4;
@@ -585,7 +642,7 @@ pub(crate) mod tests {
         assert!(!tiff.starts_with(b"\x89PNG"));
         assert_ne!(tiff, png);
         let profile = crate::export::srgb_icc_profile().unwrap();
-        assert_tiff_contract(&tiff, 120, 90, &pixels, &profile);
+        assert_tiff_contract(&tiff, 120, 90, &pixels, &profile, (72, 1));
         let decoded = decode_tiff_crate(&tiff);
         assert_eq!(decoded, (120, 90, pixels));
         assert!(
@@ -616,7 +673,7 @@ pub(crate) mod tests {
         assert_ne!(expected, source);
         let tiff = transcode(&png, "tiff", 2.).unwrap();
         let profile = crate::export::display_p3_icc_profile().unwrap();
-        assert_tiff_contract(&tiff, 2, 1, &expected, &profile);
+        assert_tiff_contract(&tiff, 2, 1, &expected, &profile, (144, 1));
         assert_eq!(decode_tiff_crate(&tiff).2, expected);
         assert!(
             !tiff
@@ -665,6 +722,7 @@ pub(crate) mod tests {
             1,
             &quantized,
             &crate::export::srgb_icc_profile().unwrap(),
+            (72, 1),
         );
         assert_eq!(decode_tiff_crate(&tiff).2, quantized);
         assert_ne!(quantized.len(), raw.len());
@@ -686,7 +744,14 @@ pub(crate) mod tests {
         buffer
     }
 
-    fn assert_tiff_contract(bytes: &[u8], width: u32, height: u32, pixels: &[u8], icc: &[u8]) {
+    fn assert_tiff_contract(
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        icc: &[u8],
+        dpi: (u32, u32),
+    ) {
         assert_eq!(&bytes[..4], b"MM\x00\x2A");
         let ifd = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
         let count = u16::from_be_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
@@ -744,10 +809,10 @@ pub(crate) mod tests {
         assert_eq!(short(339), 1, "unsigned integer");
         assert_eq!(
             value(282),
-            72u32
+            dpi.0
                 .to_be_bytes()
                 .into_iter()
-                .chain(1u32.to_be_bytes())
+                .chain(dpi.1.to_be_bytes())
                 .collect::<Vec<_>>()
         );
         assert_eq!(value(283), value(282));
@@ -795,5 +860,56 @@ pub(crate) mod tests {
         assert!(q55.windows(11).any(|w| w == b"ICC_PROFILE"));
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(0)).is_err());
         assert!(transcode_with_quality(&png, "jpeg", 1.0, Some(101)).is_err());
+    }
+
+    #[cfg(feature = "extra-raster-formats")]
+    #[test]
+    fn webp_icc_detection_parses_riff_chunks_not_raw_payload_bytes_2660() {
+        // Synthetic RIFF/WEBP whose VP8L payload happens to contain the ASCII bytes "ICCP".
+        let vp8l_payload = b"\x2f\x00\x00\x00ICCP\x00\x00";
+        let vp8l = riff_chunk(b"VP8L", vp8l_payload);
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&((vp8l.len() + 4) as u32).to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&vp8l);
+
+        let icc = crate::export::srgb_icc_profile().unwrap();
+        let tagged = tag_webp_srgb(&webp, 4, 4, &icc, false).unwrap();
+        assert_ne!(tagged, webp, "must not skip ICCP injection due to 'ICCP' inside VP8L bytes");
+        // Verify real RIFF chunks contain VP8X and ICCP at chunk header positions.
+        let mut tags = Vec::new();
+        let mut at = 12;
+        while at + 8 <= tagged.len() {
+            let tag: [u8; 4] = tagged[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(tagged[at + 4..at + 8].try_into().unwrap()) as usize;
+            tags.push(tag);
+            at += 8 + size + (size % 2);
+        }
+        assert_eq!(tags, vec![*b"VP8X", *b"ICCP", *b"VP8L"]);
+        // Re-tagging an already-tagged WebP leaves it unchanged.
+        assert_eq!(tag_webp_srgb(&tagged, 4, 4, &icc, false).unwrap(), tagged);
+    }
+
+    #[test]
+    fn jpeg_icc_detection_walks_app2_markers_not_scan_data_2660() {
+        // Minimal JPEG with SOI + SOS whose entropy scan data contains "ICC_PROFILE\0".
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x04, 0x00, 0x00];
+        jpeg.extend_from_slice(b"ICC_PROFILE\0payload");
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let icc = crate::export::srgb_icc_profile().unwrap();
+        let tagged = tag_jpeg_srgb(&jpeg, &icc).unwrap();
+        assert_ne!(tagged, jpeg, "must not skip APP2 injection due to scan bytes");
+        assert!(jpeg_has_icc_app2(&tagged));
+        assert_eq!(tag_jpeg_srgb(&tagged, &icc).unwrap(), tagged);
+    }
+
+    #[test]
+    fn tiff_dpi_scales_with_export_scale_2660() {
+        let png = crate::export::encode_rgba(2, 2, &[255; 16]).unwrap();
+        let profile = crate::export::srgb_icc_profile().unwrap();
+        for (scale, expected) in [(1.0, (72, 1)), (1.5, (108, 1)), (2.0, (144, 1)), (3.0, (216, 1))] {
+            let tiff = transcode(&png, "tiff", scale).unwrap();
+            assert_tiff_contract(&tiff, 2, 2, &[255; 16], &profile, expected);
+        }
     }
 }
