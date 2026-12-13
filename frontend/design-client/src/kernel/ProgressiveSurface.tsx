@@ -431,6 +431,9 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
+    /** Another surface displays this canvas while this one prepares: that
+     * surface's status describes what is on screen. */
+    statusHidden?: boolean
     releaseRetainedSource?: boolean
   },
 ) {
@@ -4692,7 +4695,7 @@ export function ProgressiveSurfaceImpl(
           )
         })}
       </div>
-      {!props.paused && (!props.suppressLoadingPlaceholder || failure) && <div
+      {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
         title={failure ? presentKernelStatus(failure, locale) : english ? 'Canvas detail' : '画布高清显示'}
@@ -4747,6 +4750,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.paused === next.paused &&
   prev.suppressLoadingPlaceholder === next.suppressLoadingPlaceholder &&
   prev.visible === next.visible &&
+  prev.statusHidden === next.statusHidden &&
   prev.backend === next.backend &&
   prev.maxPixelRatio === next.maxPixelRatio &&
   prev.onPresentation === next.onPresentation &&

@@ -4,6 +4,13 @@ import type { GpuScene } from './types'
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
+/** Every mode a pipeline binds to the compositor `fragment` entry through a
+ * pipeline constant: the scene modes above, the byte and scalar coverage
+ * tiers, and the presentation modes. Resampling (74, 75) uses its own entry.
+ * Keep in step with compositorModes; the specialization test checks it. */
+export const constantCompositorModes = [...new Set([
+  ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
+])].sort((a, b) => a - b)
 export function compositorModes(scene: GpuScene) {
   const modes = new Set(Object.keys(scene.nodes).length ? baseCompositorModes : [12])
   if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)

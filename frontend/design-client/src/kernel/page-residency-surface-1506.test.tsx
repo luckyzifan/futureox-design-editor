@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock('./client', () => ({
   backendPreference: () => 'webgpu',
+  // No desktop host named the launch policy: the GPU is the only display.
+  gpuColdStartReference: false,
   renderExecutionPolicy: {
     desktopDisplay: true,
     desktopFullMath: true,

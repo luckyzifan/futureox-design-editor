@@ -35,8 +35,10 @@ import { canvasSpatialBlurWgsl } from './canvas-spatial-blur'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } from './zoom-focus-mask'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
+import { compositorSpecialization, translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
-import { baseCompositorModes, compositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
+import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
+import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import { linearRetainedCaptureWgsl } from './linear-retained-capture'
 import { emptyManagedComposeScene } from './empty-scene-compose'
@@ -358,7 +360,21 @@ export class WebGpuDriver implements Driver {
     this.presenter?.cancelQueuedPoseRepaint(frame,slot,owner,sequence)
   }
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
-  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame); this.schedulePipelineWarmup() }
+  presentFrame(frame: ResidentFrame) {
+    this.presenter?.draw(frame)
+    // The first presented frame of a scene that draws something asks for the
+    // two programs later frames may adopt: none of them competed with the
+    // programs a first frame waited for, and a blank canvas never needs them.
+    if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades().catch(() => {})
+    this.schedulePipelineWarmup()
+  }
+  /** Both programs a displayed frame may run ahead of, once per device. The
+   * registry keeps a failed build, and so does the device: a frame that
+   * follows it rejects with that error instead of drawing without it. */
+  private requestDisplayUpgrades() {
+    return this.displayUpgrades ??= this.pipelines.prepare(['shadow-over', 'analytic-solid']).then(
+      () => {}, error => { this.displayUpgradeFailure = { error }; throw error })
+  }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
@@ -404,7 +420,10 @@ export class WebGpuDriver implements Driver {
   displayImageSourcePasses = 0
   readonly scalarAlphaFilter = true
   readonly innerShadowPaintOver = true
-  readonly exactShadowOver = true
+  // Decided once per frame in begin() under the Windows cold-start program
+  // policy; immediate on hosts that build exactShadowOver in the compose group.
+  private frameExactShadowOver = false
+  get exactShadowOver(){return this.managed && this.coldStartPrograms ? this.frameExactShadowOver : true}
   private displayFilters = false
   private displayFilterRadiusLimit?: number
   private boundedDisplayFilterFailed = false
@@ -667,6 +686,10 @@ private queuedNativeInteractionPresentation = false
   private maskLayout!: GPUBindGroupLayout
   private paintPipeline!: GPURenderPipeline
   private compositorModule!: GPUShaderModule
+  /** Specialized entries of the compositor module. Absent when the source has
+   * no shape this build can specialize or the backend rejects the clones;
+   * every pipeline then keeps its generic entry and constants. */
+  private compositorEntries?: ReturnType<typeof compositorSpecialization>
   gestureSoftEffects = false
   sourceSoftEffects = false
   displayPyramidBlur = false
@@ -680,6 +703,13 @@ private queuedNativeInteractionPresentation = false
   private exactMotionModule?: GPUShaderModule
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
+  // The two programs a displayed frame may run ahead of (see exactShadowOver
+  // and analyticSolidsReady). Nothing requests them before a scene that draws
+  // something is presented; a failed build is kept and fails every later frame
+  // of the device, as a failed compose program does.
+  private displayUpgradesWanted = false
+  private displayUpgrades?: Promise<void>
+  private displayUpgradeFailure?: { error: unknown }
   private filterPipelines: GPURenderPipeline[] = []
   private smallExactBoxPipeline?: GPURenderPipeline
   private smallExactBoxBuild?: Promise<void>
@@ -789,6 +819,7 @@ private queuedNativeInteractionPresentation = false
     readonly linearLight = managed,
     readonly certifiedFilter = managed,
     readonly displayMath = false,
+    readonly coldStartPrograms = coldStartProgramsEnabled(),
     readonly displayBudgetBytes = displayTextureBudget(),
     readonly gpuAdapterPreference?: GpuAdapterPreference,
   ) {}
@@ -798,15 +829,16 @@ private queuedNativeInteractionPresentation = false
   static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false,
     gpuWorkingBudgetMiB?: number, gpuAdapterPreference?: GpuAdapterPreference) {
     displayMath = displayMath && managed && !hdr
+    const coldStartPrograms = coldStartProgramsEnabled()
     const displayBudgetBytes = displayTextureBudget(gpuWorkingBudgetMiB)
     const preference = gpuAdapterPreference === 'auto' ? undefined : gpuAdapterPreference
-    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, displayBudgetBytes, preference])
+    const poolKey = JSON.stringify([managed, hdr, linearLight, certified, displayMath, coldStartPrograms, displayBudgetBytes, preference])
     const revived = await WebGpuDriver.reviveParked(poolKey)
     if (revived) {
       revived.prefixEnabled = managed && certified && import.meta.env.VITE_DESIGN_EXACT_PREFIX !== '0'
       return revived
     }
-    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, displayBudgetBytes, preference)
+    const driver = new WebGpuDriver(managed, hdr, linearLight, managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0', displayMath, coldStartPrograms, displayBudgetBytes, preference)
     try {
       await driver.initialize()
       if (driver.terminal) throw new Error('WebGPU 设备已丢失')
@@ -889,15 +921,15 @@ private queuedNativeInteractionPresentation = false
     const deviceDescriptor: GPUDeviceDescriptor = Object.keys(requiredLimits).length
       ? { requiredFeatures, requiredLimits }
       : { requiredFeatures }
-    this.device = await adapter.requestDevice(deviceDescriptor)
-      .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) })
+    this.device = trackProgramBuilds(await adapter.requestDevice(deviceDescriptor)
+      .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) }))
     if(!this.hdr&&import.meta.env.VITE_DESIGN_SEPARATE_PRESENT_DEVICE==='1'){
       // GPUAdapter is single-use on current Chromium. The same hardware class
       // supplies a presentation-only queue; all document pixel work stays on
       // this existing renderer and its unchanged working-resource budget.
       const displayAdapter=await navigator.gpu.requestAdapter(adapterOptions)
       if(!displayAdapter||displayAdapter.info.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
-      this.presentationDevice=await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}})
+      this.presentationDevice=trackProgramBuilds(await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}}))
       this.presentationDevice.lost.then(info=>{
         if(this.terminal)return
         this.terminal=true
@@ -1101,24 +1133,41 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     const exactCode=import.meta.env.VITE_DESIGN_EXACT_IDENTITIES==='1'&&!this.displayMath?exactArithmeticIdentities(compositorCode):compositorCode
     const imageAddressedCode = this.managed ? imageCoordinateSource(exactCode + imageResolveStepWgsl + gradientPaintOverWgsl) : byteImageCoordinateSource(exactCode)
     const parameterCode = this.gradientPhaseFields ? gradientPhaseSource(imageAddressedCode) : imageAddressedCode
-    const addressedCode = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : imageAddressedCode
+    const translatorCompact = this.coldStartPrograms && import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION !== '0'
+    const addressedBase = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : imageAddressedCode
+    const addressedCode = translatorCompact ? translatorSamplingSource(addressedBase) : addressedBase
     if (this.managed && !this.displayMath && !this.hdr) this.displayImageBaseSource = addressedCode
-    const module = this.device.createShaderModule({
-      code: this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode,
-      label: 'Self-developed vector compositor',
-    })
+    const compositorSource = this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode
+    const compile = (code: string) => this.device.createShaderModule({ code, label: 'Self-developed vector compositor' })
+    const validate = async (m: GPUShaderModule) => {
+      const info = await m.getCompilationInfo()
+      return info.messages.filter((m) => m.type === 'error')
+    }
+    // Generic entries stay. A specialized one is the same program without the
+    // branches its pipeline constants make unreachable, which the Windows
+    // backend translator would otherwise inline before folding, per program.
+    this.compositorEntries = this.specializeCompositor(compositorSource, paintEntryPoint)
+    let module = compile(this.compositorEntries?.code ?? compositorSource)
+    let errors = await validate(module)
+    if (errors.length && this.compositorEntries) {
+      // The clones did not validate on this backend: keep the generic programs.
+      this.noteSpecialization({ ready: 0 })
+      this.compositorEntries = undefined
+      module = compile(compositorSource)
+      errors = await validate(module)
+    }
+    if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     this.compositorModule = module
     // Motion keeps single-round sampling and arithmetic on both byte and
     // display-math targets. Other presentation modes retain their own policy.
-    if (!this.managed) this.exactMotionSource = compositorCode.replace(byteSamplingShader, samplingShader)
-      .replace('fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}', '')
-    else if (this.displayMath) this.exactMotionSource = addressedCode
+    if (!this.managed) {
+      const motionBase = compositorCode.replace(byteSamplingShader, samplingShader)
+        .replace('fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}', '')
+      this.exactMotionSource = translatorCompact ? translatorSamplingSource(motionBase) : motionBase
+    } else if (this.displayMath) this.exactMotionSource = addressedCode
     const mask = this.device.createShaderModule({ code: maskShader, label: 'Stencil and cover' })
-    for (const m of [module, mask]) {
-      const info = await m.getCompilationInfo()
-      const errors = info.messages.filter((m) => m.type === 'error')
-      if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
-    }
+    const maskErrors = await validate(mask)
+    if (maskErrors.length) throw new Error(maskErrors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     this.layout = this.device.createBindGroupLayout({
       entries: [
         {
@@ -1161,7 +1210,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.paintPipeline = await this.device.createRenderPipelineAsync({
       layout,
       vertex: { module, entryPoint: 'quad' },
-      fragment: { module, entryPoint: paintEntryPoint, ...(this.managed ? { constants: { COMPOSITOR_MODE: 12 } } : {}), targets: [{ format: this.layerFormat }] },
+      fragment: { ...this.compositorStage(module, paintEntryPoint, this.managed ? { COMPOSITOR_MODE: 12 } : undefined), targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
     if (this.managed) this.modePipelines.set(12, this.paintPipeline)
@@ -1210,7 +1259,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       this.assertPipelinePublicationOwner(device)
       const pipeline = await device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode }, targets: [{ format: 'rgba8unorm' }] },
+        fragment: { ...this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode }), targets: [{ format: 'rgba8unorm' }] },
         primitive: { topology: 'triangle-list' },
       })
       this.assertPipelinePublicationOwner(device)
@@ -1224,9 +1273,11 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         ? [5, 12, 17, 20] : [12, 17, 20]
       const jobs = modes.map(async mode=>{
       this.assertPipelinePublicationOwner(device)
+      // Mode 5 draws the mask extrema entry, which binds no mode constant;
+      // the other modes keep their specialized compositor entry.
       const pipeline = await device.createRenderPipelineAsync({layout,
-        vertex:{module,entryPoint:'quad'},fragment:{module,entryPoint:mode===5?'maskExtrema':'fragment',
-          constants:mode===5?{}:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]},
+        vertex:{module,entryPoint:'quad'},
+        fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?(this.compositorEntries?undefined:{}):{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]},
         primitive:{topology:'triangle-list'}})
       this.assertPipelinePublicationOwner(device)
       this.scalarPipelines.set(mode, pipeline)
@@ -1237,17 +1288,23 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.presentPipeline = await this.device.createRenderPipelineAsync({
       layout,
       vertex: { module, entryPoint: 'quad' },
-      fragment: { module, entryPoint: 'exactPresent', targets: [{ format: this.format }] },
+      fragment: { ...this.compositorStage(module, 'exactPresent'), targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list' },
     })
     })
+    const deferDisplayUpgrades = this.managed && this.coldStartPrograms
+    const make = (entryPoint: string, format: GPUTextureFormat = this.layerFormat) => this.device.createRenderPipelineAsync({ layout,
+      vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format }] },
+      primitive: { topology: 'triangle-list' } })
     if (this.managed && this.emptySceneComposeEnabled) this.registerManagedComposePipelines(layout, module)
-    else register('compose', async () => {
+    else {
+    register('compose', async () => {
     if (this.managed) {
-      const make = (entryPoint: string, format: GPUTextureFormat = this.layerFormat) => this.device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint, targets: [{ format }] },
-        primitive: { topology: 'triangle-list' } })
-      ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline, this.alphaResolvePipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep'), make('exactAlphaResolve', 'r32float')])
+      if (deferDisplayUpgrades) {
+        ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.imageResolveStepPipeline, this.alphaResolvePipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactImageResolveStep'), make('exactAlphaResolve', 'r32float')])
+      } else {
+        ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline, this.alphaResolvePipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep'), make('exactAlphaResolve', 'r32float')])
+      }
     }
     if (this.managed) this.overPipeline = this.normalPipeline!
     else {
@@ -1255,9 +1312,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       layout,
       vertex: { module, entryPoint: 'quad' },
       fragment: {
-        module,
-        entryPoint: 'fragment',
-        ...(this.managed ? { constants: { COMPOSITOR_MODE: 3 } } : {}),
+        ...this.compositorStage(module, 'fragment', this.managed ? { COMPOSITOR_MODE: 3 } : undefined),
         targets: [
           {
             format: this.layerFormat,
@@ -1274,6 +1329,11 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
     }
     })
+    // Not part of the group under Windows cold-start program deferral: it is
+    // requested by the first presented frame (presentFrame), and a displayed
+    // frame composites shadows step by step until it exists (see exactShadowOver).
+    if (deferDisplayUpgrades) register('shadow-over', async () => { this.shadowOverPipeline = await make('exactShadowOver') })
+    }
     this.solidLayout = this.device.createBindGroupLayout({
       entries: [
         {
@@ -1288,6 +1348,21 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       code: sampledSolidBatchWgsl(this.managed),
       label: 'Instanced sampled solid batch',
     })
+    const solidPipelineLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [this.layout, this.solidLayout],
+    })
+    if (deferDisplayUpgrades) {
+      const solidInfo = await solidModule.getCompilationInfo()
+      const errors = solidInfo.messages.filter((msg) => msg.type === 'error')
+      if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
+      this.solidPipeline = await this.device.createRenderPipelineAsync({
+        layout: solidPipelineLayout,
+        vertex: { module: solidModule, entryPoint: 'solidQuad' },
+        fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
+        primitive: { topology: 'triangle-list' },
+      })
+      return
+    }
     const analyticModule = this.device.createShaderModule({
       code: analyticSolidBatchWgsl(
         this.managed,
@@ -1305,9 +1380,6 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       const errors = info.messages.filter((msg) => msg.type === 'error')
       if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     }
-    const solidPipelineLayout = this.device.createPipelineLayout({
-      bindGroupLayouts: [this.layout, this.solidLayout],
-    })
     ;[this.solidPipeline, this.analyticSolidPipeline] = await Promise.all([
       this.device.createRenderPipelineAsync({
         layout: solidPipelineLayout,
@@ -1322,6 +1394,32 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         primitive: { topology: 'triangle-list' },
       }),
     ])
+    })
+    // Not part of the managed solid group under Windows cold-start program deferral:
+    // it is requested by the first presented frame (presentFrame), and a displayed
+    // frame keeps the sampled batch until it exists (see analyticSolidsReady).
+    if (deferDisplayUpgrades) register('analytic-solid', async () => {
+    const device = this.device
+    const module = device.createShaderModule({
+      code: analyticSolidBatchWgsl(
+        this.managed,
+        this.displayMath,
+        import.meta.env.VITE_DESIGN_EXACT_IDENTITIES === '1',
+        import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0',
+      ),
+      label: 'Analytic solid and gradient batch',
+    })
+    const errors = (await module.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
+    if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
+    this.assertPipelinePublicationOwner(device)
+    const pipeline = await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout, this.solidLayout] }),
+      vertex: { module, entryPoint: 'quad' },
+      fragment: { module, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
+      primitive: { topology: 'triangle-list' },
+    })
+    this.assertPipelinePublicationOwner(device)
+    this.analyticSolidPipeline = pipeline
     })
     this.pipelines.register('opaque-solid', async () => {
       const module=this.device.createShaderModule({code:opaqueSolidShader,label:'Exact opaque four-sample group'})
@@ -1404,6 +1502,47 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.initialized = true
     this.submittedBoundaryReady = true
   }
+  /** Every stage entry the driver creates from the compositor module. */
+  private compositorRequests(paintEntryPoint: string): WgslStageEntry[] {
+    const exact = ['exactNormal', 'exactPresent', 'exactNormalCorner', 'exactCopyCorner', 'exactSolidPaintOver',
+      'exactResolveStep', 'exactShadowOver', 'exactImageResolveStep', 'exactAlphaResolve', 'exactGradientPaintOver']
+    return [
+      // A mode program is bound through its constant, which only the managed module has.
+      ...(this.managed ? [
+        { entryPoint: paintEntryPoint, constants: { COMPOSITOR_MODE: 12 } },
+        ...constantCompositorModes.map((mode): WgslStageEntry => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })),
+      ] : []),
+      ...exact.map((entryPoint): WgslStageEntry => ({ entryPoint })),
+    ]
+  }
+  /** Specialized entries of the assembled compositor, or undefined when
+   * disabled or the source has no shape this build can specialize. The generic
+   * entries and their constants are then the only programs. */
+  private specializeCompositor(code: string, paintEntryPoint: string) {
+    if (!this.coldStartPrograms) return undefined
+    if (import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION === '0') return undefined
+    try {
+      const specialization = compositorSpecialization(code, this.compositorRequests(paintEntryPoint))
+      this.noteSpecialization({ ready: 1, entries: specialization.entries })
+      return specialization
+    } catch (error) {
+      // Fail closed to the generic entries and their constants.
+      console.warn('Compositor entry specialization unavailable; using generic entries', error)
+      this.noteSpecialization({ ready: 0 })
+      return undefined
+    }
+  }
+  /** Counters only: no entry name, message or source. A failing observer
+   * never reaches the programs it reports on. */
+  private noteSpecialization(fields: Record<string, number>) {
+    try { recordGpuDiagnostic('specialize', fields) } catch { /* diagnostics own no render path */ }
+  }
+  /** Fragment stage of a compositor pipeline: its specialized entry when the
+   * module has one, else the generic entry with its constants. */
+  private compositorStage(module: GPUShaderModule, entryPoint: string, constants?: Record<string, number>) {
+    return { module, ...this.compositorEntries?.entry(entryPoint, constants)
+      ?? { entryPoint, ...(constants !== undefined ? { constants } : {}) } }
+  }
   /** Opt-in same-device descriptor dependencies. The registry alone owns
    * in-flight and sticky failure promises; this map only holds fulfilled objects.
    * Neither completion path reads/reinstalls a scene's mutable policy. */
@@ -1416,10 +1555,13 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     for (const entryPoint of [...entries, 'exactAlphaResolve']) registry.register(key(entryPoint), async () => {
       const pipeline = await device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint, targets: [{ format: entryPoint === 'exactAlphaResolve' ? 'r32float' : format }] },
+        fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format: entryPoint === 'exactAlphaResolve' ? 'r32float' : format }] },
         primitive: { topology: 'triangle-list' } })
       fulfilled.set(entryPoint, pipeline)
     }, false)
+    // Under this opt-in the compose group still builds exactShadowOver itself;
+    // the name the first presented frame asks for resolves to that job.
+    if (this.coldStartPrograms) registry.register('shadow-over', async () => { await registry.prepare([key('exactShadowOver')]) }, false)
     registry.register('compose:empty-copy', async () => {
       await registry.prepare([key('exactPresent'), key('exactCopyCorner')])
       this.copyPipeline = fulfilled.get('exactPresent')!
@@ -1557,6 +1699,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
+    const deferDisplayUpgrades = this.managed && this.coldStartPrograms
+    if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
     // Every remaining demand input is a pure synchronous scene/flag read, so
     // the compositor mode set is finalized before any compilation starts.
     const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
@@ -1605,6 +1749,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         : undefined,
       displayImageRequested ? this.prepareDisplayImagePipeline() : undefined,
     ])
+    // A program a displayed frame may run ahead of failed to build: nothing
+    // more is drawn with this device. An export or a readback is not a
+    // displayed frame and waits for both programs.
+    if (this.displayUpgradeFailure) throw this.displayUpgradeFailure.error
+    if (!displayOnly && deferDisplayUpgrades) await this.requestDisplayUpgrades()
     // Mode demand consumes the set before the zoom-mask modes join it; the
     // spatial blur group reads the completed set (prepareModes snapshots the
     // set synchronously, exactly as the previous sequential order did). The
@@ -1763,9 +1912,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         ? (this.gaussianReductionModule ??= this.device.createShaderModule({code:gaussianReductionWgsl,label:'Reduced Gaussian display reconstruction'}))
         : (mode === 61 || mode === 62) && this.exactMotionSource !== undefined
         ? (this.exactMotionModule ??= this.device.createShaderModule({code:this.exactMotionSource!,label:'Exact motion sampling and arithmetic'})) : this.compositorModule
+      const entryPoint = mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment'
       const pipeline = await this.device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment', constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode }, targets: [{ format: this.layerFormat }] },
+        fragment: { ...(module === this.compositorModule
+          ? this.compositorStage(module, entryPoint, mode===GRADIENT_PAINT_OVER_MODE?undefined:{ COMPOSITOR_MODE: mode })
+          : { module, entryPoint, constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode } }),
+          targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
       this.modePipelines.set(mode, pipeline)
       })
@@ -2420,6 +2573,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
     this.sampleOnlyPrograms.resetFrame(); this.sampleOnlyDispatch = undefined
     this.sampleOnlyCoveragePasses = this.sampleOnlyCoveragePixels = this.packedCoverageFramePasses = 0
+    // Decided here, not at a draw: neither program can change the paths of a
+    // frame that has already started encoding.
+    this.frameAnalyticSolidsReady = !!this.analyticSolidPipeline
+    this.frameExactShadowOver = !!this.shadowOverPipeline
     this.discardByteTentEncoder(this.encoder)
     this.geometryUploadBytes = 0
     this.uniformUploadBytes = 0
@@ -3747,7 +3904,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.noteDraw(64)
     this.triangles += count * 2
   }
-  get analyticSolidsReady(){return !!this.analyticSolidPipeline}
+  // Decided once per frame in begin() under Windows cold-start program deferral.
+  private frameAnalyticSolidsReady = false
+  get analyticSolidsReady(){return this.managed && this.coldStartPrograms ? this.frameAnalyticSolidsReady : !!this.analyticSolidPipeline}
   analyticSolidRemaining() {
     return Math.floor((this.solidData.length - this.solidOffset) / ANALYTIC_SOLID_FLOATS)
   }

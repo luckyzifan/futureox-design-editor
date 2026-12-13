@@ -14,17 +14,26 @@ export function gpuColdStartFallbackMs(host: { gpuColdStartFallbackMs?: unknown 
     value >= MIN_GPU_COLD_START_FALLBACK_MS && value <= MAX_GPU_COLD_START_FALLBACK_MS ? value : undefined
 }
 
-/** Host-owned opt-in switch (Windows only) permitting exact CPU first-frame
- * presentation while cold GPU programs finish compiling. Strict boolean only. */
-export function gpuColdStartReferenceEnabled(host: { gpuColdStartReference?: unknown } | undefined): boolean {
+/** Launch policy. Only the immutable preload bridge supplies it: an application
+ * canvas may show its exact CPU picture while its first GPU programs compile,
+ * and the GPU takes over when its first frame is ready. A malformed value
+ * keeps the GPU as the only display; neither storage nor a document nor a
+ * render request can allow it, and it never selects the renderer of a
+ * request. */
+export function gpuColdStartReference(host: { gpuColdStartReference?: unknown } | undefined): boolean {
   return host?.gpuColdStartReference === true
 }
 
-/** Host-owned opt-in switch (Windows only) permitting deferred compilation of
- * optional secondary pipelines after the first frame presents. */
-export function gpuColdStartProgramsEnabled(host: { gpuColdStartPrograms?: unknown } | undefined): boolean {
+/** Launch policy. Only the immutable preload bridge supplies it: the render
+ * worker specializes compositor entries, compacts multi-call sampling loops for
+ * the HLSL/DXC translator, and lets the first displayed frame run ahead of
+ * `exactShadowOver` and `analyticSolidFragment`. Off on macOS/Linux/Web. */
+export function gpuColdStartPrograms(host: { gpuColdStartPrograms?: unknown } | undefined): boolean {
   return host?.gpuColdStartPrograms === true
 }
+
+export const gpuColdStartReferenceEnabled = gpuColdStartReference
+export const gpuColdStartProgramsEnabled = gpuColdStartPrograms
 
 /** Silence bound for one preview. Windows compiles this product's canvas
  * programs for a minute or more on a cold cache, so a preview whose worker has
