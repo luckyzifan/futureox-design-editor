@@ -1,8 +1,11 @@
-import { desktopText, localizeNativeMenu } from './native-locale.mjs'
-import { buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { desktopText } from './native-locale.mjs'
+import { buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { buildApplicationMenuTemplate } from './app-menu-template.mjs'
+import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
+import { runDesktopSmoke } from './smoke-runner.mjs'
 import { configureIsolatedSession } from './isolated-session.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
-import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
+import { ensureLinuxFdMimeRegistered } from './linux-mime.mjs'
 import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
@@ -14,7 +17,7 @@ import { createCloudCollaboration, setCloudPresentationLocale } from './cloud-co
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
-import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
+import { forwardNativeEditorShortcut } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -85,12 +88,8 @@ import {
 } from './gpu-preference.mjs'
 import { displayCapabilityArguments, displayFrequencyArgument, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
-import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
-import { createPluginStorageHost } from './plugin-storage-host.mjs'
-import { compilePluginTypeScript } from './plugin-source.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
-import { createPluginUiHost } from './plugin-ui.mjs'
 import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.mjs'
 
 let interfaceLocale = 'zh-CN'
@@ -833,139 +832,24 @@ function getPowerHost() {
   return powerHost
 }
 register('power-state', () => getPowerHost().snapshot(), false)
-let pluginDirectories = null
-let pluginUi = null
-let localPlugins = []
-let pluginScan = null
-let pluginCatalogWatcher = null
-let pendingPluginLaunch = null
-function pluginDirectoryHost() {
-  if (!pluginDirectories) pluginDirectories = createPluginDirectoryHost()
-  return pluginDirectories
-}
-const pluginStorage = createPluginStorageHost({
-  folderScope: grant => pluginDirectoryHost().storageScope(grant),
-  request: async (method, params, bytes, assertCurrent) => {
-    if (bytes < SQLITE_OFFTHREAD_BYTES) return backend.request(method, params)
-    const id = randomUUID()
-    const prepared = await sqliteCodec.encodeRequest(id, method, params)
-    assertCurrent()
-    return backend.requestFrame(method, id, prepared.frame, prepared.wireBytes)
-  },
+const pluginHost = createDesktopPluginHost({
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  here,
+  register,
+  sqliteCodec,
+  getBackend: () => backend,
+  getWindow: () => window,
+  getInterfaceLocale: () => interfaceLocale,
+  isRendererReady: () => rendererReady,
+  isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
+  isQuitRequested: () => quitRequested,
+  rebuildApplicationMenu: () => rebuildApplicationMenu(),
+  sendCommand,
 })
-function publicDeclaredPlugin(plugin) {
-  return { grant: plugin.grant, id: plugin.id, name: plugin.name, displayName: plugin.displayName, manifestText: plugin.manifestText }
-}
-function loadDeclaredPlugins() {
-  if (pluginScan) return pluginScan
-  pluginScan = (async () => {
-    const profile = app.getPath('userData')
-    pluginCatalogWatcher ??= createPluginCatalogWatcher(profile, async () => {
-      try {
-        await pluginScan
-        if (!quitRequested) await loadDeclaredPlugins()
-      } catch { console.warn('Local plugin refresh skipped') }
-    })
-    const watchFolders = new Set()
-    let scanned
-    try { scanned = await scanDeclaredPlugins(path.join(profile, 'plugins'), { watchFolders }) }
-    catch {
-      scanned = { plugins: [], skipped: 0, truncated: false }
-      console.warn('Local plugin scan skipped')
-    }
-    pluginCatalogWatcher.update(watchFolders)
-    const next = pluginDirectoryHost().enableDeclared(scanned.plugins)
-    const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant)
-    localPlugins = next
-    if (changed) {
-      rebuildApplicationMenu()
-      console.log(`LOCAL_PLUGINS_ENABLED ${localPlugins.length}${scanned.skipped ? ` skipped ${scanned.skipped}` : ''}${scanned.truncated ? ' truncated' : ''}`)
-    }
-  })().finally(() => { pluginScan = null })
-  return pluginScan
-}
-function pluginUiHost() {
-  if (!pluginUi) pluginUi = createPluginUiHost({
-    BrowserWindow, session, ipcMain,
-    preloadPath: path.join(here, 'plugin-ui-preload.cjs'),
-    send: (channel, value) => { if (window && !window.isDestroyed()) window.webContents.send(channel, value) },
-  })
-  return pluginUi
-}
-register('plugins-pick', async () => {
-  const selected = await dialog.showOpenDialog({
-    title: desktopText[interfaceLocale].openPlugin,
-    properties: ['openDirectory'],
-  })
-  if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
-  return { status: 'ok', ...await pluginDirectoryHost().take(selected.filePaths[0]) }
-}, false)
-register('plugins-list', async value => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
-  await loadDeclaredPlugins()
-  return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
-}, false)
-register('plugins-read', async value => {
-  record(value, ['grant', 'paths'])
-  return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
-}, false)
-register('plugins-compile-source', async value => {
-  const { source } = record(value, ['source'])
-  return { status: 'ok', script: await compilePluginTypeScript(source) }
-}, false)
-register('plugins-storage-begin', async value => {
-  const { source } = record(value, ['source'])
-  return { status: 'ok', token: pluginStorage.begin(source) }
-}, false)
-register('plugins-storage-call', async value => {
-  const { token, operation } = record(value, ['token', 'operation'])
-  return { status: 'ok', value: await pluginStorage.call(token, operation) }
-}, false)
-register('plugins-storage-end', async value => {
-  pluginStorage.end(record(value, ['token']).token)
-  return { status: 'ok' }
-}, false)
-register('plugins-ui-open', async value => {
-  record(value, ['html', 'width', 'height', 'title', 'allowedDomains'])
-  await pluginUiHost().open({ ...value, parent: window })
-  return { status: 'ok' }
-}, false)
-register('plugins-ui-post', async value => {
-  record(value, ['pluginMessage'])
-  pluginUiHost().post(value.pluginMessage)
-  return { status: 'ok' }
-}, false)
-register('plugins-ui-close', async value => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
-  if (pluginUi) pluginUi.close()
-  return { status: 'ok' }
-}, false)
-register('plugins-ui-resize', async value => {
-  const { width, height } = record(value, ['width', 'height'])
-  if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Plugin UI size must be finite')
-  pluginUi?.resize(width, height)
-  return { status: 'ok' }
-}, false)
-register('plugins-ui-visible', async value => {
-  const { visible } = record(value, ['visible'])
-  if (typeof visible !== 'boolean') throw new Error('Plugin UI visibility must be boolean')
-  pluginUi?.setVisible(visible)
-  return { status: 'ok' }
-}, false)
-
-function flushPluginLaunch() {
-  if (!pendingPluginLaunch || !window || window.isDestroyed() || !rendererReady) return
-  const grant = pendingPluginLaunch
-  pendingPluginLaunch = null
-  window.webContents.send('design-desktop:plugin-launch', { grant })
-}
-function launchDeclaredPlugin(grant) {
-  if (!localPlugins.some(plugin => plugin.grant === grant)) return
-  if (closePending || quitRequested || shutdownComplete) return
-  pendingPluginLaunch = grant
-  sendCommand('plugins')
-  flushPluginLaunch()
-}
 async function openFromFileMenu() {
   if (detachedOpenDialog || closePending || quitRequested || shutdownComplete) return
   if ((window && !window.isDestroyed()) || windowOpening) {
@@ -1012,7 +896,7 @@ register('renderer-ready', (value) => {
   rendererReady = true
   refreshEditorMenu()
   for (const command of pendingCommands.splice(0)) sendCommand(command)
-  flushPluginLaunch()
+  pluginHost.flushPluginLaunch()
   // The renderer pulls the power snapshot through 'power-state' on start and
   // receives later transitions as pushes; no initial push changes send order.
   return { status: 'ok' }
@@ -2104,7 +1988,7 @@ async function buildWindow() {
     clearEditorMenuState()
     prototypeWindow.close()
     void automationBridge.close()
-    pluginStorage.clear()
+    pluginHost.clearStorage()
     dirty = true
     if (!details || details.reason !== 'oom' || oomRecoveryPrompted || quitRequested || permitClose ||
         smoke || inactiveAcceptance || renderCheck) return
@@ -2167,16 +2051,13 @@ async function buildWindow() {
     designAi.dispose()
     designAgent.dispose()
     externalMcp.dispose()
-    if (pluginUi) pluginUi.close()
-    if (pluginDirectories) pluginDirectories.clear()
-    pluginStorage.clear()
+    pluginHost.onWindowClosed()
     clearTimeout(closeTimer)
     clearTimeout(windowStateTimer)
     window = undefined
     rendererReady = false
     clearEditorMenuState()
     pendingCommands.length = 0
-    pendingPluginLaunch = null
     activeHandle = undefined
     grants.clear(); recoveryGrants.clear(); recoveredSources.clear()
     recoveryId = randomUUID()
@@ -2214,184 +2095,34 @@ async function buildWindow() {
       figmaReview,
       sendCommand,
     })
-    const menu = Menu.buildFromTemplate(localizeNativeMenu([
-        ...(process.platform === 'darwin' ? [{
-          role: 'appMenu',
-          submenu: [
-            { label: 'About Futureox Design', role: 'about' },
-            { type: 'separator' },
-            { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), registerAccelerator: false, click: () => sendCommand('settings') },
-            { type: 'separator' },
-            { label: 'Services', role: 'services', submenu: [] },
-            { type: 'separator' },
-            { label: 'Hide Futureox Design', role: 'hide' },
-            { label: 'Hide Others', role: 'hideOthers' },
-            { label: 'Show All', role: 'unhide' },
-            { type: 'separator' },
-            { label: 'Quit Futureox Design', role: 'quit' },
-          ],
-        }] : []),
-        {
-          label: 'File',
-          submenu: [
-            { label: 'New', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new') },
-            // Profile-specific page chords belong to the renderer, not a global accelerator.
-            { label: 'New Page', click: () => sendCommand('new-page') },
-            ...(sketchMenu ? [
-              { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
-              { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
-              { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
-            ] : []),
-            { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
-            ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
-            ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
-              { label: 'Clear Recent', role: 'clearRecentDocuments' },
-            ] }] : []),
-            { type: 'separator' },
-            { label: 'Edits are saved automatically', enabled: false },
-            { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
-            { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
-              click: () => sendCommand('duplicate-document') },
-            { label: 'Revert to Saved', click: () => sendCommand('revert') },
-            { label: 'Export design copy (.fd)…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S', click: () => sendCommand('saveAs') },
-            { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
-            { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
-            { label: 'Export PNG @2x', click: () => sendCommand('export-png') },
-            ...(interfaceMode === 'sketch' ? [
-              { label: 'Command Bar', registerAccelerator: false,
-                accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
-              ...(sketchMenu ? [
-                { label: 'Show or Hide Agents', accelerator: 'Control+J', registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
-                { label: 'Start or Resume Session', accelerator: 'Command+J', registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },
-              ] : []),
-            ] : []),
-            { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
-            { type: 'separator' },
-            (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
-              if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
-              else focusedWindow?.close()
-            } } : { role: 'close' },
-          ],
-        },
-        { label: 'Edit', submenu: [
-          ...(process.platform !== 'darwin' ? [
-            { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
-            { type: 'separator' },
-          ] : []),
-          { id: 'editor-undo', label: editHistory.undoLabel
-              ? `${interfaceLocale === 'en' ? 'Undo' : '撤销'} ${editHistory.undoLabel}` : 'Undo',
-            enabled: editHistory.canUndo, accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
-          { id: 'editor-redo', label: editHistory.redoLabel
-              ? `${interfaceLocale === 'en' ? 'Redo' : '重做'} ${editHistory.redoLabel}` : 'Redo',
-            enabled: editHistory.canRedo, accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
-          { type: 'separator' },
-          { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
-          { id: 'editor-copy', label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-          { id: 'editor-copy-as-png', label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
-            registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-          { id: 'editor-copy-properties', label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
-          { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
-          ...(sketchMenu ? [
-            { id: 'sketch-copy-css', label: 'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
-          ] : []),
-          { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
-          ...(figmaMenu ? [
-            { id: 'copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
-          ] : []),
-          { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-          ...(!sketchMenu ? [
-            { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
-          ] : []),
-          { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
-          { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
-          { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
-          ...(!sketchMenu ? [
-            { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
-          ] : []),
-          ...(sketchMenu ? [
-            { id: 'sketch-find-color', label: 'Find and Replace Color…', click: () => sendCommand('sketch-find-color') },
-            { id: 'sketch-replace-selected-library', label: 'Replace Library for Selected Items…',
-              enabled: sketchLibrarySwap === 'selection', click: () => sendCommand('sketch-replace-selected-library') },
-            { id: 'sketch-replace-library', label: 'Replace Library…',
-              enabled: sketchLibrarySwap !== 'none', click: () => sendCommand('sketch-replace-library') },
-            { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
-            // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
-            { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
-          ] : []),
-          { type: 'separator' },
-          ...(!sketchMenu ? [
-            { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined,
-              registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-matching') },
-            { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
-              registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-inverse') },
-            { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
-            { label: 'Select All with', submenu: [
-              { id: 'select-same-properties', label: 'Same Properties', click: () => sendCommand('select-properties') },
-              { id: 'select-same-fill', label: 'Same Fill', click: () => sendCommand('select-fill') },
-              { id: 'select-same-stroke', label: 'Same Stroke', click: () => sendCommand('select-stroke') },
-              { id: 'select-same-effect', label: 'Same Effect', click: () => sendCommand('select-effect') },
-              { id: 'select-same-text', label: 'Same Text Properties', click: () => sendCommand('select-text') },
-              { id: 'select-same-font', label: 'Same Font', click: () => sendCommand('select-font') },
-              { id: 'select-same-instance', label: 'Same Instance', click: () => sendCommand('select-instance') },
-            ] },
-            { label: 'Select Children', accelerator: 'Enter', registerAccelerator: false, click: () => sendCommand('select-children') },
-            { label: 'Select Parent', accelerator: 'Shift+Enter', registerAccelerator: false, click: () => sendCommand('select-parent') },
-          ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat)),
-        ] },
-        ...(figmaMenu ? [viewMenu] : []),
-        ...(sketchMenu ? buildSketchMenus({
-          interfaceLocale,
-          sketchPrototypeMenu,
-          sketchLibraryEdit,
-          sketchFrameOrder,
-          sketchSmartLayoutPause,
-          sketchPathAction,
-          sendCommand,
-        }) : figmaMenu ? [{
-          label: 'Object',
-          submenu: [
-            { label: 'Frame Selection', accelerator: 'CmdOrCtrl+Alt+G', registerAccelerator: false, click: () => sendCommand('frame-selection') },
-            { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
-            { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
-            { type: 'separator' },
-            { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
-            { id: 'editor-detach-instance', label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-            { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', process.platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
-            { type: 'separator' },
-            { label: 'Show/Hide Selection', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
-            { label: 'Lock/Unlock Selection', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
-            { type: 'separator' },
-            { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
-            { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
-            { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Shift+O', process.platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
-            {
-              label: 'Boolean Groups',
-              submenu: [
-                { label: 'Union Selection', click: () => sendCommand('boolean-union') },
-                { label: 'Subtract Selection', click: () => sendCommand('boolean-subtract') },
-                { label: 'Intersect Selection', click: () => sendCommand('boolean-intersect') },
-                { label: 'Exclude Selection', click: () => sendCommand('boolean-exclude') },
-              ],
-            },
-          ],
-        }, ...buildFigmaSecondaryMenus(sendCommand, process.platform)] : [{
-          label: 'Object',
-          submenu: [
-            { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
-            { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
-          ],
-        }]),
-        ...buildTrailingMenus({
-          platform: process.platform,
-          figmaMenu,
-          sketchMenu,
-          viewMenu,
-          localPlugins,
-          launchDeclaredPlugin,
-          automationMenu: automationBridge.menu,
-          sendCommand,
-        }),
-      ], interfaceLocale))
+    const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({
+      platform: process.platform,
+      interfaceMode,
+      interfaceLocale,
+      figmaKeyboardLayout,
+      sketchMenu,
+      figmaMenu,
+      sketchView,
+      pendingFiles,
+      editHistory,
+      sketchLibrarySwap,
+      sketchPrototypeMenu,
+      sketchLibraryEdit,
+      sketchFrameOrder,
+      sketchSmartLayoutPause,
+      sketchPathAction,
+      viewMenu,
+      localPlugins: pluginHost.getLocalPlugins(),
+      launchDeclaredPlugin: pluginHost.launchDeclaredPlugin,
+      automationMenu: automationBridge.menu,
+      sendCommand,
+      openFromFileMenu,
+      reportWindowError,
+      onCloseWindow: (focusedWindow) => {
+        if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
+        else focusedWindow?.close()
+      },
+    }))
     if (process.platform === 'darwin') {
       installedSketchPathAction = sketchPathAction
       editorMenuItems = indexEditorMenuItems(menu)
@@ -2469,7 +2200,7 @@ else {
       refreshWindowsJumpList()
       screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
-      if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      if (!quitRequested) void pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
         void ensureLinuxFdMimeRegistered().catch(() => {})
       }
@@ -2487,7 +2218,7 @@ else {
     })
     .catch(async (error) => {
       console.error('Desktop startup failed:', error.message)
-      pluginCatalogWatcher?.close()
+      pluginHost.closeWatcher()
       await backend?.stop()
       await sqliteCodec.close()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
@@ -2498,7 +2229,7 @@ else {
 async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
-      pluginCatalogWatcher?.close()
+      pluginHost.closeWatcher()
       petHost?.dispose()
       powerHost?.dispose()
       await automationBridge.close()
@@ -2531,70 +2262,15 @@ async function shutdown() {
 }
 
 async function runSmoke() {
-  // Owned local smoke mode; no remote debugger, renderer IPC testing hooks or sandbox override.
-  const report = await window.webContents.executeJavaScript(`(async () => {
-    const deadline = Date.now() + 30000;
-    const ready = () => !!document.querySelector('.app-shell[data-desktop-ready="true"]');
-    const home = () => !!document.querySelector('.local-home');
-    const homeAlerts = () => [...document.querySelectorAll('.local-home [role="alert"], .local-home-error')]
-      .map(el => el.textContent?.trim() || '').filter(Boolean);
-    const surface = () => document.querySelector('.kernel-presentation[data-presentation-ready="true"][data-presentation-backend="cpu"] canvas.kernel-surface[data-renderer="cpu"]');
-    let requestedNewDesign = false;
-    while ((!ready() || home() || !surface()) && Date.now() < deadline) {
-      if (homeAlerts().length) break;
-      if (ready() && home() && !requestedNewDesign) {
-        const button = document.querySelector('button[data-testid="home-new-design"]:enabled');
-        if (button) {
-          requestedNewDesign = true;
-          button.click();
-        }
-      }
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    const frame = surface();
-    return { url: location.href, bridge: window.coreDesktop?.version,
-      node: typeof window.require, process: typeof window.process,
-      ready: ready(), home: home(), homeAlerts: homeAlerts(), requestedNewDesign, presentationReady: !!frame,
-      text: document.body.innerText.slice(0, 1000), canvas: document.querySelectorAll('canvas').length,
-      renderBackend: frame?.dataset.renderer, renderMs: Number(frame?.dataset.renderMs) };
-  })()`)
-  const preferences = window.webContents.getLastWebPreferences()
-  const health = await backend.request('health')
-  report.protocolFailures = smokeProtocolFailures
-  report.preferences = {
-    sandbox: preferences.sandbox,
-    contextIsolation: preferences.contextIsolation,
-    nodeIntegration: preferences.nodeIntegration,
-    webSecurity: preferences.webSecurity,
-  }
-  report.backendProtocol = health.protocolVersion
-  if (
-    report.bridge !== 1 ||
-    report.node !== 'undefined' ||
-    report.process !== 'undefined' ||
-    smokeProtocolFailures !== 0 ||
-    report.homeAlerts.length !== 0 ||
-    !report.ready ||
-    report.home ||
-    !report.requestedNewDesign ||
-    !report.presentationReady ||
-    report.canvas < 1 ||
-    report.renderBackend !== 'cpu' ||
-    !Number.isFinite(report.renderMs) ||
-    !preferences.sandbox ||
-    !preferences.contextIsolation ||
-    preferences.nodeIntegration ||
-    !preferences.webSecurity ||
-    health.protocolVersion !== 1
-  ) {
-    console.error(`DESKTOP_SMOKE_FAILED ${JSON.stringify(report)}`)
-    throw new Error('Desktop smoke editor readiness or isolation failed')
-  }
-  const screenshot = path.join(app.getPath('userData'), 'desktop-smoke.png')
-  await writeFile(screenshot, (await window.webContents.capturePage()).toPNG())
-  report.screenshot = screenshot
-  console.log(`DESKTOP_SMOKE ${JSON.stringify(report)}`)
-  quitRequested = true
-  permitClose = true
-  window.close()
+  return runDesktopSmoke({
+    app,
+    window,
+    backend,
+    smokeProtocolFailures,
+    onFinish: () => {
+      quitRequested = true
+      permitClose = true
+      window.close()
+    },
+  })
 }

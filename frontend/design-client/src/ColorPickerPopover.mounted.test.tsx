@@ -482,14 +482,20 @@ for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop
   await fire(thumb(1), 'pointerdown', 29)
   await fire(thumb(1), 'pointerup', 29)
   await fire(thumb(1), 'dblclick', 29)
+  const selectedOffset = uiMode === 'sketch' ? .5 : .29
+  expect(offsets()).toEqual([0, selectedOffset, 1])
+  const snapped = editor.state.doc
   await fire(bar, 'pointerdown', 82)
   await fire(bar, 'pointerup', 82)
-  expect(offsets()).toEqual([0, .29, .82, 1])
+  expect(offsets()).toEqual([0, selectedOffset, .82, 1])
   const inserted = editor.state.doc
-  await fire(thumb(1), 'pointerdown', 29)
-  for (let step = 1; step <= 14; step++) await fire(thumb(1), 'pointermove', 29 + Math.round(31 * step / 14))
+  const startX = Math.round(selectedOffset * 100)
+  await fire(thumb(1), 'pointerdown', startX)
+  for (let step = 1; step <= 14; step++) {
+    await fire(thumb(1), 'pointermove', startX + Math.round((60 - startX) * step / 14))
+  }
   expect(offsets()).toEqual([0, .6, .82, 1])
-  await fire(thumb(1), 'lostpointercapture', 29)
+  await fire(thumb(1), 'lostpointercapture', startX)
   await fire(thumb(1), 'pointerup', 60)
   expect(offsets()).toEqual([0, .6, .82, 1])
   expect(editor.interactionActive).toBe(false)
@@ -504,9 +510,15 @@ for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop
   await act(async () => editor.undo())
   expect(editor.state.doc).toBe(inserted)
   await act(async () => editor.undo())
+  expect(editor.state.doc).toBe(snapped)
+  if (uiMode === 'sketch') await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(doc)
   expect(editor.canUndo).toBe(false)
-  await act(async () => { editor.redo(); editor.redo() })
+  await act(async () => {
+    if (uiMode === 'sketch') editor.redo()
+    editor.redo()
+    editor.redo()
+  })
   await click(button('颜色'))
   bar = document.querySelector<HTMLElement>('[data-testid="popover-gradient-stops"]')!
   bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, x: 0, y: 0, toJSON() {} })

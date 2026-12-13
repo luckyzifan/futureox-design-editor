@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { editorMenuCommands } from '../src/application-menu.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
 import { localizeNativeMenu } from '../src/native-locale.mjs'
@@ -308,6 +309,11 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template'])
 
     const component = top('Layer').submenu.find(item => item.label === 'Component').submenu
+    state.window.isFocused = () => true
+    assert.equal((await state.invoke('set-editor-menu-state', {
+      mode: 'sketch',
+      enabled: Object.fromEntries(editorMenuCommands.map(cmd => [cmd, cmd === 'detach-instance' || cmd === 'sketch-detach-all-contents'])),
+    })).status, 'ok')
     state.sent = []
     for (const [label, chord] of [['Detach','CmdOrCtrl+Shift+Y'], ['Detach All Contents','CmdOrCtrl+Alt+Shift+Y']]) {
       const action = component.find(item => item.label === label)

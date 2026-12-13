@@ -9,6 +9,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+pub const MOTION_TRACKS_SCHEMA: u32 = 40;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MotionNodeSample {
+    PathTrim([f64; 2]),
+    Text(crate::animation_text::Sample),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Easing {
@@ -401,6 +409,21 @@ pub struct Clip {
     #[serde(default)]
     pub repeat: Repeat,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionTracks>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionTracks {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_trims: Vec<crate::animation_path_trim::PathTrimTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_animations: Vec<crate::animation_text::TextAnimation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub audio_assets: BTreeMap<String, crate::animation_audio::AudioAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<crate::animation_audio::AudioTrack>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -483,6 +506,19 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
         && a.vector_geometry == b.vector_geometry
 }
 pub fn validate(doc: &Document) -> Result<(), String> {
+    if let Some(system) = &doc.design_system {
+        if !system.motion_text_styles.is_empty()
+            && (doc.schema_version < MOTION_TRACKS_SCHEMA || system.motion_text_styles.len() > 64)
+        {
+            return Err("Text animation style budget or schema exceeded".into());
+        }
+        for (id, style) in &system.motion_text_styles {
+            if id.is_empty() || id.len() > 128 || style.name.trim().is_empty() || style.name.len() > 200 {
+                return Err("Invalid text animation style identity".into());
+            }
+            crate::animation_text::validate_effects(&style.effects)?;
+        }
+    }
     if doc.schema_version < 8 && crate::stroke::has_markers(doc) {
         return Err("Stroke markers require schema 8".into());
     }
@@ -513,6 +549,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut total = 0usize;
     let mut vertices = 0usize;
+    let mut audio_chars = 0usize;
     for clip in &doc.animations {
         if clip.id.is_empty()
             || clip.id.len() > 128
@@ -538,6 +575,39 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             if descendants.insert(id.clone()) {
                 let node = doc.nodes.get(&id).ok_or("Animation layer is missing")?;
                 pending.extend(node.children.clone());
+            }
+        }
+        if let Some(motion) = &clip.motion {
+            if doc.schema_version < MOTION_TRACKS_SCHEMA || motion.path_trims.len() + motion.text_animations.len() > 1024 {
+                return Err("Motion tracks require schema 40 and a bounded track count".into());
+            }
+            audio_chars += crate::animation_audio::validate(&motion.audio_assets, &motion.audio, clip.duration_ms)?;
+            if audio_chars > 32 * 1024 * 1024 {
+                return Err("Document motion audio budget exceeded".into());
+            }
+            let mut trimmed = HashSet::new();
+            for track in &motion.path_trims {
+                if !descendants.contains(&track.node_id) || !trimmed.insert(&track.node_id) {
+                    return Err("Invalid or duplicate path trim target".into());
+                }
+                total += track.validate(&doc.nodes[&track.node_id], clip.duration_ms)?;
+                if total > 16384 {
+                    return Err("Animation keyframe budget exceeded".into());
+                }
+            }
+            let mut styled = HashSet::new();
+            for track in &motion.text_animations {
+                if !descendants.contains(&track.node_id)
+                    || doc.nodes[&track.node_id].kind != "text"
+                    || !styled.insert(&track.node_id)
+                {
+                    return Err("Invalid or duplicate text animation target".into());
+                }
+                crate::animation_text::validate_effects(&track.effects)?;
+                total += track.effects.len();
+                if total > 16384 {
+                    return Err("Animation keyframe budget exceeded".into());
+                }
             }
         }
         let mut targets = HashSet::new();
@@ -867,6 +937,27 @@ pub(crate) fn sample_validated(
         crate::layout::reflow_animated_stacks(&mut result, &spacing_ids, fonts)?;
         for (id, node) in saved {
             result.nodes.insert(id, node);
+        }
+    }
+    if let Some(motion) = &clip.motion {
+        for track in &motion.path_trims {
+            let node = result.nodes.get_mut(&track.node_id).ok_or("Path trim target disappeared")?;
+            let interval = track.sample(local_ms);
+            if interval.is_some() && !crate::animation_path_trim::centered_stroke(node) {
+                return Err("An animated path trim needs a centered stroke in the sampled pose".into());
+            }
+            node.motion_sample = interval.map(|value| Box::new(MotionNodeSample::PathTrim(value)));
+        }
+        for track in &motion.text_animations {
+            let node = result.nodes.get_mut(&track.node_id).ok_or("Text animation target disappeared")?;
+            let sample = crate::animation_text::Sample {
+                time_ms: local_ms,
+                clip_ms: clip.duration_ms,
+                effects: track.effects.clone(),
+            };
+            if !sample.neutral_endpoint() {
+                node.motion_sample = Some(Box::new(MotionNodeSample::Text(sample)));
+            }
         }
     }
     Ok((

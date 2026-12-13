@@ -60,7 +60,6 @@ export const BUILD_FILES = [
   'design-studio/crates/design-gpu-packet/Cargo.toml',
   'design-studio/crates/design-kernel/Cargo.toml',
   'design-studio/crates/design-kernel/build.rs',
-  'design-studio/crates/design-kernel/native/sketch_font_outline.swift',
   'design-studio/crates/splash-glyph/Cargo.toml',
   'design-studio/crates/design-desktop-backend/Cargo.toml',
   'design-studio/crates/design-gpu/Cargo.toml',

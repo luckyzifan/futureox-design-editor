@@ -752,9 +752,10 @@ pub(crate) fn resolved_leaf_pose_damage(
     })
 }
 
-// Each moved leaf contributes its old and new footprint to the 256-rect
-// certificate. Larger selections keep the full dependency walk.
-pub(crate) const MAX_INDEXED_POSE_NODES: usize = 128;
+// Each moved leaf contributes its old and new footprint to the bounded
+// 256-rect certificate (coalescing into union sub-spans above 256 rects).
+// Matches frontend MAX_TRANSITION_IDS = 4096 so 500-item batch drags stay O(edited).
+pub(crate) const MAX_INDEXED_POSE_NODES: usize = 4096;
 
 /// Fast-path exact leaf-pose damage using the cached `RenderIndex`.
 /// Handles finite `background-blur` readers in O(edited + blurs) instead of
@@ -4804,5 +4805,78 @@ mod page_control_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn indexed_pose_damage_handles_500_moved_leaves_and_matches_full_patch_damage() {
+        let mut nodes = serde_json::Map::new();
+        let mut group_children = Vec::with_capacity(2000);
+        for i in 0..2000 {
+            let id = format!("leaf-{i:04}");
+            let kind = if i % 3 == 0 { "ellipse" } else { "rectangle" };
+            let x = (i % 40) as f64 * 32.0;
+            let y = 300.0 + (i / 40) as f64 * 28.0;
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id,
+                    "kind": kind,
+                    "width": 25.0,
+                    "height": 20.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, x, y],
+                    "fills": [{"kind": "solid", "color": "#3366ff"}]
+                }),
+            );
+            group_children.push(id);
+        }
+        nodes.insert(
+            "grp".into(),
+            json!({
+                "id": "grp",
+                "kind": "group",
+                "width": 1400.0,
+                "height": 1800.0,
+                "children": group_children
+            }),
+        );
+        nodes.insert(
+            "board".into(),
+            json!({
+                "id": "board",
+                "kind": "frame",
+                "width": 1600.0,
+                "height": 2000.0,
+                "clip": true,
+                "children": ["grp"]
+            }),
+        );
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 3,
+            "id": "d-500",
+            "name": "d-500",
+            "pages": [{"id": "p", "name": "p", "children": ["board"], "background": "#ffffff"}],
+            "nodes": nodes
+        }))
+        .unwrap();
+        let fonts = Fonts::new();
+        let index = crate::render_index::RenderIndex::new(&doc);
+        let mut after = doc.clone();
+        let mut transforms = BTreeMap::new();
+        for i in 0..500 {
+            let id = format!("leaf-{i:04}");
+            let mut t = doc.nodes[&id].transform;
+            t.0[4] += 48.0;
+            t.0[5] += 36.0;
+            after.nodes.get_mut(&id).unwrap().transform = t;
+            transforms.insert(id, t);
+        }
+        let patch = crate::editing::DocumentPatch::between(&doc, &after).unwrap();
+        let expected = patch_damage_with_fonts(&doc, &after, &patch, &fonts);
+        let fast = resolved_leaf_pose_damage_indexed(&doc, &index, &transforms, &fonts)
+            .expect("500-leaf translation must stay on indexed pose damage fast path");
+        assert_eq!(fast.full, expected.full);
+        assert_eq!(fast.bounds, expected.bounds);
+        assert_eq!(fast.rects, expected.rects);
+        assert_eq!(fast.translation_only, Some(true));
     }
 }

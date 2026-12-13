@@ -145,3 +145,18 @@ export async function closeTestElectron(scratch, app, child, { closeTimeoutMs = 
   }
   return resolvedChild
 }
+
+export async function closePackagedElectron(app, timeoutMs = 12_000) {
+  if (!app) return
+  const child = app.process()
+  let timer
+  try {
+    await Promise.race([
+      app.close().catch(() => {}),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    await stopTestTree(child).catch(() => {})
+  }
+}

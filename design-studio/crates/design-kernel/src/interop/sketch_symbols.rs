@@ -1,0 +1,1919 @@
+use super::*;
+/// One admission contract for browsers, Electron and native callers. The
+/// source archive remains a separate file; this document is the editable
+/// compatibility mapping consumed by the shared engine.
+#[derive(Serialize)]
+pub struct SketchImportReport {
+    pub document: Document,
+    pub warnings: Vec<String>,
+}
+
+pub const MAX_IMPORT_WARNINGS: usize = 32;
+
+pub(super) fn clip_id(value: &str) -> String {
+    value.chars().take(128).collect()
+}
+
+pub(super) fn checked_library_note(document: &Document) -> String {
+    let Some(entries) = document
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("sketchCheckedLibraries"))
+        .and_then(Value::as_array)
+    else {
+        return String::new();
+    };
+    if entries.is_empty() {
+        return String::new();
+    }
+    let listed = entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry
+                .get("documentId")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or(id);
+            Some(format!("{name}（documentID {id}）"))
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    let unchecked = entries
+        .iter()
+        .filter_map(|entry| entry.get("unchecked").and_then(Value::as_array))
+        .flat_map(|items| items.iter().filter_map(Value::as_str))
+        .take(8)
+        .collect::<Vec<_>>()
+        .join("、");
+    if unchecked.is_empty() {
+        format!("已核对本地库 {listed}。")
+    } else {
+        format!(
+            "已核对本地库 {listed}。以下库成员超过现有条目上限，未展开，不能据此判定定义缺失：{unchecked}。不会提高预算。"
+        )
+    }
+}
+
+pub(super) fn recorded_libraries(document: &Document) -> String {
+    let Some(entries) = document
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("perDocumentLibraries"))
+        .and_then(Value::as_array)
+    else {
+        return String::new();
+    };
+    let listed = entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.get("name").and_then(Value::as_str)?;
+            let id = entry
+                .get("documentID")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(if id.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}（documentID {id}）")
+            })
+        })
+        .collect::<Vec<_>>();
+    if listed.is_empty() {
+        String::new()
+    } else {
+        format!("文档记录的外部库：{}。", listed.join("、"))
+    }
+}
+
+pub(super) fn resolve_shared_style<'a>(
+    document: &'a Document,
+    id: &str,
+) -> Option<(String, &'a crate::design_system::SharedStyle)> {
+    let system = document.design_system.as_ref()?;
+    if let Some((key, style)) = system.styles.get_key_value(id) {
+        return Some((key.clone(), style));
+    }
+    if let Some((key, style)) = system
+        .styles
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(id))
+    {
+        return Some((key.clone(), style));
+    }
+    let alias = system
+        .sketch_containers
+        .get("sketchStyleAliases")
+        .and_then(|aliases| aliases.get(&id.to_ascii_uppercase()))
+        .and_then(Value::as_str)?;
+    system
+        .styles
+        .get(alias)
+        .map(|style| (alias.to_owned(), style))
+}
+
+pub(super) fn shared_style_override(
+    document: &Document,
+    native_field: &str,
+    style_id: &str,
+    instance_name: &str,
+    instance_id: &str,
+    full_path: &str,
+) -> Result<(String, Value)> {
+    let expected = if native_field == "textStyle" {
+        "text"
+    } else {
+        "paint"
+    };
+    let Some((id, style)) = resolve_shared_style(document, style_id) else {
+        let checked = checked_library_note(document);
+        let place = node_location(document, instance_id);
+        let repair = if checked.contains("未展开") {
+            "修复：先提供一份条目上限内、且包含该共享样式 ID 的库文件。未展开的成员不算已核对，也不会被当成缺失。不会发明样式，也不会丢弃该覆盖。"
+        } else if checked.is_empty() {
+            "修复：打开前定位并附上包含该共享样式 ID 的本地 .sketch 库。不会发明样式，也不会丢弃该覆盖。真实定义缺失时打开保持阻断，源文件保持不变。"
+        } else {
+            "其中没有这个共享样式 ID。上游样式定义缺失，打开保持阻断。不会发明样式，也不会丢弃该覆盖。"
+        };
+        return Err(Error::Unsupported(format!(
+            "Sketch shared {native_field} `{id}` is not embedded。这是缺失的外部库样式定义，不是无法映射的字段，也不是损坏的图层路径。实例「{name}」（{instance}）的覆盖 `{path}_{native_field}` 指向该样式，但 layerStyles、layerTextStyles 和 foreignLayerStyles、foreignTextStyles 都没有它。{place}{recorded}{checked}{repair}",
+            id = clip_id(style_id),
+            name = clip_id(instance_name),
+            instance = clip_id(instance_id),
+            path = clip_id(full_path),
+            place = place,
+            recorded = recorded_libraries(document),
+            checked = checked,
+            repair = repair
+        )));
+    };
+    if style.kind != expected {
+        return Err(Error::Unsupported(format!(
+            "Sketch shared {native_field} `{id}` 的种类是 {}，不能当作{}使用。这是样式种类不匹配的损坏引用，不会改挂到其他样式上。",
+            style.kind,
+            if expected == "paint" {
+                "图层样式"
+            } else {
+                "文本样式"
+            },
+            id = clip_id(style_id)
+        )));
+    }
+    let field = if expected == "text" {
+        "textStyle"
+    } else {
+        "fills"
+    };
+    Ok(("styleRefs".into(), json!({ field: id })))
+}
+
+pub(super) fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value, Value)> {
+    let files = BTreeMap::new();
+    let bitmaps = SourceBitmapRefs::new();
+    let color_space = document
+        .color_management
+        .as_ref()
+        .map(|settings| settings.document_space)
+        .unwrap_or(ColorSpace::Srgb);
+    let importer = Importer {
+        source_bitmaps: &bitmaps,
+        image_sources: Default::default(),
+        available_fonts: Default::default(),
+        font_postscripts: Default::default(),
+        opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
+        color_space,
+        files: &files,
+        shared_paint_sources: BTreeMap::new(),
+        shared_text_fonts: BTreeMap::new(),
+        futureox_archive: false,
+        native_archive: false,
+        ghent_symbols: false,
+        legacy_transparent_artboards: false,
+        nodes: BTreeMap::new(),
+        ruler_data: Map::new(),
+        identities: SketchIdentities::default(),
+        uuids: BTreeMap::new(),
+        flows: Vec::new(),
+        visibility: Vec::new(),
+        has_user_prototype: Default::default(),
+        flow_homes: Vec::new(),
+    };
+    let mut lossy = Vec::new();
+    for key in ["fills", "borders"] {
+        let Some(parts) = style.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            if bool_at(part, "isEnabled")
+                && importer
+                    .paint_part(part, 1., "normal", [1., 1.], key == "borders")
+                    .is_none()
+            {
+                return Err(Error::Unsupported(format!(
+                    "Sketch override `layerStyle` 的启用{key}无法转换成可编辑绘制属性。不会跳过该部分，也不会关闭无损保护；请保留原始 .sketch 文件。"
+                )));
+            }
+        }
+    }
+    let fills = importer.paints(style, "fills", [1., 1.]);
+    let strokes = importer.strokes(style, [1., 1.], &mut lossy);
+    let effects = importer.effects(style, true, None, false);
+    Ok((
+        serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
+        serde_json::to_value(&strokes).map_err(|e| Error::MalformedJson(e.to_string()))?,
+        serde_json::to_value(&effects).map_err(|e| Error::MalformedJson(e.to_string()))?,
+    ))
+}
+
+pub(super) fn is_layer_style_dict(value: &Value) -> bool {
+    value.get("_class").and_then(Value::as_str) == Some("style")
+        || value.get("fills").and_then(Value::as_array).is_some()
+        || value.get("borders").and_then(Value::as_array).is_some()
+        || value.get("shadows").and_then(Value::as_array).is_some()
+        || value
+            .get("colorControls")
+            .and_then(Value::as_object)
+            .is_some()
+}
+
+pub(super) fn push_override(
+    overrides: &mut crate::components::Overrides,
+    key: String,
+    field: String,
+    value: Value,
+) -> Result<()> {
+    let slot = overrides.entry(key).or_default();
+    if field == "styleRefs" {
+        let incoming = value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| Error::Unsupported("Sketch style override is not an object".into()))?;
+        let existing = slot.entry("styleRefs".into()).or_insert_with(|| json!({}));
+        let object = existing
+            .as_object_mut()
+            .ok_or_else(|| Error::Unsupported("Sketch style override is not an object".into()))?;
+        for (name, next) in incoming {
+            if let Some(previous) = object.get(&name)
+                && previous != &next
+            {
+                return Err(Error::Unsupported(
+                    "ambiguous Sketch overrides map to the same property".into(),
+                ));
+            }
+            object.insert(name, next);
+        }
+        return Ok(());
+    }
+    if slot.insert(field, value).is_some() {
+        return Err(Error::Unsupported(
+            "ambiguous Sketch overrides map to the same property".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) type NativeSymbolSwaps<'a> = BTreeMap<String, BTreeMap<String, &'a str>>;
+
+/// Index native swaps before decoding their descendant overrides. Archive
+/// entry order does not give the evaluation order of nested Symbol choices.
+pub(super) fn native_symbol_swaps<'a>(
+    document: &Document,
+    symbols: &'a BTreeMap<String, String>,
+) -> NativeSymbolSwaps<'a> {
+    let mut swaps = NativeSymbolSwaps::new();
+    for node in document.nodes.values() {
+        let Some(instance) = &node.instance else {
+            continue;
+        };
+        for (parent, fields) in &instance.overrides {
+            for (field, value) in fields {
+                let Some(layer) = field.strip_suffix("_symbolID") else {
+                    continue;
+                };
+                let Some(target) = value
+                    .as_str()
+                    .and_then(|id| symbols.get(&id.to_ascii_uppercase()))
+                else {
+                    continue;
+                };
+                let path = if parent == "self" {
+                    layer.to_owned()
+                } else {
+                    format!("{parent}/{layer}")
+                };
+                swaps
+                    .entry(node.id.clone())
+                    .or_default()
+                    .insert(path.to_ascii_uppercase(), target);
+            }
+        }
+    }
+    swaps
+}
+
+// Outer instance overrides take precedence over the nested placement's
+// defaults, as they do in components::resolve. Each path is relative to the
+// placement that authored it.
+pub(super) fn effective_symbol_swap<'a>(
+    placements: &[(&'a Node, usize)],
+    parts: &[&str],
+    index: usize,
+    native: Option<&NativeSymbolSwaps<'a>>,
+) -> Option<&'a str> {
+    for &(placement, start) in placements {
+        let path = parts[start..=index].join("/");
+        if let Some(target) = native
+            .and_then(|owners| owners.get(&placement.id))
+            .and_then(|swaps| swaps.get(&path.to_ascii_uppercase()))
+        {
+            return Some(*target);
+        }
+        if let Some(target) = placement
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.overrides.get(&path))
+            .and_then(|fields| fields.get("swapComponent"))
+            .and_then(Value::as_str)
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+pub(super) enum OverrideTargetError {
+    MissingLayer(String),
+    CycleOrLimit(String),
+}
+
+impl OverrideTargetError {
+    fn into_part(self) -> String {
+        match self {
+            Self::MissingLayer(part) | Self::CycleOrLimit(part) => part,
+        }
+    }
+}
+
+pub(super) fn valid_sketch_override_syntax(full_path: &str, native_field: &str) -> bool {
+    !full_path.is_empty()
+        && !native_field.is_empty()
+        && !full_path.starts_with('/')
+        && !full_path.ends_with('/')
+        && full_path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg.trim() == seg && !seg.chars().any(char::is_control))
+        && !native_field.contains('/')
+        && native_field.trim() == native_field
+        && !native_field.chars().any(char::is_control)
+}
+
+pub(super) fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
+    match native_field {
+        "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
+        "isVisible" => value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)),
+        "canOverride" => value.is_boolean(),
+        "layerStyle" => value.is_string() || is_layer_style_dict(value),
+        "image" => {
+            value.as_str().is_some_and(|s| s.starts_with("data:image/"))
+                || value.get("_class").and_then(Value::as_str) == Some("MSJSONFileReference")
+        }
+        field if field == "tintColor" || field.starts_with("color:") => {
+            value.get("_class").and_then(Value::as_str) == Some("color")
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn clip_override_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(256)
+        .collect()
+}
+
+pub(super) struct StaleOverrideNotice {
+    instance_id: String,
+    instance_name: String,
+    override_name: String,
+    missing_id: String,
+}
+
+pub(super) const MAX_DETAILED_STALE_OVERRIDE_WARNINGS: usize = 8;
+
+pub(super) fn format_stale_override_warnings(notices: &[StaleOverrideNotice]) -> Vec<String> {
+    if notices.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for notice in notices.iter().take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS) {
+        let label = if notice.instance_name.trim().is_empty() {
+            clip_id(&notice.instance_id)
+        } else {
+            clip_id(&notice.instance_name)
+        };
+        warnings.push(format!(
+            "Sketch stale override ignored (retained for export): instance \"{label}\" ({id}) -> `{ov}` (target layer `{missing}` not in symbol tree).",
+            id = clip_id(&notice.instance_id),
+            ov = clip_override_name(&notice.override_name),
+            missing = clip_id(&notice.missing_id),
+        ));
+    }
+    if notices.len() > MAX_DETAILED_STALE_OVERRIDE_WARNINGS {
+        let rest = &notices[MAX_DETAILED_STALE_OVERRIDE_WARNINGS..];
+        let rest_instances = rest
+            .iter()
+            .map(|n| n.instance_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        warnings.push(format!(
+            "Sketch stale overrides: {} additional historical override records across {} instances did not take effect and remain preserved on their parent instances.",
+            rest.len(),
+            rest_instances,
+        ));
+    }
+    warnings
+}
+
+pub(super) fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
+    let mut enclosing_master = BTreeMap::<String, String>::new();
+    for master in document.nodes.values().filter(|n| n.component.is_some()) {
+        let mut stack = master.children.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) || seen.len() > 20000 {
+                break;
+            }
+            enclosing_master.insert(id.clone(), master.id.clone());
+            if let Some(node) = document.nodes.get(&id)
+                && node.instance.is_none()
+            {
+                stack.extend(node.children.iter().cloned());
+            }
+        }
+    }
+    fn walk_master(
+        document: &Document,
+        owner: &Node,
+        overrides: &crate::components::Overrides,
+        master_id: &str,
+        prefix: &str,
+        active: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 || !active.insert(master_id.to_owned()) {
+            return Err(Error::Unsupported(format!(
+                "Sketch override target on instance `{}` ({}) could not be resolved: cyclic nested symbol replacement `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。不会发明图层。",
+                clip_id(&owner.name),
+                clip_id(&owner.id),
+                clip_id(master_id),
+            )));
+        }
+        let mut pending = vec![master_id.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) || visited.len() > 20000 {
+                active.remove(master_id);
+                return Err(Error::Unsupported(format!(
+                    "Sketch override target on instance `{}` ({}) could not be resolved: cyclic symbol subtree `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。",
+                    clip_id(&owner.name),
+                    clip_id(&owner.id),
+                    clip_id(&id),
+                )));
+            }
+            let Some(node) = document.nodes.get(&id) else {
+                continue;
+            };
+            if id != master_id
+                && let Some(inst) = &node.instance
+            {
+                let key = node.component_key.as_deref().unwrap_or(&node.id);
+                let qual = if prefix.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{prefix}/{key}")
+                };
+                let fields = overrides.get(&qual);
+                if fields
+                    .and_then(|f| f.get("visible"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    continue;
+                }
+                let effective = fields
+                    .and_then(|f| f.get("swapComponent"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&inst.component_id);
+                walk_master(
+                    document,
+                    owner,
+                    overrides,
+                    effective,
+                    &qual,
+                    active,
+                    depth + 1,
+                )?;
+            } else {
+                pending.extend(node.children.iter().cloned());
+            }
+        }
+        active.remove(master_id);
+        Ok(())
+    }
+    for node in document.nodes.values() {
+        let Some(inst) = &node.instance else { continue };
+        let mut active = BTreeSet::new();
+        if let Some(enclosing) = enclosing_master.get(&node.id) {
+            active.insert(enclosing.clone());
+        }
+        walk_master(
+            document,
+            node,
+            &inst.overrides,
+            &inst.component_id,
+            "",
+            &mut active,
+            0,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn native_override_target<'a>(
+    document: &'a Document,
+    root: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+    swaps: Option<&NativeSymbolSwaps<'a>>,
+) -> std::result::Result<(String, &'a Node), OverrideTargetError> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
+    let mut scope = root.to_owned();
+    let mut keys = Vec::new();
+    let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        return Err(OverrideTargetError::MissingLayer(path.to_owned()));
+    }
+    let mut target_node: Option<&'a Node> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let mut pending = vec![scope.clone()];
+        let mut found = None;
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) || visited.len() > 20000 {
+                return Err(OverrideTargetError::CycleOrLimit((*part).to_owned()));
+            }
+            let Some(node) = document.nodes.get(&id) else {
+                return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
+            };
+            if id.eq_ignore_ascii_case(part)
+                || sketch_binding(document, node, "sketchLayerFromLibraryObjectID").is_some_and(
+                    |wire| {
+                        wire.eq_ignore_ascii_case(part)
+                            || sketch_id(wire).eq_ignore_ascii_case(part)
+                    },
+                )
+            {
+                found = Some(node);
+                break;
+            }
+            if id == scope || node.instance.is_none() {
+                pending.extend(node.children.iter().cloned());
+            }
+        }
+        let Some(node) = found else {
+            return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
+        };
+        if index + 1 == parts.len() {
+            keys.push(if node.id == root {
+                "$root".to_owned()
+            } else {
+                node.component_key.as_ref().unwrap_or(&node.id).clone()
+            });
+            target_node = Some(node);
+        } else if let Some(instance) = &node.instance {
+            keys.push(node.component_key.as_ref().unwrap_or(&node.id).clone());
+            scope = effective_symbol_swap(&placements, &parts, index, swaps)
+                .unwrap_or(&instance.component_id)
+                .to_owned();
+            placements.push((node, index + 1));
+        } else {
+            scope = node.id.clone();
+        }
+    }
+    let target = target_node.ok_or_else(|| OverrideTargetError::MissingLayer(path.to_owned()))?;
+    Ok((keys.join("/"), target))
+}
+
+pub(super) fn native_override_path(
+    document: &Document,
+    root: &str,
+    path: &str,
+) -> std::result::Result<String, String> {
+    native_override_target(document, root, path, None, None)
+        .map(|(key, _)| key)
+        .map_err(OverrideTargetError::into_part)
+}
+
+pub(super) fn unresolved_override_message(
+    document: &Document,
+    full_path: &str,
+    missing: &str,
+    instance_name: &str,
+    instance_id: &str,
+    master_id: &str,
+) -> String {
+    let master = document.nodes.get(master_id);
+    let master_name = master.map(|node| node.name.as_str()).unwrap_or("");
+    let master_symbol = master
+        .and_then(|node| node.bindings.get("symbolID"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let elsewhere = document
+        .nodes
+        .keys()
+        .any(|id| id.eq_ignore_ascii_case(missing));
+    let location = if elsewhere {
+        "该 ID 存在于文档的其他图层，但不属于这个符号的可覆盖子树，因此不能改挂到别的组件上。"
+    } else {
+        "文档其他位置也没有这个图层。"
+    };
+    format!(
+        "Sketch override target `{path}` could not be resolved。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{name}」（{instance}）的主组件「{master}」（symbolID {symbol}）里没有图层 {missing}。{located}{location}不会跳过该覆盖，也不会发明图层。修复：需要源文件里的该主组件真正包含这个图层；更换无关库不能生成它。",
+        path = clip_id(full_path),
+        name = clip_id(instance_name),
+        instance = clip_id(instance_id),
+        master = clip_id(master_name),
+        symbol = clip_id(master_symbol),
+        missing = clip_id(missing),
+        located = node_location(document, instance_id),
+        location = location
+    )
+}
+
+pub(super) fn node_parents(document: &Document) -> BTreeMap<String, String> {
+    let mut parent = BTreeMap::new();
+    for node in document.nodes.values() {
+        for child in &node.children {
+            parent.insert(child.clone(), node.id.clone());
+        }
+    }
+    for page in &document.pages {
+        for child in &page.children {
+            parent.insert(child.clone(), format!("page:{}", page.id));
+        }
+    }
+    parent
+}
+
+pub(super) fn node_location(document: &Document, id: &str) -> String {
+    node_location_in(document, &node_parents(document), id)
+}
+
+pub(super) fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: &str) -> String {
+    let mut names = Vec::new();
+    let mut cursor = Some(id.to_owned());
+    let mut guard = 0usize;
+    while let Some(current) = cursor {
+        guard += 1;
+        if guard > 32 {
+            break;
+        }
+        if let Some(page_id) = current.strip_prefix("page:") {
+            let page_name = document
+                .pages
+                .iter()
+                .find(|page| page.id == page_id)
+                .map(|page| page.name.as_str())
+                .unwrap_or(page_id);
+            names.push(format!("页面「{}」", clip_id(page_name)));
+            break;
+        }
+        if let Some(node) = document.nodes.get(&current)
+            && !node.name.is_empty()
+        {
+            names.push(clip_id(&node.name));
+        }
+        cursor = parent.get(&current).cloned();
+    }
+    names.reverse();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("位置：{}。", names.join(" / "))
+    }
+}
+
+/// A migrated unpinned Ghent child can declare both axes as Relative.
+/// Admit only the fully modeled pair. Pins, flex items and unknown modern
+/// fields still take the conservative non-responsive path.
+pub(super) fn unpinned_relative_symbol_child(child: &Node, fields: &str) -> bool {
+    use crate::layout::{Anchor, SizeMode};
+    let Ok(fields) = serde_json::from_str::<Map<String, Value>>(fields) else {
+        return false;
+    };
+    let size = child.sizing_value();
+    fields.len() == 2
+        && fields.iter().all(|(k, v)| {
+            matches!(
+                k.trim_start_matches('_'),
+                "horizontalSizing" | "verticalSizing"
+            ) && v.as_u64() == Some(3)
+        })
+        && size.width == SizeMode::Relative
+        && size.height == SizeMode::Relative
+        && size.width_ratio.is_some()
+        && size.height_ratio.is_some()
+        && child
+            .constraints
+            .as_ref()
+            .is_none_or(|c| c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
+}
+
+pub(super) fn supports_scaled_corners(doc: &Document, master: &Node, scale: f64) -> bool {
+    // Only the root's manual radius needs scaling when all children use
+    // Auto corners and two Relative axes. Type, effects, borders, other
+    // paints and unmodeled resize rules need their own scale semantics.
+    let plain = |n: &Node| {
+        n.strokes.is_empty()
+            && n.effects.is_empty()
+            && n.fills.iter().all(|p| p.kind == "solid")
+            && !n.mask
+            && n.corner_style.is_none()
+            && n.corner_styles.is_none()
+            && n.smoothing == 0.
+            && n.radii == [n.radii[0]; 4]
+    };
+    plain(master)
+        && !master.auto_corners
+        && master.radii[0] > 0.
+        && master.radii[0] < MAX_SKETCH_RADIUS
+        && master.radii[0] * scale < MAX_SKETCH_RADIUS
+        && master.children.iter().all(|id| {
+            doc.nodes.get(id).is_some_and(|n| {
+                matches!(n.kind.as_str(), "rect" | "rectangle")
+                    && n.auto_corners
+                    && plain(n)
+                    && sketch_binding(doc, n, "sketchModernLayout")
+                        .is_some_and(|fields| unpinned_relative_symbol_child(n, fields))
+            })
+        })
+}
+
+/// Resolve the separate Sketch symbol identity before shared-model admission.
+/// The low-level archival importer intentionally retains native spellings.
+pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
+    let mut symbols = BTreeMap::<String, String>::new();
+    for node in document.nodes.values_mut() {
+        if let Some(symbol) = node.bindings.get("symbolID") {
+            if symbols
+                .insert(symbol.to_ascii_uppercase(), node.id.clone())
+                .is_some()
+            {
+                return Err(Error::Unsupported(
+                    "ambiguous duplicate Sketch symbolID".into(),
+                ));
+            }
+            node.component.get_or_insert_with(Default::default);
+        }
+    }
+    // An authored compatibility archive may refer to a canonical node ID.
+    for node in document.nodes.values().filter(|n| n.component.is_some()) {
+        let key = node.id.to_ascii_uppercase();
+        if symbols.get(&key).is_some_and(|id| id != &node.id) {
+            return Err(Error::Unsupported(
+                "ambiguous Sketch symbol/node identity".into(),
+            ));
+        }
+        symbols.insert(key, node.id.clone());
+    }
+    let library_context = format!(
+        "{}{}",
+        recorded_libraries(document),
+        checked_library_note(document)
+    );
+    let parents = node_parents(document);
+    let locations = document
+        .nodes
+        .values()
+        .filter(|node| node.instance.is_some())
+        .map(|node| {
+            (
+                node.id.clone(),
+                node_location_in(document, &parents, &node.id),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    // A non-unit placement may use the responsive layout solver only
+    // when all scaled style metrics are modeled. Prune before checking
+    // nested masters so an unsupported child cannot qualify its parent.
+    let unmodeled: Vec<_> = document
+        .nodes
+        .values()
+        .filter(|n| n.instance.is_some() && n.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE))
+        .filter_map(|n| {
+            let scale = sketch_symbol_scale(document, n)?;
+            let spec = n.instance.as_ref()?;
+            let key = spec.component_id.to_ascii_uppercase();
+            let master = document.nodes.get(symbols.get(&key)?)?;
+            (!spec.overrides.is_empty() || !supports_scaled_corners(document, master, scale))
+                .then(|| n.id.clone())
+        })
+        .collect();
+    for id in unmodeled {
+        document
+            .nodes
+            .get_mut(&id)
+            .unwrap()
+            .bindings
+            .remove(SKETCH_RESPONSIVE_INSTANCE);
+    }
+    let responsive_candidates: Vec<String> = document
+        .nodes
+        .values()
+        .filter(|master| {
+            sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
+                && !master.graphic
+                && has_standard_sketch_resize_geometry(master)
+                && master
+                    .layout
+                    .as_ref()
+                    .is_none_or(|layout| layout.mode == crate::layout::Flow::None)
+                && !master.children.is_empty()
+        })
+        .map(|master| master.id.clone())
+        .collect();
+    let mut responsive_masters: BTreeSet<String> = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for master_id in &responsive_candidates {
+            if responsive_masters.contains(master_id) {
+                continue;
+            }
+            let master = &document.nodes[master_id];
+            let eligible = master.children.iter().all(|id| {
+                let Some(child) = document.nodes.get(id) else {
+                    return false;
+                };
+                let modern = sketch_binding(document, child, "sketchModernLayout");
+                if !child.children.is_empty()
+                    || !has_standard_sketch_resize_geometry(child)
+                    || modern.is_some_and(|fields| !unpinned_relative_symbol_child(child, fields))
+                {
+                    return false;
+                }
+                let (x, y) = if modern.is_some() {
+                    (7, 7)
+                } else if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
+                    ((receipt.mask & 7) as u8, ((receipt.mask >> 3) & 7) as u8)
+                } else if child.constraints.is_none() {
+                    // Default Sketch resizingConstraint=63 (0b111_111): both axes scale proportionally.
+                    (7, 7)
+                } else {
+                    return false;
+                };
+                if crate::sketch::resize_legacy_axis(
+                    child.transform.0[4],
+                    child.width,
+                    master.width,
+                    master.width,
+                    x,
+                )
+                .is_err()
+                    || crate::sketch::resize_legacy_axis(
+                        child.transform.0[5],
+                        child.height,
+                        master.height,
+                        master.height,
+                        y,
+                    )
+                    .is_err()
+                {
+                    return false;
+                }
+                if let Some(inst) = &child.instance {
+                    let fixed_size = (x & 2) == 0 && (y & 2) == 0;
+                    if fixed_size {
+                        true
+                    } else {
+                        child.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
+                            && symbols
+                                .get(&inst.component_id.to_ascii_uppercase())
+                                .is_some_and(|target| responsive_masters.contains(target))
+                    }
+                } else {
+                    matches!(
+                        child.kind.as_str(),
+                        "rect" | "ellipse" | "path" | "polygon" | "star" | "image" | "text"
+                    )
+                }
+            });
+            if eligible {
+                responsive_masters.insert(master_id.clone());
+                changed = true;
+            }
+        }
+    }
+    for node in document.nodes.values_mut() {
+        if let Some(instance) = &mut node.instance {
+            let symbol = instance.component_id.clone();
+            let name = node.name.clone();
+            let id = node.id.clone();
+            let located = locations.get(&id).cloned().unwrap_or_default();
+            instance.component_id = symbols.get(&symbol.to_ascii_uppercase()).cloned().ok_or_else(|| {
+                let repair = if library_context.contains("未展开") {
+                    "修复：先定位一份条目上限内、且包含该 symbolID 的本地 .sketch 库。未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
+                } else if library_context.contains("已核对本地库") {
+                    "其中没有这个 symbolID。上游定义缺失，打开保持阻断。不会发明主组件，源文件保持不变。"
+                } else {
+                    "修复：打开前定位并附上包含该 symbolID 的本地 .sketch 库。只按 symbolID 对接，不会按名称猜测，也不会发明主组件。真实定义缺失时打开保持阻断，源文件保持不变。"
+                };
+                Error::Unsupported(format!(
+                    "Sketch instance requires an embedded symbol master: {}。这是缺失的外部库符号定义，不是无法映射的字段，也不是损坏的图层引用。实例「{}」（{}）引用了该 symbolID，但页面主组件和已嵌入的 foreignSymbols 都没有它。{}{}{}",
+                    clip_id(&symbol), clip_id(&name), clip_id(&id), located, library_context, repair
+                ))
+            })?;
+            if node.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE) {
+                if responsive_masters.contains(&instance.component_id) {
+                    // Dimension edits to an ordinary group scale its
+                    // transform; a freeform Sketch instance has a real box.
+                    node.kind = "frame".into();
+                } else {
+                    node.bindings.remove(SKETCH_RESPONSIVE_INSTANCE);
+                }
+            }
+        }
+        // Stable keys must survive the host's fresh node-ID assignment.
+        if !symbols.is_empty() {
+            node.component_key.get_or_insert_with(|| node.id.clone());
+        }
+    }
+    if !symbols.is_empty() {
+        document.schema_version = document.schema_version.max(4);
+    }
+    for node in document.nodes.values() {
+        if let Some(reason) = node.bindings.get("sketchMalformedOverrides") {
+            return Err(Error::Unsupported(format!(
+                "Sketch override target on instance `{}` ({}) could not be resolved: {}。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。不会发明图层。",
+                clip_id(&node.name),
+                clip_id(&node.id),
+                clip_id(reason),
+            )));
+        }
+    }
+    let swaps = native_symbol_swaps(document, &symbols);
+    let mut replacements = Vec::new();
+    let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
+    let mut stale_swaps = BTreeSet::new();
+    // Only a document with no declared/unresolved external libraries can treat
+    // a missing UUID replacement on a local symbol slot as a historical local
+    // swap. Declared dependencies, partial library reads, and foreign masters
+    // must still block.
+    let no_declared_libraries = library_context.is_empty()
+        && document.design_system.as_ref().is_none_or(|system| {
+            [
+                "perDocumentLibraries",
+                "libraries",
+                "foreignSymbolsUnresolved",
+                foreign_sets::UNRESOLVED,
+                "sketchCheckedLibraries",
+            ]
+            .iter()
+            .all(|key| {
+                system
+                    .sketch_containers
+                    .get(*key)
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            })
+        });
+    for node in document.nodes.values() {
+        let Some(instance) = &node.instance else {
+            continue;
+        };
+        let mut overrides = crate::components::Overrides::new();
+        if let Some(existing_raw) = node.bindings.get("sketchStaleOverrides")
+            && let Ok(existing_entries) = serde_json::from_str::<Vec<Value>>(existing_raw)
+        {
+            for entry in existing_entries {
+                let Some(ov_name) = entry.get("overrideName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let missing = ov_name
+                    .rsplit_once('_')
+                    .map(|(p, _)| p.split('/').next().unwrap_or(p))
+                    .unwrap_or(ov_name)
+                    .to_owned();
+                stale_by_instance
+                    .entry(node.id.clone())
+                    .or_default()
+                    .push(entry.clone());
+                if entry["missingLocalSwap"] == true
+                    && let Some(symbol) = entry["value"].as_str()
+                {
+                    stale_swaps.insert(clip_id(symbol));
+                    continue;
+                }
+                stale_notices.push(StaleOverrideNotice {
+                    instance_id: node.id.clone(),
+                    instance_name: node.name.clone(),
+                    override_name: ov_name.to_owned(),
+                    missing_id: missing,
+                });
+            }
+        }
+        for (path, fields) in &instance.overrides {
+            for (field, value) in fields {
+                if crate::components::FIELDS.contains(&field.as_str())
+                    || matches!(field.as_str(), "swapComponent" | "propertyValues")
+                {
+                    // Native Sketch may serialize booleans in overrideValue
+                    // and plugin dictionaries as NSNumber 0 or 1.
+                    let canonical = if field == "visible" && matches!(value.as_u64(), Some(0 | 1)) {
+                        json!(sketch_flag(value))
+                    } else {
+                        value.clone()
+                    };
+                    push_override(&mut overrides, path.clone(), field.clone(), canonical)?;
+                    continue;
+                }
+                let raw_override_name = if path == "self" {
+                    field.clone()
+                } else {
+                    format!("{path}/{field}")
+                };
+                let (layer, native_field) = field.rsplit_once('_').ok_or_else(|| {
+                    Error::Unsupported(format!(
+                        "Sketch override `{field}` has no editable mapping。这是无法映射的字段名，不是缺失的外部库符号。"
+                    ))
+                })?;
+                let full_path = if path == "self" {
+                    layer.to_owned()
+                } else {
+                    format!("{path}/{layer}")
+                };
+                if !valid_sketch_override_syntax(&full_path, native_field) {
+                    return Err(Error::Unsupported(format!(
+                        "Sketch override target `{}` could not be resolved。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{}」（{}）的覆盖名称语法无效，不会跳过该覆盖，也不会发明图层。",
+                        clip_override_name(&raw_override_name),
+                        clip_id(&node.name),
+                        clip_id(&node.id),
+                    )));
+                }
+                let (key, target_node) = match native_override_target(
+                    document,
+                    &instance.component_id,
+                    &full_path,
+                    Some(node),
+                    Some(&swaps),
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(OverrideTargetError::CycleOrLimit(missing)) => {
+                        return Err(Error::Unsupported(unresolved_override_message(
+                            document,
+                            &full_path,
+                            &missing,
+                            &node.name,
+                            &node.id,
+                            &instance.component_id,
+                        )));
+                    }
+                    Err(OverrideTargetError::MissingLayer(missing)) => {
+                        if !valid_stale_sketch_override_payload(native_field, value) {
+                            return Err(Error::Unsupported(format!(
+                                "Sketch override `{native_field}` has no supported editable mapping; keep the original .sketch file。这是无法映射的字段，不是缺失的外部库符号，也不是损坏的图层引用。实例「{}」（{}）的覆盖 `{}_{native_field}` 不能变成可编辑属性。不会跳过该覆盖，也不会关闭无损保护。",
+                                clip_id(&node.name),
+                                clip_id(&node.id),
+                                clip_id(&full_path),
+                            )));
+                        }
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": value,
+                            }));
+                        stale_notices.push(StaleOverrideNotice {
+                            instance_id: node.id.clone(),
+                            instance_name: node.name.clone(),
+                            override_name: raw_override_name,
+                            missing_id: missing,
+                        });
+                        continue;
+                    }
+                };
+                match native_field {
+                    "stringValue" if value.is_string() => {
+                        push_override(&mut overrides, key, "text".into(), value.clone())?;
+                    }
+                    "symbolID" if value.is_string() => {
+                        if target_node.instance.is_none() {
+                            return Err(Error::Unsupported(format!(
+                                "Sketch override target `{}` could not be resolved as a symbol instance。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{}」（{}）的目标图层「{}」不是嵌套符号实例，不会发明图层。",
+                                clip_id(&full_path),
+                                clip_id(&node.name),
+                                clip_id(&node.id),
+                                clip_id(&target_node.name),
+                            )));
+                        }
+                        let symbol = value.as_str().ok_or_else(|| {
+                            Error::Unsupported("invalid Sketch symbol override".into())
+                        })?;
+                        if symbol.is_empty() {
+                            // Sketch represents "No Symbol" (hiding/clearing a nested instance) as `""`.
+                            push_override(&mut overrides, key, "visible".into(), json!(false))?;
+                            continue;
+                        }
+                        let local_master =
+                            document.nodes.get(&instance.component_id).is_some_and(|n| {
+                                n.component.is_some()
+                                    && !n.bindings.contains_key("sketchForeignLibraryID")
+                            });
+                        let local_target_master = target_node.instance.as_ref().is_some_and(|i| {
+                            document.nodes.get(&i.component_id).is_some_and(|n| {
+                                n.component.is_some()
+                                    && !n.bindings.contains_key("sketchForeignLibraryID")
+                            })
+                        });
+                        if no_declared_libraries
+                            && local_master
+                            && local_target_master
+                            && symbol.len() == 36
+                            && sketch_id(symbol) == symbol
+                            && !symbols.contains_key(&symbol.to_ascii_uppercase())
+                        {
+                            stale_by_instance
+                                .entry(node.id.clone())
+                                .or_default()
+                                .push(json!({
+                                    "_class":"overrideValue","overrideName":raw_override_name,
+                                    "value":symbol,"missingLocalSwap":true
+                                }));
+                            stale_swaps.insert(clip_id(symbol));
+                            continue;
+                        }
+                        let master = symbols.get(&symbol.to_ascii_uppercase()).ok_or_else(|| {
+                            let repair = if library_context.contains("未展开") {
+                                "未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
+                            } else if library_context.contains("已核对本地库") {
+                                "其中没有这个 symbolID。上游定义缺失，打开保持阻断。不会发明主组件。"
+                            } else {
+                                "修复：打开前定位并附上包含该 symbolID 的本地 .sketch 库。不会按名称猜测，也不会发明主组件。"
+                            };
+                            Error::Unsupported(format!(
+                                "Sketch symbol override requires an embedded master: {id}。这是缺失的外部库符号定义，不是无法映射的字段，也不是损坏的图层引用。嵌套符号替换目标没有嵌入的主组件。{repair}",
+                                id = clip_id(symbol),
+                                repair = repair
+                            ))
+                        })?;
+                        push_override(&mut overrides, key, "swapComponent".into(), json!(master))?;
+                    }
+                    "isVisible" if value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)) => {
+                        push_override(
+                            &mut overrides,
+                            key,
+                            "visible".into(),
+                            json!(sketch_flag(value)),
+                        )?;
+                    }
+                    "image" if value.as_str().is_some_and(|s| s.starts_with("data:image/")) => {
+                        let uri = value.as_str().unwrap();
+                        let mut fills = target_node.fills.clone();
+                        let mut replaced = false;
+                        for fill in &mut fills {
+                            if fill.kind == "image" {
+                                fill.image = Some(uri.into());
+                                replaced = true;
+                            }
+                        }
+                        if !replaced {
+                            let mut p = blank_paint("image");
+                            p.image = Some(uri.into());
+                            p.fit = if target_node.kind == "image" {
+                                "stretch".into()
+                            } else {
+                                "cover".into()
+                            };
+                            fills.insert(0, p);
+                        }
+                        let fills_json = serde_json::to_value(fills)
+                            .map_err(|e| Error::MalformedJson(e.to_string()))?;
+                        push_override(&mut overrides, key, "fills".into(), fills_json)?;
+                    }
+                    "layerStyle" | "textStyle" if value.is_string() => {
+                        let (field, mapped) = shared_style_override(
+                            document,
+                            native_field,
+                            value.as_str().unwrap_or_default(),
+                            &node.name,
+                            &node.id,
+                            &full_path,
+                        )?;
+                        push_override(&mut overrides, key, field, mapped)?;
+                    }
+                    "layerStyle" if is_layer_style_dict(value) => {
+                        let (fills, strokes, effects) = layer_style_parts(document, value)?;
+                        push_override(&mut overrides, key.clone(), "fills".into(), fills)?;
+                        push_override(&mut overrides, key.clone(), "strokes".into(), strokes)?;
+                        push_override(&mut overrides, key, "effects".into(), effects)?;
+                    }
+                    _ => {
+                        return Err(Error::Unsupported(format!(
+                            "Sketch override `{native_field}` has no supported editable mapping; keep the original .sketch file。这是无法映射的字段，不是缺失的外部库符号，也不是损坏的图层引用。实例「{}」（{}）的覆盖 `{}_{native_field}` 不能变成可编辑属性。不会跳过该覆盖，也不会关闭无损保护。",
+                            clip_id(&node.name),
+                            clip_id(&node.id),
+                            clip_id(&full_path)
+                        )));
+                    }
+                }
+            }
+        }
+        replacements.push((node.id.clone(), overrides));
+    }
+    for (id, overrides) in replacements {
+        document
+            .nodes
+            .get_mut(&id)
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides = overrides;
+    }
+    for (id, stale) in stale_by_instance {
+        if let Some(node) = document.nodes.get_mut(&id) {
+            let encoded =
+                serde_json::to_string(&stale).map_err(|e| Error::MalformedJson(e.to_string()))?;
+            node.bindings.insert("sketchStaleOverrides".into(), encoded);
+        }
+    }
+    validate_no_symbol_swap_cycles(document)?;
+    if let Some(system) = document.design_system.as_mut() {
+        system.sketch_containers.remove("sketchCheckedLibraries");
+    }
+    let mut warnings = format_stale_override_warnings(&stale_notices);
+    for symbol in stale_swaps
+        .iter()
+        .take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS)
+    {
+        warnings.push(format!(
+            "Sketch nested replacement {symbol} is missing. The original symbol is used and the override retained for export."
+        ));
+    }
+    Ok(warnings)
+}
+
+pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
+    finish_sketch_report(import_sketch(bytes)?)
+}
+
+pub fn import_sketch_library_report(bytes: &[u8]) -> Result<SketchImportReport> {
+    let files =
+        crate::sketch::archive::read(bytes).map_err(|e| Error::Unsupported(e.to_string()))?;
+    finish_sketch_report(import_sketch_file_roles(&files, true)?)
+}
+
+/// Admit `bytes` together with local `.sketch` libraries. Symbols and shared
+/// styles are copied only when their IDs match; nothing is invented by name.
+/// Libraries that still lack a referenced ID leave admission blocked.
+/// A page past the existing entry ceiling stays unread and is not treated as
+/// proof that the definition is absent.
+pub fn import_sketch_report_with_libraries(
+    bytes: &[u8],
+    libraries: &[&[u8]],
+) -> Result<SketchImportReport> {
+    let mut files = read_zip(bytes)?;
+    attach_sketch_libraries(&mut files, libraries)?;
+    finish_sketch_report(import_sketch_files(&files)?)
+}
+
+/// Native source storage has already checked the original archive and extracts
+/// one bounded subtree at a time. Reuse the very same codec without re-zipping
+/// that subtree or applying the ordinary whole-archive expansion policy to it.
+/// This does not admit a larger live document or alter GPU resource policy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_sketch_source_window(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<SketchImportReport> {
+    const ENTRY: usize = 64 * 1024 * 1024;
+    const TOTAL: usize = 96 * 1024 * 1024;
+    if files.len() > 4096
+        || files.values().any(|v| v.len() > ENTRY)
+        || files
+            .values()
+            .try_fold(0usize, |n, v| n.checked_add(v.len()))
+            .is_none_or(|n| n > TOTAL)
+    {
+        return Err(Error::Unsupported(
+            "Source conversion window exceeds its memory allowance".into(),
+        ));
+    }
+    finish_sketch_report(import_sketch_files(files)?)
+}
+
+/// Already parsed native windows, under the same serialized entry/total
+/// allowance as import_sketch_source_window. Counting serialization checks the
+/// real wire size without allocating another copy of these trees.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_sketch_source_parts(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+) -> Result<SketchImportReport> {
+    import_sketch_source_parts_inner(files, meta, document, pages, None, &Default::default())
+}
+/// Native windows share immutable document metadata and project their two
+/// page references without cloning the entire styles/fonts/foreign-symbol tree.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_sketch_source_parts_with_pages(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: &Value,
+) -> Result<SketchImportReport> {
+    if !document.is_object() || !page_references.is_array() {
+        return Err(Error::MalformedJson(
+            "Invalid source page projection".into(),
+        ));
+    }
+    import_sketch_source_parts_inner(
+        files,
+        meta,
+        document,
+        pages,
+        Some(page_references),
+        &Default::default(),
+    )
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_sketch_source_bitmap_window(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: &Value,
+    images: &SourceBitmapRefs,
+) -> Result<SketchImportReport> {
+    if !document.is_object() || !page_references.is_array() {
+        return Err(Error::MalformedJson(
+            "Invalid source page projection".into(),
+        ));
+    }
+    import_sketch_source_parts_inner(files, meta, document, pages, Some(page_references), images)
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn import_sketch_source_parts_inner(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+    page_references: Option<&Value>,
+    images: &SourceBitmapRefs,
+) -> Result<SketchImportReport> {
+    use std::io::Write;
+    const ENTRY: usize = 64 * 1024 * 1024;
+    const TOTAL: usize = 96 * 1024 * 1024;
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .filter(|n| *n <= ENTRY)
+                .ok_or_else(|| {
+                    std::io::Error::other("Source conversion entry exceeds its memory allowance")
+                })?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let failure =
+        || Error::Unsupported("Source conversion window exceeds its memory allowance".into());
+    if files
+        .len()
+        .saturating_add(images.len())
+        .saturating_add(pages.len())
+        .saturating_add(2)
+        > 4096
+        || files.values().any(|v| v.len() > ENTRY)
+    {
+        return Err(failure());
+    }
+    let base = files
+        .values()
+        .try_fold(0usize, |n, v| n.checked_add(v.len()))
+        .ok_or_else(failure)?;
+    let projected = source_size::DocumentFields {
+        source: document,
+        pages: page_references,
+    };
+    let upper = projected
+        .upper_bound(ENTRY)
+        .and_then(|bytes| base.checked_add(bytes))
+        .filter(|n| *n <= TOTAL)
+        .and_then(|base| {
+            std::iter::once(meta)
+                .chain(pages.values())
+                .try_fold(base, |total, value| {
+                    total
+                        .checked_add(source_size::upper_bound(value, ENTRY)?)
+                        .filter(|n| *n <= TOTAL)
+                })
+        });
+    if upper.is_none() {
+        // An upper bound may decline a perfectly valid near-limit document.
+        // Recount ALL entries exactly, retaining the original admission set.
+        let mut total = base;
+        let mut document_count = Count(0);
+        serde_json::to_writer(&mut document_count, &projected).map_err(|_| failure())?;
+        total = total
+            .checked_add(document_count.0)
+            .filter(|n| *n <= TOTAL)
+            .ok_or_else(failure)?;
+        for value in std::iter::once(meta).chain(pages.values()) {
+            let mut count = Count(0);
+            serde_json::to_writer(&mut count, value).map_err(|_| failure())?;
+            total = total
+                .checked_add(count.0)
+                .filter(|n| *n <= TOTAL)
+                .ok_or_else(failure)?;
+        }
+    }
+    finish_sketch_report(import_sketch_parts(
+        files,
+        meta,
+        document,
+        pages,
+        page_references,
+        images,
+        false,
+    )?)
+}
+
+pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
+    let stale_override_warnings = admit_sketch_symbols(&mut document)?;
+    let mut warnings = std::collections::BTreeSet::new();
+    if document.nodes.values().any(|n| {
+        n.bindings
+            .keys()
+            .any(|key| key.starts_with("sketchExtendedFill."))
+    }) {
+        warnings.insert(extended_fills::NOTICE.to_owned());
+    }
+    let has_unmodeled = document.nodes.values().any(|n| {
+        n.bindings.keys().any(|key| {
+            key == "interopLossy"
+                || key == "interopLimited"
+                || key == "sketchUnmodeled"
+                || key == "sketchForeignSymbolPending"
+                || key.starts_with("sketchExtendedFill.")
+        })
+    }) || document
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("sketchUnmodeled"))
+        .is_some();
+    if has_unmodeled {
+        warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
+    }
+    for warning in stale_override_warnings {
+        warnings.insert(warning);
+    }
+    // A shared document stores pages outside nodes. The low-level codec also
+    // exposes native page wrappers for legacy inspection; they are not an
+    // additional reachable canvas node in the application model.
+    for page in &document.pages {
+        if document
+            .nodes
+            .get(&page.id)
+            .is_some_and(|node| node.kind == "page")
+        {
+            document.nodes.remove(&page.id);
+        }
+    }
+    // Sketch archives normally name installed fonts without embedding their
+    // bytes. Rendering requires portable resources; retain source identities
+    // as format metadata and make the substitution visible before admission.
+    let mut large_booleans = Vec::new();
+    let mut mixed_booleans = Vec::new();
+    for node in document.nodes.values_mut() {
+        if node
+            .bindings
+            .get("interopLimited")
+            .is_some_and(|value| value.starts_with("sketch-unknown-layer-class:"))
+        {
+            return Err(Error::Unsupported(format!(
+                "Sketch layer `{}` ({}) has no supported editable mapping; keep the original .sketch file",
+                node.id, node.kind
+            )));
+        }
+        match node.kind.as_str() {
+            "path" => node.kind = "vector".into(),
+            "rect" | "image" => node.kind = "rectangle".into(),
+            "slice" | "frame" | "section" | "group" | "rectangle" | "ellipse" | "polygon"
+            | "star" | "line" | "vector" | "text" => {}
+            _ => {
+                return Err(Error::Unsupported(format!(
+                    "Sketch layer `{}` kind `{}` has no supported editable mapping; keep the original .sketch file",
+                    node.id, node.kind
+                )));
+            }
+        }
+        if node
+            .bindings
+            .get("sketchOpenPath")
+            .is_some_and(|v| v == "true")
+            && let Some(network) = &mut node.network
+        {
+            let network = std::sync::Arc::make_mut(network);
+            network.edges.pop();
+        }
+        if node
+            .bindings
+            .get("sketchNormalizedCoordinates")
+            .is_some_and(|v| v == "true")
+            && let Some(network) = &mut node.network
+        {
+            let network = std::sync::Arc::make_mut(network);
+            for vertex in &mut network.vertices {
+                vertex.x *= node.width;
+                vertex.y *= node.height;
+            }
+            for edge in &mut network.edges {
+                for point in [&mut edge.c1, &mut edge.c2].into_iter().flatten() {
+                    point.x *= node.width;
+                    point.y *= node.height;
+                }
+            }
+            // Exported compatibility paths use the kernel's pixel-coordinate
+            // encoding; never scale an already admitted document a second time.
+            node.bindings.remove("sketchNormalizedCoordinates");
+        }
+        if node
+            .network
+            .as_ref()
+            .is_some_and(|g| g.vertices.len() > 10000)
+        {
+            let closed = !node
+                .bindings
+                .get("sketchOpenPath")
+                .is_some_and(|v| v == "true");
+            node.vector_geometry = Some(
+                crate::vector_geometry::VectorGeometry::ordered_network(
+                    node.network.as_ref().unwrap(),
+                    closed,
+                )
+                .map_err(Error::InvalidDocument)?
+                .into(),
+            );
+            node.network = None;
+            document.schema_version = document.schema_version.max(16);
+        }
+        if let Some(group) = node.bindings.get("sketchSourceShapeGroup") {
+            let source: Value =
+                serde_json::from_str(group).map_err(|e| Error::MalformedJson(e.to_string()))?;
+            let codes: Vec<i64> = serde_json::from_value(source["operations"].clone())
+                .map_err(|e| Error::MalformedJson(e.to_string()))?;
+            if node.children.len() > 4096 || codes.len() != node.children.len() {
+                return Err(Error::Unsupported(format!(
+                    "Sketch shapeGroup `{}` exceeds source conversion allowance ({} operands)",
+                    node.id,
+                    node.children.len()
+                )));
+            }
+
+            if node.children.is_empty() {
+                node.kind = "vector".into();
+                node.boolean_operation = None;
+            } else {
+                let operations = codes
+                    .iter()
+                    .skip(1)
+                    .map(|code| match code {
+                        -1 | 0 => Some(crate::boolean::Operation::Union),
+                        value => boolean_from_code(*value),
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        Error::Unsupported(format!(
+                            "Sketch shapeGroup `{}` has an unknown operand operation",
+                            node.id
+                        ))
+                    })?;
+                let ordinary = operations
+                    .first()
+                    .copied()
+                    .unwrap_or(crate::boolean::Operation::Union);
+                let compound = codes.iter().all(|code| *code == -1);
+                let operation = if compound {
+                    document.schema_version = document.schema_version.max(16);
+                    if source["windingRule"].as_i64() == Some(0) {
+                        crate::boolean::Operation::CompoundNonzero
+                    } else {
+                        crate::boolean::Operation::CompoundEvenodd
+                    }
+                } else {
+                    ordinary
+                };
+                let operation = if !compound && operations.iter().any(|other| *other != ordinary) {
+                    let outer = *operations.last().unwrap();
+                    mixed_booleans.push((node.id.clone(), operations));
+                    outer
+                } else {
+                    if node.children.len() > 64 {
+                        large_booleans.push(node.id.clone());
+                    }
+                    operation
+                };
+                node.kind = "vector".into();
+                node.boolean_operation = Some(operation);
+                node.bindings.insert(
+                    "sketchShapeGroupMappedOperation".into(),
+                    serde_json::to_string(&operation)
+                        .map_err(|e| Error::MalformedJson(e.to_string()))?,
+                );
+            }
+        } else if let Some(operation) = node.boolean_operation {
+            node.bindings.insert(
+                "sketchOperandBooleanOperation".into(),
+                serde_json::to_string(&operation)
+                    .map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+            node.boolean_operation = None;
+            warnings.insert("Sketch: operand boolean flags remain source metadata; executable boolean groups use the shared vector model.".into());
+        }
+        if node.width == 0. || node.height == 0. {
+            node.bindings.insert(
+                "sketchSourceZeroExtent".into(),
+                json!({"width":node.width,"height":node.height}).to_string(),
+            );
+            // Degenerate native paths retain their existing absolute network
+            // coordinates. Only the editable selection box gains an extent.
+            node.width = node.width.max(1e-6);
+            node.height = node.height.max(1e-6);
+            warnings.insert("Sketch: zero-sized layers use a minimum selection box; source dimensions remain in metadata.".into());
+        }
+        let mut source_fonts = Map::new();
+        if let Some(style) = &mut node.text_style {
+            if style.font_id != "default" && !document.fonts.contains_key(&style.font_id) {
+                source_fonts.insert("style".into(), Value::String(style.font_id.clone()));
+                style.font_id = "default".into();
+            }
+            let unavailable: Vec<String> = style
+                .fallbacks
+                .iter()
+                .filter(|font| *font != "default" && !document.fonts.contains_key(*font))
+                .cloned()
+                .collect();
+            if !unavailable.is_empty() {
+                source_fonts.insert("fallbacks".into(), json!(unavailable));
+                style
+                    .fallbacks
+                    .retain(|font| font == "default" || document.fonts.contains_key(font));
+            }
+        }
+        let mut runs = Map::new();
+        for (index, run) in node.text_runs.iter_mut().enumerate() {
+            if let Some(font) = run.font_id.as_mut()
+                && font != "default"
+                && !document.fonts.contains_key(font)
+            {
+                runs.insert(index.to_string(), Value::String(font.clone()));
+                *font = "default".into();
+            }
+        }
+        if !runs.is_empty() {
+            source_fonts.insert("runs".into(), Value::Object(runs));
+        }
+        if !source_fonts.is_empty() {
+            // Native custom line boxes can reflow fallback CJK across the
+            // archived width, even when the source text resizes to fit.
+            // Keep ordinary one-line labels and their font-driven sizing.
+            let custom_line_box = node.text_runs.iter().any(|run| {
+                run.paragraph
+                    .as_ref()
+                    .and_then(crate::font::TextParagraph::fixed_line_height)
+                    .is_some()
+            }) && node.text_style.as_ref().is_some_and(|s| {
+                s.font_id == "default"
+                    && matches!(
+                        s.line_box_baseline.as_str(),
+                        "nearest-point" | "sketch-fixed-advance"
+                    )
+            });
+            if custom_line_box
+                && node
+                    .sizing
+                    .as_ref()
+                    .is_some_and(|s| s.width == crate::layout::SizeMode::Hug)
+                && node.width.is_finite()
+                && (0.01..1e7).contains(&node.width)
+                && node.text.chars().any(
+                    |c| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af),
+                )
+            {
+                let sizing = node.sizing.as_mut().expect("flexible Sketch text");
+                sizing.max_width = node.width;
+                if let Some(style) = node.text_style.as_mut() {
+                    style.wrap = true;
+                }
+            }
+            node.bindings.insert(
+                "sketchSourceFonts".into(),
+                serde_json::to_string(&source_fonts)
+                    .map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+            warnings.insert(crate::abeezee_font::UNEMBEDDED_FONT_WARNING.to_owned());
+        }
+        if let Some(source) = document
+            .design_system
+            .as_mut()
+            .and_then(|system| system.sketch_containers.get_mut("textSourceLayouts"))
+            .and_then(|layouts| layouts.get_mut(&node.id))
+            .and_then(Value::as_object_mut)
+        {
+            // Admission's font fallback is derived state. Keep the raw source
+            // frame while certifying against the actually editable text model.
+            source.insert("signature".into(), text_layout_signature(node));
+        }
+    }
+    boolean_worksets::bound(&mut document, &large_booleans)?;
+    for (id, operations) in mixed_booleans {
+        boolean_worksets::mixed(&mut document, &id, &operations)?;
+    }
+    let mut omitted = false;
+    for node in document.nodes.values() {
+        for key in [
+            "sketchImportLossy",
+            "sketchExportLossy",
+            "sketchFlowUntranslated",
+            "interopLimited",
+        ] {
+            let Some(value) = node.bindings.get(key) else {
+                continue;
+            };
+            // Aggregate by feature; never emit layer names, IDs or one line per
+            // node. The cap also bounds unrecognized source extension strings.
+            let notes =
+                serde_json::from_str::<Vec<String>>(value).unwrap_or_else(|_| vec![value.clone()]);
+            for note in notes {
+                let note =
+                    if note.starts_with("override-") && note.ends_with("-image-ref-unresolved") {
+                        "image override reference unresolved; source value retained".into()
+                    } else {
+                        note.chars().take(160).collect::<String>()
+                    };
+                let warning = format!("Sketch: {note}");
+                if warnings.len() < MAX_IMPORT_WARNINGS - 1 || warnings.contains(&warning) {
+                    warnings.insert(warning);
+                } else {
+                    omitted = true;
+                }
+            }
+        }
+    }
+    if document.design_system.as_ref().is_some_and(|system| {
+        system
+            .sketch_containers
+            .contains_key("foreignSymbolsUnresolved")
+            || system
+                .sketch_containers
+                .contains_key(foreign_sets::UNRESOLVED)
+    }) {
+        warnings.insert(
+            "Sketch: external symbols without an embedded master remain source data.".into(),
+        );
+    }
+    if omitted {
+        warnings.insert(
+            "Sketch: additional compatibility notices omitted; inspect retained source fields."
+                .into(),
+        );
+    }
+    // Turn native Sketch shared-style links into executable kernel references.
+    // Keep unresolved IDs as source metadata rather than inventing definitions.
+    if let Some(system) = &mut document.design_system {
+        for shared in system
+            .styles
+            .values_mut()
+            .filter(|style| style.kind == "text")
+        {
+            if let Ok(mut style) =
+                serde_json::from_value::<crate::font::TextStyle>(shared.value.clone())
+            {
+                if style.font_id != "default" && !document.fonts.contains_key(&style.font_id) {
+                    style.font_id = "default".into();
+                }
+                crate::interop_resources::replace_shared_text_style(&mut shared.value, style)?;
+            }
+        }
+        for node in document.nodes.values_mut() {
+            if let Some(id) = node.style_refs.get("sketchSharedStyleID").cloned() {
+                let id = system
+                    .sketch_containers
+                    .get("sharedStyleIds")
+                    .and_then(|ids| ids.get(&id))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_owned();
+                if let Some(shared) = system.styles.get(&id) {
+                    let field = if shared.kind == "text" {
+                        "textStyle"
+                    } else {
+                        "fills"
+                    };
+                    if !node.sketch_layer_style_overridden
+                        && let Some(corners) = &shared.sketch_corners
+                    {
+                        corners.apply(node);
+                    }
+                    node.style_refs.insert(field.into(), id);
+                } else {
+                    warnings.insert(
+                        "Sketch: unresolved shared style reference retained as source metadata."
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    // Format metadata is opaque source data, never a variable binding or a
+    // shared-style property. Keep it outside the executable node contract.
+    let mut metadata = Map::new();
+    for node in document.nodes.values_mut() {
+        let mut bindings = BTreeMap::new();
+        node.bindings.retain(|key, value| {
+            if key.starts_with("sketch")
+                || key == crate::fig::weight::KEY
+                || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
+            {
+                bindings.insert(key.clone(), value.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let mut style_refs = BTreeMap::new();
+        node.style_refs.retain(|key, value| {
+            if key.starts_with("sketch") {
+                style_refs.insert(key.clone(), value.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !bindings.is_empty() || !style_refs.is_empty() {
+            metadata.insert(
+                node.id.clone(),
+                json!({"bindings":bindings,"styleRefs":style_refs}),
+            );
+        }
+    }
+    if !metadata.is_empty() {
+        document
+            .design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .insert("nodeMetadata".into(), Value::Object(metadata));
+        document.schema_version = document.schema_version.max(4);
+    }
+    swatches::admit(&mut document);
+    let pin = crate::abeezee_font::pin_imported_faces(&mut document);
+    for warning in pin.warnings {
+        warnings.insert(warning);
+    }
+    if !pin.unembedded_remain {
+        warnings.remove(crate::abeezee_font::UNEMBEDDED_FONT_WARNING);
+    }
+    let signatures: Vec<(String, Value)> = pin
+        .changed
+        .iter()
+        .filter_map(|id| {
+            document
+                .nodes
+                .get(id)
+                .map(|node| (id.clone(), text_layout_signature(node)))
+        })
+        .collect();
+    if let Some(layouts) = document
+        .design_system
+        .as_mut()
+        .and_then(|system| system.sketch_containers.get_mut("textSourceLayouts"))
+        .and_then(Value::as_object_mut)
+    {
+        for (id, signature) in signatures {
+            if let Some(source) = layouts.get_mut(&id).and_then(Value::as_object_mut) {
+                source.insert("signature".into(), signature);
+            }
+        }
+    }
+    document.validate().map_err(Error::InvalidDocument)?;
+    let warnings = warnings.into_iter().take(MAX_IMPORT_WARNINGS).collect();
+    Ok(SketchImportReport { document, warnings })
+}

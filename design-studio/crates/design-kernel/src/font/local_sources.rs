@@ -141,10 +141,9 @@ fn name_candidate_rank(path: &Path) -> u8 {
     u8::from(!(stem.contains("regular") || stem.contains("book") || stem.contains("normal")))
 }
 
-/// Fixed per-platform font roots. The kernel never accepts a caller-supplied
-/// directory: this is a runtime fallback for locally installed faces, not a
-/// file-read API.
-pub(super) fn system_roots() -> Vec<PathBuf> {
+/// Fixed per-platform standard font roots (without Windows custom registry
+/// directories). Shared by `design-kernel` and `design-desktop-backend`.
+pub fn standard_system_font_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -190,18 +189,35 @@ pub(super) fn system_roots() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        let fonts_dir = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .filter(|windir| windir.is_absolute())
-            .map(|windir| windir.join("Fonts"))
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
-        roots.push(fonts_dir.clone());
+        roots.push(windows_font_directory());
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let local = PathBuf::from(local);
             if local.is_absolute() {
                 roots.push(local.join("Microsoft").join("Windows").join("Fonts"));
             }
         }
+    }
+    roots
+}
+
+/// `%WINDIR%\Fonts`: the directory Windows registry font values are relative to.
+pub fn windows_font_directory() -> PathBuf {
+    std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .filter(|windir| windir.is_absolute())
+        .map(|windir| windir.join("Fonts"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"))
+}
+
+/// Fixed per-platform font roots. The kernel never accepts a caller-supplied
+/// directory: this is a runtime fallback for locally installed faces, not a
+/// file-read API.
+pub(super) fn system_roots() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut roots = standard_system_font_roots();
+    #[cfg(target_os = "windows")]
+    {
+        let fonts_dir = windows_font_directory();
         // Installers may register faces outside the standard directories.
         // Without this pass a registered family stays invisible to source
         // resolution and fallback even though the OS lists it.
@@ -231,14 +247,18 @@ const MAX_REGISTRY_DIRS: usize = 8;
 /// A registry font value is either a bare file name relative to the font
 /// directory or an absolute path / UNC share. Drive letters and UNC roots are
 /// detected by text so the rule does not depend on the compiling host.
-#[cfg(any(target_os = "windows", test))]
-fn registry_path_is_rooted(value: &str) -> bool {
+pub fn is_rooted_font_path(value: &str) -> bool {
     let bytes = value.as_bytes();
     let drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/');
     drive || value.starts_with("\\\\") || value.starts_with("//") || Path::new(value).is_absolute()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn registry_path_is_rooted(value: &str) -> bool {
+    is_rooted_font_path(value)
 }
 
 /// Directories the registry values resolve into. Both path separators are

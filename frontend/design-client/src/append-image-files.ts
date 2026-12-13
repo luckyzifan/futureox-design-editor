@@ -8,7 +8,7 @@ import { screenToWorld, type CanvasSize } from './canvas-camera'
 export type DecodedImportImage = { uri: string; width: number; height: number }
 export class StaleImageImport extends Error { constructor() { super('图片导入期间画布已变化，请重新导入'); this.name = 'StaleImageImport' } }
 export type DecodeImportImage = (file: File) => Promise<DecodedImportImage>
-async function readImportImage(file: File, diagnostic?: ImportDiagnostic): Promise<DecodedImportImage> {
+export async function readImportImage(file: File, diagnostic?: ImportDiagnostic): Promise<DecodedImportImage> {
   diagnostic?.stage(ImportStage.read)
   const image = await imageData(file)
   diagnostic?.stage(ImportStage.decode)

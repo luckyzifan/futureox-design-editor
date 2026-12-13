@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
+import { closePackagedElectron as closeApp } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
@@ -119,21 +119,6 @@ function launchEnv(profile, launch = {}) {
   if (launch.privateHome) return retainDisplayAuthority(env, launch.privateHome, existingXauthority())
   env.FUTUREOX_ACCEPTANCE_PROFILE = profile
   return env
-}
-
-async function closeApp(app) {
-  if (!app) return
-  const child = app.process()
-  let timer
-  try {
-    await Promise.race([
-      app.close().catch(() => {}),
-      new Promise(resolve => { timer = setTimeout(resolve, 12000) }),
-    ])
-  } finally {
-    clearTimeout(timer)
-    await stopTestTree(child).catch(() => {})
-  }
 }
 
 async function readCanvas(page) {
