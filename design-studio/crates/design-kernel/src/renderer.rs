@@ -5583,27 +5583,8 @@ impl Engine {
                 )?;
             }
         }
-        if pose_reuse {
-            self.cpu_geometry.store(
-                self.geo_revision,
-                &options.page_id,
-                pose_view,
-                pose_guard,
-                coverage_compatible,
-                prepared.clone(),
-            );
-        }
         if let Some(cache) = geometry.as_deref_mut() {
             cache.retire_if_finished();
-        }
-        if self.display_degrade {
-            if let Some(epoch) = epoch {
-                self.degrade_prepared = Some(DegradePrepared {
-                    epoch,
-                    guard: prepare_guard,
-                    map: prepared.clone(),
-                });
-            }
         }
         // Expand before clipping so offscreen content can contribute to filters.
         let max_halo = prepared
@@ -5956,22 +5937,23 @@ impl Engine {
                     }
                 }
                 self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
-                return Ok(output);
-            }
-            if draw_root.iter().all(|draw| *draw) {
-                painter.paint_siblings(&page.children, &mut targets, None, false, None)?;
+                Ok(output)
             } else {
-                let roots: Vec<String> = page
-                    .children
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| draw_root[*index])
-                    .map(|(_, id)| id.clone())
-                    .collect();
-                painter.paint_siblings(&roots, &mut targets, None, false, None)?;
+                if draw_root.iter().all(|draw| *draw) {
+                    painter.paint_siblings(&page.children, &mut targets, None, false, None)?;
+                } else {
+                    let roots: Vec<String> = page
+                        .children
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| draw_root[*index])
+                        .map(|(_, id)| id.clone())
+                        .collect();
+                    painter.paint_siblings(&roots, &mut targets, None, false, None)?;
+                }
+                self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
+                Ok(targets.into_iter().collect())
             }
-            self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
-            Ok(targets.into_iter().collect())
         } else {
             for (index, (root, output)) in page
                 .children
@@ -6002,6 +5984,24 @@ impl Engine {
             Ok(vec![target])
         };
         drop(painter);
+        // Move the prepared table into the active cache after the paint
+        // releases its borrow. A cancelled frame never retains its table.
+        if pose_reuse {
+            self.cpu_geometry.store(
+                self.geo_revision,
+                &options.page_id,
+                pose_view,
+                pose_guard,
+                coverage_compatible,
+                prepared,
+            );
+        } else if self.display_degrade && let Some(epoch) = epoch {
+            self.degrade_prepared = Some(DegradePrepared {
+                epoch,
+                guard: prepare_guard,
+                map: prepared,
+            });
+        }
         rendered
     }
 
