@@ -123,7 +123,12 @@ test('FIG Balance and ending truncation stay on the style and keep the source st
   expect(warnings.size).toBe(0)
 
   applyFigTextLayout(truncated.textStyle, { textWrapStyle: 'PRETTY', textTruncation: 'MIDDLE' }, warnings)
-  expect([...warnings]).toEqual(expect.arrayContaining([expect.stringContaining('PRETTY'), expect.stringContaining('MIDDLE')]))
+  expect(truncated.textStyle.wrapStyle).toBe('pretty')
+  expect([...warnings]).toEqual([expect.stringContaining('MIDDLE')])
+  applyFigTextLayout(truncated.textStyle, { textWrapStyle: 'AUTO' }, warnings)
+  expect(truncated.textStyle.wrapStyle).toBeUndefined()
+  applyFigTextLayout(truncated.textStyle, { textWrapStyle: 'UNKNOWN' }, warnings)
+  expect([...warnings]).toContainEqual(expect.stringContaining('UNKNOWN'))
 })
 
 test('FIG list lines become ordered or bullet text and checklist stays a named gap', () => {

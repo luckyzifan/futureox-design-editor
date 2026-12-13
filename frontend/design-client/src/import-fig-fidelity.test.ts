@@ -1091,14 +1091,14 @@ test('FIG image CROP transform, showShadowBehindNode knockout, NOISE, mixed-run 
   }
 })
 
-test('FIG re-export keeps the native layer typography fields and message types', () => {
+test.each(['BALANCE', 'PRETTY'] as const)('FIG re-export keeps %s and the native typography message types', wrap => {
   const toggles = {
     toggledOnOTFeatures: ['PCAP', 'CALT', 'SS01', 'SS20', 'CV99'],
     toggledOffOTFeatures: ['LIGA', 'KERN', 'CV01'],
   }
   const source = encoded({
     type: 'TEXT', textData: { characters: 'Balance across lines' }, fontSize: 21,
-    textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5,
+    textWrapStyle: wrap, textTruncation: 'ENDING', listSpacing: 6.5,
     ...toggles,
     fontVariations: [{ axisTag: 0x77647468, value: 90 }, { axisTag: 0x736c6e74, value: -8 }],
   })
@@ -1117,7 +1117,7 @@ test('FIG re-export keeps the native layer typography fields and message types',
   for (const name of ['fontVariations', 'textWrapStyle', 'listSpacing', ...Object.keys(toggles)])
     expect(fields.find(f => f[0] === name)).toEqual(signature(schema, 'NodeChange').fields.find(f => f[0] === name))
   const raw = decodeFig(bytes).data.nodeChanges.find((n: { type: string }) => n.type === 'TEXT')
-  expect(raw).toMatchObject({ textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5, ...toggles })
+  expect(raw).toMatchObject({ textWrapStyle: wrap, textTruncation: 'ENDING', listSpacing: 6.5, ...toggles })
   expect(raw.maxLines).toBeUndefined()
   // Independently round-trip the exported field values through the native
   // fixture's schema. This is not an external Figma application check.
@@ -1127,9 +1127,48 @@ test('FIG re-export keeps the native layer typography fields and message types',
     toggledOnOTFeatures: raw.toggledOnOTFeatures, toggledOffOTFeatures: raw.toggledOffOTFeatures,
   })
   const style = Object.values(importFig(encodedAgain).document.nodes).find(n => n.kind === 'text')!.textStyle
-  expect(style).toMatchObject({ wrapStyle: 'balance', truncation: 'ending', listSpacing: 6.5,
+  expect(style).toMatchObject({ wrapStyle: wrap.toLowerCase(), truncation: 'ending', listSpacing: 6.5,
     features: ['pcap', 'calt', 'ss01', 'ss20', 'cv99', '-liga', '-kern', '-cv01'],
     variations: [{ tag: 'wdth', value: 90 }, { tag: 'slnt', value: -8 }] })
+})
+
+test('FIG re-export preserves Pretty in a shared text style and explicit instance wrapping', () => {
+  const text = {
+    type: 'TEXT', name: 'Label', guid: guid(5), parentIndex: { guid: guid(4), position: 'a' },
+    size: { x: 80, y: 96 }, fontSize: 16, textAutoResize: 'HEIGHT', textWrapStyle: 'BALANCE',
+    textData: { characters: 'Alpha delta gamma. Last word.' },
+  }
+  const inputs = [
+    { type: 'SYMBOL', name: 'Example', guid: guid(4), parentIndex: { guid: guid(2), position: 'b' },
+      size: { x: 100, y: 100 } },
+    text,
+    ...['PRETTY', 'AUTO'].map((wrap, i) => ({
+      type: 'INSTANCE', name: wrap, guid: guid(6 + i), parentIndex: { guid: guid(2), position: '' + (i + 1) },
+      size: { x: 100, y: 100 }, symbolData: { symbolID: guid(4),
+        symbolOverrides: [{ guidPath: { guids: [guid(5)] }, textWrapStyle: wrap }],
+      },
+    })),
+  ]
+  const doc = importFig(encoded({ type: 'RECTANGLE' }, {}, [], inputs)).document
+  const label = Object.values(doc.nodes).find(n => n.name === 'Label')!
+  doc.designSystem ??= emptySystem()
+  doc.designSystem.styles['pretty-style'] = { name: 'Body Pretty', kind: 'text', value: { ...label.textStyle!, wrapStyle: 'pretty' } }
+
+  const exported = geometryKernel.export_fig_json(JSON.stringify(doc))
+  const records = decodeFig(exported).data.nodeChanges
+  expect(records.find((row: { name?: string }) => row.name === 'Body Pretty')).toMatchObject({ textWrapStyle: 'PRETTY' })
+  for (const name of ['PRETTY', 'AUTO']) {
+    const record = records.find((row: { name?: string }) => row.name === name)
+    expect(record.symbolData.symbolOverrides).toMatchObject([{ textWrapStyle: name }])
+  }
+  const reopened = importFig(exported).document
+  const styles = Object.values(reopened.designSystem!.styles)
+  expect(styles.find(s => s.name === 'Body Pretty')?.value).toMatchObject({ wrapStyle: 'pretty' })
+  for (const [name, wrap] of [['PRETTY', 'pretty'], ['AUTO', undefined]] as const) {
+    const instance = Object.values(reopened.nodes).find(n => n.name === name)!
+    const [override] = Object.values(instance.instance!.overrides)
+    expect((override.textStyle as typeof label.textStyle)?.wrapStyle).toBe(wrap)
+  }
 })
 
 test('FIG range axes round-trip in the native NodeChange dictionary without replacing inherited defaults', () => {

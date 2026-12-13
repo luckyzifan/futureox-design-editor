@@ -369,12 +369,14 @@ fn consumption_paths(
         "STACK_PADDING_RIGHT" => ready_path(layout_ready(template, fields), "layout.padding.1"),
         "STACK_PADDING_BOTTOM" => ready_path(layout_ready(template, fields), "layout.padding.2"),
         "STACK_PADDING_LEFT" => ready_path(layout_ready(template, fields), "layout.padding.3"),
-        "PARAGRAPH_SPACING" => {
-            ready_path(text_style_ready(template, fields), "textStyle.paragraphSpacing")
-        }
-        "PARAGRAPH_INDENT" => {
-            ready_path(text_style_ready(template, fields), "textStyle.paragraphIndent")
-        }
+        "PARAGRAPH_SPACING" => ready_path(
+            text_style_ready(template, fields),
+            "textStyle.paragraphSpacing",
+        ),
+        "PARAGRAPH_INDENT" => ready_path(
+            text_style_ready(template, fields),
+            "textStyle.paragraphIndent",
+        ),
         "MIN_WIDTH" => ready_path(sizing_ready(template, fields), "sizing.minWidth"),
         "MAX_WIDTH" => ready_path(sizing_ready(template, fields), "sizing.maxWidth"),
         "MIN_HEIGHT" => ready_path(sizing_ready(template, fields), "sizing.minHeight"),
@@ -450,7 +452,10 @@ fn bind_consumption_entries(
         if paths.iter().any(|path| {
             !crate::design_system::binding_accepts(
                 path,
-                vars.kind_by_id.get(&target).map(String::as_str).unwrap_or(""),
+                vars.kind_by_id
+                    .get(&target)
+                    .map(String::as_str)
+                    .unwrap_or(""),
             )
         }) {
             unsupported.insert(format!("{prefix}.{field}"));
@@ -496,7 +501,9 @@ fn variables_from(records: &BTreeMap<String, Value>) -> Variables {
         if str_of(record, "type") != Some("VARIABLE") {
             continue;
         }
-        let kind = super::document::fig_variable_kind(str_of(record, "variableResolvedType").unwrap_or(""));
+        let kind = super::document::fig_variable_kind(
+            str_of(record, "variableResolvedType").unwrap_or(""),
+        );
         out.kind_by_id.insert(id.clone(), kind.into());
         out.id_by_key.insert(id.clone(), id.clone());
         if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
@@ -898,7 +905,9 @@ fn apply_border_weights(
     unsupported: &mut BTreeSet<String>,
 ) {
     let has_indep = ov.get("borderStrokeWeightsIndependent").is_some();
-    let has_side = BORDER_WEIGHT_KEYS.iter().any(|(key, _)| ov.get(*key).is_some());
+    let has_side = BORDER_WEIGHT_KEYS
+        .iter()
+        .any(|(key, _)| ov.get(*key).is_some());
     if !has_indep && !has_side {
         return;
     }
@@ -914,7 +923,9 @@ fn apply_border_weights(
     let Some(template) = template else {
         return;
     };
-    if !crate::individual_stroke::supports_node(template) || stroke_count(Some(template), fields) == 0 {
+    if !crate::individual_stroke::supports_node(template)
+        || stroke_count(Some(template), fields) == 0
+    {
         if has_side && !has_indep {
             unsupported.insert("borderStrokeWeightsIndependent".into());
         }
@@ -1575,8 +1586,8 @@ fn apply_text(
                 style.wrap_style.clear();
                 changed = true;
             }
-            Some("BALANCE") => {
-                style.wrap_style = "balance".into();
+            Some(value @ ("BALANCE" | "PRETTY")) => {
+                style.wrap_style = value.to_ascii_lowercase();
                 changed = true;
             }
             Some(other) => {
@@ -1616,8 +1627,12 @@ fn apply_text(
             Some(multiplier) => {
                 style.line_height = multiplier;
                 style.line_height_pixels = if super::str_of(value, "units") == Some("PIXELS") {
-                    value["value"].as_f64().filter(|value| (0.1..=40960.).contains(value))
-                } else { None };
+                    value["value"]
+                        .as_f64()
+                        .filter(|value| (0.1..=40960.).contains(value))
+                } else {
+                    None
+                };
                 style.line_height_auto = false;
                 style.line_box_baseline = "figma-pixel-leading".into();
                 changed = true;
@@ -1759,19 +1774,31 @@ fn apply_text(
         .map(str::to_owned)
         .or_else(|| template.map(|node| node.text.clone()))
         .unwrap_or_default();
-    let override_characters = ov.get("textData").and_then(|data| data.get("characters")).is_some();
+    let override_characters = ov
+        .get("textData")
+        .and_then(|data| data.get("characters"))
+        .is_some();
     let mut runs: Vec<crate::font::TextRun> = if let Some(value) = fields.get("textRuns") {
         serde_json::from_value(value.clone()).unwrap_or_default()
     } else if override_characters {
         Vec::new()
     } else {
-        template.map(|node| node.text_runs.to_vec()).unwrap_or_default()
+        template
+            .map(|node| node.text_runs.to_vec())
+            .unwrap_or_default()
     };
     let before_runs = runs.clone();
     let before_list = (style.list.clone(), style.list_level);
     let mut list_notes = Vec::new();
     let text_data = ov.get("textData").cloned().unwrap_or(Value::Null);
-    super::apply_fig_text_lists(&mut style, &mut runs, &characters, &text_data, ov, &mut list_notes);
+    super::apply_fig_text_lists(
+        &mut style,
+        &mut runs,
+        &characters,
+        &text_data,
+        ov,
+        &mut list_notes,
+    );
     for note in list_notes {
         unsupported.insert(note);
     }
@@ -1797,9 +1824,13 @@ fn apply_export(
     ov: &Value,
     unsupported: &mut BTreeSet<String>,
 ) {
-    let Some(source) = ov.get("exportSettings") else { return; };
+    let Some(source) = ov.get("exportSettings") else {
+        return;
+    };
     let (settings, incomplete) = super::properties::export_settings_scale_only(source);
-    if incomplete { unsupported.insert("exportSettings".into()); }
+    if incomplete {
+        unsupported.insert("exportSettings".into());
+    }
     if !settings.is_empty() || source.as_array().is_some_and(Vec::is_empty) {
         fields.insert("exportSettings".into(), json!(settings));
     }
@@ -2049,8 +2080,10 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                 {
                     version = version.max(15);
                 }
-                if style.get("wrapStyle").and_then(Value::as_str) == Some("balance")
-                    || style.get("truncation").and_then(Value::as_str) == Some("ending")
+                if matches!(
+                    style.get("wrapStyle").and_then(Value::as_str),
+                    Some("balance" | "pretty")
+                ) || style.get("truncation").and_then(Value::as_str) == Some("ending")
                 {
                     version = version.max(37);
                 }
@@ -2189,12 +2222,11 @@ pub(super) fn import(
                     && !nested_with_existing_slot(target_id.as_str(), &slot_target_nodes)
                 {
                     let target = &doc.nodes[target_id];
-                    let target_key = target
-                        .component_key
-                        .as_ref()
-                        .unwrap_or(&target.id)
-                        .clone();
-                    let raw_name = str_of(def, "name").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&key);
+                    let target_key = target.component_key.as_ref().unwrap_or(&target.id).clone();
+                    let raw_name = str_of(def, "name")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&key);
                     let slot_name: String = raw_name.chars().take(128).collect();
                     if !target_key.is_empty()
                         && target_key != "$root"
@@ -2691,7 +2723,12 @@ pub(super) fn import(
                 apply_border_weights(&mut fields, ov, template, &mut unsupported);
             } else if STROKE_INPUTS.iter().any(|key| ov.get(*key).is_some()) {
                 if let Some(template_node) = template {
-                    if template_node.strokes.is_empty() && fields.get("styleRefs").and_then(|s| s.get("strokes")).is_none() {
+                    if template_node.strokes.is_empty()
+                        && fields
+                            .get("styleRefs")
+                            .and_then(|s| s.get("strokes"))
+                            .is_none()
+                    {
                         for key in STROKE_INPUTS {
                             if ov.get(*key).is_some() {
                                 unsupported.insert((*key).into());

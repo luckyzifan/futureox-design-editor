@@ -17,6 +17,21 @@ function fixture() {
   document.nodes = { [frame.id]: frame, [text.id]: text }; document.pages[0].children = [frame.id]
   return { document, frame, text }
 }
+it('exports the active text wrap policy in the CSS used by Dev Mode', () => {
+  const { document, text } = fixture()
+  document.schemaVersion = 37
+  for (const wrapStyle of ['auto', 'balance', 'pretty'] as const) {
+    text.textStyle = { ...defaultTextStyle(), wrap: true, wrapStyle }
+    const { css, scss } = exportDesignCode(document, { nodeIds: [text.id], syntax: 'scss' })
+    for (const output of [css, scss]) {
+      if (wrapStyle === 'auto') expect(output).not.toContain('text-wrap:')
+      else expect(output).toContain(`text-wrap:${wrapStyle}`)
+    }
+  }
+  text.textStyle = { ...defaultTextStyle(), wrap: false, wrapStyle: 'pretty' }
+  expect(exportDesignCode(document, { nodeIds: [text.id] }).css).not.toContain('text-wrap:')
+})
+
 describe('embedded image source export', () => {
   const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
   const source = (image: string) => ({ ...paint('#ffffff'), kind: 'image' as const, image })
