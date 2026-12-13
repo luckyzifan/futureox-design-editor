@@ -194,10 +194,10 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries, checkHighlight }: {
-  editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
-  showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
-  railNavigation?: boolean; onOpenLibraries?: () => void
+export function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight }: {
+  editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
+  showPages?: boolean; showDocumentTitle?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
+  railNavigation?: boolean; expandPages?: boolean; onOpenLibraries?: () => void
   checkHighlight?: ReadonlySet<string>
 }) {
   const text = useInterfaceText()
@@ -229,7 +229,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const setTab = (next: WorkspaceSection) => {
     if (next === rawTab) return true
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
-    setLocalTab(next); onSection?.(next)
+    if (onSection?.(next) === false) return false
+    setLocalTab(next)
     return true
   }
   const readDisclosure = () => {
@@ -887,10 +888,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
-      {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
+      {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {pageNameDialog}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
-        hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
+        hidden={uiMode === 'figma' && tab === 'assets'} defaultExpanded={expandPages} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
         <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}

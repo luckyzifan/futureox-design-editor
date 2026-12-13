@@ -5,16 +5,16 @@ import { modalTabStops, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
 import { useInterfacePreferences } from './interface-preference'
 
-type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
+type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; heading?: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
 /** One stable host for both layouts. Switching `uiMode` changes attributes
  * and the rail slot, never the React component type, so the Layers tree keeps
  * its scroll, disclosure and inline editing state. */
-export function LayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
+export function LayersWorkspace({ panelRef, rail, heading, navigation, resize, children, inactive }: LeftPanel) {
   const { uiMode } = useInterfacePreferences()
   return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host={uiMode === 'figma' ? 'figma-layers' : 'sketch-layers'}
     inert={uiMode === 'figma' ? inactive : undefined}>
-    {uiMode === 'figma' ? rail : null}{navigation}{children}{resize}
+    {uiMode === 'figma' && <>{heading}{rail}</>}{navigation}{children}{resize}
   </div>
 }
 
@@ -108,7 +108,8 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
         : (!sketch || layered) && titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
       {!sketch && zoom}
     </div>}
-    {sketchPrototype ? prototype : <div className="properties-content"
+    {sketch && layered ? <PropertyTabContent tab={tab}>{sketchPrototype ? prototype : children}</PropertyTabContent>
+      : <div className="properties-content"
       id={sketch ? (documentView ? undefined : 'design-properties') : (inspect ? undefined : `${tab}-properties`)}
       role={sketch ? (documentView ? undefined : 'region') : (inspect ? undefined : 'tabpanel')}
       aria-label={sketch ? (documentView ? label : titles?.design) : inspect}

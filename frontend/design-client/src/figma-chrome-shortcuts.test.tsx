@@ -80,8 +80,12 @@ async function press(target: EventTarget, key: string, init: KeyboardEventInit =
   await act(async () => target.dispatchEvent(event))
   return event
 }
-const rail = (title: string) => document.querySelector<HTMLButtonElement>(`.workspace-rail [title="${title}"]`)!
-const sidebarHeading = () => document.querySelector('.layer-heading h2')?.textContent
+const sidebarControl = (title: string) => {
+  const tab = title === '页面与图层' ? 'layers' : title === '组件与资源' ? 'assets' : undefined
+  return (tab ? document.querySelector<HTMLButtonElement>(`.layer-tabs [id$="-${tab}-tab"]`) : null)
+    ?? document.querySelector<HTMLButtonElement>(`.workspace-rail [title="${title}"]`)!
+}
+const sidebarHeading = () => document.querySelector('.layer-heading [aria-selected="true"], .layer-heading h2')?.textContent
 
 test('F6 and Shift+F6 traverse visible workspace regions in both directions without editing', async () => {
   await render()
@@ -96,8 +100,8 @@ test('F6 and Shift+F6 traverse visible workspace regions in both directions with
   document.querySelector<HTMLElement>('.workspace-rail')!.style.display = 'flex'
   const expected = [
     canvas(),
-    document.querySelector<HTMLButtonElement>('.document-title .brand')!,
-    document.querySelector<HTMLButtonElement>('.workspace-rail [aria-pressed="true"]')!,
+    document.querySelector<HTMLButtonElement>('.figma-docked-document .brand')!,
+    document.querySelector<HTMLButtonElement>('.layer-tabs [aria-selected="true"]')!,
     visibleButton('.header-right button'),
     document.querySelector<HTMLButtonElement>('.properties-workspace [aria-selected="true"], .properties-workspace [aria-pressed="true"]')!,
     document.querySelector<HTMLButtonElement>('.floating-toolbar [aria-pressed="true"]')!,
@@ -182,14 +186,14 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   doc.pages[0].children = [shape.id]
   await act(async () => { editor!.load(doc); editor!.select([shape.id]); canvas().focus() })
   const before = editor!.authoredDocument, version = editor!.state.version
-  expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('true')
-  expect(rail('组件与资源').getAttribute('aria-pressed')).toBe('false')
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('false')
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="图层面板"]')!.click())
   expect(shell().classList.contains('chrome-hide-layers')).toBe(true)
 
   await press(canvas(), '¡', { code: 'Digit1', altKey: true })
   expect(shell().classList.contains('chrome-hide-layers')).toBe(false)
-  expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   expect(sidebarHeading()).toBe('图层')
   expect(document.querySelector('.layers-pages[hidden]')).toBeNull()
   expect(document.querySelector('.layers-panel')!.getAttribute('aria-label')).toBe('页面与图层')
@@ -198,8 +202,8 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   expect(shell().classList.contains('chrome-hide-layers')).toBe(true)
 
   await press(canvas(), '™', { code: 'Digit2', altKey: true })
-  expect(rail('组件与资源').getAttribute('aria-pressed')).toBe('true')
-  expect(sidebarHeading()).toBe('资源')
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarHeading()).toBe('组件')
   expect(document.querySelector('.layers-pages[hidden]')).not.toBeNull()
   expect(document.querySelector('.layers-panel')!.getAttribute('aria-label')).toBe('组件资源')
   expect(shell().classList.contains('chrome-hide-layers')).toBe(false)
@@ -208,9 +212,9 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   const name = document.querySelector<HTMLInputElement>('[aria-label="文档名称"]')!
   await act(async () => name.focus())
   await press(name, '™', { code: 'Digit2', altKey: true })
-  expect(rail('组件与资源').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
   await press(name, '¡', { code: 'Digit1', altKey: true })
-  expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('false')
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('false')
   await press(name, '£', { code: 'Digit3', altKey: true })
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 
@@ -232,10 +236,10 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
 
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
   await press(canvas(), '1', { code: 'Digit1', altKey: true })
-  expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   expect(shell().classList.contains('chrome-hide-layers')).toBe(false)
   await press(canvas(), '2', { code: 'Digit2', ctrlKey: true })
-  expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   await press(canvas(), '3', { code: 'Digit3', altKey: true })
   expect(document.querySelector('.design-tools-tabs [aria-pressed=true]')?.textContent).toBe('组件库')
   await press(document.activeElement!, 'Escape')
@@ -245,7 +249,7 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   const unregister = registerPendingEdit(editor!, { dirty: () => true, commit })
   try {
     await press(canvas(), '2', { code: 'Digit2', altKey: true })
-    expect(rail('页面与图层').getAttribute('aria-pressed')).toBe('true')
+    expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
     expect(editor!.authoredDocument).toBe(before)
   } finally { unregister() }
   expect(editor!.authoredDocument).toBe(before)
@@ -389,7 +393,7 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
   await render()
   const current = editor!
-  await act(async () => { current.load(blank('Code shortcut')); canvas().focus() })
+  await act(async () => { current.load(blank('Code shortcut')); interfacePreference.set({ leftOpen: false }); canvas().focus() })
   const before = current.authoredDocument
   const codeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="代码块"]')
   const brushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="画笔"]')

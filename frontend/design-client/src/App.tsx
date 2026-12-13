@@ -2345,10 +2345,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const switchWorkspaceSection = (section: WorkspaceSection) => {
-    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
     setVariableWorkspace(null)
     setShowToolPanel(false)
     setWorkspaceSection(section); setShowLayers(true); setUiMinimized(false)
+    return true
   }
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -2369,6 +2370,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !source && showLayers && !uiMinimized && !uiHidden && !showHome
+  function figmaFileButton(docked: boolean) {
+    return <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
+            <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
+            {!docked && <strong>Futureox Design</strong>}
+            <ChevronDown size={13} />
+          </button>
+  }
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockOpen
   const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
   vectorLatch.current = vectorChrome.latched
@@ -2435,6 +2443,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev,
       activate: () => chooseTool(item.id),
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
+    { label: toolbarText.utilityTools, items: [
+      ...utilityTools.map(({ id, label, icon, key }) => ({
+        label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool(id),
+      })),
+      { label: codeToolLabel, icon: Braces, shortcut: codeToolKey, disabled: toolbarDisabled || figmaDev, activate: () => chooseTool('code-block') },
+    ] },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
@@ -2514,6 +2528,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       resourcesLabel={resourcesLabel}
       handToolLabel={handToolLabel}
       codeToolLabel={codeToolLabel}
+      sidebarUtilities={figmaNameInSidebar && !figmaDraw}
       codeToolKey={codeToolKey}
       figmaZoom={figmaZoom}
       placeVideoInput={placeVideoInput}
@@ -2707,11 +2722,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
-          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
-            <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
-            <strong>Futureox Design</strong>
-            <ChevronDown size={13} />
-          </button>
+          {!figmaNameInSidebar && figmaFileButton(false)}
           <button type="button" className="document-location" title={desktopSession?.supportsWorkspace ? menuText.openLibrary : undefined}
             aria-haspopup={desktopSession?.supportsWorkspace ? 'dialog' : undefined} onClick={openPersistentLibrary}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
           <b>/</b>
@@ -2816,7 +2827,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
             <button type="button" onClick={enterHome}><FolderOpen size={15} />{menuText.localHome}</button>
-            {uiMode === 'sketch' && <button type="button" className="compact-library-entry" onClick={() => { setMenu(false); openPersistentLibrary() }}>
+            {uiMode === 'sketch' && <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>
               {desktopSession ? menuText.localDesign : menuText.myDesigns}
             </button>}
             <button type="button" onClick={openSettings}><SettingsIcon size={15} />{panelText.settingsTitle}</button>
@@ -3128,7 +3139,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
-          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection}
+          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}</div>}
+          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} dockedSections={figmaNameInSidebar && !showToolPanel}
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
             agents={agentLauncher} toolsTrigger={toolsRailTrigger} onTools={() => {
               if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
@@ -3147,18 +3159,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
           resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />}>
           {uiMode === 'figma' && showToolPanel ? <WorkspaceTools
-            title={figmaNameInSidebar && <div className="layers-document-title">{documentNameField}{uiCollapseButton}</div>}
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
-            railNavigation={uiMode === 'figma' && !source}
-            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
-            documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
+            railNavigation={uiMode === 'figma' && !source && !figmaNameInSidebar}
+            expandPages={uiMode === 'figma' && !source}
+            showDocumentTitle={!figmaNameInSidebar}
+            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -3206,7 +3218,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
           tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
-          onTab={uiMode === 'figma' ? setPropertiesTab : switchSketchProperties}
+          onTab={uiMode === 'figma' ? setPropertiesTab : source ? undefined : switchSketchProperties}
           titles={panelText} inspect={uiMode === 'figma' && figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
