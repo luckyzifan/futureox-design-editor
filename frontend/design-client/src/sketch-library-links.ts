@@ -9,9 +9,11 @@ import { placeAsset, assetTree } from './sketch-asset-actions'
 import { cloneValue } from './draft'
 import { captureLayerStyle } from './sketch-layer-style'
 import { createSketchSwatch } from './sketch-swatch'
+import { variableValue } from './design-system'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
 type ForeignStyle = { libraryID: string; remoteStyleID?: string; localSharedStyle?: { do_objectID: string } }
+type ForeignSwatch = { libraryID: string; remoteSwatchID?: string; localSwatch?: { do_objectID: string } }
 
 // The actual source file is supplied by the user, never by file paths embedded
 // in Sketch or FD metadata. The digest ties it to a particular installed release.
@@ -44,6 +46,19 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
   if (category === 'layer' || category === 'text' || category === 'color') {
     const i = id.indexOf('/')
     if (i > 0) return ref(id.slice(0, i), id.slice(i + 1))
+    if (category === 'color') {
+      const swatches = system.sketchContainers?.foreignSwatches as ForeignSwatch[] | undefined
+      const wireMap = system.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+      const targetUpper = (wireMap?.[id] ?? id).toUpperCase()
+      const source = Array.isArray(swatches)
+        ? swatches.find(row => {
+            const localId = row.localSwatch?.do_objectID?.toUpperCase()
+            return localId === id.toUpperCase() || localId === targetUpper
+          })
+        : undefined
+      if (source?.libraryID) return ref(source.libraryID.toLowerCase(), source.remoteSwatchID)
+      return
+    }
     const styles = system.sketchContainers?.[category === 'text' ? 'foreignTextStyles' : 'foreignLayerStyles'] as
       ForeignStyle[] | undefined
     const source = Array.isArray(styles) ? styles.find(row => row.localSharedStyle?.do_objectID === id) : undefined
@@ -171,13 +186,23 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
     const key = link.id
     if (link.category === 'color') {
       const v = s.variables[key]
+      const collection = v ? s.collections[v.collection] : undefined
+      const raw = v && collection ? v.values[collection.defaultMode] : undefined
+      let color = typeof raw === 'string' ? raw : undefined
+      if (!color && v?.kind === 'color' && raw && typeof raw === 'object') {
+        try {
+          const resolved = variableValue(s, key)
+          if (typeof resolved === 'string') color = resolved
+        } catch {}
+      }
       if (
         v?.kind !== 'color' ||
-        s.collections[v.collection].modes.length !== 1 ||
-        typeof v.values.Default !== 'string'
+        !collection ||
+        collection.modes.length !== 1 ||
+        typeof color !== 'string'
       )
         throw Error('无法转换此颜色变量')
-      resultId = createSketchSwatch(draft, v.name, v.values.Default)
+      resultId = createSketchSwatch(draft, v.name, color)
       if (v.description) s.variables[resultId].description = v.description
     } else if (link.category === 'text' || link.category === 'layer') {
       resultId = uid().toUpperCase()

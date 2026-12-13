@@ -300,7 +300,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (clickReset.current) { clearTimeout(clickReset.current); clickReset.current = undefined }
     suppressClick.current = false
   }
-  const armTrailingClickSuppression = () => {
+  const armTrailingClickSuppression = (awaitPointerUp = false) => {
     clearTrailingClickSuppression()
     suppressClick.current = true
     const swallow = (clickEvent: MouseEvent) => {
@@ -309,25 +309,40 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       clickEvent.stopImmediatePropagation()
       clearTrailingClickSuppression()
     }
+    const scheduleClear = () => {
+      if (clickReset.current) clearTimeout(clickReset.current)
+      clickReset.current = setTimeout(clearTrailingClickSuppression, 120)
+    }
     // A new press starts its own interaction, including on another control.
     window.addEventListener('pointerdown', clearTrailingClickSuppression, true)
     window.addEventListener('click', swallow, true)
+    if (awaitPointerUp) {
+      window.addEventListener('pointerup', scheduleClear, true)
+      window.addEventListener('pointercancel', scheduleClear, true)
+    }
     trailingClickCleanup.current = () => {
       window.removeEventListener('pointerdown', clearTrailingClickSuppression, true)
       window.removeEventListener('click', swallow, true)
+      window.removeEventListener('pointerup', scheduleClear, true)
+      window.removeEventListener('pointercancel', scheduleClear, true)
     }
-    clickReset.current = setTimeout(clearTrailingClickSuppression, 120)
+    if (!awaitPointerUp) scheduleClear()
   }
   const cancelPointerDrag = (keepRange = false) => {
     const active = pointerDrag.current, payload = dragged.current
     pointerDrag.current = null; dragged.current = null; setDrop(null)
     setLayerDropPage(undefined)
-    if (active?.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture?.(active.pointer)
+    try {
+      if (active?.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture?.(active.pointer)
+    } catch {}
+    if (!keepRange && active?.moved) armTrailingClickSuppression(true)
     if (!keepRange && active?.moved && active.range && payload &&
         payload.session === editor.sessionGeneration && payload.page === editor.state.page &&
         payload.document === editor.state.doc.id && payload.revision === editor.state.version)
       editor.select(active.range.initial)
   }
+  const cancelPointerDragRef = useRef(cancelPointerDrag)
+  cancelPointerDragRef.current = cancelPointerDrag
   const handleLostLayerCapture = (event: React.PointerEvent) => {
     if (sweep.current) { sweep.current = null; setSweepView(null) }
     const active = pointerDrag.current
@@ -336,11 +351,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }
   useEffect(() => () => { clearTrailingClickSuppression() }, [])
   useEffect(() => {
-    const cancel = () => cancelPointerDrag()
+    const cancel = () => cancelPointerDragRef.current()
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && pointerDrag.current) { event.preventDefault(); event.stopImmediatePropagation(); cancel() } }
+    const releaseUncaptured = (event: PointerEvent) => {
+      const active = pointerDrag.current
+      if (active && event.pointerId === active.pointer && !active.moved) cancelPointerDragRef.current(true)
+    }
     window.addEventListener('blur', cancel)
     window.addEventListener('keydown', key, true)
-    return () => { window.removeEventListener('blur', cancel); window.removeEventListener('keydown', key, true) }
+    window.addEventListener('pointerup', releaseUncaptured)
+    window.addEventListener('pointercancel', releaseUncaptured)
+    return () => {
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('pointerup', releaseUncaptured)
+      window.removeEventListener('pointercancel', releaseUncaptured)
+    }
   }, [])
   const rowExpandedNow = (target: string) => {
     const node = editor.state.doc.nodes[target]
@@ -382,7 +408,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 4) return
     // Capture a drag on the persistent list so virtualization cannot end it.
     // Plain clicks must keep their original row as the event target.
-    if (!active.moved && allowScroll) active.target.setPointerCapture?.(event.pointerId)
+    if (!active.moved && allowScroll) {
+      try { active.target.setPointerCapture?.(event.pointerId) } catch {}
+    }
     event.preventDefault()
     const underPointer = document.elementFromPoint?.(event.clientX, event.clientY)
     if (active.range) {
@@ -412,7 +440,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const wasMoved = active.moved
     if (!wasMoved) editor.select(payload.pageSelection ?? payload.ids)
     active.moved = true
-    const pageRow = uiMode === 'sketch' ? underPointer?.closest<HTMLElement>('[data-layer-drop-page]') : undefined
+    const pageRow = underPointer?.closest<HTMLElement>('[data-layer-drop-page]')
     active.targetPage = undefined
     if (pageRow && panel.current?.contains(pageRow)) {
       const target = pageRow.dataset.layerDropPage
@@ -767,10 +795,20 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (editor.selectionSplitsLocked()) return selection
     return isEffectivelyLocked(doc, id, editor.parentMap()) ? [id] : editor.topSelection()
   }
-  function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean) {
-    const node = editor.state.doc.nodes[id]
-    if (!node) return false
-    return node[kind] !== value
+  function hasAncestorIn(id: string, ancestors: ReadonlySet<string>, parents: ReadonlyMap<string, string>) {
+    for (let parent = parents.get(id); parent; parent = parents.get(parent))
+      if (ancestors.has(parent)) return true
+    return false
+  }
+  function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean, activeIds?: readonly string[]) {
+    const doc = editor.state.doc, node = doc.nodes[id]
+    if (!node || node[kind] === value) return false
+    if (kind === 'locked' && value) {
+      const parents = editor.parentMap(doc)
+      if (hasLockedAncestor(doc, id, parents)) return false
+      if (activeIds?.length && hasAncestorIn(id, new Set(activeIds), parents)) return false
+    }
+    return true
   }
   function activateLayerToggle(event: React.MouseEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
@@ -802,8 +840,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!active || event.pointerId !== active.pointer) return
     const row = document.elementFromPoint?.(event.clientX, event.clientY)?.closest<HTMLElement>('[data-layer-id]')
     const id = row?.dataset.layerId
-    if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value)) return
-    const next = { ...active, ids: [...active.ids, id] }
+    if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value, active.ids)) return
+    const nextIds = active.kind === 'locked' && active.value
+      ? [...active.ids.filter(existing => !hasAncestorIn(existing, new Set([id]), editor.parentMap())), id]
+      : [...active.ids, id]
+    const next = { ...active, ids: nextIds }
     sweep.current = next
     setSweepView(next)
   }
@@ -814,7 +855,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     setSweepView(null)
     // A release outside the list is not an authoritative batch toggle.
     const bounds = list.current?.getBoundingClientRect()
-    if (bounds && (event.clientX < bounds.left || event.clientX > bounds.right ||
+    if (bounds && bounds.width > 0 && bounds.height > 0 && (event.clientX < bounds.left || event.clientX > bounds.right ||
         event.clientY < bounds.top || event.clientY > bounds.bottom)) return
     if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version || !commitPendingEdits(editor)) return
     const label = active.ids.length > 1
@@ -830,9 +871,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     })
   }
   function collapseAllLayers() {
-    const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()
+    const next = new Map<string, boolean>()
     for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
-    for (const id of s.selection) for (let parent = parents.get(id); parent && s.doc.nodes[parent]; parent = parents.get(parent)) next.set(parent, true)
     setDisclosure(old => ({ ...old, [uiMode]: next }))
   }
   const collapseLayers = useRef(collapseAllLayers)
@@ -974,8 +1014,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           {rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
               layerParents = editor.parentMap(s.doc),
+              sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? new Set(sweepView.ids) : null,
               ownLocked = sweepView?.kind === 'locked' && sweepView.ids.includes(id) ? sweepView.value : n.locked,
-              inheritedLocked = !ownLocked && hasLockedAncestor(s.doc, id, layerParents),
+              inheritedLocked = !ownLocked && (hasLockedAncestor(s.doc, id, layerParents) || (!!sweepLockSet && hasAncestorIn(id, sweepLockSet, layerParents))),
               shownLocked = ownLocked || inheritedLocked,
               ownVisible = sweepView?.kind === 'visible' && sweepView.ids.includes(id) ? sweepView.value : n.visible,
               inheritedHidden = ownVisible && hasHiddenAncestor(s.doc, id, layerParents),
@@ -1085,7 +1126,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
-                    pageSelection: uiMode === 'sketch' ? selected ? [...editor.state.selection] : [id] : undefined }
+                    pageSelection: selected ? [...editor.state.selection] : [id] }
                   const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
                     (event.target as Element).closest('.layer-name:not(.layer-rename)')
                   const capture = list.current ?? event.currentTarget

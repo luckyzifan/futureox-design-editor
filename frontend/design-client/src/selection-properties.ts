@@ -50,7 +50,23 @@ export function setNodePosition(node: DesignNode, axis: 'x' | 'y', value: number
 export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', value: number, doc?: DesignDocument, resolvedUnits?: PropertyUnits, anchor: SketchAnchor | Constraints = 0) {
   const nodeUnits = resolvedUnits ?? (doc ? propertyUnits(doc, node.id) : undefined)
   const units = nodeUnits?.[axis] ?? 1
-  const ratio = value / Math.max(1e-10, selectionMetric(node, axis, doc, nodeUnits))
+  if (!Number.isFinite(value) || value <= 0) throw new Error('图层尺寸必须为正数')
+  const current = selectionMetric(node, axis, doc, nodeUnits)
+  if (current <= 1e-6) {
+    // A zero-extent axis (e.g. a horizontal line with height 0) has no valid
+    // aspect ratio; scaling by value / 1e-10 would blow up the orthogonal axis
+    // or translation and roll back the whole batch.
+    if (node.kind !== 'group' && !node.network && !node.vectorGeometry) {
+      const scale = axis === 'width' ? Math.hypot(node.transform[0], node.transform[1]) : Math.hypot(node.transform[2], node.transform[3])
+      if (Number.isFinite(scale) && scale > 0) node[axis] = value / (units * scale)
+      if (node.sizing || node.kind === 'text') {
+        node.sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' }
+      }
+      if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: true }
+    }
+    return
+  }
+  const ratio = value / current
   if (!Number.isFinite(ratio) || ratio <= 0) throw new Error('图层尺寸必须为正数')
   const sx = axis === 'width' || node.constrainProportions ? ratio : 1
   const sy = axis === 'height' || node.constrainProportions ? ratio : 1

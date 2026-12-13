@@ -77,6 +77,8 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
     if (p.kind==='solid') visit(path+'.color',p,true)
     if (['linear','radial','angular','diamond'].includes(p.kind))
       p.stops.forEach((stop,i)=>visit(path+'.stops.'+i+'.color',stop,false))
+    if (p.kind==='mesh' && p.mesh)
+      p.mesh.points.forEach((pt,i)=>visit(path+'.mesh.points.'+i+'.color',pt,false))
   }
   n.fills.forEach((p,i)=>paint(p,'fills.'+i))
   n.strokes.forEach((s,i)=>paint(s.paint,'strokes.'+i+'.paint'))
