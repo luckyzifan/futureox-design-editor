@@ -3354,8 +3354,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                   } catch(error) {
-                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) &&
+                        !/GPU surface budget exceeded|GPU.*预算超限/.test(String(error))) throw error
                   } finally {
                     if (captured?.gpuTile) driver.releasePresented?.([captured.gpuTile])
                     captured?.bitmap?.close()
@@ -3462,8 +3462,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     }
                   }
                 } catch(error) {
-                  if(!isDisplayBudgetError(error)&&!isCompilerSpatialBudget(error)&&
-                    !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error)))throw error
+                  if(!isDisplayBudgetError(error)&&!isCompilerSpatialBudget(error)&&!isSamplingFieldBudget(error)&&
+                    !/GPU surface budget exceeded|GPU.*预算超限/.test(String(error)))throw error
                 } finally {
                   if (repairWait !== packetWait) packetWaits.delete(repairWait)
                   repair?.cancel()
@@ -3576,7 +3576,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   return
                 } catch (error) {
                   if (!previewCurrent() || String(error).includes('PREVIEW_CANCELLED')) throw error
-                  const budgetFallback = isDisplayBudgetError(error) || isCompilerSpatialBudget(error) ||
+                  const budgetFallback = isDisplayBudgetError(error) || isCompilerSpatialBudget(error) || isSamplingFieldBudget(error) ||
                     /GPU surface budget exceeded|GPU.*预算超限|Invalid GPU tile viewport|Exact commit capture unavailable|Invalid native capture/.test(String(error))
                   if (!budgetFallback) throw error
                   if (wholeViewportCapture && wholeViewportBudgetKey) {
@@ -3923,8 +3923,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     repair.cancel()
                     repair = undefined
                     if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) &&
+                        !/GPU surface budget exceeded|GPU.*预算超限/.test(String(error))) throw error
                   }
                 }
                 return compileTile(tile)
@@ -3953,8 +3953,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   const parts = compileParts(copyParts(repairPlan.damage.rects,camera,target.width,target.height),{x,y})
                   work = () => compileTile(target,demand,parts).catch(error => {
                     if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) &&
+                        !/GPU surface budget exceeded|GPU.*预算超限/.test(String(error))) throw error
                     return compileTile(target)
                   })
                 } else return
@@ -4108,8 +4108,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                   } catch (error) {
-                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) &&
+                        !/GPU surface budget exceeded|GPU.*预算超限/.test(String(error))) throw error
                   } finally {
                     repair?.cancel()
                     if (partial?.gpuTile) repairDriver.releasePresented?.([partial.gpuTile])

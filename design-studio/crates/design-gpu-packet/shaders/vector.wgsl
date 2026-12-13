@@ -1747,7 +1747,7 @@ fn tintAtopPixel(b:vec4<f32>)->vec4<f32>{
  let s=u(7);if(s.a<=0.||b.a<=1e-10){return b;}
  let mode=i32(u(4).y);
  if(mode==0){return vec4<f32>(s.rgb*b.a+b.rgb*(1.-s.a),b.a);}
- if(mode==18){let da=b.a;return vec4<f32>(min(addRN(b.rgb,mulRN(s.rgb,vec3<f32>(da))),vec3<f32>(da)),da);}
+ if(mode==18){let da=b.a;let sum=vec3<f32>(addRN(b.r,mulRN(s.r,da)),addRN(b.g,mulRN(s.g,da)),addRN(b.b,mulRN(s.b,da)));return vec4<f32>(min(sum,vec3<f32>(da)),da);}
  let mixed=over(vec4<f32>(b.rgb/b.a,1.),s,mode);
  return vec4<f32>(mixed.rgb*b.a,b.a);
 }

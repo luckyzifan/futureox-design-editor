@@ -1315,6 +1315,116 @@ fn halo(n: &Node, m: Transform) -> i32 {
     crate::geometry_snapshot::effect_halo(n,m)
 }
 
+/// Per-node sampling/parameter grids store four `f32` values per pixel and are
+/// bounded at 64 MiB (`16,777,216` floats = `4,194,304` pixels).
+const SAMPLING_FIELD_PIXEL_LIMIT: usize = 4_194_304;
+
+/// Default host working-set, in pixels of `rgba32float`. This does not replace
+/// the 16,777,216 single-surface cap: analytic frames keep five active surfaces
+/// and coherent four-sample frames keep eight.
+fn display_working_set_pixel_limit(profile: crate::fidelity::RasterProfile) -> u64 {
+    let surfaces: u64 = if profile == crate::fidelity::RasterProfile::Analytic { 5 } else { 8 };
+    (1024 * 1024 * 1024) / (surfaces * 16)
+}
+
+fn page_has_oversized_sampled_paint(
+    doc: &Document,
+    roots: &[String],
+    extent: Rect,
+    prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+) -> bool {
+    fn visit(
+        doc: &Document,
+        id: &str,
+        extent: Rect,
+        prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+    ) -> bool {
+        let Some(node) = doc.nodes.get(id) else { return false };
+        if !node.visible || node.opacity <= 0. {
+            return false;
+        }
+        let Some(entry) = prepared.get(id) else { return false };
+        let clipped = entry.bounds.intersect(extent);
+        if clipped.empty() {
+            return false;
+        }
+        let sampled = node.fills.iter().any(|p| p.visible && p.kind != "solid")
+            || node.tint_paint().is_some_and(|p| p.visible && p.kind != "solid")
+            || node.strokes.iter().any(|s| s.visible && s.paint.visible && s.paint.kind != "solid");
+        if sampled && clipped.pixels() > SAMPLING_FIELD_PIXEL_LIMIT {
+            return true;
+        }
+        node.render_children()
+            .iter()
+            .any(|child| visit(doc, child, extent, prepared))
+    }
+    roots.iter().any(|id| visit(doc, id, extent, prepared))
+}
+
+/// Uniform `viewport.expand(max_halo)` pads every side by the largest blur,
+/// even when that blur belongs to a small shape inside the view. Walk visible
+/// branches with inherited ancestor/backdrop read demand so the allocated frame
+/// covers the viewport plus every intersecting effect's actual support.
+fn tight_display_extent(
+    doc: &Document,
+    roots: &[String],
+    viewport: Rect,
+    prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+) -> Rect {
+    fn visit(
+        doc: &Document,
+        id: &str,
+        demand: Rect,
+        prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+        extent: &mut Rect,
+    ) {
+        let Some(node) = doc.nodes.get(id) else { return };
+        if !node.visible || node.opacity <= 0. {
+            return;
+        }
+        let Some(entry) = prepared.get(id) else { return };
+        if entry.bounds.empty() || entry.bounds.intersect(demand).empty() {
+            return;
+        }
+        let own = entry.halo.saturating_add(2);
+        if node.effects.iter().any(|e| {
+            e.visible && matches!(e.kind.as_str(), "background-blur" | "glass")
+        }) {
+            let out = backdrop_output_bounds(node, entry).intersect(demand);
+            if !out.empty() {
+                *extent = extent.union(out.expand(own));
+            }
+        }
+        let support = entry.bounds.checked_intersect(demand.expand(own));
+        if node.render_children().is_empty()
+            || entry.halo > 0
+            || node.mask
+            || doc.mask_child(node).is_some()
+        {
+            if let Some(s) = support
+                && !s.empty()
+            {
+                *extent = extent.union(s);
+            }
+        }
+        let child_demand = if entry.halo > 0 {
+            support.unwrap_or(demand)
+        } else {
+            demand
+        };
+        if !child_demand.empty() {
+            for child in node.render_children() {
+                visit(doc, child, child_demand, prepared, extent);
+            }
+        }
+    }
+    let mut extent = viewport;
+    for id in roots {
+        visit(doc, id, viewport, prepared, &mut extent);
+    }
+    extent
+}
+
 /// Source support for a managed analytic glass leaf, in device pixels.
 ///
 /// The ordinary halo also covers distance-field construction and is deliberately
@@ -1689,7 +1799,7 @@ fn foreground_region_supported(
             [region.x,region.y,region.right(),region.bottom()].iter().all(|v|
                 i64::from(*v).abs()+i64::from(halo(n,p.matrix))+2<=1_048_576)
     });
-    if n.effects.iter().any(|e| e.visible &&
+    if n.effects.iter().any(|e| e.visible && !crate::fidelity::sketch_gaussian_identity(doc, n, e) &&
         (!(matches!(e.kind.as_str(), "blur" | "shadow" | "inner-shadow") ||
             // Colour controls transform just this foreground texel. They do
             // not make a neighbouring layer's shadow a full-scene capture.
@@ -4121,21 +4231,42 @@ impl Engine {
         let analytic = analytic_repair
             .then(|| analytic_regions::plan(doc, &page.children, viewport, extent, &prepared, root_background))
             .flatten();
+        let display_working_set_exceeded = !properties.has_zoom
+            && options.view.zoom < 32.
+            && options.pixel_preview.is_none()
+            && options.animation.is_none()
+            && !options.raster_profile.is_export()
+            && ((extent.pixels() as u64) > display_working_set_pixel_limit(options.raster_profile)
+                || (extent.pixels() > SAMPLING_FIELD_PIXEL_LIMIT
+                    && page_has_oversized_sampled_paint(doc, &page.children, extent, &prepared)));
         if let Some(plan) = &analytic {
             extent = plan.root;
             painter_support = None;
             regional_foreground = false;
-        } else if !regional_foreground && (analytic_repair || unmanaged_tile && extent.pixels() > 16_777_216) {
-            // A small focus crop can fit the whole-surface pixel budget while
-            // still requiring the regional operator's wider sigma domain.
+        } else if !regional_foreground
+            && (analytic_repair
+                || display_working_set_exceeded
+                || unmanaged_tile && extent.pixels() > 16_777_216)
+        {
+            // A small focus crop or inner-shadow shape can fit the 16M single-
+            // surface ceiling while uniform padding pushes the multi-surface
+            // working set past 1 GiB or inflates a sibling image/gradient field
+            // past 64 MiB.
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
-            let proved = page.children.iter().all(|id| foreground_region_supported(
-                doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile));
+            let proved = metadata.noise_guard.is_none()
+                && page.children.iter().all(|id| foreground_region_supported(
+                    doc, id, viewport, &prepared, coherent, true, unmanaged_tile || gaussian_regions, source_filter_fields, analytic_tile));
             if proved {
                 regional_foreground = true;
                 extent = viewport.expand(2);
                 // Stage rectangles were proved against the previous extent.
                 painter_support = None;
+            } else if display_working_set_exceeded && zoom_extent.is_none() {
+                let tight = tight_display_extent(doc, &page.children, viewport, &prepared);
+                if tight.pixels() < extent.pixels() {
+                    extent = tight;
+                    painter_support = None;
+                }
             }
         }
         if extent.pixels() > 16_777_216 {

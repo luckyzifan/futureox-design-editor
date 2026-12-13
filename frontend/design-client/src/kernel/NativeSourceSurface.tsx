@@ -505,6 +505,7 @@ export function NativeSourceSurface(props:Props){
         // region wherever the still-resident tiles cover the whole viewport.
         const atomicViewportRefine=import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE!=='0'
         const settledDetail=!atomicViewportRefine&&!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
+          !(backing && !previewCameraScaleWithinLimit(backing.view.zoom, p.view.zoom)) &&
           (zoomingIn||pipelineFullSource&&translationFollow)
         const wantSharper=(moving&&continuousZoom&&zoomingIn||settledDetail)&&backing&&bitmapContext&&!focal&&!planIsNative
         const promoted=wantSharper?(refining?sharperCoverageFrame(cache.values(),backingTiles,p.view,p):zoomInFramePastPlan(cache.values(),backingTiles,p.view,p,raster.scale)):undefined

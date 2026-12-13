@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   font: undefined as Uint8Array | undefined,
   compileSignals: [] as (AbortSignal | undefined)[],
   onCompilePacket: undefined as ((options: any) => void) | undefined,
+  onGpuRender: undefined as ((scene: any) => void) | undefined,
   blockSubtileCompile: false,
   releaseSubtileCompile: undefined as (() => void) | undefined,
   forwardedDamages: [] as any[],
@@ -73,6 +74,7 @@ vi.mock('./gpu/factory', () => ({
       releaseFilterBatch() {},
       hasUploadedImageSource: () => false,
       async render(scene: any, readback = false, present = true) {
+        state.onGpuRender?.(scene)
         if (!readback && present) {
           if (scene.repairOutput) {
             return { description: backend, gpuTile: ++state.nextGpuTile, drawCalls: 1, triangles: 2 }
@@ -108,6 +110,7 @@ async function bootWorker() {
   state.font = fontBytes
   state.compileSignals = []
   state.onCompilePacket = undefined
+  state.onGpuRender = undefined
   state.blockSubtileCompile = false
   state.releaseSubtileCompile = undefined
   state.forwardedDamages = []
@@ -606,4 +609,118 @@ test.each([false, true])('rigid sibling release uses accepted damage after the f
   expect(state.repairs).toHaveLength(enabled ? 1 : 0)
   w.send({ id: 6, documentRevision: 3, options: whole })
   expect(await w.finish(6)).toMatchObject({ retainedCommit: true })
+})
+
+test('budget split on tile #0 skips duplicate whole-tile compile and preserves whole-tile fast path on neighboring tile #1', async () => {
+  const w = await bootWorker()
+  const compiledViewports: Array<{ x: number; y: number; w: number; h: number }> = []
+  state.onCompilePacket = parsed => {
+    if (parsed.gpuViewport) {
+      compiledViewports.push(parsed.gpuViewport)
+      if (parsed.gpuViewport.x === 0 && parsed.gpuViewport.y === 0 && parsed.gpuViewport.w === 514 && parsed.gpuViewport.h === 514) {
+        throw new Error('GPU surface budget exceeded')
+      }
+    }
+  }
+
+  const doc = blank('Per-tile admission isolation')
+  const board = node('frame', 0, 0, 400, 300)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+
+  w.send({
+    id: 1,
+    document: JSON.stringify(doc),
+    documentRevision: 1,
+    options: {
+      pageId,
+      width: 1024,
+      height: 514,
+      view: { x: 0, y: 0, zoom: 64 },
+      rasterProfile: 'analytic',
+      renderIntent: 'canvas',
+      tileViewport: [
+        { key: 't0', x: 0, y: 0, width: 514, height: 514, zoom: 64, gutter: 1 },
+        { key: 't1', x: 512, y: 0, width: 514, height: 514, zoom: 64, gutter: 1 },
+      ],
+    },
+  })
+
+  const done = await w.finish(1)
+  expect(done.error).toBeUndefined()
+
+  const tile0WholeCompiles = compiledViewports.filter(v => v.x === 0 && v.y === 0 && v.w === 514 && v.h === 514)
+  const tile1Compiles = compiledViewports.filter(v => v.x >= 512)
+  expect(tile0WholeCompiles).toHaveLength(1)
+  expect(tile1Compiles).toEqual([{ x: 512, y: 0, w: 514, h: 514 }])
+
+  const delivered = w.messages.filter(m => m.id === 1 && m.tile)
+  expect(delivered).toHaveLength(2)
+  const t0 = delivered.find((m: any) => m.tile.key === 't0')!
+  const t1 = delivered.find((m: any) => m.tile.key === 't1')!
+  expect(t0.tile.gpuTile).toBeUndefined()
+  expect(t1.tile.gpuTile).toBeGreaterThan(0)
+  expect(compiledViewports).toHaveLength(4)
+  expect(done.bitmapLeaves).toBe(2)
+})
+
+test('wholeViewportCommit encountering 64 MiB sampling field budget falls back cleanly to WebGPU tiles without fatal error', async () => {
+  const w = await bootWorker()
+  const doc = blank('200% Retina sampling field fallback')
+  const board = node('frame', 0, 0, 1200, 800)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+
+  let wholeCaptures = 0
+  state.onGpuRender = scene => {
+    if (scene.width >= 2400 && scene.height >= 1500) {
+      wholeCaptures++
+      throw new Error('Sampling coordinate field exceeds 64 MiB')
+    }
+  }
+
+  const baseOptions = {
+    pageId,
+    width: 2400,
+    height: 1500,
+    view: { x: 0, y: 0, zoom: 4 },
+    rasterProfile: 'analytic' as const,
+    renderIntent: 'canvas' as const,
+  }
+
+  w.send({
+    id: 1,
+    document: JSON.stringify(doc),
+    documentRevision: 1,
+    options: {
+      ...baseOptions,
+      wholeViewportCommit: true,
+      wholeViewportOrigin: baseOptions.view,
+      tileViewport: [],
+    },
+  })
+  const probe = await w.finish(1)
+  expect(probe.error).toBeUndefined()
+  expect(probe.backend).toBe('webgpu')
+  expect(wholeCaptures).toBe(1)
+
+  w.send({
+    id: 2,
+    documentRevision: 1,
+    options: {
+      ...baseOptions,
+      tileViewport: [
+        { key: 't0', x: 0, y: 0, width: 514, height: 514, zoom: 4, gutter: 1 },
+        { key: 't1', x: 512, y: 0, width: 514, height: 514, zoom: 4, gutter: 1 },
+      ],
+    },
+  })
+  const tiled = await w.finish(2)
+  expect(tiled.error).toBeUndefined()
+  expect(tiled.backend).toBe('webgpu')
+  const delivered = w.messages.filter(m => m.id === 2 && m.tile)
+  expect(delivered).toHaveLength(2)
+  expect(delivered.every((m: any) => m.tile.backend === 'webgpu' && m.tile.gpuTile > 0)).toBe(true)
 })
