@@ -457,15 +457,16 @@ fn multi_font_rendering_exactness_and_perf_benchmark() {
     eprintln!(
         "FONT_PERF_BENCH with_resources_30x_ms={with_resources_ms:.2} measure_caret_5x24_ms={measure_caret_ms:.2} load_doc_ms={load_doc_ms:.2} cold_render_ms={cold_render_ms:.2} warm_10_reloads_ms={warm_10_reloads_ms:.2} layout_sha={layout_sha} rgba_sha={rgba_sha}"
     );
-    // Bit-exact baseline digests recorded before font rendering optimizations.
+    // Bit-exact baseline digests (updated for #2655 hanging trailing-space width
+    // exclusion on wrapped lines and #2657 DMSans-Variable auto-opsz at 15px).
     assert_eq!(
         layout_sha,
-        "78866cbe182154a687260f982f0f7cf5a4c6681c44caac83f70cd3f1903de228",
-        "layout geometry/caret metrics drifted from pre-optimization baseline"
+        "761a662e3b5ee94f957ef624601e1f003ac6fe48bf02197d8b999fb744c1be9a",
+        "layout geometry/caret metrics drifted from baseline"
     );
     assert_eq!(
         rgba_sha,
-        "da16c0e1f68cd08938682775c9def661512a5d6ca6d4e431eeb2df30db418247",
-        "analytic RGBA pixels drifted from pre-optimization baseline"
+        "7b3d76f2eb2a1a297f37a2ce8d0f68a5b7329aa6517cda6237b11a7cdd57d0c6",
+        "analytic RGBA pixels drifted from baseline"
     );
 }

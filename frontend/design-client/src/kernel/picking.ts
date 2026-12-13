@@ -431,7 +431,7 @@ export function kernelTextLayout(n: DesignNode) {
     width: number
     height: number
     lines: { start: number; end: number; width: number; y: number; height: number }[]
-    glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number }[]
+    glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
   }
 }
 export type TextVerticalMeasurement = { capY: number | null; baselineY: number }

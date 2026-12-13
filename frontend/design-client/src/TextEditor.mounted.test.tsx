@@ -266,3 +266,96 @@ test('sketch CanvasTextEditor commits on Escape and syncs default text layer nam
     interfacePreference.set({ uiMode: previousMode })
   }
 })
+
+test('RTL caret positioning and pointer hit-testing follow visual right-to-left order without inversion (#2655)', async () => {
+  const dejavu = new Uint8Array(readFileSync(new URL('../public/fonts/dejavu/DejaVuSans.ttf', import.meta.url)))
+  editor.change('RTL Hebrew fixture', doc => {
+    doc.fonts = {
+      dejavu: { family: 'DejaVu Sans', data: Buffer.from(dejavu).toString('base64'), index: 0 },
+    }
+    const target = doc.nodes[text.id]
+    target.text = 'שלום'
+    target.width = 200
+    target.height = 40
+    target.fontSize = 20
+    target.textStyle = { ...defaultTextStyle(), fontId: 'dejavu', direction: 'rtl', align: 'start' }
+  })
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  const caretXAt = async (offset: number) => {
+    await act(async () => {
+      area.focus()
+      area.setSelectionRange(offset, offset)
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+      area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
+    return Number(mount.querySelector('svg rect[fill="#7755dd"]')!.getAttribute('x'))
+  }
+  const xs = [await caretXAt(0), await caretXAt(1), await caretXAt(2), await caretXAt(3), await caretXAt(4)]
+  // Logical offset 0 starts at visual right (~200) and moves monotonically leftward to offset 4.
+  expect(xs[0]).toBeGreaterThan(190)
+  for (let i = 0; i < xs.length - 1; i++) {
+    expect(xs[i]).toBeGreaterThan(xs[i + 1])
+  }
+  // Clicking near the visual right resolves to logical start (0); visual left resolves to logical end (4).
+  const svg = mount.querySelector('svg')!
+  ;(svg as any).setPointerCapture = vi.fn()
+  ;(svg as any).getScreenCTM = () => null
+  vi.spyOn(mount.firstElementChild as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 40, width: 200, height: 40, toJSON() {},
+  })
+  await act(async () => {
+    svg.dispatchEvent(new MouseEvent('pointerdown', { clientX: 199, clientY: 12, bubbles: true }))
+  })
+  expect(area.selectionStart).toBe(0)
+  await act(async () => {
+    svg.dispatchEvent(new MouseEvent('pointerdown', { clientX: xs[4] - 2, clientY: 12, bubbles: true }))
+  })
+  expect(area.selectionStart).toBe(4)
+})
+
+test('active IME composition preserves draft text and typingStyle until compositionend commits once (#2657)', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux' })
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(5, 5)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  // Enable bold typingStyle at collapsed caret before starting IME.
+  await act(async () => {
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }))
+  })
+  const previewCountBeforeIme = preview.mock.calls.length
+  const preImeText = preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text'
+
+  await act(async () => {
+    area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+  })
+  // Simulate intermediate pinyin pre-edit keystrokes ('n', 'ni', 'nihao').
+  for (const preedit of ['Hello n text', 'Hello ni text', 'Hello nihao text']) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, preedit)
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  // Pre-edit must NOT mutate committed draft.text or consume typingStyle!
+  expect(preview.mock.calls.length).toBe(previewCountBeforeIme)
+  expect(preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text').toBe(preImeText)
+
+  // Now commit IME result ('你好') once on compositionend.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'Hello你好 text')
+    area.setSelectionRange(7, 7)
+    area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }))
+    // Browser may also fire a trailing input event with the identical value right after compositionend.
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(preview.mock.calls.length).toBe(previewCountBeforeIme + 1)
+  const committedDraft = preview.mock.calls.at(-1)![0]
+  expect(committedDraft.text).toBe('Hello你好 text')
+  expect(committedDraft.textRuns).toEqual(
+    expect.arrayContaining([expect.objectContaining({ start: 5, end: 7, weight: 700 })]),
+  )
+})

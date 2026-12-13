@@ -361,6 +361,32 @@ fn size_text_cached<F: TextMetrics>(
         cache.insert(key, dims);
         Ok(dims)
     };
+    let vertical = n
+        .text_style
+        .as_ref()
+        .is_some_and(|style| style.writing_mode == "vertical");
+    if vertical {
+        let (text_width, text_height) =
+            measure_cached(n, (s.height != SizeMode::Hug).then_some(n.height), cache)?;
+        let height = if s.height == SizeMode::Hug {
+            text_height.max(0.01).clamp(s.min_height, s.max_height)
+        } else {
+            n.height
+        };
+        let constrained = s.width == SizeMode::Hug
+            && s.height == SizeMode::Hug
+            && n.text_style.as_ref().is_some_and(|style| style.wrap)
+            && height < text_height;
+        let width = if s.width != SizeMode::Hug {
+            n.width
+        } else if constrained {
+            measure_cached(n, Some(height), cache)?.0
+        } else {
+            text_width
+        };
+        resize(n, width, height);
+        return Ok(constrained);
+    }
     let (text_width, text_height) =
         measure_cached(n, (s.width != SizeMode::Hug).then_some(n.width), cache)?;
     let width = if s.width == SizeMode::Hug {

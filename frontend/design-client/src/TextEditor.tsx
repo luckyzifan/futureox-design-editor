@@ -218,6 +218,7 @@ export function CanvasTextEditor({
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
   const [draft, setDraft] = useState(() => structuredClone(node)),
+    [compositionText, setCompositionText] = useState<string | null>(null),
     [selection, setSelection] = useState<[number, number]>([0, node.text.length]),
     [error, setError] = useState(''),
     [toolbarSize, setToolbarSize] = useState({ width: 420, height: 44 }),
@@ -236,6 +237,7 @@ export function CanvasTextEditor({
   const [originalSource] = useState(() => sourceFonts(document, node))
   const editedSource = useRef<FontSourceRecord | undefined>(undefined)
   const beforeInputRange = useRef<[number, number] | null>(null)
+  const compositionRange = useRef<[number, number] | null>(null)
   const typingStyle = useRef<{ offset: number; patch: Partial<TextRun> } | null>(null)
   const [fontRequests] = useState(() => new ImportOwner())
   const pendingFont = useRef<ImportRequest | undefined>(undefined)
@@ -287,7 +289,9 @@ export function CanvasTextEditor({
   useEffect(() => {
     const field = input.current
     if (!field) return
-    const capture = () => { beforeInputRange.current = [field.selectionStart, field.selectionEnd] }
+    const capture = () => {
+      if (!composing.current) beforeInputRange.current = [field.selectionStart, field.selectionEnd]
+    }
     field.addEventListener('beforeinput', capture)
     return () => field.removeEventListener('beforeinput', capture)
   }, [])
@@ -647,12 +651,40 @@ export function CanvasTextEditor({
   })
   const point = (offset: number) => {
     const l = lineAtOffset(layout?.lines ?? [], offset)
-    const g = layout?.glyphs.find((g) => g.cluster === offset),
-      previous = layout?.glyphs.find((g) => g.clusterEnd === offset)
-    const flat={x:g?.x??(previous?previous.x+previous.advance:0),y:l?.y||0}
-    const pose=g?.pathTransform||previous?.pathTransform
-    return {...(pose?apply(pose,flat):flat),flat,height:l?.height||draft.fontSize*1.35,pose}
-
+    const lineGlyphs = layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) ?? []
+    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; pathTransform?: Matrix }
+    const clusters: ClusterSpan[] = []
+    for (const g of lineGlyphs) {
+      const left = Math.min(g.x, g.x + g.advance), right = Math.max(g.x, g.x + g.advance)
+      const prev = clusters[clusters.length - 1]
+      if (prev && prev.cluster === g.cluster && prev.clusterEnd === g.clusterEnd && prev.rtl === !!g.rtl) {
+        prev.left = Math.min(prev.left, left)
+        prev.right = Math.max(prev.right, right)
+      } else {
+        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, pathTransform: g.pathTransform })
+      }
+    }
+    const covering = clusters.find((c) => c.cluster <= offset && offset < c.clusterEnd)
+    let x: number
+    let pose = covering?.pathTransform
+    if (covering) {
+      x = covering.rtl ? covering.right : covering.left
+    } else {
+      let prevCluster: ClusterSpan | undefined
+      for (const c of clusters) {
+        if (c.clusterEnd <= offset && (!prevCluster || c.clusterEnd > prevCluster.clusterEnd)) prevCluster = c
+      }
+      if (prevCluster) {
+        x = prevCluster.rtl ? prevCluster.left : prevCluster.right
+        pose = prevCluster.pathTransform
+      } else {
+        const rtl = draft.textStyle?.direction === 'rtl'
+        const align = draft.textStyle?.align ?? 'start'
+        x = align === 'center' ? draft.width / 2 : (align === 'end' && !rtl) || (align === 'start' && rtl) ? draft.width : 0
+      }
+    }
+    const flat = { x, y: l?.y || 0 }
+    return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose }
   }
   const hit = (event: React.PointerEvent) => {
     const rect = root.current!.getBoundingClientRect()
@@ -669,13 +701,16 @@ export function CanvasTextEditor({
       layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) || []
     let best = l?.start || 0,
       distance = Infinity
-    for (const g of candidates)
-      for (const [x, index] of [
-        [g.x, g.cluster],
-        [g.x + g.advance, g.clusterEnd],
-      ])
-        {const target=g.pathTransform?apply(g.pathTransform,{x,y:g.y-g.size/2}):{x,y:p.y};const d=Math.hypot(target.x-p.x,target.y-p.y);if(d<distance){distance=d;best=index}}
-
+    for (const g of candidates) {
+      const edges: [number, number][] = g.rtl
+        ? [[g.x, g.clusterEnd], [g.x + g.advance, g.cluster]]
+        : [[g.x, g.cluster], [g.x + g.advance, g.clusterEnd]]
+      for (const [x, index] of edges) {
+        const target = g.pathTransform ? apply(g.pathTransform, { x, y: g.y - g.size / 2 }) : { x, y: p.y }
+        const d = Math.hypot(target.x - p.x, target.y - p.y)
+        if (d < distance) { distance = d; best = index }
+      }
+    }
     return best
   }
   const navigate = (e: React.KeyboardEvent) => {
@@ -944,7 +979,7 @@ export function CanvasTextEditor({
         ref={input}
         aria-label="画布文字编辑"
         data-canvas-text-editor=""
-        value={draft.text}
+        value={compositionText ?? draft.text}
         spellCheck={false}
         style={{
           position: 'absolute',
@@ -957,17 +992,40 @@ export function CanvasTextEditor({
           border: 0,
           resize: 'none',
         }}
-        onChange={(e) => change(e.target.value)}
-        onSelect={sync}
-        onCompositionStart={() => {
+        onChange={(e) => {
+          if (composing.current || (e.nativeEvent as InputEvent)?.isComposing) {
+            setCompositionText(e.target.value)
+            return
+          }
+          if (e.target.value === latest.current.text) {
+            sync()
+            return
+          }
+          change(e.target.value)
+        }}
+        onSelect={() => { if (!composing.current) sync() }}
+        onCompositionStart={(e) => {
           diagnostic.start(); diagnostic.event(InputPhase.compositionStart)
           composing.current = true
+          compositionRange.current = beforeInputRange.current ?? [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+          setCompositionText(e.currentTarget.value)
           pendingEditsChanged(editor)
         }}
         onCompositionEnd={(e) => {
           diagnostic.event(InputPhase.compositionEnd)
           composing.current = false
-          change(e.currentTarget.value)
+          setCompositionText(null)
+          if (compositionRange.current) {
+            beforeInputRange.current = compositionRange.current
+            compositionRange.current = null
+          }
+          const committedValue = e.currentTarget.value
+          if (committedValue !== latest.current.text) {
+            change(committedValue)
+          } else {
+            pendingEditsChanged(editor)
+            sync()
+          }
           if (blurred.current) finish()
         }}
         onKeyDown={(e) => {

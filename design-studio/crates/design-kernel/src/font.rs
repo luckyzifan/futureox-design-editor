@@ -1037,6 +1037,8 @@ pub struct Glyph {
     pub x: f64,
     pub y: f64,
     pub advance: f64,
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub rtl: bool,
     #[serde(skip)]
     byte: usize,
     /// Preview width adjustment for the bundled Chinese fallback.
@@ -1086,8 +1088,18 @@ pub struct TextLayout {
     #[serde(skip)]
     measurement: Option<TextVerticalMeasurement>,
     #[serde(skip)]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) list_markers: Vec<ListMarker>,
+}
+
+/// Inline-axis wrapping budget for a node: height for vertical writing,
+/// width for horizontal writing.
+pub(crate) fn node_wrap_limit(node: &Node) -> Option<f64> {
+    let vertical = node
+        .text_style
+        .as_ref()
+        .is_some_and(|style| style.writing_mode == "vertical");
+    Some(if vertical { node.height } else { node.width })
 }
 
 /// Node-local cap line of the first laid-out text line and baseline of the last.
@@ -1112,6 +1124,73 @@ fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
 /// and advance to the conventional small-cap proportion while keeping the line
 /// box and authored UTF-16 offsets unchanged.
 const SYNTHETIC_SMALL_CAPS_SCALE: f64 = 0.8;
+
+fn face_supports_gsub_feature(face: &ttf_parser::Face<'_>, tag: [u8; 4]) -> bool {
+    let target = ttf_parser::Tag::from_bytes(&tag);
+    face.tables().gsub.is_some_and(|gsub| {
+        gsub.features
+            .into_iter()
+            .any(|feature| feature.tag == target && !feature.lookup_indices.is_empty())
+    })
+}
+
+/// Partition a piece into contiguous normal vs synthetic-small-caps segments
+/// when the face lacks native `smcp`/`c2sc` GSUB lookups. Uppercasing before
+/// shaping prevents lowercase `fi`/`ffi` ligatures from surviving at full size,
+/// expands multi-char uppercase mappings such as `ß` -> `SS`, and lets HarfBuzz
+/// supply genuine uppercase advances and pair kerning before applying the 0.8x
+/// small-cap scale. Each output byte maps back to its authored source byte.
+fn split_synthetic_small_caps(
+    slice: &str,
+    case: TextCase,
+    face: &ttf_parser::Face<'_>,
+    synth_lower: bool,
+    synth_upper: bool,
+) -> Vec<(String, Vec<usize>, bool)> {
+    let mut segments: Vec<(String, Vec<usize>, bool)> = Vec::new();
+    for (g_byte, grapheme) in slice.grapheme_indices(true) {
+        let first = grapheme.chars().next();
+        let want_synth = match case {
+            TextCase::SmallCaps => synth_lower && first.is_some_and(char::is_lowercase),
+            TextCase::SmallCapsForced => first.is_some_and(|c| {
+                (synth_lower && c.is_lowercase()) || (synth_upper && c.is_uppercase())
+            }),
+            _ => false,
+        };
+        let (chunk, is_synth) = if want_synth {
+            let upper = grapheme.to_uppercase();
+            let covered = !upper.is_empty()
+                && upper.chars().all(|u| {
+                    u.is_control()
+                        || matches!(u, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
+                        || face.glyph_index(u).is_some()
+                });
+            if covered {
+                (upper, true)
+            } else {
+                (grapheme.to_owned(), false)
+            }
+        } else {
+            (grapheme.to_owned(), false)
+        };
+        let needs_new = segments.last().is_none_or(|last| last.2 != is_synth);
+        if needs_new {
+            segments.push((String::new(), Vec::new(), is_synth));
+        }
+        let seg = segments.last_mut().expect("segment exists");
+        if is_synth {
+            seg.0.push_str(&chunk);
+            seg.1.resize(seg.0.len(), g_byte);
+        } else {
+            seg.0.push_str(&chunk);
+            for offset in 0..chunk.len() {
+                seg.1.push(g_byte + offset);
+            }
+        }
+    }
+    segments
+}
+
 fn synthetic_small_caps(
     face: &ttf_parser::Face<'_>,
     character: char,
@@ -1185,7 +1264,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
     for id in ids {
         let original = doc.nodes[&id].clone();
         if let Some(crate::animation::MotionNodeSample::Text(sample)) = original.motion_sample.as_deref() {
-            let layout = fonts.node_outline_layout(&original, Some(original.width), OutlineOutput::MotionSpans)?;
+            let layout = fonts.node_outline_layout(&original, node_wrap_limit(&original), OutlineOutput::MotionSpans)?;
             let placements = sample.group_placements(&original.text, &layout.lines);
             let mut groups: Vec<(Option<String>, Path, [f64; 3])> = Vec::new();
             for span in layout.spans {
@@ -3390,6 +3469,16 @@ impl Fonts {
         use crate::font_glyph_cache::Outline;
         let face = self.face_with(font_id, weight, axes)?;
         let face = face.borrow_face();
+        let has_var_slant = face.is_variable()
+            && axes.iter().any(|v| {
+                let tag = v.tag.to_bytes();
+                ((&tag == b"slnt" && v.value.abs() > 1e-4)
+                    || (&tag == b"ital" && v.value > 1e-4))
+                    && face
+                        .variation_axes()
+                        .into_iter()
+                        .any(|axis| axis.tag == v.tag)
+            });
         let mut outline = Outline {
             units_per_em: face.units_per_em(),
             weight_axis: face.tables().fvar.is_some_and(|table| {
@@ -3399,7 +3488,7 @@ impl Fonts {
                     .any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
             }),
             us_weight: face.weight().to_number(),
-            italic_face: face.is_italic() || face.is_oblique(),
+            italic_face: face.is_italic() || face.is_oblique() || has_var_slant,
             ..Outline::default()
         };
         #[cfg(target_os = "macos")]
@@ -3792,7 +3881,7 @@ impl Fonts {
             return Ok(path);
         }
         let path = self
-            .node_outline_layout(node, Some(node.width), OutlineOutput::Geometry)?
+            .node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Geometry)?
             .path;
         let path = self
             .text_paths
@@ -3829,7 +3918,7 @@ impl Fonts {
         {
             return Ok(hit);
         }
-        let layout = self.node_outline_layout(node, Some(node.width), OutlineOutput::Spans)?;
+        let layout = self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Spans)?;
         let spans: Vec<(Option<String>, Arc<Path>)> = layout
             .spans
             .into_iter()
@@ -3869,9 +3958,9 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
+            self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::None)?
         } else {
-            self.node_layout(node, Some(node.width))?
+            self.node_layout(node, node_wrap_limit(node))?
         };
         let line_index = layout
             .lines
@@ -3890,6 +3979,39 @@ impl Fonts {
             .iter()
             .filter(|g| line.start <= g.cluster && g.cluster < line.end)
             .collect();
+        if !vertical {
+            let clusters = line_caret_clusters(&glyphs);
+            let covering = clusters
+                .iter()
+                .copied()
+                .find(|c| c.cluster <= utf16_offset && utf16_offset < c.cluster_end);
+            let x = if let Some(c) = covering {
+                c.leading_x()
+            } else if let Some(prev) = clusters
+                .iter()
+                .copied()
+                .filter(|c| c.cluster_end <= utf16_offset)
+                .max_by_key(|c| c.cluster_end)
+            {
+                prev.trailing_x()
+            } else if let Some(first) = clusters.iter().copied().min_by_key(|c| c.cluster) {
+                first.leading_x()
+            } else {
+                let rtl = style.direction == "rtl";
+                match style.align.as_str() {
+                    "center" => node.width / 2.,
+                    "end" if !rtl => node.width,
+                    "start" if rtl => node.width,
+                    _ => 0.,
+                }
+            };
+            return Ok(Caret {
+                x,
+                y: line.y,
+                height: line.height,
+                tilt: false,
+            });
+        }
         // The covering glyph is the first whose cluster ends after the
         // offset; interior offsets of a multi-glyph cluster resolve to the
         // cluster start.
@@ -3898,14 +4020,6 @@ impl Fonts {
             .copied()
             .find(|g| g.cluster_end > utf16_offset);
         let anchor = covering.or_else(|| glyphs.last().copied());
-        if !vertical {
-            return Ok(Caret {
-                x: covering.map_or_else(|| anchor.map_or(0., |g| g.x + g.advance), |g| g.x),
-                y: line.y,
-                height: line.height,
-                tilt: false,
-            });
-        }
         let boundary = covering.map_or_else(|| anchor.map_or(line.y, flow_end), flow_start);
         let column_x = if wrapped {
             layout.lines[..line_index].iter().map(|l| l.width).sum()
@@ -3934,9 +4048,9 @@ impl Fonts {
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
         let layout = if node.text_path.is_none() {
-            self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?
+            self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::None)?
         } else {
-            self.node_layout(node, Some(node.width))?
+            self.node_layout(node, node_wrap_limit(node))?
         };
         if layout.lines.is_empty() {
             return Ok(0);
@@ -3969,28 +4083,66 @@ impl Fonts {
             .iter()
             .filter(|g| line.start <= g.cluster && g.cluster < line.end)
             .collect();
+        if !vertical {
+            let clusters = line_caret_clusters(&glyphs);
+            if clusters.is_empty() {
+                return Ok(line.start);
+            }
+            let mut inside: Option<(f64, usize)> = None;
+            for c in &clusters {
+                if c.left <= x && x <= c.right {
+                    let dl = (x - c.left).abs();
+                    let dr = (x - c.right).abs();
+                    let (dist, offset) = if dl <= dr {
+                        (dl, if c.rtl { c.cluster_end } else { c.cluster })
+                    } else {
+                        (dr, if c.rtl { c.cluster } else { c.cluster_end })
+                    };
+                    let caret_matches = clusters
+                        .iter()
+                        .find(|k| k.cluster <= offset && offset < k.cluster_end)
+                        .map_or_else(
+                            || {
+                                clusters
+                                    .iter()
+                                    .filter(|k| k.cluster_end <= offset)
+                                    .max_by_key(|k| k.cluster_end)
+                                    .is_some_and(|k| (k.trailing_x() - x).abs() <= 1e-6)
+                            },
+                            |k| (k.leading_x() - x).abs() <= 1e-6,
+                        );
+                    let score = if caret_matches { dist - 1e-9 } else { dist };
+                    if inside.is_none_or(|(best_d, _)| score < best_d) {
+                        inside = Some((score, offset));
+                    }
+                }
+            }
+            if let Some((_, offset)) = inside {
+                return Ok(offset);
+            }
+            let mut best = (f64::INFINITY, line.end);
+            for c in &clusters {
+                for (offset, pos) in [(c.cluster, c.leading_x()), (c.cluster_end, c.trailing_x())] {
+                    let distance = (pos - x).abs();
+                    if distance < best.0 {
+                        best = (distance, offset);
+                    }
+                }
+            }
+            return Ok(best.1);
+        }
         let mut best = (f64::INFINITY, line.end);
         let mut consider = |offset: usize, position: f64| {
-            let distance = (position - if vertical { y } else { x }).abs();
+            let distance = (position - y).abs();
             if distance < best.0 {
                 best = (distance, offset);
             }
         };
         for glyph in &glyphs {
-            consider(
-                glyph.cluster,
-                if vertical { flow_start(glyph) } else { glyph.x },
-            );
+            consider(glyph.cluster, flow_start(glyph));
         }
         if let Some(last) = glyphs.last() {
-            consider(
-                line.end,
-                if vertical {
-                    flow_end(last)
-                } else {
-                    last.x + last.advance
-                },
-            );
+            consider(line.end, flow_end(last));
         }
         Ok(best.1)
     }
@@ -4032,6 +4184,7 @@ impl Fonts {
         let mut outline = crate::font_glyph_cache::Outline::default();
         face.outline_glyph(glyph, &mut outline).is_some()
     }
+    #[allow(clippy::too_many_arguments)]
     fn shape(
         &self,
         text: &str,
@@ -4041,6 +4194,7 @@ impl Fonts {
         runs: &[TextRun],
         utf16: &[usize],
         sketch_display_fallback: bool,
+        paragraph_level: Option<unicode_bidi::Level>,
     ) -> Result<Vec<Glyph>, String> {
         if text.is_empty() {
             return Ok(vec![]);
@@ -4056,11 +4210,11 @@ impl Fonts {
         let variations = Self::variations(&style.variations)?;
         let bidi = unicode_bidi::BidiInfo::new(
             text,
-            match style.direction.as_str() {
+            paragraph_level.or_else(|| match style.direction.as_str() {
                 "ltr" => Some(unicode_bidi::Level::ltr()),
                 "rtl" => Some(unicode_bidi::Level::rtl()),
                 _ => None,
-            },
+            }),
         );
         let (levels, visual) = bidi.visual_runs(&bidi.paragraphs[0], 0..text.len());
         let mut glyphs = Vec::new();
@@ -4208,24 +4362,29 @@ impl Fonts {
                     .map(Self::variations)
                     .transpose()?;
                 let variations = range_axes.as_ref().unwrap_or(&variations);
-                let run_feature_list = run
-                    .and_then(|r| r.features.as_deref())
-                    .filter(|fs| !fs.is_empty());
+                let run_feature_list = run.and_then(|r| r.features.as_deref());
                 let mut merged_run_features: Option<Vec<rustybuzz::Feature>> = None;
                 if let Some(raw_run_feats) = run_feature_list {
-                    let parsed_run: Vec<rustybuzz::Feature> = raw_run_feats
-                        .iter()
-                        .map(|s| {
-                            rustybuzz::Feature::from_str(s)
-                                .map_err(|_| "Invalid OpenType feature".to_owned())
-                        })
-                        .collect::<Result<_, _>>()?;
-                    let mut combined: Vec<rustybuzz::Feature> = features
-                        .iter()
-                        .filter(|base_f| !parsed_run.iter().any(|rf| rf.tag == base_f.tag))
-                        .cloned()
-                        .collect();
-                    combined.extend(parsed_run);
+                    // Explicit empty run features (`run.features: []`) clear
+                    // inherited layer features instead of falling back to them.
+                    let mut combined: Vec<rustybuzz::Feature> = if raw_run_feats.is_empty() {
+                        Vec::new()
+                    } else {
+                        let parsed_run: Vec<rustybuzz::Feature> = raw_run_feats
+                            .iter()
+                            .map(|s| {
+                                rustybuzz::Feature::from_str(s)
+                                    .map_err(|_| "Invalid OpenType feature".to_owned())
+                            })
+                            .collect::<Result<_, _>>()?;
+                        let mut combined: Vec<rustybuzz::Feature> = features
+                            .iter()
+                            .filter(|base_f| !parsed_run.iter().any(|rf| rf.tag == base_f.tag))
+                            .cloned()
+                            .collect();
+                        combined.extend(parsed_run);
+                        combined
+                    };
                     if matches!(case, TextCase::SmallCaps | TextCase::SmallCapsForced) {
                         combined.push(rustybuzz::Feature::from_str("smcp").unwrap());
                     }
@@ -4257,11 +4416,10 @@ impl Fonts {
                 };
                 let is_system_fallback =
                     self.local.sketch_system_fallbacks.iter().any(|fb| fb == id);
-                let mut system_variations: Option<Vec<rustybuzz::Variation>> = None;
-                if is_system_fallback
-                    && !variations
-                        .iter()
-                        .any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                let mut resolved_variations: Option<Vec<rustybuzz::Variation>> = None;
+                if !variations
+                    .iter()
+                    .any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
                     && let Ok(base_face) = self.face(id, weight)
                     && let Some(opsz_axis) = base_face
                         .borrow_face()
@@ -4269,31 +4427,42 @@ impl Fonts {
                         .into_iter()
                         .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"opsz"))
                 {
-                    let mut v = variations.clone();
-                    v.push(rustybuzz::Variation {
-                        tag: ttf_parser::Tag::from_bytes(b"opsz"),
-                        value: (size as f32).clamp(opsz_axis.min_value, opsz_axis.max_value),
-                    });
-                    system_variations = Some(v);
+                    let opsz = (size as f32).clamp(opsz_axis.min_value, opsz_axis.max_value);
+                    if is_system_fallback || (opsz - opsz_axis.def_value).abs() > 1e-4 {
+                        let mut v = variations.clone();
+                        v.push(rustybuzz::Variation {
+                            tag: ttf_parser::Tag::from_bytes(b"opsz"),
+                            value: opsz,
+                        });
+                        resolved_variations = Some(v);
+                    }
                 }
                 let active_variations: &[rustybuzz::Variation] =
-                    system_variations.as_deref().unwrap_or(variations);
+                    resolved_variations.as_deref().unwrap_or(variations);
                 let face = self.face_with(id, weight, active_variations)?;
                 let em = f64::from(face.borrow_face().units_per_em());
                 let scale = size / em;
-                let mut buffer = rustybuzz::UnicodeBuffer::new();
-                buffer.push_str(&text[start..end]);
-                buffer.guess_segment_properties();
-                buffer.set_direction(if rtl {
-                    rustybuzz::Direction::RightToLeft
-                } else {
-                    rustybuzz::Direction::LeftToRight
-                });
-                let split_figma_advance = figma_advances
-                    && buffer.script() == rustybuzz::script::LATIN
-                    && face.borrow_face().is_variable();
+                let synth_lower = matches!(case, TextCase::SmallCaps | TextCase::SmallCapsForced)
+                    && !face_supports_gsub_feature(face.borrow_face(), *b"smcp");
+                let synth_upper = case == TextCase::SmallCapsForced
+                    && !face_supports_gsub_feature(face.borrow_face(), *b"c2sc");
+                let mut synth_segments: Option<Vec<(String, Vec<usize>, bool)>> =
+                    if synth_lower || synth_upper {
+                        let mut segs = split_synthetic_small_caps(
+                            &text[start..end],
+                            case,
+                            face.borrow_face(),
+                            synth_lower,
+                            synth_upper,
+                        );
+                        if rtl {
+                            segs.reverse();
+                        }
+                        Some(segs)
+                    } else {
+                        None
+                    };
                 let figma_grid = |value: f64| (value * 1024. / em).round_ties_even();
-                let shaped = self.shape_run(&face, &text[start..end], features, buffer)?;
                 let system_pingfang_ui = is_system_fallback
                     && sketch_quartz_advances(style)
                     && self.font_is_pingfang_sc(id);
@@ -4303,148 +4472,214 @@ impl Fonts {
                     } else {
                         None
                     };
-                for (index, (glyph, p)) in shaped.infos.iter().zip(&shaped.positions).enumerate() {
-                    let last_in_cluster = shaped
-                        .infos
-                        .get(index + 1)
-                        .is_none_or(|next| next.cluster != glyph.cluster);
-                    let byte = start + glyph.cluster as usize;
-                    let cluster = utf16[base + byte];
-                    let advance = f64::from(p.x_advance).abs();
-                    let mut raw_advance = if figma_advances {
-                        // Figma's Latin variable-font layout rounds the nominal
-                        // advance and the positioning adjustment individually.
-                        let grid_advance = if split_figma_advance
-                            && let Some(nominal) = face
-                                .borrow_face()
-                                .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
-                        {
-                            let nominal = f64::from(nominal);
-                            figma_grid(nominal) + figma_grid(advance - nominal)
-                        } else {
-                            figma_grid(advance)
+                let segment_count = synth_segments.as_ref().map_or(1, Vec::len);
+                for seg_idx in 0..segment_count {
+                    let (seg_slice, seg_map, is_synth): (&str, Option<&[usize]>, bool) =
+                        match &synth_segments {
+                            Some(segs) => {
+                                let seg = &segs[seg_idx];
+                                (seg.0.as_str(), Some(seg.1.as_slice()), seg.2)
+                            }
+                            None => (&text[start..end], None, false),
                         };
-                        grid_advance * (size / 1024.)
+                    let mut buffer = rustybuzz::UnicodeBuffer::new();
+                    buffer.push_str(seg_slice);
+                    buffer.guess_segment_properties();
+                    buffer.set_direction(if rtl {
+                        rustybuzz::Direction::RightToLeft
                     } else {
-                        advance * scale
-                    };
-                    if self.local_sketch_ui
-                        && matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
+                        rustybuzz::Direction::LeftToRight
+                    });
+                    let split_figma_advance = figma_advances
+                        && buffer.script() == rustybuzz::script::LATIN
+                        && face.borrow_face().is_variable();
+                    let shaped = self.shape_run(&face, seg_slice, features, buffer)?;
+                    for (index, (glyph, p)) in
+                        shaped.infos.iter().zip(&shaped.positions).enumerate()
                     {
-                        if let Some(advance) = self
-                            .outline_for_id(id, glyph.glyph_id as u16, weight, active_variations)?
-                            .local_advance
+                        let last_in_cluster = shaped
+                            .infos
+                            .get(index + 1)
+                            .is_none_or(|next| next.cluster != glyph.cluster);
+                        let local_byte = match seg_map {
+                            Some(map) => {
+                                map[(glyph.cluster as usize).min(map.len().saturating_sub(1))]
+                            }
+                            None => glyph.cluster as usize,
+                        };
+                        let byte = start + local_byte;
+                        let cluster = utf16[base + byte];
+                        let advance = f64::from(p.x_advance).abs();
+                        let mut raw_advance = if figma_advances {
+                            // Figma's Latin variable-font layout rounds the nominal
+                            // advance and the positioning adjustment individually.
+                            let grid_advance = if split_figma_advance
+                                && let Some(nominal) = face
+                                    .borrow_face()
+                                    .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                            {
+                                let nominal = f64::from(nominal);
+                                figma_grid(nominal) + figma_grid(advance - nominal)
+                            } else {
+                                figma_grid(advance)
+                            };
+                            grid_advance * (size / 1024.)
+                        } else {
+                            advance * scale
+                        };
+                        if self.local_sketch_ui
+                            && matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
                         {
-                            raw_advance = advance * scale;
+                            if let Some(advance) = self
+                                .outline_for_id(
+                                    id,
+                                    glyph.glyph_id as u16,
+                                    weight,
+                                    active_variations,
+                                )?
+                                .local_advance
+                            {
+                                raw_advance = advance * scale;
+                            }
                         }
-                    }
-                    let (mut width_scale, mut height_scale, mut ink_offset, mut advance) = if system_pingfang_ui {
-                        let (ui_upem, track_units) = pingfang_ui_track_units(size);
-                        let ui_scale = 1000. / ui_upem;
-                        let track_px = if last_in_cluster && p.x_advance > 0 {
-                            (track_units / ui_upem) * size
+                        let (mut width_scale, mut height_scale, mut ink_offset, mut advance) =
+                            if system_pingfang_ui {
+                                let (ui_upem, track_units) = pingfang_ui_track_units(size);
+                                let ui_scale = 1000. / ui_upem;
+                                let track_px = if last_in_cluster && p.x_advance > 0 {
+                                    (track_units / ui_upem) * size
+                                } else {
+                                    0.
+                                };
+                                let adj = (raw_advance * ui_scale + track_px).max(0.);
+                                raw_advance = adj;
+                                (ui_scale, ui_scale, Point::default(), adj)
+                            } else if let Some(track_units) = system_aat_track_units {
+                                let adj = if last_in_cluster && p.x_advance > 0 {
+                                    (raw_advance + track_units * scale).max(0.)
+                                } else {
+                                    raw_advance
+                                };
+                                raw_advance = adj;
+                                (1., 1., Point::default(), adj)
+                            } else if sketch_display_fallback && !is_synth && id == "default" {
+                                let character = text[byte..].chars().next().unwrap_or_default();
+                                if is_sketch_han(character) {
+                                    let (width, height) = sketch_han_scale(size);
+                                    // Native PNGs put the fallback ink below the SVG
+                                    // baseline. Fixed display-size line boxes add more
+                                    // space above the ink. Keep the caret and line box.
+                                    let drop = if size >= 20.
+                                        && style.line_box_baseline == "sketch-fixed-advance"
+                                    {
+                                        0.064
+                                    } else {
+                                        0.019
+                                    };
+                                    (
+                                        width,
+                                        height,
+                                        Point::new(0., size * drop),
+                                        raw_advance * width,
+                                    )
+                                } else if p.x_advance > 0
+                                    && style.features.is_empty()
+                                    && run_feature_list.is_none_or(<[String]>::is_empty)
+                                    && active_variations.is_empty()
+                                    && face.borrow_face().glyph_index(character)
+                                        == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
+                                    && let Some((target, width, height, left)) = sketch_latin_metrics(
+                                        character,
+                                        size,
+                                        weight,
+                                        face.borrow_face(),
+                                        ttf_parser::GlyphId(glyph.glyph_id as u16),
+                                    )
+                                {
+                                    // Keep any pair positioning from the shaper. Only
+                                    // replace the advance of the unpositioned glyph.
+                                    let natural = face
+                                        .borrow_face()
+                                        .glyph_hor_advance(ttf_parser::GlyphId(
+                                            glyph.glyph_id as u16,
+                                        ))
+                                        .map(|units| f64::from(units) * scale)
+                                        .unwrap_or(raw_advance);
+                                    (
+                                        width,
+                                        height,
+                                        Point::new(left, 0.),
+                                        (target + raw_advance - natural).max(0.),
+                                    )
+                                } else {
+                                    (1., 1., Point::default(), raw_advance)
+                                }
+                            } else {
+                                (1., 1., Point::default(), raw_advance)
+                            };
+                        let mut glyph_id = glyph.glyph_id as u16;
+                        if is_synth {
+                            let small = SYNTHETIC_SMALL_CAPS_SCALE;
+                            width_scale *= small;
+                            height_scale *= small;
+                            ink_offset = Point::new(ink_offset.x * small, ink_offset.y * small);
+                            raw_advance *= small;
+                            advance *= small;
+                        } else if let Some((upper_id, small)) = synthetic_small_caps(
+                            face.borrow_face(),
+                            text[byte..].chars().next().unwrap_or_default(),
+                            glyph_id,
+                            case,
+                        ) {
+                            let prior_width_scale = width_scale;
+                            glyph_id = upper_id;
+                            width_scale *= small;
+                            height_scale *= small;
+                            ink_offset = Point::new(ink_offset.x * small, ink_offset.y * small);
+                            if let Some(upper_units) = face
+                                .borrow_face()
+                                .glyph_hor_advance(ttf_parser::GlyphId(upper_id))
+                            {
+                                let upper_raw = if figma_advances {
+                                    figma_grid(f64::from(upper_units)) * (size / 1024.)
+                                } else {
+                                    f64::from(upper_units) * scale
+                                };
+                                raw_advance = upper_raw * small;
+                                advance = upper_raw * prior_width_scale * small;
+                            } else {
+                                raw_advance *= small;
+                                advance *= small;
+                            }
+                        }
+                        let tracking = if last_in_cluster {
+                            cluster_tracking(runs, cluster, style)
                         } else {
                             0.
                         };
-                        let adj = (raw_advance * ui_scale + track_px).max(0.);
-                        raw_advance = adj;
-                        (ui_scale, ui_scale, Point::default(), adj)
-                    } else if let Some(track_units) = system_aat_track_units {
-                        let adj = if last_in_cluster && p.x_advance > 0 {
-                            (raw_advance + track_units * scale).max(0.)
-                        } else {
-                            raw_advance
-                        };
-                        raw_advance = adj;
-                        (1., 1., Point::default(), adj)
-                    } else if sketch_display_fallback && id == "default" {
-                        let character = text[byte..].chars().next().unwrap_or_default();
-                        if is_sketch_han(character) {
-                            let (width, height) = sketch_han_scale(size);
-                            // Native PNGs put the fallback ink below the SVG
-                            // baseline. Fixed display-size line boxes add more
-                            // space above the ink. Keep the caret and line box.
-                            let drop = if size >= 20.
-                                && style.line_box_baseline == "sketch-fixed-advance"
-                            {
-                                0.064
-                            } else {
-                                0.019
-                            };
-                            (
-                                width,
-                                height,
-                                Point::new(0., size * drop),
-                                raw_advance * width,
-                            )
-                        } else if p.x_advance > 0
-                            && style.features.is_empty()
-                            && run_feature_list.is_none()
-                            && active_variations.is_empty()
-                            && face.borrow_face().glyph_index(character)
-                                == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
-                            && let Some((target, width, height, left)) = sketch_latin_metrics(
-                                character,
-                                size,
-                                weight,
-                                face.borrow_face(),
-                                ttf_parser::GlyphId(glyph.glyph_id as u16),
-                            )
-                        {
-                            // Keep any pair positioning from the shaper. Only
-                            // replace the advance of the unpositioned glyph.
-                            let natural = face
-                                .borrow_face()
-                                .glyph_hor_advance(ttf_parser::GlyphId(glyph.glyph_id as u16))
-                                .map(|units| f64::from(units) * scale)
-                                .unwrap_or(raw_advance);
-                            (
-                                width,
-                                height,
-                                Point::new(left, 0.),
-                                (target + raw_advance - natural).max(0.),
-                            )
-                        } else {
-                            (1., 1., Point::default(), raw_advance)
-                        }
-                    } else {
-                        (1., 1., Point::default(), raw_advance)
-                    };
-                    let mut glyph_id = glyph.glyph_id as u16;
-                    if let Some((id, small)) = synthetic_small_caps(
-                        face.borrow_face(),
-                        text[byte..].chars().next().unwrap_or_default(),
-                        glyph_id,
-                        case,
-                    ) {
-                        glyph_id = id;
-                        width_scale *= small;
-                        height_scale *= small;
-                        ink_offset = Point::new(ink_offset.x * small, ink_offset.y * small);
-                        raw_advance *= small;
-                        advance *= small;
+                        raw_advance += tracking;
+                        glyphs.push(Glyph {
+                            path_transform: None,
+                            id: glyph_id,
+                            font_id: id.to_owned(),
+                            size,
+                            weight,
+                            cluster,
+                            cluster_end: 0,
+                            x: p.x_offset as f64 * scale * width_scale,
+                            y: -p.y_offset as f64 * scale * height_scale,
+                            advance: advance + tracking,
+                            rtl,
+                            byte: base + byte,
+                            width_scale,
+                            height_scale,
+                            ink_offset,
+                            wrap_advance: raw_advance,
+                            vars: active_variations.to_vec(),
+                        });
                     }
-                    let tracking = if last_in_cluster { cluster_tracking(runs, cluster, style) } else { 0. };
-                    raw_advance += tracking;
-                    glyphs.push(Glyph {
-                        path_transform: None,
-                        id: glyph_id,
-                        font_id: id.to_owned(),
-                        size,
-                        weight,
-                        cluster,
-                        cluster_end: 0,
-                        x: p.x_offset as f64 * scale * width_scale,
-                        y: -p.y_offset as f64 * scale,
-                        advance: advance + tracking,
-                        byte: base + byte,
-                        width_scale,
-                        height_scale,
-                        ink_offset,
-                        wrap_advance: raw_advance,
-                        vars: active_variations.to_vec(),
-                    });
                 }
+                let _ = synth_segments.take();
             }
         }
         if sketch_quartz_advances(style) {
@@ -4683,6 +4918,19 @@ impl Fonts {
         // painted outline only: the glyph table that caret and selection
         // geometry read keeps the authored text alone.
         let paragraph_count = paragraphs.len();
+        // Resolve UAX #9 paragraph base direction once per paragraph so
+        // `direction: "auto"` wrapped lines never flip between RTL and LTR.
+        let paragraph_rtl: Vec<bool> = paragraphs
+            .iter()
+            .map(|p| match style.direction.as_str() {
+                "rtl" => true,
+                "ltr" => false,
+                _ => unicode_bidi::BidiInfo::new(&text[p.clone()], None)
+                    .paragraphs
+                    .first()
+                    .is_some_and(|bp| bp.level.is_rtl()),
+            })
+            .collect();
         let mut list_items = Vec::<Option<ListItem>>::new();
         let mut list_glyphs = Vec::<Vec<Glyph>>::new();
         let mut list_marker_glyphs = Vec::<Glyph>::new();
@@ -4690,7 +4938,6 @@ impl Fonts {
         let is_list = |kind: &str| matches!(kind, "bullet" | "ordered");
         let list_layout = style.writing_mode == "horizontal"
             && baseline.is_none()
-            && style.direction != "rtl"
             && (is_list(&style.list)
                 || runs.iter().any(|run| {
                     run.paragraph
@@ -4764,6 +5011,11 @@ impl Fonts {
                     Some(run) => std::slice::from_ref(run),
                     None => &[],
                 };
+                let marker_level = Some(if paragraph_rtl[index] {
+                    unicode_bidi::Level::rtl()
+                } else {
+                    unicode_bidi::Level::ltr()
+                });
                 let mut glyphs = self.shape(
                     marker,
                     0,
@@ -4772,6 +5024,7 @@ impl Fonts {
                     marker_runs,
                     &utf16_marker,
                     sketch_display_fallback,
+                    marker_level,
                 )?;
                 // Run and metric lookups answer for the item's first character.
                 for glyph in &mut glyphs {
@@ -4836,7 +5089,23 @@ impl Fonts {
             } else {
                 None
             };
+        let paragraph_list_indents: Vec<(usize, f64)> = paragraphs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                list_items
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map(|item| (p.start, item.indent))
+            })
+            .collect();
         for (paragraph_index, paragraph) in paragraphs.into_iter().enumerate() {
+            let is_rtl = paragraph_rtl[paragraph_index];
+            let para_level = Some(if is_rtl {
+                unicode_bidi::Level::rtl()
+            } else {
+                unicode_bidi::Level::ltr()
+            });
             let attributes = paragraph_at(paragraph.start);
             let mut paragraph_style;
             let style = if let Some(p) = attributes {
@@ -4860,6 +5129,7 @@ impl Fonts {
                 runs,
                 &utf16,
                 sketch_display_fallback,
+                para_level,
             )?;
             // A fallback preview may be narrower while keeping the authored
             // wrap decisions. Fit against the advances of the unscaled face.
@@ -4957,6 +5227,7 @@ impl Fonts {
                         runs,
                         &utf16,
                         sketch_display_fallback,
+                        para_level,
                     )?
                 };
                 if style.writing_mode == "vertical" {
@@ -5011,11 +5282,10 @@ impl Fonts {
                         }
                         upright_run = Some(upright);
                         if upright {
-                            let face = self.face_with(&glyph.font_id, glyph.weight, &glyph.vars)?;
-                            let face = face.borrow_face();
-                            let ascent =
-                                face.ascender() as f64 * glyph.size / face.units_per_em() as f64;
-                            glyph.x = ascent.max(0.);
+                            // Center upright glyphs inside the column `[0..column]`
+                            // so fullwidth CJK stays within `[0..size]` without
+                            // spilling right by a full ascender.
+                            glyph.x = ((column - glyph.advance) * 0.5).max(0.);
                             glyph.y = run_y + glyph.size;
                             run_y += glyph.advance.max(0.);
                         } else {
@@ -5035,6 +5305,7 @@ impl Fonts {
                         for glyph in &mut shaped {
                             glyph.x += column_x;
                             if let Some(matrix) = &mut glyph.path_transform {
+                                matrix.0[4] += column_x;
                                 matrix.0[5] -= column_x;
                             }
                         }
@@ -5329,11 +5600,41 @@ impl Fonts {
                 } else {
                     previous_figma_line = None;
                 }
+                // Wrapped lines may end with hanging break whitespace (' ' / '\t').
+                // Keep those glyphs for caret/selection but exclude them from visual
+                // line width, alignment and justification so visible text aligns flush.
+                let wrapped_line = range.end < paragraph.end;
+                let trimmed_end = if wrapped_line {
+                    let trimmed = text[range.clone()]
+                        .trim_end_matches(|c| matches!(c, ' ' | '\t'))
+                        .len();
+                    if trimmed > 0 {
+                        range.start + trimmed
+                    } else {
+                        range.end
+                    }
+                } else {
+                    range.end
+                };
+                let is_hanging = |glyph: &Glyph| wrapped_line && glyph.byte >= trimmed_end;
                 let trailing = shaped
-                    .last()
+                    .iter()
+                    .filter(|g| !is_hanging(g))
+                    .max_by_key(|g| g.byte)
                     .map(|glyph| cluster_tracking(runs, glyph.cluster, style))
                     .unwrap_or(0.);
-                let line_width = (shaped.iter().map(|g| g.advance).sum::<f64>() - trailing).max(0.);
+                let line_width = (shaped
+                    .iter()
+                    .filter(|g| !is_hanging(g))
+                    .map(|g| g.advance)
+                    .sum::<f64>()
+                    - trailing)
+                    .max(0.);
+                let leading_hanging_width: f64 = shaped
+                    .iter()
+                    .take_while(|g| is_hanging(g))
+                    .map(|g| g.advance)
+                    .sum();
                 let baseline_y = y + ascent;
                 first_baseline.get_or_insert(baseline_y);
                 // Figma snaps the ink baseline in text-local points. Keep
@@ -5344,8 +5645,14 @@ impl Fonts {
                     0.
                 };
                 if let (true, Some(item)) = (range.start == paragraph.start, list_item) {
-                    // The marker ends one gap before the text of its first line.
-                    let marker_x = list_indent - item.gap - item.marker_width;
+                    // LTR markers sit in the left gutter; RTL markers sit in the right gutter.
+                    let marker_x = if is_rtl {
+                        width
+                            .map(|w| (w - list_indent).max(0.) + item.gap)
+                            .unwrap_or(line_width + item.gap)
+                    } else {
+                        list_indent - item.gap - item.marker_width
+                    };
                     let mut pen = marker_x;
                     for mut glyph in std::mem::take(&mut list_glyphs[paragraph_index]) {
                         glyph.x += pen;
@@ -5397,47 +5704,103 @@ impl Fonts {
                 let available = width
                     .map(|w| (w - list_indent).max(0.))
                     .unwrap_or(line_width);
-                let rtl = style.direction == "rtl"
-                    || (style.direction == "auto"
-                        && unicode_bidi::BidiInfo::new(&text[range.clone()], None)
-                            .paragraphs
-                            .first()
-                            .is_some_and(|p| p.level.is_rtl()));
-                let mut x = match style.align.as_str() {
-                    "center" => (available - line_width) / 2.,
-                    "end" if !rtl => available - line_width,
-                    "start" if rtl => available - line_width,
-                    _ => 0.,
-                };
-                let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
-                // A list item keeps every line after its marker gutter.
-                x += list_indent;
-                if range.start == paragraph.start {
-                    x += style.paragraph_indent;
-                }
-                let spaces = shaped
-                    .iter()
-                    .filter(|g| text[g.byte..].starts_with(' '))
-                    .count();
-                let extra = if style.align == "justify" && range.end < paragraph.end && spaces > 0 {
-                    (available - line_width).max(0.) / spaces as f64
+                let first_indent = if range.start == paragraph.start {
+                    style.paragraph_indent
                 } else {
                     0.
                 };
+                let rtl = is_rtl;
+                let justify_target = (available - first_indent).max(0.);
+                let justify_slack = if style.align == "justify" && wrapped_line {
+                    (justify_target - line_width).max(0.)
+                } else {
+                    0.
+                };
+                let spaces = shaped
+                    .iter()
+                    .filter(|g| !is_hanging(g) && text[g.byte..].starts_with(' '))
+                    .count();
+                let mut space_extra = 0.;
+                let mut cjk_extra = 0.;
+                let mut cjk_gap_indices: BTreeSet<usize> = BTreeSet::new();
+                if justify_slack > 0. {
+                    if spaces > 0 {
+                        space_extra = justify_slack / spaces as f64;
+                    } else {
+                        // Inter-character justification for CJK / ideographic scripts
+                        // when a wrapped line has no expandable word spaces.
+                        let mut visible_cluster_ends: Vec<(usize, bool)> = Vec::new();
+                        for (idx, g) in shaped.iter().enumerate() {
+                            if is_hanging(g) {
+                                continue;
+                            }
+                            let cjk = text[g.byte..]
+                                .chars()
+                                .next()
+                                .is_some_and(is_cjk_justifiable);
+                            if let Some(last) = visible_cluster_ends
+                                .last_mut()
+                                .filter(|(prev_idx, _)| shaped[*prev_idx].cluster == g.cluster)
+                            {
+                                last.0 = idx;
+                                last.1 |= cjk;
+                            } else {
+                                visible_cluster_ends.push((idx, cjk));
+                            }
+                        }
+                        for pair in visible_cluster_ends.windows(2) {
+                            if pair[0].1 || pair[1].1 {
+                                cjk_gap_indices.insert(pair[0].0);
+                            }
+                        }
+                        if !cjk_gap_indices.is_empty() {
+                            cjk_extra = justify_slack / cjk_gap_indices.len() as f64;
+                        }
+                    }
+                }
+                let is_justified = space_extra > 0. || cjk_extra > 0.;
+                let mut x = if !rtl {
+                    let mut x = match style.align.as_str() {
+                        "center" => (available - line_width) / 2.,
+                        "end" => available - line_width,
+                        _ => 0.,
+                    };
+                    // A list item keeps every line after its marker gutter.
+                    x += list_indent;
+                    x += first_indent;
+                    x
+                } else if width.is_none() {
+                    0.
+                } else {
+                    // RTL start edge is the right edge of `[0..available]`; first-line
+                    // indent pushes inward (leftward) rather than overflowing right.
+                    match style.align.as_str() {
+                        "center" => (available - first_indent - line_width) / 2.,
+                        "end" => 0.,
+                        "justify" if is_justified => 0.,
+                        _ => available - first_indent - line_width,
+                    }
+                };
+                x -= leading_hanging_width;
+                let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
                 boundaries.push(utf16[range.end]);
                 boundaries.sort_unstable();
                 boundaries.dedup();
-                for glyph in &mut shaped {
+                for (idx, glyph) in shaped.iter_mut().enumerate() {
                     glyph.cluster_end = boundaries[boundaries
                         .partition_point(|p| *p <= glyph.cluster)
                         .min(boundaries.len() - 1)];
+                    let hanging = is_hanging(glyph);
                     glyph.x += x;
                     glyph.y += baseline_y;
                     glyph.ink_offset.y += ink_y;
                     x += glyph.advance;
-                    if text[glyph.byte..].starts_with(' ') {
-                        glyph.advance += extra;
-                        x += extra;
+                    if space_extra > 0. && !hanging && text[glyph.byte..].starts_with(' ') {
+                        glyph.advance += space_extra;
+                        x += space_extra;
+                    } else if cjk_extra > 0. && cjk_gap_indices.contains(&idx) {
+                        glyph.advance += cjk_extra;
+                        x += cjk_extra;
                     }
                 }
                 lines.push(TextLine {
@@ -5506,6 +5869,7 @@ impl Fonts {
                 &mut glyphs,
                 &mut list_marker_glyphs,
                 &mut list_markers,
+                &paragraph_list_indents,
                 &mut y,
                 &mut measurement,
                 sketch_display_fallback,
@@ -5744,6 +6108,7 @@ impl Fonts {
         glyphs: &mut Vec<Glyph>,
         list_marker_glyphs: &mut Vec<Glyph>,
         list_markers: &mut Vec<ListMarker>,
+        paragraph_list_indents: &[(usize, f64)],
         height: &mut f64,
         measurement: &mut Option<TextVerticalMeasurement>,
         sketch_display_fallback: bool,
@@ -5816,10 +6181,44 @@ impl Fonts {
             .iter()
             .position(|&index| index == line_start)
             .unwrap_or(0);
+        let paragraph_start = text[..start_byte]
+            .rfind(['\n', '\r', '\u{2028}', '\u{2029}'])
+            .map(|offset| {
+                let ch = text[offset..].chars().next().unwrap();
+                offset + ch.len_utf8()
+            })
+            .unwrap_or(0);
         let paragraph_end = text[start_byte..]
             .find(['\n', '\r', '\u{2028}', '\u{2029}'])
             .map(|offset| start_byte + offset)
             .unwrap_or(text.len());
+        let paragraph_rtl = match style.direction.as_str() {
+            "rtl" => true,
+            "ltr" => false,
+            _ => unicode_bidi::BidiInfo::new(&text[paragraph_start..paragraph_end], None)
+                .paragraphs
+                .first()
+                .is_some_and(|p| p.level.is_rtl()),
+        };
+        let para_level = Some(if paragraph_rtl {
+            unicode_bidi::Level::rtl()
+        } else {
+            unicode_bidi::Level::ltr()
+        });
+        let list_indent = paragraph_list_indents
+            .iter()
+            .find(|(p_start, _)| *p_start == paragraph_start)
+            .map_or(0., |(_, indent)| *indent);
+        let first_indent = if start_byte == paragraph_start {
+            run_covering(runs, utf16[paragraph_start])
+                .and_then(|run| run.paragraph.as_ref())
+                .map_or(style.paragraph_indent, |p| p.indent)
+        } else {
+            0.
+        };
+        let line_align = run_covering(runs, utf16[paragraph_start])
+            .and_then(|run| run.paragraph.as_ref())
+            .map_or(style.align.as_str(), |p| p.align.as_str());
         // The greedy break can stop before the box is full. Ending truncation
         // keeps filling that last visible line until the ellipsis no longer fits.
         let mut shaped = self.shape(
@@ -5830,6 +6229,7 @@ impl Fonts {
             runs,
             utf16,
             sketch_display_fallback,
+            para_level,
         )?;
         let mut boundaries: Vec<usize> = shaped.iter().map(|glyph| glyph.cluster).collect();
         boundaries.push(utf16[paragraph_end]);
@@ -5840,14 +6240,18 @@ impl Fonts {
                 .partition_point(|point| *point <= glyph.cluster)
                 .min(boundaries.len() - 1)];
         }
+        let available_box = box_width.map(|w| (w - list_indent).max(0.));
         let budget = match box_width {
-            Some(width) if style.align == "start" && style.direction != "rtl" => {
-                (width - origin).max(0.)
-            }
-            Some(width) => width,
+            Some(width) if !paragraph_rtl && line_align == "start" => (width - origin).max(0.),
+            Some(width) if paragraph_rtl => (width - list_indent - first_indent.max(0.)).max(0.),
+            Some(width) => (width - list_indent).max(0.),
             None => f64::MAX / 4.,
         };
-        let sample = shaped.first();
+        let sample = if paragraph_rtl {
+            shaped.iter().min_by_key(|glyph| glyph.cluster)
+        } else {
+            shaped.first()
+        };
         let mut ellipsis_style = style.clone();
         let ellipsis_size = sample.map(|glyph| glyph.size).unwrap_or(size);
         if let Some(glyph) = sample {
@@ -5871,6 +6275,7 @@ impl Fonts {
             &[],
             &ellipsis_utf16,
             sketch_display_fallback,
+            para_level,
         )?;
         // The ellipsis may hang its right side bearing. Figma's fixed box keeps
         // the visible dots inside the width and still fits the last letter.
@@ -5883,6 +6288,143 @@ impl Fonts {
             }
             if right > 0. { right } else { pen }
         };
+        let ellipsis_advance = ellipsis_glyphs
+            .iter()
+            .map(|glyph| glyph.advance)
+            .sum::<f64>();
+        if paragraph_rtl {
+            // Keep the longest logical prefix of the RTL line that fits with the
+            // ellipsis, then re-shape that prefix so Arabic contextual forms and
+            // bidi visual ordering are exact, placing the ellipsis on the visual left.
+            let mut logical_clusters = BTreeMap::<usize, f64>::new();
+            for glyph in &shaped {
+                *logical_clusters.entry(glyph.byte).or_default() += glyph.advance;
+            }
+            let logical_entries: Vec<(usize, f64)> = logical_clusters.into_iter().collect();
+            let mut keep_count = 0usize;
+            let mut acc = 0.;
+            for &(_, adv) in &logical_entries {
+                if acc + adv + ellipsis_ink > budget + EPS {
+                    break;
+                }
+                acc += adv;
+                keep_count += 1;
+            }
+            let trim_trailing_ws = |mut count: usize| -> usize {
+                while count > 0 {
+                    let byte = logical_entries[count - 1].0;
+                    if text
+                        .get(byte..)
+                        .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+                    {
+                        count -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                count
+            };
+            keep_count = trim_trailing_ws(keep_count);
+            let mut cut_byte = logical_entries
+                .get(keep_count)
+                .map_or(paragraph_end, |&(byte, _)| byte);
+            let mut kept = if cut_byte > start_byte {
+                self.shape(
+                    &text[start_byte..cut_byte],
+                    start_byte,
+                    size,
+                    style,
+                    runs,
+                    utf16,
+                    sketch_display_fallback,
+                    para_level,
+                )?
+            } else {
+                Vec::new()
+            };
+            loop {
+                let span: f64 = kept.iter().map(|g| g.advance).sum();
+                if keep_count == 0 || span + ellipsis_ink <= budget + EPS {
+                    break;
+                }
+                keep_count = trim_trailing_ws(keep_count - 1);
+                cut_byte = logical_entries
+                    .get(keep_count)
+                    .map_or(paragraph_end, |&(byte, _)| byte);
+                kept = if cut_byte > start_byte {
+                    self.shape(
+                        &text[start_byte..cut_byte],
+                        start_byte,
+                        size,
+                        style,
+                        runs,
+                        utf16,
+                        sketch_display_fallback,
+                        para_level,
+                    )?
+                } else {
+                    Vec::new()
+                };
+            }
+            let mut kept_bounds: Vec<usize> = kept.iter().map(|g| g.cluster).collect();
+            kept_bounds.push(utf16[cut_byte]);
+            kept_bounds.sort_unstable();
+            kept_bounds.dedup();
+            for glyph in &mut kept {
+                glyph.cluster_end = kept_bounds[kept_bounds
+                    .partition_point(|point| *point <= glyph.cluster)
+                    .min(kept_bounds.len() - 1)];
+            }
+            let kept_span: f64 = kept.iter().map(|g| g.advance).sum();
+            let new_span = kept_span + ellipsis_advance;
+            let start_x = match available_box {
+                Some(avail) => match line_align {
+                    "center" => (avail - first_indent - new_span) / 2.,
+                    "end" => 0.,
+                    _ => avail - first_indent - new_span,
+                },
+                None => origin,
+            };
+            let (cluster, cluster_end) = kept
+                .iter()
+                .max_by_key(|g| g.cluster)
+                .map(|g| (g.cluster, g.cluster_end))
+                .unwrap_or((line_start, line_start));
+            let mut pen = start_x;
+            for glyph in &mut ellipsis_glyphs {
+                let local_x = glyph.x;
+                let local_y = glyph.y;
+                glyph.cluster = cluster;
+                glyph.cluster_end = cluster_end;
+                glyph.x = pen + local_x;
+                glyph.y = baseline_y + local_y;
+                if glyph.ink_offset == Point::default() {
+                    glyph.ink_offset.y = ink_y;
+                }
+                pen += glyph.advance;
+            }
+            for glyph in &mut kept {
+                let local_x = glyph.x;
+                let local_y = glyph.y;
+                glyph.x = pen + local_x;
+                glyph.y = baseline_y + local_y;
+                if glyph.ink_offset.y == 0. {
+                    glyph.ink_offset.y = ink_y;
+                }
+                pen += glyph.advance;
+            }
+            lines[keep].end = utf16[cut_byte];
+            lines[keep].width = new_span.max(0.);
+            glyphs.extend(ellipsis_glyphs);
+            glyphs.extend(kept);
+            *height = lines[keep].y + lines[keep].height;
+            if let Some(measurement) = measurement {
+                if measurement.baseline_y > baseline_y {
+                    measurement.baseline_y = baseline_y;
+                }
+            }
+            return Ok(());
+        }
         let mut keep_glyphs = 0usize;
         let mut index = 0usize;
         let mut acc = 0.;
@@ -5920,21 +6462,14 @@ impl Fonts {
             .iter()
             .map(|glyph| glyph.advance)
             .sum::<f64>();
-        let ellipsis_advance = ellipsis_glyphs
-            .iter()
-            .map(|glyph| glyph.advance)
-            .sum::<f64>();
         let new_span = kept_span + ellipsis_advance;
-        let start_x = match style.align.as_str() {
-            "center" => box_width
-                .map(|width| (width - new_span) / 2.)
+        let start_x = match line_align {
+            "center" => available_box
+                .map(|avail| list_indent + (avail - new_span) / 2.)
                 .unwrap_or(origin),
-            "end" if style.direction != "rtl" => {
-                box_width.map(|width| width - new_span).unwrap_or(origin)
-            }
-            "start" if style.direction == "rtl" => {
-                box_width.map(|width| width - new_span).unwrap_or(origin)
-            }
+            "end" => available_box
+                .map(|avail| list_indent + avail - new_span)
+                .unwrap_or(origin),
             _ => origin,
         };
         let mut pen = start_x;
@@ -5984,15 +6519,59 @@ impl Fonts {
         Ok(())
     }
 }
+/// Visual cluster span on one horizontal line for direction-aware caret and hit-testing.
+#[derive(Clone, Copy)]
+struct CaretCluster {
+    cluster: usize,
+    cluster_end: usize,
+    rtl: bool,
+    left: f64,
+    right: f64,
+}
+impl CaretCluster {
+    fn leading_x(self) -> f64 {
+        if self.rtl { self.right } else { self.left }
+    }
+    fn trailing_x(self) -> f64 {
+        if self.rtl { self.left } else { self.right }
+    }
+}
+fn line_caret_clusters(glyphs: &[&Glyph]) -> Vec<CaretCluster> {
+    let mut clusters: Vec<CaretCluster> = Vec::new();
+    for glyph in glyphs {
+        if let Some(last) = clusters.last_mut().filter(|c| {
+            c.cluster == glyph.cluster && c.cluster_end == glyph.cluster_end && c.rtl == glyph.rtl
+        }) {
+            last.left = last.left.min(glyph.x);
+            last.right = last.right.max(glyph.x + glyph.advance);
+        } else {
+            let left = glyph.x;
+            let right = glyph.x + glyph.advance;
+            clusters.push(CaretCluster {
+                cluster: glyph.cluster,
+                cluster_end: glyph.cluster_end,
+                rtl: glyph.rtl,
+                left: left.min(right),
+                right: left.max(right),
+            });
+        }
+    }
+    clusters
+}
+/// Ideographic / CJK scripts eligible for inter-character justification when a
+/// wrapped line has no expandable word spaces.
+fn is_cjk_justifiable(c: char) -> bool {
+    upright_in_vertical(c) || matches!(c as u32, 0x20000..=0x323AF)
+}
 /// Whether vertical wrapping engages for a node: mirrors the `layout`
-/// budget predicate (wrap requested, no text path, a positive finite width
+/// budget predicate (wrap requested, no text path, a positive finite height
 /// acting as the column-height budget).
 fn vertical_wrap_engaged(style: &TextStyle, node: &Node) -> bool {
     style.writing_mode == "vertical"
         && style.wrap
         && node.text_path.is_none()
-        && node.width.is_finite()
-        && node.width > 0.
+        && node.height.is_finite()
+        && node.height > 0.
 }
 /// Flow-direction position of a glyph's leading boundary in vertical
 /// writing: upright glyphs measure from the top of their em cell, rotated

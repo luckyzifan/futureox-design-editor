@@ -72,9 +72,12 @@ fn font_variations(
 fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     // Use the shaper's own parser for -liga, liga=0, +kern, etc. Exclude
     // a tag with a scoped, non-boolean or conflicting value rather than
-    // promoting a range to a whole-layer setting. Leave unknown tags out.
+    // promoting a range to a whole-layer setting. Tags absent from Kiwi's
+    // OpenTypeFeature enum (tnum/pnum/lnum/onum/frac/smcp/c2sc/sups/subs)
+    // ride Figma's native fontVariant* fields.
     let parsed: Vec<rustybuzz::Feature> = features.iter().filter_map(|s| s.parse().ok()).collect();
     let (mut on, mut off) = (Vec::new(), Vec::new());
+    let (mut smcp, mut c2sc) = (false, false);
     for (i, feature) in parsed.iter().enumerate() {
         if parsed[..i].iter().any(|f| f.tag == feature.tag)
             || parsed[i..].iter().any(|f| {
@@ -92,6 +95,47 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
         if tag.iter().any(u8::is_ascii_uppercase) {
             continue;
         }
+        if feature.value == 1 {
+            match &tag {
+                b"lnum" => {
+                    node.insert("fontVariantNumericFigure".into(), json!("LINING"));
+                    continue;
+                }
+                b"onum" => {
+                    node.insert("fontVariantNumericFigure".into(), json!("OLDSTYLE"));
+                    continue;
+                }
+                b"pnum" => {
+                    node.insert("fontVariantNumericSpacing".into(), json!("PROPORTIONAL"));
+                    continue;
+                }
+                b"tnum" => {
+                    node.insert("fontVariantNumericSpacing".into(), json!("TABULAR"));
+                    continue;
+                }
+                b"frac" => {
+                    node.insert("fontVariantNumericFraction".into(), json!("DIAGONAL"));
+                    continue;
+                }
+                b"smcp" => {
+                    smcp = true;
+                    continue;
+                }
+                b"c2sc" => {
+                    c2sc = true;
+                    continue;
+                }
+                b"subs" => {
+                    node.insert("fontVariantPosition".into(), json!("SUB"));
+                    continue;
+                }
+                b"sups" => {
+                    node.insert("fontVariantPosition".into(), json!("SUPER"));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         tag.make_ascii_uppercase();
         if let Some(name) = OPEN_TYPE_FEATURES
             .iter()
@@ -104,6 +148,11 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
             };
             switches.push(json!(name));
         }
+    }
+    if c2sc {
+        node.insert("fontVariantCaps".into(), json!("ALL_SMALL"));
+    } else if smcp {
+        node.insert("fontVariantCaps".into(), json!("SMALL"));
     }
     if !on.is_empty() {
         node.insert("toggledOnOTFeatures".into(), Value::Array(on));
@@ -2866,8 +2915,26 @@ impl<'a> FigExporter<'a> {
                         json!({ "url": url, "openInNewTab": true }),
                     );
                 }
-                if let Some(run_feats) = run.features.as_deref().filter(|fs| !fs.is_empty()) {
-                    encode_open_type(run_feats, &mut entry);
+                if let Some(run_feats) = run.features.as_deref() {
+                    if !run_feats.is_empty() {
+                        encode_open_type(run_feats, &mut entry);
+                    } else if !style.features.is_empty() {
+                        // Explicit empty run features clear inherited layer features.
+                        for key in [
+                            "fontVariantNumericFigure",
+                            "fontVariantNumericSpacing",
+                            "fontVariantNumericFraction",
+                            "fontVariantCaps",
+                            "fontVariantPosition",
+                        ] {
+                            if m.contains_key(key) {
+                                entry.insert(key.into(), json!("NORMAL"));
+                            }
+                        }
+                        if let Some(base_on) = m.get("toggledOnOTFeatures").cloned() {
+                            entry.insert("toggledOffOTFeatures".into(), base_on);
+                        }
+                    }
                 }
                 table.push(Value::Object(entry));
             }

@@ -352,3 +352,19 @@ test('the final font import mutation fence rejects a same-ID reopen between the 
   expect(editor.state.doc).toBe(reopened); expect(editor.state.version).toBe(version)
   expect(Object.keys(editor.state.doc.fonts!)).toEqual(['latin'])
 })
+
+test('missing font rows provide a per-font replacement selector that overrides the default suggestion (#2657)', async () => {
+  const { emptySystem } = await import('./design-system')
+  const { editor, ids } = fixture(1)
+  editor.change('Add missing font source', doc => {
+    doc.designSystem = emptySystem()
+    doc.designSystem.fontSources = { [ids[0]]: { style: 'MissingBrand-Regular' } }
+  })
+  await render(editor)
+  const selector = field<HTMLSelectElement>('替换 MissingBrand-Regular 的字体')
+  choose('替换 MissingBrand-Regular 的字体', 'latin')
+  expect(selector.value).toBe('latin')
+  click(button('替换这一项'))
+  await settle(() => editor.state.doc.nodes[ids[0]].textStyle?.fontId === 'latin')
+  expect(editor.state.doc.nodes[ids[0]].textStyle?.fontId).toBe('latin')
+})

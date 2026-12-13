@@ -3,6 +3,7 @@ import { isFigmaTextCommand, setTextAlignment, type FigmaTextCommand } from './f
 import { defaultTextStyle, type DesignDocument, type DesignNode, type TextRun, type TextStyle } from './model'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
+import { openTypeFeatureState } from './typography-advanced'
 
 export const sketchTypographyCommands = [
   'text-change-typeface', 'text-list-options', 'text-kern-default', 'text-kern-none',
@@ -32,9 +33,29 @@ export function isTypographyCommand(command: string): command is TypographyComma
 }
 const vertical = { 'text-align-top': 'top', 'text-align-middle': 'center', 'text-align-bottom': 'bottom' } as const
 const cases = { 'text-case-none': 'original', 'text-case-upper': 'upper', 'text-case-lower': 'lower' } as const
-const featureId = (value: string) => value.replace(/^-/, '').slice(0, 4)
+const featureId = (value: string) => value.replace(/^[+-]/, '').slice(0, 4)
 function editRange(doc: DesignDocument, node: DesignNode, from: number, to: number, patch: Partial<TextRun>) {
   storeRemappedSourceFonts(doc, node.id, styleTextRange(node, from, to, patch, sourceFonts(doc, node)))
+}
+
+function isWholeRange(node: DesignNode, range: TextRange) {
+  return range === 'all' || range[0] === range[1] || (range[0] === 0 && range[1] === node.text.length)
+}
+
+function rangeFeatureEnabled(node: DesignNode, range: TextRange, tag: string, defaultOn: boolean): boolean {
+  const base = node.textStyle?.features
+  if (isWholeRange(node, range)) return openTypeFeatureState(base, tag, defaultOn)
+  const [from, to] = range as readonly [number, number]
+  let cursor = from
+  for (const run of node.textRuns ?? []) {
+    if (run.end <= cursor || run.start >= to) continue
+    if (run.start > cursor && !openTypeFeatureState(base, tag, defaultOn)) return false
+    const effective = run.features !== undefined ? run.features : base
+    if (!openTypeFeatureState(effective, tag, defaultOn)) return false
+    cursor = Math.min(to, run.end)
+  }
+  if (cursor < to && !openTypeFeatureState(base, tag, defaultOn)) return false
+  return true
 }
 
 function setFeatures(doc: DesignDocument, node: DesignNode, range: TextRange, tags: readonly string[], value: readonly string[]) {
@@ -43,7 +64,7 @@ function setFeatures(doc: DesignDocument, node: DesignNode, range: TextRange, ta
     if (next.length > 16) throw Error('Too many font features')
     return next.length ? next : undefined
   }
-  if (range === 'all' || range[0] === 0 && range[1] === node.text.length) {
+  if (isWholeRange(node, range)) {
     const style = node.textStyle ??= defaultTextStyle()
     const features = replace(style.features)
     if (features) style.features = features
@@ -52,17 +73,18 @@ function setFeatures(doc: DesignDocument, node: DesignNode, range: TextRange, ta
       // An explicit empty range list overrides the inherited run settings.
       run.features = replace(run.features) ?? []
     }
-  } else if (range[0] < range[1]) {
+  } else {
+    const [from, to] = range as readonly [number, number]
     const previous = [...(node.textRuns ?? [])]
-    let start = range[0]
+    let start = from
     for (const run of previous) {
-      if (run.end <= start || run.start >= range[1]) continue
+      if (run.end <= start || run.start >= to) continue
       const edge = Math.max(start, run.start)
       if (edge > start) editRange(doc, node, start, edge, { features: replace(node.textStyle?.features) ?? [] })
-      start = Math.min(range[1], run.end)
+      start = Math.min(to, run.end)
       editRange(doc, node, edge, start, { features: replace(run.features ?? node.textStyle?.features) ?? [] })
     }
-    if (start < range[1]) editRange(doc, node, start, range[1], { features: replace(node.textStyle?.features) ?? [] })
+    if (start < to) editRange(doc, node, start, to, { features: replace(node.textStyle?.features) ?? [] })
   }
 }
 
@@ -86,20 +108,27 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
     applyWholeTextStyle(node, patch)
     return
   }
-  if (command === 'text-kern-default' || command === 'text-kern-none') {
-    if (range === 'all' || range[0] === range[1]) {
+  if (command === 'text-kern-default') {
+    if (isWholeRange(node, range)) {
       applyWholeTextStyle(node, { letterSpacing: 0 })
       for (const run of node.textRuns ?? []) delete run.letterSpacing
-    } else editRange(doc, node, range[0], range[1], { letterSpacing: 0 })
-    setFeatures(doc, node, range, ['kern'], command === 'text-kern-none' ? ['-kern'] : [])
+    } else {
+      const [from, to] = range as readonly [number, number]
+      editRange(doc, node, from, to, { letterSpacing: 0 })
+    }
+    setFeatures(doc, node, range, ['kern'], [])
+  } else if (command === 'text-kern-none') {
+    setFeatures(doc, node, range, ['kern'], ['-kern'])
   } else if (command.startsWith('text-ligature-')) {
     const tags = ['liga', 'clig', 'dlig', 'hlig']
     setFeatures(doc, node, range, tags, command === 'text-ligature-all' ? tags :
       command === 'text-ligature-none' ? tags.map(tag => '-' + tag) : [])
   } else if (command.startsWith('text-feature-')) {
     const tag = command.slice(-4)
-    const enabled = node.textStyle?.features?.some(feature => featureId(feature) === tag && !feature.startsWith('-') && !feature.endsWith('=0'))
-    setFeatures(doc, node, range, [tag], [enabled ? '-' + tag : tag])
+    const defaultOn = tag === 'liga'
+    const enabled = rangeFeatureEnabled(node, range, tag, defaultOn)
+    const nextValue = enabled ? (defaultOn ? ['-' + tag] : (isWholeRange(node, range) ? [] : ['-' + tag])) : [tag]
+    setFeatures(doc, node, range, [tag], nextValue)
   }
 }
 

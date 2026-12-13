@@ -3,9 +3,10 @@ import {
   clampListLevel,
   listLevelPreviewMarker,
   MAX_LIST_LEVEL,
+  MAX_OPENTYPE_FEATURES,
   OPENTYPE_GROUPS,
   openTypeFeatureState,
-  toggleOpenTypeFeature,
+  setOpenTypeFeature,
 } from './typography-advanced'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, styleUnitDescription } from './property-units'
@@ -54,13 +55,61 @@ export const variationTagValid = (tag: string) => /^[a-zA-Z0-9]{4}$/.test(tag) &
 export function variationsIssue(rows: { tag: string; value: string }[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   const filled = rows.filter((r) => r.tag.trim() !== '' || r.value.trim() !== '')
   if (filled.length > 16) return translateProperty('变体轴最多 16 项', locale)
+  const seen = new Set<string>()
   for (const row of filled) {
     const tag = row.tag.trim()
+    const rawValue = row.value.trim()
     if (tag === 'wght') return translateProperty('wght 由字重字段控制', locale)
     if (!variationTagValid(tag)) return translateProperty('轴标签需为 4 位字母或数字', locale)
-    if (!Number.isFinite(Number(row.value))) return locale === 'en' ? `Axis ${tag || '?'} has an invalid value` : `轴 ${tag || '?'} 的数值无效`
+    if (seen.has(tag)) return locale === 'en' ? `Duplicate axis tag ${tag}` : `变体轴标签 ${tag} 重复`
+    seen.add(tag)
+    const num = Number(rawValue)
+    if (rawValue === '' || !Number.isFinite(num) || Math.abs(num) > 10000)
+      return locale === 'en' ? `Axis ${tag || '?'} has an invalid value` : `轴 ${tag || '?'} 的数值无效`
   }
   return ''
+}
+function wholeTextItalic(node: DesignNode): boolean {
+  if (!node.text.length || !node.textRuns?.length) return false
+  let covered = 0
+  for (const run of node.textRuns) {
+    if (run.start !== covered || !run.italic) return false
+    covered = run.end
+  }
+  return covered === node.text.length
+}
+function textParagraphRanges(text: string) {
+  return Array.from(text.matchAll(/[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g))
+    .filter(m => m[0].length)
+    .map(m => ({ start: m.index!, end: m.index! + m[0].length, text: m[0] }))
+}
+function mergeListDelta(current: readonly string[] | undefined, base: readonly string[], next: readonly string[], cap: number) {
+  const baseSet = new Set(base)
+  const nextSet = new Set(next)
+  const removed = new Set(base.filter(item => !nextSet.has(item)))
+  const added = next.filter(item => !baseSet.has(item))
+  const merged = (current ?? []).filter(item => !removed.has(item))
+  for (const item of added) {
+    if (!merged.includes(item) && merged.length < cap) merged.push(item)
+  }
+  return merged
+}
+function mergeVariationsDelta(
+  current: readonly { tag: string; value: number }[] | undefined,
+  base: readonly { tag: string; value: number }[],
+  next: readonly { tag: string; value: number }[],
+) {
+  const baseMap = new Map(base.map(v => [v.tag, v.value]))
+  const nextMap = new Map(next.map(v => [v.tag, v.value]))
+  const removed = new Set([...baseMap.keys()].filter(tag => !nextMap.has(tag)))
+  const changed = next.filter(v => !baseMap.has(v.tag) || baseMap.get(v.tag) !== v.value)
+  const merged = (current ?? []).filter(v => !removed.has(v.tag)).map(v => ({ ...v }))
+  for (const axis of changed) {
+    const existing = merged.find(v => v.tag === axis.tag)
+    if (existing) existing.value = axis.value
+    else if (merged.length < 16) merged.push({ ...axis })
+  }
+  return merged
 }
 type VariationRow = { tag: string; value: string }
 type LineHeightMode = 'auto' | 'percent' | 'pixels'
@@ -77,20 +126,26 @@ export function TextStylePanel({
 }) {
   const { uiMode } = useInterfacePreferences()
   const [paragraphIndex, setParagraphIndex] = useState(0)
-  const paragraphs = Array.from(node.text.matchAll(/[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g))
-    .filter(m=>m[0].length).map(m=>({start:m.index!,end:m.index!+m[0].length,text:m[0]}))
-  const paragraphRange = paragraphs[Math.min(paragraphIndex, paragraphs.length-1)]
-  const paragraph: TextParagraph = paragraphRange && node.textRuns?.find(r=>r.start<=paragraphRange.start&&paragraphRange.start<r.end)?.paragraph
-    || {align:node.textStyle?.align??'start',minimumLineHeight:0,maximumLineHeight:0,spacing:node.textStyle?.paragraphSpacing??0,indent:node.textStyle?.paragraphIndent??0}
+  const paragraphs = textParagraphRanges(node.text)
+  const paragraphRange = paragraphs[Math.min(paragraphIndex, paragraphs.length - 1)]
+  const paragraph: TextParagraph = paragraphRange && node.textRuns?.find(r => r.start <= paragraphRange.start && paragraphRange.start < r.end)?.paragraph
+    || { align: node.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: node.textStyle?.paragraphSpacing ?? 0, indent: node.textStyle?.paragraphIndent ?? 0 }
   const updateParagraph = (patch: Partial<TextParagraph>) => {
     if (!paragraphRange) return
-    editor.change('修改段落样式', doc => {
-      const n = doc.nodes[node.id]
-      if (n?.text !== node.text) return
-      const fonts = styleTextRange(n, paragraphRange.start, paragraphRange.end,
-        { paragraph: { ...paragraph, ...patch } }, sourceFonts(doc, n))
-      storeRemappedSourceFonts(doc, n.id, fonts)
-    })
+    editor.updateProperties(ids, (n, draft) => {
+      if (n.kind !== 'text') return
+      const targetParagraphs = textParagraphRanges(n.text)
+      if (!targetParagraphs.length) return
+      const targetRange = targetParagraphs[Math.min(paragraphIndex, targetParagraphs.length - 1)]
+      const existing: TextParagraph = n.textRuns?.find(r => r.start <= targetRange.start && targetRange.start < r.end)?.paragraph
+        || { align: n.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: n.textStyle?.paragraphSpacing ?? 0, indent: n.textStyle?.paragraphIndent ?? 0 }
+      const beforeRuns = JSON.stringify(n.textRuns)
+      const fonts = styleTextRange(n, targetRange.start, targetRange.end,
+        { paragraph: { ...existing, ...patch } }, sourceFonts(draft, n))
+      storeRemappedSourceFonts(draft, n.id, fonts)
+      if (uiMode === 'figma' && beforeRuns !== JSON.stringify(n.textRuns))
+        detachSharedStyleFieldInDraft(n, 'textStyle')
+    }, '修改段落样式')
   }
   const { locale, tr } = usePropertyText()
   // Match the Inspector's camera-independent, bounded preview cadence. A
@@ -141,7 +196,14 @@ export function TextStylePanel({
       (n) => {
         const beforeStyle = JSON.stringify(n.textStyle), beforeSize = n.fontSize
         applyWholeTextStyle(n, patch)
-        if (patch.wrap !== undefined) n.sizing = { ...defaultSizing(), ...n.sizing, width: patch.wrap ? 'fixed' : 'hug', height: 'hug' }
+        if (patch.wrap !== undefined) {
+          n.sizing = {
+            ...defaultSizing(),
+            ...n.sizing,
+            width: n.sizing?.width === 'fill' ? 'fill' : (patch.wrap ? 'fixed' : 'hug'),
+            height: n.sizing?.height === 'fill' ? 'fill' : 'hug',
+          }
+        }
         // A local typography edit replaces a linked Figma text style in the
         // same history entry instead of being overwritten by resolve_node.
         if (uiMode === 'figma' && (beforeStyle !== JSON.stringify(n.textStyle) || beforeSize !== n.fontSize))
@@ -179,17 +241,49 @@ export function TextStylePanel({
   const pending = useRef<{ dirty: () => boolean; commit: () => boolean }>({ dirty: () => false, commit: () => true })
   pending.current = { dirty: draftsDirty, commit: () => {
     if (composing.current || draftSession.current !== editor.sessionGeneration || featuresHint || fallbacksHint || variationsHint) return false
+    const editFeatures = featuresDraft !== featuresValue
+    const editFallbacks = fallbacksDraft !== fallbacksValue
+    const editVariations = draftRows !== committedRows
+    const nextVariations = toVariations(variationRows)
     const patch: Partial<TextStyle> = {}
-    if (featuresDraft !== featuresValue) patch.features = featuresItems.length ? featuresItems : undefined
-    if (fallbacksDraft !== fallbacksValue) patch.fallbacks = fallbacksItems
-    if (draftRows !== committedRows) patch.variations = toVariations(variationRows)
-    if (Object.keys(patch).length) {
-      update(patch)
+    if (editFeatures) patch.features = featuresItems.length ? featuresItems : undefined
+    if (editFallbacks) patch.fallbacks = fallbacksItems
+    if (editVariations) patch.variations = nextVariations.length ? nextVariations : undefined
+    if (editFeatures || editFallbacks || editVariations) {
+      if (ids.length <= 1) {
+        update(patch)
+      } else {
+        const baseFeatures = style.features ?? []
+        const baseFallbacks = style.fallbacks ?? []
+        const baseVariations = style.variations ?? []
+        editor.updateProperties(
+          ids,
+          (n) => {
+            const beforeStyle = JSON.stringify(n.textStyle)
+            const nodePatch: Partial<TextStyle> = {}
+            if (editFeatures) {
+              const merged = mergeListDelta(n.textStyle?.features, baseFeatures, featuresItems, MAX_OPENTYPE_FEATURES)
+              nodePatch.features = merged.length ? merged : undefined
+            }
+            if (editFallbacks) {
+              nodePatch.fallbacks = mergeListDelta(n.textStyle?.fallbacks, baseFallbacks, fallbacksItems, 16)
+            }
+            if (editVariations) {
+              const merged = mergeVariationsDelta(n.textStyle?.variations, baseVariations, nextVariations)
+              nodePatch.variations = merged.length ? merged : undefined
+            }
+            applyWholeTextStyle(n, nodePatch)
+            if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
+              detachSharedStyleFieldInDraft(n, 'textStyle')
+          },
+          '修改文字排版',
+        )
+      }
       const next = editor.state.doc.nodes[node.id]?.textStyle
       if (!next || Object.keys(patch).some(key => JSON.stringify(next[key as keyof TextStyle] ?? []) !== JSON.stringify(patch[key as keyof TextStyle] ?? []))) return false
     }
     setFeaturesDraft(featuresItems.join(',')); setFallbacksDraft(fallbacksItems.join(','))
-    setVariationRows(toVariations(variationRows).map(v => ({ tag: v.tag, value: String(v.value) })))
+    setVariationRows(nextVariations.map(v => ({ tag: v.tag, value: String(v.value) })))
     return true
   } }
   useEffect(() => registerPendingEdit(editor, { dirty: () => pending.current.dirty(), commit: () => pending.current.commit() }), [editor])
@@ -297,7 +391,7 @@ export function TextStylePanel({
   const activeFontMeta = doc.fonts?.[style.fontId]
   const activeItalic =
     (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
-    (!!node.textRuns?.length && node.textRuns.every(run => run.italic))
+    wholeTextItalic(node)
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
       <div className="figma-typeface-row">
@@ -432,14 +526,24 @@ export function TextStylePanel({
           {(uiMode === 'figma' || style.truncation === 'ending') && <label className="check-row">
             <input
               type="checkbox"
+              aria-label={tr('末尾截断')}
               checked={style.truncation === 'ending'}
               onChange={(event) => {
                 const ending = event.target.checked
                 editor.updateProperties(ids, (n) => {
+                  const beforeStyle = JSON.stringify(n.textStyle)
                   applyWholeTextStyle(n, { truncation: ending ? 'ending' : undefined })
-                  if (!ending) return
-                  applyWholeTextStyle(n, { wrap: true })
-                  n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
+                  if (ending) {
+                    applyWholeTextStyle(n, { wrap: true })
+                    n.sizing = {
+                      ...defaultSizing(),
+                      ...n.sizing,
+                      width: n.sizing?.width === 'fill' ? 'fill' : 'fixed',
+                      height: n.sizing?.height === 'fill' ? 'fill' : 'fixed',
+                    }
+                  }
+                  if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
+                    detachSharedStyleFieldInDraft(n, 'textStyle')
                 }, '修改文字排版')
               }}
             />{tr('末尾截断')}</label>}
@@ -646,9 +750,20 @@ export function TextStylePanel({
                         aria-pressed={active}
                         title={`${name} (${spec.tag})`}
                         onClick={() => {
-                          const next = toggleOpenTypeFeature(style.features, spec)
-                          setFeaturesDraft((next ?? []).join(','))
-                          update({ features: next })
+                          const nextEnabled = !active
+                          const primaryNext = setOpenTypeFeature(style.features, spec, nextEnabled)
+                          setFeaturesDraft((primaryNext ?? []).join(','))
+                          editor.updateProperties(
+                            ids,
+                            (n) => {
+                              const beforeStyle = JSON.stringify(n.textStyle)
+                              const next = setOpenTypeFeature(n.textStyle?.features, spec, nextEnabled)
+                              applyWholeTextStyle(n, { features: next })
+                              if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
+                                detachSharedStyleFieldInDraft(n, 'textStyle')
+                            },
+                            '修改文字排版',
+                          )
                         }}
                       >
                         <span className="opentype-chip-sample" aria-hidden="true">{spec.sample}</span>
@@ -696,10 +811,27 @@ export function TextStylePanel({
                   type="button"
                   aria-label={`${locale === 'en' ? 'Remove variation axis' : '删除变体轴'} ${i + 1}`}
                   onClick={() => {
+                    const removedTag = row.tag.trim()
                     const next = variationRows.filter((_, j) => j !== i)
                     setVariationRows(next)
-                    if (!variationsIssue(next))
-                      update({ variations: next.length ? toVariations(next) : undefined })
+                    if (!variationsIssue(next)) {
+                      if (ids.length <= 1) {
+                        const vars = toVariations(next)
+                        update({ variations: vars.length ? vars : undefined })
+                      } else if (variationTagValid(removedTag)) {
+                        editor.updateProperties(
+                          ids,
+                          (n) => {
+                            const beforeStyle = JSON.stringify(n.textStyle)
+                            const kept = (n.textStyle?.variations ?? []).filter(v => v.tag !== removedTag)
+                            applyWholeTextStyle(n, { variations: kept.length ? kept : undefined })
+                            if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
+                              detachSharedStyleFieldInDraft(n, 'textStyle')
+                          },
+                          '修改文字排版',
+                        )
+                      }
+                    }
                   }}
                 >
                   −
@@ -738,8 +870,9 @@ export function TextStylePanel({
   )
   function toVariations(rows: VariationRow[]) {
     return rows
-      .map((r) => ({ tag: r.tag.trim(), value: Number(r.value) }))
-      .filter((v) => variationTagValid(v.tag) && Number.isFinite(v.value))
+      .filter((r) => r.value.trim() !== '')
+      .map((r) => ({ tag: r.tag.trim(), value: Number(r.value.trim()) }))
+      .filter((v) => variationTagValid(v.tag) && Number.isFinite(v.value) && Math.abs(v.value) <= 10000)
   }
   function commitVariations() { pending.current.commit() }
 }

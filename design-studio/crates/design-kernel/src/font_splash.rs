@@ -94,6 +94,7 @@ pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Optio
             || run.end <= run.start
             || run.underline
             || run.strikethrough
+            || run.italic
             || run.color.as_ref() != Some(color)
         {
             return None;
@@ -184,12 +185,21 @@ pub(crate) fn device_mask_from_layout(
     fonts: &crate::font::Fonts,
     matrix: Transform,
 ) -> Option<Vec<Contour>> {
+    if node.text_runs.iter().any(|run| run.italic) {
+        return None;
+    }
     let scale = axis_scale(matrix)?;
-    let layout = fonts.node_measure(node, Some(node.width)).ok()?;
+    let layout = fonts
+        .node_measure(node, crate::font::node_wrap_limit(node))
+        .ok()?;
     if layout.glyphs.is_empty()
+        || !layout.list_markers.is_empty()
         || layout.glyphs.iter().any(|glyph| {
             glyph.path_transform.is_some()
                 || glyph.has_variations()
+                || glyph.width_scale != 1.0
+                || glyph.height_scale != 1.0
+                || glyph.ink_offset != Point::default()
                 // The FreeType stamp uses the face's default instance. A
                 // heavier run has to keep the variable/synthetic outline or
                 // partial bold disappears on the analytic CPU path.
@@ -294,4 +304,115 @@ pub(crate) fn device_mask_from_layout(
         return None;
     }
     Some(coverage_rects(&mask, min_x, min_y, width, height))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::font::{Fonts, TextCase, TextRun, TextStyle};
+    use crate::scene::Document;
+
+    fn test_fonts() -> Fonts {
+        let mut fonts = Fonts::new();
+        fonts
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/dejavu/DejaVuSans.ttf"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        fonts
+    }
+
+    fn sketch_text_node(text: &str) -> Node {
+        let mut node: Node = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "kind": "text",
+            "name": "t",
+            "width": 240.0,
+            "height": 60.0,
+            "text": text,
+            "fontSize": 24.0
+        }))
+        .unwrap();
+        node.text_style = Some(Box::new(TextStyle {
+            line_box_baseline: "sketch-font-leading".into(),
+            ..TextStyle::default()
+        }));
+        node
+    }
+
+    #[test]
+    fn issue_2654_font_splash_falls_back_for_small_caps_list_markers_and_italic_runs() {
+        let fonts = test_fonts();
+        let identity = Transform::default();
+
+        // Positive control: plain Sketch text uses the FreeType device mask.
+        let plain = sketch_text_node("Hello");
+        assert!(
+            sketch_device_mask(&plain, &fonts, identity).is_some(),
+            "plain Sketch text should still use FreeType device mask"
+        );
+
+        // Synthetic small caps (width_scale != 1.0) must fall back to outlines.
+        let mut small_caps = sketch_text_node("Hello");
+        small_caps.text_style.as_mut().unwrap().text_case = TextCase::SmallCaps;
+        assert!(
+            device_mask_from_layout(&small_caps, &fonts, identity).is_none(),
+            "synthetic small caps must not use unscaled FreeType mask"
+        );
+
+        // List markers must fall back to outlines so markers are not dropped.
+        let mut list_node = sketch_text_node("Item one\nItem two");
+        list_node.text_style.as_mut().unwrap().list = "bullet".into();
+        assert!(
+            device_mask_from_layout(&list_node, &fonts, identity).is_none(),
+            "list markers must fall back to outlines"
+        );
+
+        // Italic runs must fall back to outlines in both device_mask_from_layout and derived_span_source.
+        let mut italic_node = sketch_text_node("Hello");
+        italic_node.text_runs = vec![TextRun {
+            start: 0,
+            end: 5,
+            italic: true,
+            color: Some("#111111".into()),
+            ..TextRun::default()
+        }]
+        .into();
+        assert!(
+            device_mask_from_layout(&italic_node, &fonts, identity).is_none(),
+            "italic run must not use upright FreeType mask"
+        );
+
+        // Verify derived_span_source rejects monochrome italic Sketch derived spans.
+        let mut source = italic_node.clone();
+        source.kind = "group".into();
+        source.derived_text_paint = true;
+        source.children = vec!["span".into()];
+        let mut span: Node = serde_json::from_value(serde_json::json!({
+            "id": "span",
+            "kind": "vector",
+            "name": "span",
+            "width": 240.0,
+            "height": 60.0,
+            "fills": [{"kind": "solid", "color": "#111111", "visible": true, "opacity": 1.0, "blend": "normal"}]
+        }))
+        .unwrap();
+        span.derived_path = Some(Arc::new(crate::path::Path::default()));
+        let doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 21,
+            "id": "d",
+            "name": "splash-italic",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["t"]}],
+            "nodes": {"t": source, "span": span}
+        }))
+        .unwrap();
+        assert!(
+            derived_span_source(&doc, &doc.nodes["t"]).is_none(),
+            "derived_span_source must reject monochrome italic runs"
+        );
+    }
 }
