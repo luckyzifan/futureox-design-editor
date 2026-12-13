@@ -96,6 +96,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'largeDocument',
       'memory',
       'openPendingDocument',
+      'openPendingImport',
       'acceptDocument',
       'saveDocument',
       'saveDocumentDeflate',
@@ -109,8 +110,11 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'writeRecoveryDeflate',
       'clearRecovery',
       'setDirty',
+      'setEditHistory',
+      'acknowledgeClose',
       'respondToClose',
       'onCloseRequested',
+      'onDeepLink',
       'onCommand',
       'nativeRender',
       'nativeRenderStats',
@@ -223,6 +227,7 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
     ['writeRecoveryDeflate', 'recovery-write', { documentDeflate: new Uint8Array(deflateSync('{}')) }],
     ['clearRecovery', 'recovery-clear', { recoveryHandle: '10000000-0000-0000-0000-000000000002' }],
     ['setDirty', 'dirty', true],
+    ['acknowledgeClose', 'close-acknowledge', { requestId: 'fixture', state: 'awaiting-user' }],
     ['respondToClose', 'close-response', { requestId: 'fixture', allow: false }],
   ]
   for (const [name, channel, value] of cases) {

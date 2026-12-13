@@ -275,6 +275,7 @@ type Drag = {
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
   kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  restoreToolAfterZoom?: Tool
   start: Point
   screen: Point
   view: CanvasCamera
@@ -929,10 +930,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const sourceHover=useRef<import('./source-hover-detail').SourceHoverHub>({}).current
   const host = useRef<HTMLDivElement>(null)
   const temporaryZoomKey = useRef<string | null>(null)
+  const zoomToolHold = useRef<{ code: string; previousTool: Tool; used: boolean; session: number } | null>(null)
   const releaseTemporaryZoom = () => {
     if (temporaryZoomKey.current === null) return
     temporaryZoomKey.current = null
     editor.endTemporaryZoom()
+  }
+  const releaseZoomToolHold = () => {
+    const hold = zoomToolHold.current
+    if (!hold) return
+    zoomToolHold.current = null
+    if (!hold.used || editor.sessionGeneration !== hold.session || editor.state.tool !== 'zoom') return
+    if (drag.current?.kind === 'zoom') drag.current.restoreToolAfterZoom = hold.previousTool
+    else editor.set({ tool: hold.previousTool })
   }
   useEffect(() => () => releaseTemporaryZoom(), [editor])
   useLayoutEffect(() => {
@@ -3088,6 +3098,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       }
       if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
+        if (shortcut.command === 'set-tool-zoom' && !e.repeat && editor.state.tool !== 'zoom' &&
+            !drag.current && !pencil.current && !penRef.current && !editor.state.busy && !editor.interactionActive) {
+          zoomToolHold.current = { code: e.code || e.key, previousTool: editor.state.tool, used: false, session: editor.sessionGeneration }
+        }
         nudge.finish()
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
@@ -3179,6 +3193,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         releaseTemporaryZoom()
         return
       }
+      if (zoomToolHold.current && zoomToolHold.current.code === (e.code || e.key)) {
+        releaseZoomToolHold()
+      }
       if (e.key === 'Shift') setPenShift(false)
       nudge.release(e.key)
       if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') {
@@ -3209,6 +3226,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       clearMouseCaptureRecovery()
       closeKeyboardBox()
       releaseTemporaryZoom()
+      releaseZoomToolHold()
       setRotationShortcut(false)
       editor.setLiveArrangement(null)
       desktopPet.stopNavigation()
@@ -3762,7 +3780,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       }
       setRubber({ ...p, width: 0, height: 0 })
     }
-    else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
+    else if(!kind&&s.tool==='zoom'){
+      dragKind='zoom'
+      if (zoomToolHold.current && zoomToolHold.current.session === editor.sessionGeneration) zoomToolHold.current.used = true
+      setRubber(e.altKey ? null : {...p,width:0,height:0})
+    }
     else if (!kind && !['select', 'multiselect', 'scale', 'vector', 'width', 'shape-builder'].includes(s.tool)) {
       dragKind = 'create'
       ids = []
@@ -4707,7 +4729,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           d.start = translateCreationAnchor(d.spaceAnchor, d.spacePointer, p)
         d.pointer = p
         const box = createBox(d.start, p, false)
-        setRubber(box)
+        setRubber(d.kind === 'zoom' && e.altKey ? null : box)
         if (d.kind === 'marquee') {
           const passed = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
           if (passed) d.moved = true
@@ -5175,10 +5197,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         const page = document.pages.find(page => page.id === editor.state.page)!
         page.children.push(n.id)
         let containerId: string | undefined
-        if (!space.current && n.kind!=='slice') {
+        if (!space.current) {
           const center = apply(n.transform,{x:n.width/2,y:n.height/2})
           const sketchDrawnShape = uiMode === 'sketch' && !d.creationClick &&
-            ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'].some(tool => tool === d.creationTool)
+            ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'slice'].some(tool => tool === d.creationTool)
           const placementPoint = sketchDrawnShape ? d.start : center
           const parent = d.creationClick && d.figmaFrameClick ? d.figmaFrameClick.parent :
             canvasDropFrame(document,page.id,[n.id],placementPoint,e.metaKey || e.ctrlKey)
@@ -5227,9 +5249,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       }
     } else if(d.kind==='zoom') {
       const area=createBox(d.start,screenToWorld(d.view,release),false)
-      editor.set({view:area.width*d.view.zoom>=3&&area.height*d.view.zoom>=3
-        ?fitBounds(area,{width:size.width,height:size.height},{padding:0})
-        :zoomAt(d.view,zoomStep(d.view.zoom,e.altKey?-1:1),release)})
+      const nextView = !e.altKey && area.width*d.view.zoom>=3 && area.height*d.view.zoom>=3
+        ? fitBounds(area,{width:size.width,height:size.height},{padding:0})
+        : zoomAt(d.view,zoomStep(d.view.zoom,e.altKey?-1:1,uiMode),release)
+      const restoreTool = d.restoreToolAfterZoom
+      editor.set(restoreTool && editor.state.tool === 'zoom' ? { view: nextView, tool: restoreTool } : { view: nextView })
     } else if (d.kind === 'marquee') {
       // A click on empty canvas already applied its selection on pointerdown.
       // Figma only commits a marquee after the same drag threshold as a move.
@@ -5423,7 +5447,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
-    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex'].includes(active.kind)) return false
+    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'zoom'].includes(active.kind)) return false
     // A key can arrive before the first animation frame. Consume that latest
     // owner sample now, so an older queued modifier state cannot overwrite it.
     const input = queuedMove.current?.event || active.lastInput

@@ -54,6 +54,28 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const current = rotateCopiesTargetIsCurrent(editor, target)
   const valid = current && validRotateCopies(copies)
   const center = preview && preview.target === target ? preview.center : target.center
+  const formatCoordinate = (value: number) => Number.isFinite(value) ? String(Math.round(value * 10) / 10) : ''
+  const [centerXRaw, setCenterXRaw] = useState(() => formatCoordinate(center.x))
+  const [centerYRaw, setCenterYRaw] = useState(() => formatCoordinate(center.y))
+  const syncedCenter = useRef({ x: center.x, y: center.y })
+
+  useEffect(() => {
+    if (center.x !== syncedCenter.current.x) {
+      syncedCenter.current.x = center.x
+      setCenterXRaw(formatCoordinate(center.x))
+    }
+    if (center.y !== syncedCenter.current.y) {
+      syncedCenter.current.y = center.y
+      setCenterYRaw(formatCoordinate(center.y))
+    }
+  }, [center.x, center.y])
+
+  const parseCoordinateDraft = (textValue: string) => {
+    const trimmed = textValue.trim()
+    if (!trimmed || /^[-+]?\.?$/.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) ? parsed : null
+  }
 
   useEffect(() => {
     if (!current || !validRotateCopies(copies)) {
@@ -96,23 +118,44 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
         </label>
         <div className="rotate-copies-center-row">
           <label>{text('中心 X', 'Center X')}
-            <input type="number" step={1} aria-label={text('旋转中心 X', 'Rotation center X')}
-              value={Number.isFinite(center.x) ? String(Math.round(center.x * 10) / 10) : ''} disabled={!current}
+            <input type="text" inputMode="decimal" aria-label={text('旋转中心 X', 'Rotation center X')}
+              value={centerXRaw} disabled={!current}
               onChange={event => {
-                const value = Number(event.target.value)
-                if (Number.isFinite(value)) updateRotateCopiesCenter(editor, { x: value, y: center.y })
+                const next = event.target.value
+                setCenterXRaw(next)
+                const parsed = parseCoordinateDraft(next)
+                if (parsed !== null) {
+                  syncedCenter.current.x = parsed
+                  updateRotateCopiesCenter(editor, { x: parsed, y: center.y })
+                }
+              }}
+              onBlur={() => {
+                if (parseCoordinateDraft(centerXRaw) === null) setCenterXRaw(formatCoordinate(center.x))
               }} />
           </label>
           <label>{text('中心 Y', 'Center Y')}
-            <input type="number" step={1} aria-label={text('旋转中心 Y', 'Rotation center Y')}
-              value={Number.isFinite(center.y) ? String(Math.round(center.y * 10) / 10) : ''} disabled={!current}
+            <input type="text" inputMode="decimal" aria-label={text('旋转中心 Y', 'Rotation center Y')}
+              value={centerYRaw} disabled={!current}
               onChange={event => {
-                const value = Number(event.target.value)
-                if (Number.isFinite(value)) updateRotateCopiesCenter(editor, { x: center.x, y: value })
+                const next = event.target.value
+                setCenterYRaw(next)
+                const parsed = parseCoordinateDraft(next)
+                if (parsed !== null) {
+                  syncedCenter.current.y = parsed
+                  updateRotateCopiesCenter(editor, { x: center.x, y: parsed })
+                }
+              }}
+              onBlur={() => {
+                if (parseCoordinateDraft(centerYRaw) === null) setCenterYRaw(formatCoordinate(center.y))
               }} />
           </label>
           {centerChanged && (
-            <button type="button" className="dialog-btn" onClick={() => updateRotateCopiesCenter(editor, target.center)}>
+            <button type="button" className="dialog-btn" onClick={() => {
+              syncedCenter.current = { x: target.center.x, y: target.center.y }
+              setCenterXRaw(formatCoordinate(target.center.x))
+              setCenterYRaw(formatCoordinate(target.center.y))
+              updateRotateCopiesCenter(editor, target.center)
+            }}>
               {text('重置', 'Reset')}
             </button>
           )}

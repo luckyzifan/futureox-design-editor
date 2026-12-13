@@ -1,15 +1,39 @@
 import type { Editor } from './engine'
 
 export type PaintChannel = 'fill' | 'stroke'
-const channels = new WeakMap<Editor, PaintChannel>()
+type RememberedChannel = {
+  channel: PaintChannel
+  session: number
+  page: string
+  selection: string
+}
+const channels = new WeakMap<Editor, RememberedChannel>()
 
-/** The paint row last touched. The I shortcut writes this channel. */
+function selectionKey(editor: Editor) {
+  return editor.state.selection.join(',')
+}
+
+/** The paint row last touched for the active selection. Switching layers, pages,
+ * or documents resets the default I-shortcut target back to fill so stroke
+ * edits on layer A never silently recolor layer B's stroke. */
 export function rememberPaintChannel(editor: Editor | null | undefined, channel: PaintChannel) {
-  if (editor) channels.set(editor, channel)
+  if (!editor) return
+  channels.set(editor, {
+    channel,
+    session: editor.sessionGeneration,
+    page: editor.state.page,
+    selection: selectionKey(editor),
+  })
 }
 
 export function rememberedPaintChannel(editor: Editor): PaintChannel {
-  return channels.get(editor) ?? 'fill'
+  const entry = channels.get(editor)
+  if (!entry) return 'fill'
+  if (entry.session !== editor.sessionGeneration || entry.page !== editor.state.page || entry.selection !== selectionKey(editor)) {
+    channels.delete(editor)
+    return 'fill'
+  }
+  return entry.channel
 }
 
 /** Mac desktop Figma: I, and Control+C, start the sampler. Control+C is not copy on macOS. */

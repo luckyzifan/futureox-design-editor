@@ -3,6 +3,8 @@ import { layerTreeRows } from './layer-tree'
 import type { DesignDocument } from './model'
 
 export type BatchRenameOptions = {
+  /** Whole-name template replacing the layer name when non-empty. */
+  renameTo?: string
   prefix?: string
   suffix?: string
   find?: string
@@ -40,25 +42,28 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
   }
   return ordered
 }
-/** Sketch rename tokens use one percent sign and a bounded marker:
- * %* current name, %n.. ascending number padded to the marker width,
- * %N.. descending number, %w/%h layer size, %p parent or page name. */
-const renameToken = /%(?:\*|n+|N+|[whp])/g
+/** Sketch (%*, %n, %N, %w, %h, %p) and Figma ($&, $n, $N, $W, $H) rename tokens:
+ * %* / $& current name, %n.. / $n.. ascending number padded to the marker width,
+ * %N.. / $N.. descending number, %w/%h / $W/$H layer size, %p parent or page name. */
+const renameToken = /%(?:\*|n+|N+|[whp])|\$(?:&|n+|N+|[WH])/g
+const regexReplaceToken = /\$(?:\$|&|`|'|\d{1,2}|n+|N+|[WH])|%(?:\*|n+|N+|[whp])/g
 type TokenValues = { name: string; index: number; count: number; width: number; height: number; parent: string }
 function numberText(value: number) {
   if (!Number.isFinite(value)) return '0'
   return String(Math.round(value * 1e6) / 1e6)
 }
-function expandTokens(template: string, values: TokenValues) {
-  return template.replace(renameToken, token => {
-    if (token === '%*') return values.name
-    if (token === '%w') return numberText(values.width)
-    if (token === '%h') return numberText(values.height)
-    if (token === '%p') return values.parent
-    const marker = token.slice(1)
-    const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
-    return String(value).padStart(marker.length, '0')
-  })
+function expandRenameToken(token: string, values: TokenValues, matchedText?: string) {
+  if (token === '%*') return values.name
+  if (token === '$&') return matchedText ?? values.name
+  if (token === '%w' || token === '$W') return numberText(values.width)
+  if (token === '%h' || token === '$H') return numberText(values.height)
+  if (token === '%p') return values.parent
+  const marker = token.slice(1)
+  const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
+  return String(value).padStart(marker.length, '0')
+}
+function expandTokens(template: string, values: TokenValues, matchedText?: string) {
+  return template.replace(renameToken, token => expandRenameToken(token, values, matchedText))
 }
 /** Fail closed on patterns that could backtrack catastrophically or that the
  * replacement syntax cannot express safely. The message never echoes the
@@ -69,16 +74,61 @@ function safeRegex(pattern: string) {
   if (/\((?:\?:)?[^()]*[*+{][^()]*\)\s*[*+{]/.test(pattern)) return false
   return true
 }
-function replaceLiteral(source: string, find: string, replaceWith: string, matchCase: boolean) {
-  if (matchCase) return source.split(find).join(replaceWith)
-  const lowered = source.toLowerCase(), target = find.toLowerCase()
+function replaceLiteral(source: string, find: string, replaceTemplate: string, matchCase: boolean, values: TokenValues) {
+  const lowered = matchCase ? source : source.toLowerCase()
+  const target = matchCase ? find : find.toLowerCase()
   let result = '', at = 0
   for (;;) {
     const index = lowered.indexOf(target, at)
     if (index < 0) return result + source.slice(at)
-    result += source.slice(at, index) + replaceWith
+    const matched = source.slice(index, index + target.length)
+    result += source.slice(at, index) + expandTokens(replaceTemplate, values, matched)
     at = index + target.length
   }
+}
+function replaceRegex(source: string, pattern: RegExp, replaceTemplate: string, values: TokenValues) {
+  const re = new RegExp(pattern.source, pattern.flags)
+  let result = '', cursor = 0, lastNonEmptyEnd = -1
+  for (;;) {
+    const match = re.exec(source)
+    if (!match) break
+    const matched = match[0]
+    const index = match.index
+    // Prevent empty-capable patterns like `.*` from matching a second empty
+    // span at the immediate end of a non-empty match.
+    if (matched.length === 0 && index === lastNonEmptyEnd) {
+      if (re.lastIndex >= source.length) break
+      const step = source.codePointAt(re.lastIndex)! > 0xffff ? 2 : 1
+      re.lastIndex += step
+      continue
+    }
+    result += source.slice(cursor, index)
+    result += replaceTemplate.replace(regexReplaceToken, token => {
+      if (token === '$$') return '$'
+      if (token === '$&') return matched
+      if (token === '$`') return source.slice(0, index)
+      if (token === "$'") return source.slice(index + matched.length)
+      if (/^\$\d{1,2}$/.test(token)) {
+        const group = Number(token.slice(1))
+        if (group >= 1 && group < match.length) return match[group] ?? ''
+        if (token.length === 3) {
+          const first = Number(token[1])
+          if (first >= 1 && first < match.length) return (match[first] ?? '') + token[2]
+        }
+        return token
+      }
+      return expandRenameToken(token, values, matched)
+    })
+    cursor = index + matched.length
+    if (matched.length > 0) {
+      lastNonEmptyEnd = cursor
+    } else {
+      if (re.lastIndex >= source.length) break
+      const step = source.codePointAt(re.lastIndex)! > 0xffff ? 2 : 1
+      re.lastIndex += step
+    }
+  }
+  return result + source.slice(cursor)
 }
 function parentName(document: DesignDocument, pageId: string, parentId: string | undefined) {
   const parent = parentId ? document.nodes[parentId] : undefined
@@ -91,6 +141,7 @@ function parentName(document: DesignDocument, pageId: string, parentId: string |
  * Only explicitly selected names are planned; parent selection never expands. */
 export function planBatchRename(document: DesignDocument, pageId: string, selected: readonly string[], options: BatchRenameOptions): BatchRenamePlan {
   const ordered = targets(document, pageId, selected)
+  const renameTo = text(options.renameTo ?? '', '重命名模板')
   const prefix = text(options.prefix ?? '', '前缀'), suffix = text(options.suffix ?? '', '后缀')
   const find = text(options.find ?? '', '查找文字'), replace = options.replace === undefined ? '' : text(options.replace, '替换文字'), numbering = options.numbering
   const matchCase = options.matchCase !== false, useRegex = options.useRegex === true
@@ -107,11 +158,13 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
   const entries = ordered.map((id, index) => {
     const node = document.nodes[id]
     const from = node.name
-    const base = !find ? from : pattern ? from.replace(pattern, replace) : replaceLiteral(from, find, replace, matchCase)
-    const values: TokenValues = {
+    const rawValues: TokenValues = {
       name: from, index, count: ordered.length, width: node.width, height: node.height,
       parent: parentName(document, pageId, parents.get(id)),
     }
+    const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues) : replaceLiteral(from, find, replace, matchCase, rawValues)
+    const values: TokenValues = replaced === from ? rawValues : { ...rawValues, name: replaced }
+    const base = renameTo ? expandTokens(renameTo, values) : replaced
     let to = expandTokens(prefix, values) + base + expandTokens(suffix, values)
     if (numbering) {
       const value = numbering.start + index * numbering.step

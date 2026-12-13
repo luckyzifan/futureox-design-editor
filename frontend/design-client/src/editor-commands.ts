@@ -854,7 +854,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) requestExportSelected(editor)
         break
       case 'reset-instance': {
-        if (interfacePreference.getSnapshot().uiMode !== 'figma' || lockedSelectionIds(editor).length) break
+        if (lockedSelectionIds(editor).length) break
         const ids = editor.topSelection().filter(id => editor.state.doc.nodes[id]?.instance)
         if (ids.length) editor.change('重置全部更改', draft => { for (const id of ids) resetInstance(draft, id) })
         break

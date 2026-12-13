@@ -22,17 +22,18 @@ export function BatchRenameDialog({ editor }: { editor: Editor }) {
 function RenamePreview({ editor, session }: { editor: Editor; session: BatchRenameSession }) {
   const { locale, tr } = useProfessionalDialogText()
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), first = useRef<HTMLInputElement>(null)
-  const [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
+  const [renameTo, setRenameTo] = useState(''), [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
+  const [activeField, setActiveField] = useState<'renameTo' | 'prefix' | 'suffix' | 'replace'>('renameTo')
   const [matchCase, setMatchCase] = useState(true), [useRegex, setUseRegex] = useState(false)
   const [numbered, setNumbered] = useState(false), [start, setStart] = useState('1'), [step, setStep] = useState('1'), [padding, setPadding] = useState('2')
   const [position, setPosition] = useState<'prefix' | 'suffix'>('suffix'), [separator, setSeparator] = useState(' '), [failure, setFailure] = useState('')
   const closing = useRef(false)
   const close = () => { if (!closing.current) { closing.current = true; closeBatchRename(editor) } }
   const options = useMemo((): BatchRenameOptions => {
-    const value: BatchRenameOptions = { prefix, suffix, find, replace, matchCase, useRegex }
+    const value: BatchRenameOptions = { renameTo, prefix, suffix, find, replace, matchCase, useRegex }
     if (numbered) value.numbering = { start: start.trim() ? Number(start) : NaN, step: step.trim() ? Number(step) : NaN, padding: padding.trim() ? Number(padding) : NaN, position, separator }
     return value
-  }, [prefix, suffix, find, replace, matchCase, useRegex, numbered, start, step, padding, position, separator])
+  }, [renameTo, prefix, suffix, find, replace, matchCase, useRegex, numbered, start, step, padding, position, separator])
   const preview = useMemo(() => {
     try {
       const plan = planBatchRename(session.document, session.pageId, session.selection, options)
@@ -74,20 +75,31 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
           <button type="button" aria-label={tr('关闭批量重命名')} onClick={close}>×</button></header>
         <div className="batch-rename-content">
           <fieldset disabled={stale}><legend>{tr('名称规则')}</legend><div className="batch-rename-fields">
-            <label>{tr('前缀')}<input ref={first} value={prefix} maxLength={200} onChange={event => { setPrefix(event.target.value); setFailure('') }} /></label>
-            <label>{tr('后缀')}<input value={suffix} maxLength={200} onChange={event => { setSuffix(event.target.value); setFailure('') }} /></label>
+            <label className="batch-rename-field-wide">{tr('重命名为')}<input ref={first} value={renameTo} maxLength={200} placeholder={locale === 'en' ? 'Leave empty to keep current name (e.g. %* %nn or $& $nn)' : '留空保留原名（例如 %* %nn 或 $& $nn）'} onFocus={() => setActiveField('renameTo')} onChange={event => { setRenameTo(event.target.value); setFailure('') }} /></label>
+            <label>{tr('前缀')}<input value={prefix} maxLength={200} onFocus={() => setActiveField('prefix')} onChange={event => { setPrefix(event.target.value); setFailure('') }} /></label>
+            <label>{tr('后缀')}<input value={suffix} maxLength={200} onFocus={() => setActiveField('suffix')} onChange={event => { setSuffix(event.target.value); setFailure('') }} /></label>
             <label>{tr('查找文字')}<input value={find} maxLength={200} onChange={event => { setFind(event.target.value); setFailure('') }} /></label>
-            <label>{tr('替换为')}<input value={replace} maxLength={200} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
+            <label>{tr('替换为')}<input value={replace} maxLength={200} onFocus={() => setActiveField('replace')} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
           </div>
           <div className="batch-rename-tokens" role="toolbar" aria-label={tr('插入名称格式')}>
-            {([['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', 'Number ↑'], ['%N', 'Number ↓'],
+            {([['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['%N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
               ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称']] as const)
               .map(([token, label]) => <button type="button" key={token} aria-label={`${label} ${token}`} title={label}
-                onClick={() => { setPrefix(previous => (previous + token).slice(0, 200)); setFailure('') }}>{label}</button>)}
+                onClick={() => {
+                  const append = (previous: string) => (previous + token).slice(0, 200)
+                  if (token === '%*' && (activeField === 'prefix' || activeField === 'suffix')) {
+                    setActiveField('renameTo')
+                    setRenameTo(previous => previous.includes('%*') || previous.includes('$&') ? previous : append(previous))
+                  } else if (activeField === 'prefix') setPrefix(append)
+                  else if (activeField === 'suffix') setSuffix(append)
+                  else if (activeField === 'replace') setReplace(append)
+                  else setRenameTo(append)
+                  setFailure('')
+                }}>{label}</button>)}
           </div>
           <p>{locale === 'en'
-            ? 'Name fields support %* current name, %n ascending and %N descending numbers, %w/%h size and %p parent. Find and replace can match case exactly or use a regular expression with $1 capture groups.'
-            : '名称前缀/后缀支持 %* 当前名称、%n 升序与 %N 降序编号、%w/%h 尺寸与 %p 父级名称。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。'}</p>
+            ? 'Rename, prefix, suffix and replace fields support Sketch (%*, %n, %N, %w, %h, %p) and Figma ($&, $n, $N, $W, $H) tokens. Find and replace can match case exactly or use a regular expression with $1 capture groups.'
+            : '重命名模板、前缀、后缀与替换栏均支持 Sketch（%* 当前名称、%n 升序、%N 降序、%w/%h 尺寸、%p 父级）与 Figma（$&、$n、$N、$W、$H）占位符。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。'}</p>
           <div className="batch-rename-options">
             <label className="batch-rename-toggle"><input type="checkbox" checked={matchCase} onChange={event => { setMatchCase(event.target.checked); setFailure('') }} />{tr('区分大小写')}</label>
             <label className="batch-rename-toggle"><input type="checkbox" checked={useRegex} onChange={event => { setUseRegex(event.target.checked); setFailure('') }} />{tr('正则表达式')}</label>

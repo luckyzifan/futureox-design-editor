@@ -2265,6 +2265,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // Release the settings portal's focus/inert ownership before a dirty
       // document confirmation is rendered in the application root.
       flushSync(() => setShowSettings(false))
+      // Pause the host's 20s unresponsive-renderer watchdog while the user
+      // reads the save-confirmation dialog or waits for a large save to finish.
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
       void (ready && desktopSession ? desktopSession.requestClose() : Promise.resolve(false))
         .then(async (approved) => {
           const allow = approved && !!desktopSession?.closeReady
@@ -2277,12 +2280,48 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
         })
     })
-    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
+    const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId }) => {
+      if (largeDocument || source) return
+      void (async () => {
+        const currentLocale = interfacePreference.getSnapshot().locale
+        if (editor.state.doc.id !== documentId) {
+          if (!desktopSession?.supportsWorkspace) {
+            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
+            return
+          }
+          const opened = await desktopSession.openWorkspace(documentId)
+          if (!opened) {
+            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
+            return
+          }
+          resumeEditor()
+        } else if (showHome) {
+          resumeEditor()
+        }
+        if (nodeId && editor.state.doc.nodes[nodeId]) {
+          const parents = editor.parentMap()
+          let root = nodeId
+          while (parents.get(root) && editor.state.doc.nodes[parents.get(root)!]) root = parents.get(root)!
+          const targetPage = parents.get(root)
+          if (targetPage && editor.state.doc.pages.some(page => page.id === targetPage) && editor.state.page !== targetPage) {
+            editor.set({ page: targetPage })
+          }
+          await dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+        }
+      })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+    })
+    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
+  }
+  function isMissingNativeFilePath(error: unknown, reason: string) {
+    return (
+      (!!error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'LOCAL_FILE_PATH_UNAVAILABLE') ||
+      /请选择本机|Choose a local \.fd file/i.test(reason)
+    )
   }
   async function openDroppedDesign(file: File) {
     if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
@@ -2296,7 +2335,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        if (/请选择本机/.test(reason)) {
+        if (isMissingNativeFilePath(error, reason)) {
           await importDesignFile(file, 'open')
           return
         }
@@ -2447,6 +2486,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
       const approved=!!desktopSession&&await desktopSession.requestClose()
       const allow=approved&&!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
@@ -3261,7 +3301,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               }
             } catch (error) {
               const reason = error instanceof Error ? error.message : String(error)
-              if (/请选择本机/.test(reason)) {
+              if (isMissingNativeFilePath(error, reason)) {
                 await importDesignFile(f, 'open')
                 return
               }
