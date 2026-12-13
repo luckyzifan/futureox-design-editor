@@ -109,7 +109,7 @@ const effects: Record<Effect['kind'], string> = {
 
 // Sweep is an extent. Normalizing a complete turn to zero hides a full ellipse.
 function formatArcDegrees(value: number) {
-  return (Math.round(value * 100) / 100).toFixed(2)
+  return String(Number((Math.round(value * 100) / 100).toFixed(2)))
 }
 
 type SharedStyleSnapshot = { fills: string; strokes: string; effects: string; textStyle: string; fontSize: number }
@@ -1451,12 +1451,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {(fx.kind === 'background-blur' || (fx.colorControls && !(fx.glass && uiMode === 'sketch'))) && <div className="field-grid effect-fields">
                 {(['brightness','contrast','saturation','hue'] as const).filter(key => fx.kind !== 'background-blur' || key === 'saturation').map(key => {
                   const controls = fx.colorControls || { space:'srgb' as const, brightness:0, contrast:1, saturation:1, hue:0 }
-                  const label = {brightness:'亮度',contrast:'对比度',saturation:'饱和度',hue:'色相（弧度）'}[key]
-                  return <NumberField key={key} label={tr(label)} historyLabel={label} unit="number" diagnosticFamily={2}
-                    min={key === 'brightness' ? -1 : key === 'hue' ? -Math.PI : 0} max={key === 'brightness' ? 1 : key === 'hue' ? Math.PI : 4}
-                    step={0.05} value={controls[key]} onChange={v => update(n => {
+                  const isHue = key === 'hue'
+                  const label = {brightness:'亮度',contrast:'对比度',saturation:'饱和度',hue:'色相'}[key]
+                  return <NumberField key={key} label={tr(label)} historyLabel={label} unit={isHue ? 'angle' : 'number'} diagnosticFamily={2}
+                    min={key === 'brightness' ? -1 : isHue ? -180 : 0} max={key === 'brightness' ? 1 : isHue ? 180 : 4}
+                    step={isHue ? 1 : 0.05} value={isHue ? controls.hue * 180 / Math.PI : controls[key]} onChange={v => update(n => {
                       const target = n.effects[i]
-                      target.colorControls = {...(target.colorControls || {space:'srgb' as const,brightness:0,contrast:1,saturation:1,hue:0}), [key]:v}
+                      target.colorControls = {...(target.colorControls || {space:'srgb' as const,brightness:0,contrast:1,saturation:1,hue:0}), [key]: isHue ? v * Math.PI / 180 : v}
                     },label)}/>
                 })}
               </div>}

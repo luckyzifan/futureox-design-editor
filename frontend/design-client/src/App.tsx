@@ -380,6 +380,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
   const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))
+  useEffect(() => {
+    if (uiMode !== 'sketch') {
+      setSketchInsertion(null)
+      if (editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
+    }
+  }, [uiMode, editor])
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -3225,7 +3231,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
       {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
-      {sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
+      {uiMode === 'sketch' && sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
       {showSketchData && <Suspense fallback={null}><SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
       {showHistory && !source && (
@@ -3316,7 +3322,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} checkVisual={checkVisual}
+            editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
             onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}

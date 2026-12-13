@@ -235,7 +235,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     if(editor.state.tool!=='eyedropper'){setHover(null);pointer.current=null}
   },[editor,editor.state.tool,editor.state.page,editor.state.version,editor.sessionGeneration])
   useEffect(()=>{
-    let alive=true,previewBusy=false,sampling=false,queued:{x:number;y:number}|null=null
+    let alive=true,previewBusy=false,sampling=false,queued:{x:number;y:number}|null=null,spaceDown=false
     const pumpPreview=async()=>{
       if(previewBusy||sampling)return
       previewBusy=true
@@ -245,7 +245,13 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           let cells:string[]
           try{cells=canvasPixelGrid(target,p.x,p.y)}catch{cells=Array(LOUPE_SPAN*LOUPE_SPAN).fill(color)}
           cells[(LOUPE_SPAN*LOUPE_SPAN-1)/2]=color
-          if(alive&&!queued&&!sampling&&editor.state.tool==='eyedropper'){const r=target.getBoundingClientRect();setHover({x:p.x-r.left,y:p.y-r.top,color,cells})}
+          if(alive&&!queued&&!sampling&&editor.state.tool==='eyedropper'){
+            const r=target.getBoundingClientRect()
+            const rawX=p.x-r.left,rawY=p.y-r.top
+            const x=r.width>104?Math.max(52,Math.min(rawX,r.width-52)):rawX
+            const y=r.height>128?Math.max(52,Math.min(rawY,r.height-76)):rawY
+            setHover({x,y,color,cells})
+          }
         }catch{if(alive&&!queued)setHover(null)}
       }}finally{previewBusy=false}
     }
@@ -265,11 +271,12 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     }
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
-      if(!isCanvasColorSampleTarget(host.current,event.target)){queued=null;setHover(null);return}
+      if(spaceDown||!isCanvasColorSampleTarget(host.current,event.target)){queued=null;setHover(null);return}
       preview(event.clientX,event.clientY)
     }
     const down=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||event.button!==0||!host.current)return
+      if(spaceDown)return
       const target=event.target
       if(pending.get(editor)?.lease && (!host.current.contains(target as Node) || (target as Element)?.closest?.('[data-property-preview]')))return
       if(!isCanvasColorSampleTarget(host.current,target)){
@@ -284,6 +291,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       sample(event.clientX,event.clientY)
     }
     const key=(event:KeyboardEvent)=>{
+      if(event.code==='Space'||event.key===' '){spaceDown=true;queued=null;setHover(null);return}
       const lease=pending.get(editor)?.lease
       if(lease && (event.target as Element)?.closest?.('[data-property-preview]'))return
       if(lease && event.key==='Escape') {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);editor.cancelProperty(lease);return}
@@ -305,8 +313,10 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       if(event.key==='Escape'&&(pending.has(editor)||editor.state.tool==='eyedropper')){event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);if(editor.state.tool==='eyedropper')editor.set({tool:'select'})}
     }
-    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('keydown',key,true)
-    return()=>{alive=false;queued=null;window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('keydown',key,true);cancelCanvasColorPicker(editor)}
+    const keyup=(event:KeyboardEvent)=>{if(event.code==='Space'||event.key===' ')spaceDown=false}
+    const blur=()=>{spaceDown=false}
+    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('keydown',key,true);window.addEventListener('keyup',keyup,true);window.addEventListener('blur',blur)
+    return()=>{alive=false;queued=null;window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);cancelCanvasColorPicker(editor)}
   },[editor,host])
   const label=hover?(model==='HEX'?hover.color.toUpperCase():eyedropperReadout(hover.color,model)):''
   return hover?{...hover,label,model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null

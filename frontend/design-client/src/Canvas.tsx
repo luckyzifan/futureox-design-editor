@@ -76,7 +76,7 @@ import {createSmartGuidesIndex, flatRects, placedSmartGuides, smartGuideTargets,
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
-import { CommentDraftComposer } from './ReviewsPanel'
+import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
@@ -185,8 +185,8 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
-import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleWorld, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandlePoints, rectangleCornerIndices, shapeParameterCaption, showEllipseHandles, showPolygonStarHandles, type ArcDragState } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
@@ -203,7 +203,7 @@ import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
-import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
+import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
 import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan, type RotationCompositePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
@@ -253,7 +253,7 @@ import {
   SelectionScaleHandles,
 } from './CanvasChromePrimitives'
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -267,6 +267,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   onEditSpecification?: (id: string) => void
   onToggleUi?: () => void
   interfaceVisible?: boolean
+  inspectorVisible?: boolean
   onPreviewFlow?: (startNode: string) => void
   startupPreview?: StartupPixels; loading?: boolean; suppressLoadingPlaceholder?: boolean
   onOpeningStatus?: (status: 'ready' | 'failed') => void
@@ -349,9 +350,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const updateRotationHint = (screen: Point, degrees: number) => {
     const hint = rotationHintRef.current
     if (!hint) return
-    hint.style.left = `${screen.x + 18}px`
-    hint.style.top = `${screen.y + 18}px`
-    hint.textContent = formatAngleDegrees(degrees)
+    const clamped = clampRotationHintPosition(screen, {
+      width: host.current?.clientWidth || size.width,
+      height: host.current?.clientHeight || size.height,
+    })
+    hint.style.left = `${clamped.x}px`
+    hint.style.top = `${clamped.y}px`
+    hint.textContent = formatRotationHint(degrees)
   }
   const sourceRotation = useRef(false)
   const [sourceRotationPaint, setSourceRotationPaint] = useState(false)
@@ -1240,8 +1245,45 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const cropSessionOpen = !!activeCropNode
   const cropFill = activeCropNode?.fills.find(fill => fill.id === cropTarget?.paintId && fill.kind === 'image' && fill.visible && !!fill.image)
   const [cropNatural, setCropNatural] = useState<{ width: number; height: number } | null>(null)
+  const cropDragging = useRef(false)
+  const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null)
+  const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null)
+  useEffect(() => {
+    setSelectedLinkId(null)
+    setHoveredLinkId(null)
+  }, [editor.sessionGeneration, state.page, state.tool, uiMode])
+  useEffect(() => {
+    if (!selectedLinkId) return
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"]')) return
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation()
+        setSelectedLinkId(null)
+        return
+      }
+      if (event.key === 'Backspace' || event.key === 'Delete') {
+        const parts = selectedLinkId.split(':')
+        if (parts.length < 3) return
+        const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
+        if (!Number.isInteger(eventIdx) || !Number.isInteger(actionIdx)) return
+        event.preventDefault(); event.stopPropagation()
+        editor.change('删除原型连线', draft => {
+          const list = draft.prototype?.interactions[sourceId]
+          const ev = list?.[eventIdx]
+          if (!ev) return
+          ev.actions.splice(actionIdx, 1)
+          if (!ev.actions.length) list!.splice(eventIdx, 1)
+          if (!list!.length) delete draft.prototype!.interactions[sourceId]
+        })
+        setSelectedLinkId(null)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [editor, selectedLinkId])
   useEffect(() => {
     if (cropSessionOpen) return
+    cropDragging.current = false
     cancelImageCropEdit(editor)
   }, [cropSessionOpen, editor])
   useEffect(() => () => { cancelImageCropEdit(editor) }, [editor])
@@ -1284,9 +1326,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         finishImageCropEdit(editor)
         return
       }
-      if (imageCropEditOwned() && !field) {
+      if (cropDragging.current && imageCropEditOwned() && !field) {
+        if (event.code === 'Space' || event.key === ' ') return
         event.preventDefault()
         event.stopPropagation()
+        return
+      }
+      if (!field && imageCropEditOwned() && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelImageCropEdit(editor)
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -1934,7 +1983,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const canTransform = capturedTransform || (!devInspect && (['select','multiselect','scale'].includes(state.tool) || justCreatedPrimitive) && !spaceHeld && !textEdit &&
     !selectionFeedback.readOnly && state.selection.length > 0)
   const editingBlur = blurEffectIndex !== undefined
-  const editingFade = state.sketchFadeEdit && !editingBlur
+  const editingFade = uiMode === 'sketch' && !!state.sketchFadeEdit && !editingBlur
   const zoomFocusTarget = focusEffect?.zoomBlur && (zoomFocusCanvas || !editor.interactionActive)
     ? state.selection[0]
     : undefined
@@ -1953,6 +2002,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const spatialOutline = spatialId && selected[0]?.id === spatialId && shownSpatialDocument && shownPose && shownPose.visible
     ? kernelSpatialSelectionCorners(shownSpatialDocument, spatialId) : undefined
   const spatialPlane = state.tool === 'select' && !selectionFeedback.readOnly &&
+    !hideSelection && !hidePanChrome && !spaceHeld &&
     canTransform && !editingBlur && !nativeSource && !openingSource && (!ownedDrag || ownedDrag.spatial) &&
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
@@ -3451,11 +3501,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     if (!kind && s.tool === 'select' && (figmaPrototype || sketchInteraction) && e.button === 0 && !space.current) {
       const link = hitPrototypeLink(links, p, zoom)
       if (link) {
-        if (hitPrototypeHead(link, p, zoom)) jumpToNode(editor, link.targetId, size)
-        else editor.select([link.sourceId])
+        if (hitPrototypeHead(link, p, zoom)) {
+          setSelectedLinkId(null)
+          jumpToNode(editor, link.targetId, size)
+        } else {
+          editor.select([link.sourceId])
+          setSelectedLinkId(link.id)
+        }
         if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
         return
       }
+      if (selectedLinkId) setSelectedLinkId(null)
     }
     if (e.button === 0 && !space.current && !kind && s.tool === 'crop') {
       const top = editor.topSelection()
@@ -3732,8 +3788,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
     if (vertex) editor.set({ editingVertex: vertex, editingVertices:drag.current?.vertices||[vertex] })
   }
   function startSpatialGesture(event: React.PointerEvent<SVGGElement>, handle: SpatialHandle) {
+    if (space.current || editor.state.tool === 'hand' || event.button !== 0) return
     event.stopPropagation()
-    if (event.button !== 0 || editor.interactionActive || !spatialId || !spatialPlane || !spatialPivot ||
+    if (editor.interactionActive || !spatialId || !spatialPlane || !spatialPivot ||
         editor.state.doc !== shownSpatialDocument || !commitPendingEdits(editor) ||
         editor.state.doc !== shownSpatialDocument) return
     start(event, 'parameter', undefined, spatialId)
@@ -4382,11 +4439,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         editor.preview({ [d.node.id]: { radii } }); return
       }
       if (d.parameter === 'glassLight' && d.handle !== undefined) {
-        const local = apply(inverse(d.matrices[d.node.id]), p)
+        const origin = apply(d.matrices[d.node.id], { x: d.node.width / 2, y: d.node.height / 2 })
         const effects = structuredClone(d.node.effects)
         const glass = effects[d.handle]?.glass
         if (glass) {
-          glass.lightAngle = glassLightAngle(local.x - d.node.width / 2, local.y - d.node.height / 2, e.shiftKey, glass.lightAngle)
+          glass.lightAngle = glassLightAngle(p.x - origin.x, p.y - origin.y, e.shiftKey, glass.lightAngle)
           editor.preview({ [d.node.id]: { effects } })
         }
         return
@@ -4431,8 +4488,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       }
       if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStop' || d.parameter === 'gradientCross' || d.parameter === 'meshPoint') && d.materialFill !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
-        const fills = structuredClone(d.node.fills)
-        const fill = fills[d.materialFill]
+        const isStroke = d.materialChannel === 'stroke'
+        const fills = isStroke ? undefined : structuredClone(d.node.fills)
+        const strokes = isStroke ? structuredClone(d.node.strokes) : undefined
+        const fill = isStroke ? strokes?.[d.materialFill]?.paint : fills?.[d.materialFill]
         if (fill && d.parameter === 'gradientAngle') {
           const radius = gradientSupportsCrossAxis(fill.kind)
             ? readGradientCrossRadius(d.node.width, d.node.height, fill.angle, fill.transform) : undefined
@@ -4458,7 +4517,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           fill.mesh.points[d.handle].x = clamp(local.x / d.node.width)
           fill.mesh.points[d.handle].y = clamp(local.y / d.node.height)
         }
-        editor.preview({ [d.node.id]: { fills } }); return
+        editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
       if (d.parameter === 'points') {
         editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((d.screen.y - pointerScreen.y) / 12)) } })
@@ -5402,7 +5461,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const sketchVariantNode = uiMode === 'sketch' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
   const cameraFreeActive = cameraFreeFlag && CAMERA_FREE_TOOLS.includes(state.tool) &&
     !openingSource && !nativeSource && !prepareSourceDisplay && !showStartup &&
-    !textEdit && !frameTitleEdit && !state.commentDraft && !isPlaceQueueCurrent(editor, placeImageState) &&
+    !textEdit && !frameTitleEdit && !state.commentDraft && !(!inspectorVisible && state.commentSelection) && !isPlaceQueueCurrent(editor, placeImageState) &&
     !keyboardTarget && !keyboardMark && !editPreviewVisible && !activeCropNode && drag.current?.kind !== 'rotate' &&
     !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial &&
     !(sketchVariantNode && (sketchVariantNode.component || sketchVariantNode.componentSet))
@@ -5704,9 +5763,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           const action = sketchComponentAction(state.doc, [node.id], editor.parentMap())
           if (!action.enabled || action.kind !== 'add') return null
           const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width, y: 0 }))
+          const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
+          const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
           const label = locale === 'en' ? 'Add Variant' : '添加变体'
           return <button type="button" aria-label={label} title={label + ' (⌘Y)'} className="sketch-add-variant"
-            data-sketch-add-variant={node.id} style={{ left: corner.x + 10, top: corner.y }}
+            data-sketch-add-variant={node.id} style={{ left: variantLeft, top: variantTop }}
             onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
             onClick={() => {
               if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
@@ -5723,8 +5784,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         const entry = currentScene.entry(frameTitleEdit.id)
         const label = frameTitleLabels.get(frameTitleEdit.id)
         const anchor = worldToScreen(displayView, apply(entry?.matrix ?? worldMatrix(state.doc, frameTitleEdit.id), { x: 0, y: 0 }))
-        const left = anchor.x + (label?.offset.x ?? 0)
-        const top = anchor.y + (label?.offset.y ?? -12) - 14
+        const inputWidth = Math.max(96, frameTitleEdit.draft.length * 8 + 24)
+        const rulerInset = state.rulers ? 20 : 0
+        const minLeft = 8 + rulerInset
+        const minTop = (uiMode === 'sketch' ? 56 : 8) + rulerInset
+        const left = Math.max(minLeft, Math.min(anchor.x + (label?.offset.x ?? 0), Math.max(minLeft, size.width - inputWidth - 8)))
+        const top = Math.max(minTop, Math.min(anchor.y + (label?.offset.y ?? -12) - 14, Math.max(minTop, size.height - 28)))
         return (
           <input
             ref={frameTitleInputRef}
@@ -5740,16 +5805,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
               top,
               zIndex: 30,
               minWidth: 96,
-              width: Math.max(96, frameTitleEdit.draft.length * 8 + 24),
+              width: inputWidth,
               height: 20,
               padding: '0 4px',
               fontSize: 11,
               lineHeight: '18px',
-              border: `1px solid ${SELECTION_BLUE}`,
+              border: '1px solid var(--workspace-accent, #0d99ff)',
               borderRadius: 3,
               outline: 'none',
-              background: '#ffffff',
-              color: '#1f2329',
+              background: 'var(--workspace-panel, #ffffff)',
+              color: 'var(--workspace-text, #1f2329)',
             }}
             onPointerDown={event => event.stopPropagation()}
             onDoubleClick={event => event.stopPropagation()}
@@ -5804,6 +5869,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         </Suspense>
       )}
       {state.commentDraft && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
+      {!state.commentDraft && !inspectorVisible && state.commentSelection && (() => {
+        const selectedReview = state.doc.reviews?.find(r => r.id === state.commentSelection && r.pageId === state.page)
+        return selectedReview ? <CommentThreadPopover editor={editor} review={selectedReview} view={displayView} viewport={size} /> : null
+      })()}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-loupe" role="status" data-testid="color-sample-loupe"
         style={{ left: colorPick.x, top: colorPick.y }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>
@@ -5812,12 +5881,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         </div>
         <p data-testid="color-sample-label">{colorPick.label}</p>
       </div>}
-      {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && cursor && <div
-        ref={rotationHintRef}
-        className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
-        style={{left:(cursorPoint.current ?? cursor).x*zoom+displayView.x+18,top:(cursorPoint.current ?? cursor).y*zoom+displayView.y+18}}>
-        {formatAngleDegrees(drag.current.rotationDegrees)}
-      </div>}
+      {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && (() => {
+        const rawScreen = drag.current.lastScreen ?? (cursorPoint.current || cursor ? {
+          x: (cursorPoint.current ?? cursor)!.x * zoom + displayView.x,
+          y: (cursorPoint.current ?? cursor)!.y * zoom + displayView.y,
+        } : null)
+        if (!rawScreen) return null
+        const pos = clampRotationHintPosition(rawScreen, {
+          width: host.current?.clientWidth || size.width,
+          height: host.current?.clientHeight || size.height,
+        })
+        return <div
+          ref={rotationHintRef}
+          className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
+          style={{ left: pos.x, top: pos.y }}>
+          {formatRotationHint(drag.current.rotationDegrees)}
+        </div>
+      })()}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
         onToggleUi={onToggleUi} interfaceVisible={interfaceVisible} onOpenCursorChat={postCursorChat ? openCursorChat : undefined}
@@ -5998,7 +6078,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       )}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
         cameraLeaf((_, display) =>
-          <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={panning} />)
+          <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
       {['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool) && (
         <div
@@ -6540,12 +6620,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                 const n = chromeDocument.nodes[chromeSelected[0].id]
                 if (!n) return null
                 const worldPoint = (local: { x: number; y: number }) => apply(chromeSelected[0].matrix, local)
-                const beginMaterial = (event: React.PointerEvent, parameter: NonNullable<Drag['parameter']>, handle: number | undefined, history: string, fill?: number, stop?: number) => {
+                const beginMaterial = (event: React.PointerEvent, parameter: NonNullable<Drag['parameter']>, handle: number | undefined, history: string, fill?: number, stop?: number, channel?: 'fill' | 'stroke') => {
                   event.stopPropagation()
                   start(event, 'parameter', handle, n.id)
                   if (drag.current?.kind === 'parameter') {
                     drag.current.parameter = parameter
                     drag.current.materialFill = fill
+                    drag.current.materialChannel = channel
                     drag.current.materialStop = stop
                     editor.begin(history)
                   }
@@ -6644,12 +6725,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                 }
                 const glass = firstGlass(n)
                 if (glass) {
-                  const reach = Math.hypot(n.width, n.height) / 2 + 22 / zoom
-                  const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
-                  const p = worldPoint(glassHandleLocal(n.width, n.height, glass.angle, reach))
+                  const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
                   marks.push(<g key="glass-light">
-                    <line data-testid="glass-light-ray" x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />
-                    <circle data-testid="glass-light-handle" cx={p.x} cy={p.y} r={5 / zoom} fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
+                    <line data-testid="glass-light-ray" x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
+                    <circle data-testid="glass-light-handle" cx={p.x} cy={p.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
                       onPointerDown={(event) => beginMaterial(event, 'glassLight', glass.index, '调整玻璃光线')}>
                       <title>{chromeCopy.glassLight}</title>
                     </circle>
@@ -6665,20 +6744,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                     const index = row * mesh.columns + column
                     if (column + 1 < mesh.columns) {
                       const a = meshPoint(index), b = meshPoint(index + 1)
-                      meshLines.push(<line key={`mh-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />)
+                      meshLines.push(<line key={`mh-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
                     }
                     if (row + 1 < mesh.rows) {
                       const a = meshPoint(index), b = meshPoint(index + mesh.columns)
-                      meshLines.push(<line key={`mv-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />)
+                      meshLines.push(<line key={`mv-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />)
                     }
                   }
-                  marks.push(<g key="mesh" data-testid="mesh-gradient-canvas">
+                  marks.push(<g key="mesh" data-testid="mesh-gradient-canvas" data-canvas-gradient-handles="true">
                     {meshLines}
                     {mesh.points.map((point, index) => {
                       const p = meshPoint(index)
                       return <circle key={index} data-testid={`mesh-point-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
-                        fill={point.color} stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'move' }}
-                        onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index)}>
+                        fill={point.color} stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'move' }}
+                        onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)}>
                         <title>{chromeCopy.meshPoint}</title>
                       </circle>
                     })}
@@ -6693,12 +6772,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                     event.stopPropagation()
                     const local = apply(inverse(chromeSelected[0].matrix), world(event))
                     const offset = gradientStopOffset(ends.start, ends.end, local)
-                    const current = editor.state.doc.nodes[n.id]?.fills[gradient.index]
-                    const next = current && current.id === gradient.paint.id ? insertGradientStop(current.stops, offset) : null
+                    const currentPaint = gradient.channel === 'stroke'
+                      ? editor.state.doc.nodes[n.id]?.strokes[gradient.index]?.paint
+                      : editor.state.doc.nodes[n.id]?.fills[gradient.index]
+                    const next = currentPaint && currentPaint.id === gradient.paint.id ? insertGradientStop(currentPaint.stops, offset) : null
                     if (!next) return
                     editor.updateProperties([n.id], node => {
-                      const fill = node.fills[gradient.index]
-                      if (fill && fill.id === gradient.paint.id) fill.stops = next
+                      const targetPaint = gradient.channel === 'stroke'
+                        ? node.strokes[gradient.index]?.paint
+                        : node.fills[gradient.index]
+                      if (targetPaint && targetPaint.id === gradient.paint.id) targetPaint.stops = next
                     }, '添加渐变色标')
                   }
                   const cross = gradientSupportsCrossAxis(gradient.paint.kind)
@@ -6707,30 +6790,33 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                     : null
                   const crossPoint = cross ? worldPoint(cross) : null
                   const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
-                  marks.push(<g key="gradient">
-                    <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />
+                  marks.push(<g key="gradient" data-canvas-gradient-handles="true" data-gradient-channel={gradient.channel}>
+                    <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
                     <line data-testid="gradient-stop-axis" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y}
                       stroke="transparent" strokeWidth={12 / zoom} pointerEvents="stroke" style={{ cursor: 'copy' }} onPointerDown={addStop}>
                       <title>{chromeCopy.gradientAddStop}</title>
                     </line>
                     {crossPoint && <line data-testid="gradient-cross-axis" x1={origin.x} y1={origin.y} x2={crossPoint.x} y2={crossPoint.y}
-                      stroke="#0d99ff" strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" />}
-                    <circle data-testid="gradient-angle-handle" cx={anglePoint.x} cy={anglePoint.y} r={5 / zoom} fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'gradientAngle', undefined, '调整渐变', gradient.index)}>
+                      stroke={selectionColor} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" />}
+                    <circle data-testid="gradient-angle-handle" cx={anglePoint.x} cy={anglePoint.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
+                      onPointerDown={(event) => beginMaterial(event, 'gradientAngle', undefined, '调整渐变', gradient.index, undefined, gradient.channel)}>
                       <title>{chromeCopy.gradientAngle}</title>
                     </circle>
-                    {crossPoint && <circle data-testid="gradient-cross-handle" cx={crossPoint.x} cy={crossPoint.y} r={5 / zoom} fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
-                      onPointerDown={(event) => beginMaterial(event, 'gradientCross', undefined, '调整渐变椭圆', gradient.index)}>
+                    {crossPoint && <circle data-testid="gradient-cross-handle" cx={crossPoint.x} cy={crossPoint.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
+                      onPointerDown={(event) => beginMaterial(event, 'gradientCross', undefined, '调整渐变椭圆', gradient.index, undefined, gradient.channel)}>
                       <title>{chromeCopy.gradientCross}</title>
                     </circle>}
                     {gradient.paint.stops.map((stop, stopIndex) => {
                       const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset))
-                      const active = gradientKeyboardTarget?.nodeId === n.id && gradientKeyboardTarget.paintId === gradient.paint.id &&
+                      const active = (gradientEdit?.selectedStop === stopIndex) || (gradientKeyboardTarget?.nodeId === n.id && gradientKeyboardTarget.paintId === gradient.paint.id &&
                         gradientKeyboardTarget.index === stopIndex && gradientKeyboardTarget.session === editor.sessionGeneration &&
-                        gradientKeyboardTarget.page === state.page && gradientKeyboardTarget.revision === state.version
+                        gradientKeyboardTarget.page === state.page && gradientKeyboardTarget.revision === state.version)
                       return <circle key={stopIndex} data-testid={`gradient-stop-${stopIndex}`} data-selected={active || undefined}
-                        cx={p.x} cy={p.y} r={(active ? 5 : 3.5) / zoom} fill={stop.color} stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'pointer' }}
-                        onPointerDown={(event) => beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex)}>
+                        cx={p.x} cy={p.y} r={(active ? 5 : 3.5) / zoom} fill={stop.color} stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: 'pointer' }}
+                        onPointerDown={(event) => {
+                          selectGradientCanvasStop(stopIndex)
+                          beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
+                        }}>
                         <title>{chromeCopy.gradientStop}</title>
                       </circle>
                     })}
@@ -6756,8 +6842,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                 const node = editor.state.doc.nodes[live.node.id]
                 const text = node && shapeParameterCaption(live.parameter, node, live.handle, locale)
                 if (!text) return null
+                const viewW = host.current?.clientWidth || size.width
+                const viewH = host.current?.clientHeight || size.height
+                const rawScreen = worldToScreen(displayView, cursorPoint.current)
+                const chipW = Math.max(48, text.length * 7 + 16), chipH = 22
+                const sx = viewW > chipW + 16
+                  ? Math.max(8, Math.min(rawScreen.x + 16, viewW - chipW - 8))
+                  : rawScreen.x + 16
+                const sy = viewH > chipH + 16
+                  ? Math.max(24, Math.min(rawScreen.y - 18, viewH - chipH - 8))
+                  : rawScreen.y - 18
+                const clampedWorld = screenToWorld(displayView, { x: sx, y: sy })
                 return <SelectionChromeChip testId="shape-parameter-readout" opacity={1} tone="accent" chipFill={selectionColor}
-                  x={cursorPoint.current.x + 16 / zoom} y={cursorPoint.current.y - 18 / zoom}
+                  x={clampedWorld.x} y={clampedWorld.y}
                   text={text} size={11} zoom={zoom} fill={SIZE_PILL_TEXT} />
               })()}
               {(overlay.commands.labels ?? []).filter(label => label.kind === 'selection-name').map(label => (
@@ -7040,10 +7137,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
                   width: size.width / zoom,
                   height: size.height / zoom,
                 }}
+                panActive={spaceHeld || state.tool === 'hand' || panning}
                 onTransform={next => { previewImageCrop(editor, activeCropNode.id, cropFill.id, next) }}
+                onGestureStart={() => { cropDragging.current = true }}
                 // Crop stays one live preview until Apply/outside-click; each
                 // pointer release must not become its own history entry.
-                onGestureEnd={() => {}}
+                onGestureEnd={() => { cropDragging.current = false }}
                 onApply={() => finishImageCropEdit(editor)}
                 screenToWorldPoint={(clientX, clientY) => {
                   const r = host.current?.getBoundingClientRect()
@@ -7102,10 +7201,28 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
               {drag.current?.kind === 'marquee' && <path data-testid="canvas-marquee-border"
                 d={crispOutlinePath(boxPoints(rubber), displayView, SELECTION_UNION_STROKE_PX)}
                 fill={SELECTION_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />}
-            </>}{drag.current?.kind === 'create' && <text x={rubber.x + rubber.width / 2} y={rubber.y + rubber.height + 18 / zoom}
-              textAnchor="middle" fontSize={11 / zoom} fill="#0d99ff" pointerEvents="none" data-testid="creation-dimensions" data-width={rubber.width} data-height={rubber.height}>
-              {Number(rubber.width.toFixed(2))} × {Number(rubber.height.toFixed(2))}
-            </text>}</g>
+            </>}{drag.current?.kind === 'create' && (() => {
+              const labelText = `${Number(rubber.width.toFixed(2))} × ${Number(rubber.height.toFixed(2))}`
+              const pillW = (labelText.length * 6.8 + 14) / zoom
+              const pillH = 20 / zoom
+              const viewMinX = (-displayView.x + 8) / zoom
+              const viewMaxX = (size.width - displayView.x - 8) / zoom
+              const viewMinY = (-displayView.y + 8) / zoom
+              const viewMaxY = (size.height - displayView.y - 8) / zoom
+              const rawCx = rubber.x + rubber.width / 2
+              const cx = viewMaxX - viewMinX > pillW ? Math.max(viewMinX + pillW / 2, Math.min(rawCx, viewMaxX - pillW / 2)) : rawCx
+              const belowY = rubber.y + rubber.height + 18 / zoom
+              const topY = belowY + 5 / zoom > viewMaxY
+                ? Math.max(viewMinY + pillH / 2, rubber.y - 10 / zoom)
+                : belowY
+              return <g pointerEvents="none">
+                <rect x={cx - pillW / 2} y={topY - pillH * 0.72} width={pillW} height={pillH} rx={4 / zoom} fill={selectionColor} />
+                <text x={cx} y={topY}
+                  textAnchor="middle" fontSize={11 / zoom} fill={SIZE_PILL_TEXT} pointerEvents="none" data-testid="creation-dimensions" data-width={rubber.width} data-height={rubber.height}>
+                  {labelText}
+                </text>
+              </g>
+            })()}</g>
           )}
           {!guides.surface && (['x', 'y'] as const).map(axis => {
             const guide = guides[axis]
@@ -7181,13 +7298,33 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           {hotspots.map(entry => <rect key={entry.id} data-testid="prototype-hotspot" transform={matrixString(entry.matrix)}
               width={state.doc.nodes[entry.id].width} height={state.doc.nodes[entry.id].height} fill="none"
               stroke="#0d99ff" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />)}
-          {links.map(link => (
-            <g key={link.id} data-testid="prototype-link" data-link-id={link.id} data-off-page={link.offPage ? 'true' : 'false'} pointerEvents="none">
-              <path d={`M${link.from.x} ${link.from.y} C${link.c1.x} ${link.c1.y} ${link.c2.x} ${link.c2.y} ${link.to.x} ${link.to.y}`} fill="none" stroke="#0d99ff" strokeWidth={2 / zoom} />
-              <polygon data-testid="prototype-link-arrow" points={prototypeArrowPoints(link.to, link.c2, zoom).map(point => `${point.x},${point.y}`).join(' ')} fill="#0d99ff" />
-              {link.label && <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill="#0d99ff">{link.label}</text>}
+          {links.map(link => {
+            const interactiveLink = !spaceHeld && state.tool === 'select' && (figmaPrototype || sketchInteraction)
+            const activeLink = selectedLinkId === link.id || hoveredLinkId === link.id
+            const pathD = `M${link.from.x} ${link.from.y} C${link.c1.x} ${link.c1.y} ${link.c2.x} ${link.c2.y} ${link.to.x} ${link.to.y}`
+            return <g key={link.id} data-testid="prototype-link" data-link-id={link.id} data-off-page={link.offPage ? 'true' : 'false'}
+              data-selected={selectedLinkId === link.id ? 'true' : undefined} data-hovered={hoveredLinkId === link.id ? 'true' : undefined}>
+              {interactiveLink && <path d={pathD} fill="none" stroke="transparent" strokeWidth={12 / zoom}
+                pointerEvents="stroke" style={{ cursor: 'pointer' }}
+                onPointerEnter={() => setHoveredLinkId(link.id)}
+                onPointerLeave={() => setHoveredLinkId(prev => prev === link.id ? null : prev)}
+                onPointerDown={event => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  const pt = world(event)
+                  if (hitPrototypeHead(link, pt, zoom)) {
+                    setSelectedLinkId(null)
+                    jumpToNode(editor, link.targetId, size)
+                  } else {
+                    editor.select([link.sourceId])
+                    setSelectedLinkId(link.id)
+                  }
+                }} />}
+              <path d={pathD} fill="none" stroke={selectionColor} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
+              <polygon data-testid="prototype-link-arrow" points={prototypeArrowPoints(link.to, link.c2, zoom).map(point => `${point.x},${point.y}`).join(' ')} fill={selectionColor} pointerEvents="none" />
+              {link.label && <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={selectionColor} pointerEvents="none">{link.label}</text>}
             </g>
-          ))}
+          })}
         </g>
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <VectorPathHover editor={editor} hostRef={host} probeRef={hoverProbe} zoom={zoom} />
@@ -7206,8 +7343,78 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           </g>
         </g>}
       </svg>
-      {uiMode === 'figma' && !devMode && <FigmaVectorOperationToolbar editor={editor} view={displayView} locale={locale}
-        focusCanvas={() => host.current?.focus({ preventScroll: true })} />}
+      {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>
+        <FigmaVectorOperationToolbar editor={editor} view={display} locale={locale}
+          focusCanvas={() => host.current?.focus({ preventScroll: true })} />)}
+      {selectedLinkId && (figmaPrototype || sketchInteraction) && (() => {
+        const link = links.find(item => item.id === selectedLinkId)
+        if (!link) return null
+        const parts = link.id.split(':')
+        const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
+        const interaction = state.doc.prototype?.interactions[sourceId]?.[eventIdx]
+        const action = interaction?.actions[actionIdx]
+        if (!interaction || !action) return null
+        const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
+        const midScreen = worldToScreen(displayView, midWorld)
+        const popW = 228, popH = 152
+        const minTop = uiMode === 'sketch' ? 60 : 8
+        const left = Math.max(8, Math.min(midScreen.x - popW / 2, Math.max(8, size.width - popW - 8)))
+        const top = Math.max(minTop, Math.min(midScreen.y + 12, Math.max(minTop, size.height - popH - 16)))
+        const en = locale === 'en'
+        const targetName = action.target ? (state.doc.nodes[action.target]?.name ?? action.target) : ''
+        return <div
+          className="prototype-interaction-popover"
+          data-testid="prototype-interaction-popover"
+          role="dialog"
+          aria-label={en ? 'Interaction details' : '交互详情'}
+          style={{ left, top }}
+          onPointerDown={event => event.stopPropagation()}
+          onDoubleClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            event.stopPropagation()
+            if (event.key === 'Escape') { event.preventDefault(); setSelectedLinkId(null) }
+          }}
+        >
+          <header>
+            <strong>{en ? 'Interaction Details' : '交互详情'}</strong>
+            <button type="button" aria-label={en ? 'Close' : '关闭'} onClick={() => setSelectedLinkId(null)}>×</button>
+          </header>
+          <div className="prototype-interaction-fields">
+            <label><span>{en ? 'Trigger' : '触发'}</span><span>{interaction.trigger}</span></label>
+            <label><span>{en ? 'Action' : '动作'}</span><span>{action.kind}{targetName ? ` → ${targetName}` : ''}</span></label>
+            <label>
+              <span>{en ? 'Animation' : '过渡动画'}</span>
+              <select aria-label={en ? 'Transition' : '过渡动画'} value={action.transitionStyle ?? 'none'} onChange={event => {
+                const nextStyle = event.currentTarget.value as NonNullable<typeof action.transitionStyle>
+                editor.change('修改原型过渡动画', draft => {
+                  const targetAction = draft.prototype?.interactions[sourceId]?.[eventIdx]?.actions[actionIdx]
+                  if (targetAction) targetAction.transitionStyle = nextStyle
+                })
+              }}>
+                <option value="none">{en ? 'Instant' : '即时'}</option>
+                <option value="dissolve">{en ? 'Dissolve' : '溶解'}</option>
+                <option value="smart-animate">{en ? 'Smart animate' : '智能动画'}</option>
+                <option value="move-in">{en ? 'Move in' : '移入'}</option>
+                <option value="push">{en ? 'Push' : '推入'}</option>
+                <option value="slide-in">{en ? 'Slide in' : '滑入'}</option>
+              </select>
+            </label>
+          </div>
+          <div className="prototype-interaction-actions">
+            <button type="button" data-testid="prototype-interaction-delete" onClick={() => {
+              editor.change('删除原型连线', draft => {
+                const list = draft.prototype?.interactions[sourceId]
+                const ev = list?.[eventIdx]
+                if (!ev) return
+                ev.actions.splice(actionIdx, 1)
+                if (!ev.actions.length) list!.splice(eventIdx, 1)
+                if (!list!.length) delete draft.prototype!.interactions[sourceId]
+              })
+              setSelectedLinkId(null)
+            }}>{en ? 'Remove interaction' : '删除交互'}</button>
+          </div>
+        </div>
+      })()}
       {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
           {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
@@ -7215,7 +7422,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           <PrototypeWire sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries} view={displayView} locale={locale} />
         </>}
       {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"
-        style={{position:'absolute',left:12,top:12,zIndex:4,pointerEvents:'none',padding:'5px 8px',borderRadius:4,background:'#ffffffeb',color:'#616675',fontSize:11}}>
+        style={{
+          position: 'absolute',
+          left: state.rulers ? 28 : 12,
+          top: (uiMode === 'sketch' ? 56 : 12) + (state.rulers ? 20 : 0),
+          zIndex: 14,
+          pointerEvents: 'none',
+          padding: '5px 8px',
+          borderRadius: 4,
+          background: 'var(--workspace-panel, #ffffffeb)',
+          color: 'var(--workspace-muted, #616675)',
+          border: '1px solid var(--workspace-border, rgba(0, 0, 0, 0.08))',
+          fontSize: 11,
+        }}>
         {presentChrome(selectionFeedback.message, locale)}
       </div>}
       <div className="canvas-caption">

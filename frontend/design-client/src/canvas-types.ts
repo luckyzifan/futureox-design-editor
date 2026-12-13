@@ -125,6 +125,7 @@ export type Drag = {
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
   textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
   materialFill?: number
+  materialChannel?: 'fill' | 'stroke'
   materialStop?: number
   blurEndpoint?: 'start' | 'end'
   blurStop?: number

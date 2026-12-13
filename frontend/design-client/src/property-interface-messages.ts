@@ -852,7 +852,19 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "AA 大字": "AA large text",
   "不足": "Below AA",
   "AA": "AA",
-  "AAA": "AAA"
+  "AAA": "AAA",
+  "渐变角度旋钮": "Gradient angle dial",
+  "光线角度旋钮": "Light angle dial",
+  "运动模糊角度旋钮": "Motion blur angle dial",
+  "笔刷宽度": "Brush width",
+  "散布间距": "Scatter spacing",
+  "随机种子": "Random seed",
+  "旋转角度": "Rotation angle",
+  "旋转随机范围": "Rotation variance",
+  "缩放随机范围 %": "Scale variance %",
+  "法线散布范围": "Normal scatter",
+  "倾角旋转影响 °": "Tilt angle influence °",
+  "倾角粗细影响 %": "Tilt scale influence %"
 })
 
 /** Figma UI3 labels that differ from the shared English catalog. */
@@ -943,6 +955,7 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
     '模糊': 'blur', '阴影颜色': 'shadow color', '偏移 X': 'offset X', '偏移 Y': 'offset Y', '扩展': 'spread',
     '强度 %': 'intensity %', '幅度': 'amount', '深度': 'depth', '倒角宽度': 'bevel width',
     '磨砂': 'frost', '折射 %': 'refraction %', '色散 %': 'dispersion %', '光线角度': 'light angle', '照明 %': 'light intensity',
+    '角度': 'angle',
     '纹理宽': 'texture width', '纹理高': 'texture height',
   }
   const stop = /^色标 (\d+)$/.exec(suffix), offset = /^色标位置 (\d+) %$/.exec(suffix)

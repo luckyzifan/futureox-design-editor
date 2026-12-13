@@ -6,7 +6,7 @@ import { intersects, unionBounds } from './geometry'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { selectionChromeChipWidth } from './canvas-measurements'
-import { elementMatrix, followCamera, gestureHoleColor, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
+import { clampRotationHintPosition, elementMatrix, followCamera, formatRotationHint, gestureHoleColor, screenWarp, type FollowCamera, type GestureFollowLayer } from './gesture-follow'
 import { uniformCropColor } from './group-drag-preview'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -428,6 +428,15 @@ export function mountRotationSource(host: HTMLElement, options: {
     }
     root.append(svg)
   }
+  let ownedHint: HTMLDivElement | undefined
+  if (!options.onRotationHint) {
+    ownedHint = document.createElement('div')
+    ownedHint.className = 'canvas-rotation-hint'
+    ownedHint.dataset.testid = 'rotation-feedback'
+    ownedHint.setAttribute('role', 'status')
+    ownedHint.style.display = 'none'
+    root.append(ownedHint)
+  }
   host.append(root)
   let destroyed = false
   let holding = false
@@ -471,10 +480,22 @@ export function mountRotationSource(host: HTMLElement, options: {
           }
         }
       }
-      if (degrees !== undefined) options.onRotationHint?.(screen, degrees)
+      if (degrees !== undefined) {
+        if (options.onRotationHint) options.onRotationHint(screen, degrees)
+        else if (ownedHint) {
+          const clamped = clampRotationHintPosition(screen, options.viewport)
+          ownedHint.style.display = 'block'
+          ownedHint.style.left = `${clamped.x}px`
+          ownedHint.style.top = `${clamped.y}px`
+          ownedHint.textContent = formatRotationHint(degrees)
+        }
+      } else if (ownedHint) {
+        ownedHint.style.display = 'none'
+      }
     },
     holdForCommit() {
       holding = true
+      if (ownedHint) ownedHint.style.display = 'none'
     },
     waitFor(next) {
       holding = true
@@ -948,6 +969,15 @@ export function mountRotationComposite(host: HTMLElement, options: {
     root.append(svg)
   }
 
+  let ownedHint: HTMLDivElement | undefined
+  if (!options.onRotationHint) {
+    ownedHint = document.createElement('div')
+    ownedHint.className = 'canvas-rotation-hint'
+    ownedHint.dataset.testid = 'rotation-feedback'
+    ownedHint.setAttribute('role', 'status')
+    ownedHint.style.display = 'none'
+    root.append(ownedHint)
+  }
   host.append(root)
   let destroyed = false
   let holding = false
@@ -1001,10 +1031,22 @@ export function mountRotationComposite(host: HTMLElement, options: {
           return `${at.x},${at.y}`
         }).join(' '))
       }
-      if (degrees !== undefined) options.onRotationHint?.(screen, degrees)
+      if (degrees !== undefined) {
+        if (options.onRotationHint) options.onRotationHint(screen, degrees)
+        else if (ownedHint) {
+          const clamped = clampRotationHintPosition(screen, options.viewport)
+          ownedHint.style.display = 'block'
+          ownedHint.style.left = `${clamped.x}px`
+          ownedHint.style.top = `${clamped.y}px`
+          ownedHint.textContent = formatRotationHint(degrees)
+        }
+      } else if (ownedHint) {
+        ownedHint.style.display = 'none'
+      }
     },
     holdForCommit() {
       holding = true
+      if (ownedHint) ownedHint.style.display = 'none'
     },
     waitFor(next) {
       holding = true

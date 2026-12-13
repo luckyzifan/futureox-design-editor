@@ -497,7 +497,7 @@ test('T02 right-hand angle matches Figma negative-CW readout and keeps one trimm
   expect(mount.querySelector('[data-testid="rotation-source-preview"]')).toBeTruthy()
   const hints = mount.querySelectorAll('[data-testid="rotation-feedback"]')
   expect(hints).toHaveLength(1)
-  expect(hints[0].textContent).toBe(field.value)
+  expect(hints[0].textContent).toBe(`${field.value}°`)
   // Own paint shows the angle immediately. The document transform is written
   // on release, so this sample does not reconvert the rectangle.
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(0, 6)

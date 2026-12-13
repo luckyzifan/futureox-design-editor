@@ -3,6 +3,7 @@ import { SlidersHorizontal, X } from 'lucide-react'
 import { defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
+import { AngleDial } from './AngleDial'
 import type { UiMode } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
 
@@ -126,7 +127,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
           const { key, label, factor } = setting
           const angle = key === 'lightAngle'
           const distance = mode === 'figma' && key === 'depth'
-          return <UnitNumberField key={key} label={tr(label)} historyLabel={label}
+          const field = <UnitNumberField key={key} label={tr(label)} historyLabel={label}
             unit={angle ? 'angle' : distance ? 'length' : key === 'lightIntensity' ? 'percent' : 'number'}
             unitScale={distance ? styleScale : 1}
             unitDescription={distance ? styleDescription : undefined} diagnosticFamily={2}
@@ -134,6 +135,12 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             sliderStep={mode === 'sketch' ? 'any' : undefined}
             value={glass[key] * factor} min={angle ? -360 : 0} max={distance ? 1000 : angle ? 360 : 100}
             onChange={value => changeGlass(key, value / factor)}/>
+          if (!angle) return field
+          return <div key={key} className="angle-field-row">
+            <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
+              onChange={value => changeGlass('lightAngle', value)} />
+            {field}
+          </div>
         })}
         <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
           sliderLabel={mode === 'sketch' ? '模糊强度滑块' : undefined}

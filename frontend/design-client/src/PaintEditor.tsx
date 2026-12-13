@@ -6,7 +6,8 @@ import { pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
-import { beginGradientCanvasEdit } from './gradient-canvas-edit'
+import { AngleDial } from './AngleDial'
+import { beginGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
@@ -29,7 +30,7 @@ import {
 import { NumberField } from './fields'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
-import { sketchGradientStopOffset } from './canvas-material-handles'
+import { setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
 import {
@@ -143,20 +144,36 @@ export function PaintEditor({
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
   const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
-  const [stopAt, setStopAt] = useState(0)
+  const [stopAt, setStopAtState] = useState(0)
+  const canvasGradient = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit)
+  const setStopAt = (next: number | ((prev: number) => number)) => {
+    setStopAtState(prev => {
+      const value = typeof next === 'function' ? next(prev) : next
+      if (gradientCanvasEdit()?.paintId === latestPaint.current.id) selectGradientCanvasStop(value)
+      return value
+    })
+  }
+  useEffect(() => {
+    if (canvasGradient?.paintId === p.id && canvasGradient.selectedStop !== undefined &&
+        canvasGradient.selectedStop >= 0 && canvasGradient.selectedStop < p.stops.length) {
+      setStopAtState(canvasGradient.selectedStop)
+    }
+  }, [canvasGradient?.paintId, canvasGradient?.selectedStop, p.id, p.stops.length])
+  const ownerNode = nodeId && editor ? editor.state.doc.nodes[nodeId] : undefined
+  const nodeSize = ownerNode ? { width: ownerNode.width, height: ownerNode.height } : undefined
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
   const [imageError, setImageError] = useState('')
   latestPaint.current = p
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
-  useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
+  useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
   const gradientTrigger = useRef<HTMLButtonElement>(null)
-  const { kind, angle, stops } = p
+  const { kind, angle, stops, transform } = p
   const gradientKind = isEditableGradient(kind) ? kind : undefined
-  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, stops }),
-    [gradientKind, angle, stops])
+  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops }),
+    [gradientKind, angle, transform, stops])
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
     const base = { ...latestPaint.current }
     if (typeof patch?.color === 'string') base.color = patch.color
@@ -316,6 +333,7 @@ export function PaintEditor({
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+        nodeSize={nodeSize}
         onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
       {p.kind !== 'solid' && (
         <details>
@@ -356,11 +374,18 @@ export function PaintEditor({
               <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
             </select>
           </label>}
-          <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
-            label={tr("渐变角度")}
-            value={p.angle}
-            onChange={(v) => onChange({ ...p, angle: v })}
-          />
+          <div className="angle-field-row">
+            <AngleDial
+              value={p.angle}
+              label={tr('渐变角度旋钮')}
+              onChange={v => onChange(setGradientAngle(p, v, nodeSize))}
+            />
+            <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
+              label={tr("渐变角度")}
+              value={p.angle}
+              onChange={(v) => onChange(setGradientAngle(p, v, nodeSize))}
+            />
+          </div>
           <div
             className="gradient-preview gradient-stop-bar"
             role="listbox"

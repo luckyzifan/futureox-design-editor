@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { ArrowLeftRight, Move, RotateCw, Waves, X } from 'lucide-react'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { NumberField } from './fields'
+import { AngleDial } from './AngleDial'
 import type { LiveBlur } from './live-blur'
 import { defaultColorControls, MAX_BLUR_STOPS, type DesignNode, type Effect } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -262,9 +263,13 @@ export function BlurEffectPanel({
           </details>
         </> : <>
           {radiusField('模糊', effect.radius, (draft, value) => { draft.radius = value })}
-          {motion && <NumberField label={tr('角度')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2}
-            value={effect.motionAngle ?? 0} min={-1e7} max={1e7}
-            onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />}
+          {motion && <div className="angle-field-row">
+            <AngleDial value={effect.motionAngle ?? 0} label={tr('运动模糊角度旋钮')}
+              onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />
+            <NumberField label={tr('角度')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2}
+              value={effect.motionAngle ?? 0} min={-1e7} max={1e7}
+              onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />
+          </div>}
         </>}
         {sketchModes && effect.kind === 'background-blur'
           ? <NumberField label={tr('饱和度')} historyLabel="饱和度" unit="percent" diagnosticFamily={2}

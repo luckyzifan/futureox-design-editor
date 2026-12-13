@@ -1,11 +1,11 @@
-import { formatAngleDegrees } from './selection-handles'
 import { usePropertyText } from './property-interface-messages'
 import { createInputDiagnostics, dimensionExpectation, numericInputFamily, InputPhase } from './input-diagnostics'
 import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
-import { useContext, useEffect, useMemo, useRef } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { interfacePreference } from './interface-preference'
+import { nudgePreference } from './nudge-preference'
 import { shortcutPlatform } from './shortcut-profiles'
 export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value: number | undefined }) {
   const { tr } = usePropertyText()
@@ -15,12 +15,14 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderResetValue, placeholder }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderResetValue, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
   liveDimensionSteps?: boolean
   disabled?: boolean
+  autoFocus?: boolean
+  commitEqualValue?: boolean
   resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
   min?: number
   max?: number
@@ -100,7 +102,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       return false
     }
     diagnostic.valid(true)
-    const changedValue = v !== original.current || !!resolved?.unitChanged
+    const changedValue = commitEqualValue || v !== original.current || !!resolved?.unitChanged
     const compare = dimensionExpectation(editor, family, v)
     const revision = draftRevision.current, previousOriginal = original.current
     const previousDraft = draft.current, ownerSession = session.current, ownerTarget = draftTarget.current
@@ -135,10 +137,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     diagnostic.finish(changedValue, !!editor || !changedValue, compare())
     if (draftRevision.current !== revision || (editor &&
       (editor.sessionGeneration !== ownerSession || target() !== ownerTarget))) return false
-    if (clamped || resolved) {
-      draft.current = String(v)
-      if (input.current) input.current.value = shown(v)
-    }
+    draft.current = String(v)
+    if (input.current) input.current.value = shown(v)
     setValidity('')
     committingValue.current = v
     try { changed() } finally { committingValue.current = null }
@@ -150,13 +150,20 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const formatRef = useRef(formatValue)
   formatRef.current = formatValue
   const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean } | null>(null)
+  const stepDelta = (shiftKey: boolean, fine: boolean) => {
+    if (unit === 'angle') return step * (shiftKey ? 15 : fine ? 0.1 : 1)
+    if (fine) return step * 0.1
+    const nudge = nudgePreference.getSnapshot()
+    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
+    return step === 1 ? nudge.small : step
+  }
   const applyScrub = (event: { pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean }) => {
     const owner = scrub.current
     if (!owner || owner.pointer !== event.pointerId || (editor && editor.sessionGeneration !== owner.session)) return
     const delta = event.clientX - owner.x
     owner.moved ||= delta !== 0
     if (!owner.moved) return
-    const next = delta === 0 ? owner.base : Math.min(max, Math.max(min, owner.base + delta * step * (event.altKey ? .1 : event.shiftKey ? 10 : 1)))
+    const next = delta === 0 ? owner.base : Math.min(max, Math.max(min, owner.base + delta * stepDelta(event.shiftKey, event.altKey)))
     onChange(next)
     if (input.current) input.current.value = shown(next)
   }
@@ -174,7 +181,12 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   }) : undefined, [editor])
   const shown = (next: number) => formatRef.current
     ? formatRef.current(next)
-    : unit === 'angle' ? formatAngleDegrees(next) : String(Number(next.toFixed(2)))
+    : String(Number(next.toFixed(2)))
+  useLayoutEffect(() => {
+    if (!autoFocus || !input.current) return
+    input.current.focus({ preventScroll: true })
+    input.current.select()
+  }, [autoFocus])
   useEffect(() => {
     if (!dirty.current && !composing.current) {
       original.current = value; draft.current = String(value)
@@ -218,25 +230,32 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
           draftRevision.current++
           try {
             const fineStep = e.altKey && (interfacePreference.getSnapshot().uiMode !== 'figma' || shortcutPlatform() !== 'mac')
-            const next = Math.min(max, Math.max(min, propertyExpression(draft.current, original.current, unit) + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : fineStep ? .1 : 1)))
+            const base = draft.current.trim() ? propertyExpression(draft.current, original.current, unit) : original.current
+            const next = Math.min(max, Math.max(min, base + (e.key === 'ArrowUp' ? 1 : -1) * stepDelta(e.shiftKey, fineStep)))
             draft.current = String(next); dirty.current = true; e.currentTarget.value = shown(next); changed()
             if (publishStep) finish()
           } catch { setValidity('请先修正数值表达式') }
         }
         if (e.key === 'Escape') {
-          e.preventDefault(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
+          e.preventDefault(); e.stopPropagation(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
           e.currentTarget.value = shown(value); setValidity(''); changed()
+          const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
           e.currentTarget.blur()
-          if (liveDimensionSteps) {
-            e.stopPropagation()
+          if (liveDimensionSteps || !inDialog) {
             document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }
         }
-        if (e.key === 'Enter' && finish()) e.currentTarget.blur()
+        if (e.key === 'Enter' && finish()) {
+          const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
+          e.currentTarget.blur()
+          if (liveDimensionSteps || !inDialog) {
+            document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+          }
+        }
       }}
     />
-    {(unitSuffix ?? (unit === 'percent' ? '%' : undefined)) && (
-      <span className="number-unit" aria-hidden="true">{unitSuffix ?? '%'}</span>
+    {(unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)) && (
+      <span className="number-unit" aria-hidden="true">{unitSuffix ?? (unit === 'percent' ? '%' : '°')}</span>
     )}
   </label>
   if (!sliderLabel) return field

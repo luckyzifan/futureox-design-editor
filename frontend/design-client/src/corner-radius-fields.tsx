@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { DraftInput } from './DraftInput'
+import { MixedNumberField } from './MixedNumberField'
+import { propertyExpression } from './numeric-expression'
 import { UnitNumberField } from './UnitNumberField'
 import type { DesignNode } from './model'
 
@@ -38,12 +39,13 @@ export function CornerRadiusFields({ nodeId, radii, tr, update, unitDescription,
       label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={radii[0]} min={0}
       onChange={value => update(node => { node.radii = uniformRadii(value) }, '圆角')} />
   ) : (
-    <label className="number-field">
-      <span title={tr('圆角')}>{leadingField ? '⌜' : tr('圆角')}</span>
-      <DraftInput aria-label={tr('圆角')} placeholder={tr('混合')} value="" inputMode="decimal"
-        validate={text => text.trim() !== '' && Number.isFinite(Number(text)) && Number(text) >= 0}
-        onCommit={text => update(node => { node.radii = uniformRadii(Number(text) / unitScale) }, '圆角')} />
-    </label>
+    <MixedNumberField unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2}
+      label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={undefined} min={0}
+      bases={radii.map(r => r * unitScale)}
+      onExpression={expr => update(node => {
+        node.radii = node.radii.map(r => Math.max(0, propertyExpression(expr, r * unitScale, 'length') / unitScale)) as [number, number, number, number]
+      }, '圆角')}
+      onChange={value => update(node => { node.radii = uniformRadii(value / unitScale) }, '圆角')} />
   )
   if (leadingField) {
     return <>

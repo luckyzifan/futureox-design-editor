@@ -5,6 +5,7 @@ import { radiiAreUniform, uniformRadii } from './corner-radius-fields'
 import { ActionContextMenu } from './ActionContextMenu'
 import { NumberField } from './fields'
 import { MixedNumberField } from './MixedNumberField'
+import { propertyExpression } from './numeric-expression'
 import type { CornerStyle, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { UnitNumberField } from './UnitNumberField'
@@ -104,7 +105,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           {styles.map(([value, english, chinese]) => <option key={value} value={value}>{en ? english : chinese}</option>)}
         </select>
         {node.autoCorners && <UnitNumberField key="auto" label={tr('圆角')} caption="⌜" historyLabel="圆角"
-          min={0} max={MAX_SKETCH_RADIUS} unitScale={unitScale} value={node.radii[0]}
+          min={0} max={MAX_SKETCH_RADIUS} unitScale={unitScale} value={node.radii[0]} commitEqualValue
           unitDescription={unitDescription} unit="length" diagnosticFamily={2}
           placeholder={format(node.radii[0] * unitScale)} formatValue={() => ''}
           onChange={v => update(target => {
@@ -114,7 +115,11 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
         {!separate && !node.autoCorners && <MixedNumberField label={tr('圆角')} historyLabel="圆角" caption="⌜"
           diagnosticFamily={2} min={0} max={MAX_SKETCH_RADIUS * unitScale} unit="length"
           unitDescription={unitDescription} formatValue={format}
+          bases={node.radii.map(r => r * unitScale)}
           value={uniform ? node.radii[0] * unitScale : undefined}
+          onExpression={expr => update(target => {
+            target.radii = target.radii.map(r => Math.max(0, Math.min(MAX_SKETCH_RADIUS, propertyExpression(expr, r * unitScale, 'length') / unitScale))) as DesignNode['radii']
+          }, '圆角')}
           onChange={v => update(target => { target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
       </div>
       {separate && <div className="sketch-corner-values">

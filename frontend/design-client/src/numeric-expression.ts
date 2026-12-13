@@ -21,7 +21,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
   const input = relative ? relative[2] : text
   let at = 0, depth = 0, tokens = 0
   const factors: Record<string, number> = unit === 'length' ? { px: 1, pt: 96 / 72, pc: 16, in: 96, mm: 96 / 25.4, cm: 96 / 2.54 }
-    : unit === 'angle' ? { deg: 1, '°': 1, rad: 180 / Math.PI, turn: 360 }
+    : unit === 'angle' ? { deg: 1, '°': 1, 'º': 1, '˚': 1, rad: 180 / Math.PI, turn: 360 }
       : unit === 'time' ? { ms: 1, s: 1000 } : {}
   const skip = () => { while (/\s/.test(input[at] || '') && at < input.length) at++ }
   const finite = (value: number) => { if (!Number.isFinite(value)) throw new Error('数值不能为无限值'); return value }
@@ -36,7 +36,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     skip()
     if (input[at] === '%') { at++; value *= (relative && ['*', '/'].includes(relative[1]) ? 1 : unit === 'percent' ? 100 : base) / 100 }
     else {
-      const suffix = input.slice(at).match(/^[a-z°]+/i)?.[0]
+      const suffix = input.slice(at).match(/^[a-z°º˚]+/i)?.[0]
       if (suffix) {
         const factor = factors[suffix.toLowerCase()]
         if (factor === undefined) throw new Error('此属性不支持该单位')

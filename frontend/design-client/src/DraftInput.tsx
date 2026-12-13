@@ -65,18 +65,20 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     if (!dirty()) { original.current = value; latest.current = value; setDraft(value) }
   }, [value, dirty])
   return <input {...props} ref={input} value={draft}
-    aria-invalid={!validate(normalize(draft))}
+    aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
     onFocus={(event) => { diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
     onChange={(event) => { diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}
     onCompositionStart={() => { diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
     onCompositionEnd={(event) => { diagnostic.event(InputPhase.compositionEnd); composing.current = false; latest.current = event.currentTarget.value; setDraft(latest.current); changed() }}
     onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
     onKeyDown={(event) => {
-      if (composing.current || event.nativeEvent.isComposing) return
+      props.onKeyDown?.(event)
+      if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing) return
       if (event.key === 'Enter' && finish()) event.currentTarget.blur()
       if (event.key === 'Escape') {
-        event.preventDefault(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value)
+        event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value)
         event.currentTarget.setCustomValidity(''); changed()
+        event.currentTarget.blur()
       }
     }}
   />
