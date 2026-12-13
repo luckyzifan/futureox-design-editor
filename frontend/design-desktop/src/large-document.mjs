@@ -38,7 +38,7 @@ export class LargeDocumentHost {
   // another scene. A new revision or document drops the map. Only the active
   // snapshot remains resolvable; remembered entries are not extra capabilities.
   #rememberedScenes = new Map()
-  constructor(request, dialog, window, cancel, locale = () => 'zh-CN', backendEpoch = undefined) { this.request = request; this.dialog = dialog; this.window = window; this.cancelWork=cancel; this.locale = locale; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined }
+  constructor(request, dialog, window, cancel, locale = () => 'zh-CN', backendEpoch = undefined, onSource = () => {}) { this.request = request; this.dialog = dialog; this.window = window; this.cancelWork=cancel; this.locale = locale; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined; this.onSource = onSource }
   #clearIfSidecarRestarted() {
     if (!this.#active || !this.#backendEpoch) return false
     if (this.#active.backendEpoch !== undefined && this.#backendEpoch() !== this.#active.backendEpoch) {
@@ -152,7 +152,7 @@ export class LargeDocumentHost {
     if (window !== this.window() || window.isDestroyed()) {
       await this.request('large.close',{owner,expectedRevision:result.revision}); this.#rememberedScenes.clear(); this.#active=undefined;return {status:'cancelled'}
     }
-    this.#active.opening=false; this.#active.uncertain=false; this.#active.status=result; return {status:'ok',...result}
+    this.#active.opening=false; this.#active.uncertain=false; this.#active.status=result; this.onSource(this.#active.sourcePath); return {status:'ok',...result}
   }) }
   async openingView(value) {
     fields(value,['owner','offset','cursor','detailCursor','pageId','material','viewport','viewportDensity','viewportAnchor'])
@@ -422,7 +422,7 @@ export class LargeDocumentHost {
   }) }
   async close(value) { return this.#exclusive(async()=>{
     const active=this.#check(value,['owner','expectedRevision'])
-    await this.request('large.close',value);this.#rememberedScenes.clear();this.#active=undefined;return {status:'ok'}
+    await this.request('large.close',value);this.#rememberedScenes.clear();this.#active=undefined;this.onSource(null);return {status:'ok'}
   }) }
   async cancel(value) {
     if(value!==undefined||!this.#active||this.#active.window!==this.window()||this.#active.window.isDestroyed()||typeof this.cancelWork!=='function')throw Error('No owned large document operation can be cancelled')

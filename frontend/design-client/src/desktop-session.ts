@@ -46,6 +46,10 @@ export type DesktopStatus = {
   conflict: boolean
   /** Which store raised the last conflict. Source conflicts need disk actions. */
   conflictSource?: 'source' | 'workspace'
+  fileReadonly?: boolean
+  externalChange?: boolean
+  sourceChanged?: boolean
+  workspaceObserver?: boolean
   storage?: 'sqlite' | 'file'
   revision?: number
   /** Disk file this document was opened from; absent for library-only documents. */
@@ -53,13 +57,13 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'setMutationRestriction'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
 // rolled back. Timeout, transport loss and invalid acknowledgements stay pending.
 const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status !== 'ok' && result.status !== 'cancelled' &&
-  (result.status === 'conflict' || ['INVALID_REQUEST', 'WORKSPACE_CONFLICT', 'WORKSPACE_MUTATION_CONFLICT', 'WORKSPACE_STORAGE_FULL', 'WORKSPACE_WRITE_FAILED', 'WORKSPACE_MIGRATION'].includes(result.code))
+  (result.status === 'conflict' || ['INVALID_REQUEST', 'WORKSPACE_CONFLICT', 'WORKSPACE_LOCKED', 'WORKSPACE_MUTATION_CONFLICT', 'WORKSPACE_STORAGE_FULL', 'WORKSPACE_WRITE_FAILED', 'WORKSPACE_MIGRATION'].includes(result.code))
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean }
@@ -489,6 +493,75 @@ export class DesktopSession {
     if(this.disposed||this.closeSnapshot!==undefined||id!==this.currentDocument.id||this.generation!==generation||version!==this.editor.state.version||this.dirty||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
     return this.adoptWorkspace(document,result,true)
   }
+  noteWorkspaceLease(writable: boolean) {
+    if (this.disposed || this.portableFile) return
+    this.workspaceWritable = writable
+    if (!writable) {
+      this.workspaceWriteBlocked = true
+      this.editor.setMutationRestriction?.('另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。', 'workspace-observer')
+    } else this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    this.publish()
+  }
+  noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean }) {
+    if (access.sourceKind && access.sourceKind !== 'portable') {
+      if (access.changed) { this.sourceChanged = true; this.publish() }
+      return
+    }
+    const diskBound = this.portableFile || this.sourceBindings.get(this.currentDocument.id)?.handle === access.handle
+    if (!diskBound || !access.handle || (this.handle && access.handle !== this.handle)) return
+    if (access.changed) this.externalChange = true
+    if (access.readonly !== undefined || access.externalLock !== undefined) {
+      this.fileReadonly = !!(access.readonly || access.externalLock)
+      this.editor.setMutationRestriction?.(this.fileReadonly ? (access.externalLock ? '另一个窗口正在编辑此文件，当前为只读。' : '此文件为只读或已锁定，不能修改。') : undefined, 'file-readonly')
+    }
+    this.publish()
+  }
+  async claimWorkspaceWrite() {
+    const claim = this.bridge.live?.claimWrite
+    if (!claim || this.disposed) return false
+    const result = await claim({ documentId: this.currentDocument.id })
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    this.workspaceWritable = true
+    this.workspaceWriteBlocked = false
+    this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    this.publish()
+    return true
+  }
+  async reloadWorkspaceHead() {
+    if (!this.bridge.workspace || this.disposed) return false
+    const result = await this.bridge.workspace.open({ id: this.currentDocument.id })
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    const document = await this.parse(result.documentJson)
+    this.workspaceWriteBlocked = false
+    return this.adoptWorkspace(document, result, true)
+  }
+  async reloadOpenFile() {
+    const reload = this.bridge.reloadDocument
+    if (!reload || !this.handle || this.disposed) return false
+    const result = await reload({ handle: this.handle })
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    const document = await this.parse(result.documentJson)
+    this.openingPortable = !this.bridge.source
+    this.openingReadonly = result.externalLock
+      ? '另一个窗口正在编辑此文件，当前为只读。'
+      : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+    this.externalChange = false
+    const loaded = this.load(document, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
+    this.openingPortable = false
+    this.openingReadonly = undefined
+    if (!loaded) return false
+    if (this.bridge.source) {
+      const adoptedId = this.currentDocument.id
+      this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+      this.sourceSavedGeneration.set(adoptedId, this.generation)
+      this.sourceDirtyDocuments.delete(adoptedId)
+      this.editedDocuments.delete(adoptedId)
+      const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
+      this.sourceSavedText.set(adoptedId, savedText)
+      this.publish()
+    }
+    return true
+  }
   private assertWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceDocument, requestedId = result.id) {
     if (document.id !== result.id || result.id !== requestedId || result.deleted || !Number.isSafeInteger(result.revision) || result.revision < 1)
       throw new Error('本机文档版本响应无效')
@@ -694,6 +767,15 @@ export class DesktopSession {
   private recoveryWarning?: string
   private recoveryPaused = false
   private workspaceBusyRetries = 0
+  private portableFile = false
+  private openingPortable = false
+  private openingReadonly?: string
+  private fileReadonly = false
+  private externalChange = false
+  private sourceChanged = false
+  private workspaceWritable?: boolean
+  private workspaceWriteBlocked = false
+  private unsubscribeFile?: () => void
   private readonly recoveryHandles = new Set<string>()
   private readonly unsubscribe: () => void
   private readonly unsubscribeDrafts: () => void
@@ -718,6 +800,7 @@ export class DesktopSession {
     this.currentVersion = editor.state.version
     this.pristineBlankGeneration = this.isDefaultBlank(this.currentDocument) ? 0 : null
     this.unsubscribe = editor.subscribe(() => this.observe())
+    this.unsubscribeFile = bridge.onFileAccess?.(access => this.noteFileAccess(access))
     this.hadPending = hasPendingEdits(editor)
     this.unsubscribeDrafts = subscribePendingEdits(editor, () => {
       const pending = hasPendingEdits(editor)
@@ -870,6 +953,10 @@ export class DesktopSession {
       recoveryWarning: this.recoveryWarning,
       conflict: this.conflict,
       conflictSource: this.conflict ? this.conflictSource : undefined,
+      fileReadonly: this.fileReadonly,
+      externalChange: this.externalChange,
+      sourceChanged: this.sourceChanged,
+      workspaceObserver: this.workspaceWritable === false,
       storage: this.supportsWorkspace ? 'sqlite' : 'file',
       revision: this.workspaceHeads.get(this.currentDocument.id),
       ...(source ? { sourceName: source.displayName, sourceDirty: this.sourceDirty } : {}),
@@ -1174,7 +1261,19 @@ export class DesktopSession {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      if (!this.load(document, !this.supportsWorkspace, result.handle, result.displayName)) return false
+      this.openingPortable = !importedCopy && !this.bridge.source
+      this.openingReadonly = !importedCopy
+        ? (result.externalLock
+          ? '另一个窗口正在编辑此文件，当前为只读。'
+          : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
+        : undefined
+      if (importedCopy) void this.bridge.releaseDocument?.({ handle: result.handle })
+      const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, result.handle, result.displayName)
+      this.openingPortable = false
+      if (!loaded) {
+        this.openingReadonly = undefined
+        return false
+      }
       const adoptedGeneration = this.generation
       const adoptedId = this.currentDocument.id
       progress?.adopted()
@@ -1394,6 +1493,7 @@ export class DesktopSession {
     this.recoverySave.cancel()
     this.unsubscribe()
     this.unsubscribeDrafts()
+    this.unsubscribeFile?.()
   }
 
   private observe() {
@@ -1625,6 +1725,15 @@ export class DesktopSession {
     this.setBaselineText(certifiedJson === undefined ? null : { json: certifiedJson })
     this.baselineDocument = persistedUnchanged && certifiedJson === undefined ? this.currentDocument : undefined
     this.handle = handle
+    this.portableFile = !!handle && this.openingPortable
+    this.externalChange = false
+    if (handle && this.openingReadonly) {
+      this.fileReadonly = true
+      this.editor.setMutationRestriction?.(this.openingReadonly, 'file-readonly')
+    } else {
+      this.fileReadonly = false
+      this.editor.setMutationRestriction?.(undefined, 'file-readonly')
+    }
     this.displayName = name
     this.warning = undefined
     this.error = undefined
@@ -1641,13 +1750,23 @@ export class DesktopSession {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
     if (!commitPendingEdits(this.editor)) return false
+    const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
+    if (diskBound && !saveAs && this.fileReadonly) {
+      this.editor.notify(this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
+      return false
+    }
+    if (diskBound && !saveAs && this.externalChange) {
+      this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。')
+      return false
+    }
     // A document opened from disk keeps its working copy as the recovery layer,
     // but an explicit Save writes the exact snapshot back to the source file.
     if (!saveAs && this.sourceBindings.has(this.currentDocument.id) && this.bridge.source?.save) {
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace(this.operation === 'save'))) return false
       return this.saveSource()
     }
-    if (this.bridge.workspace && !saveAs) {
+    if (this.portableFile && !saveAs && !this.dirty) return true
+    if (this.bridge.workspace && !saveAs && !this.portableFile) {
       const persisted = await this.persistCurrentWorkspace(this.operation === 'save')
       if (persisted) {
         this.localDrafts.delete(this.currentDocument.id)
@@ -1808,6 +1927,7 @@ export class DesktopSession {
   private async persistCurrentWorkspace(checkpoint = false): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store || this.disposed) return false
+    if (this.portableFile || this.workspaceWritable === false || this.workspaceWriteBlocked) return false
     const commit = store.commitDelta
     const saveDelta = async (pending: NonNullable<DesktopSession['workspaceDeltaPending']>) => {
       const { request, document, generation } = pending
@@ -1977,8 +2097,14 @@ export class DesktopSession {
     // The local library is the working copy. Ordinary navigation flushes it
     // automatically; a failed or superseded write keeps this editor open.
     if (this.supportsWorkspace) {
+      // A locked or externally changed disk file must not block quitting
+      // by retrying an in-place save that the host will reject.
+      const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
+      if (diskBound && (this.externalChange || this.fileReadonly)) return this.generation
       if (!confirm) {
-        if (!(await this.flushWorkspace()) || this.dirty) return null
+        if (this.portableFile) {
+          if (!(await this.saveCurrent()) || this.dirty) return null
+        } else if (!(await this.flushWorkspace()) || this.dirty) return null
         return this.generation
       }
       const confirmedSnapshot = this.generation
@@ -2117,6 +2243,10 @@ export class DesktopSession {
     this.conflictSource = this.conflict
       ? (result.code === 'CONFLICT' ? 'source' : 'workspace')
       : undefined
+    const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
+    if (result.code === 'WORKSPACE_LOCKED' || result.code === 'WORKSPACE_CONFLICT') this.workspaceWriteBlocked = true
+    if (this.portableFile && result.code === 'CONFLICT') this.externalChange = true
+    if (diskBound && (result.code === 'READ_ONLY' || result.code === 'FILE_LOCKED')) this.fileReadonly = true
     this.publish()
     this.editor.notify(this.conflict
       ? `文件已被外部修改。当前画布已保留，请另存为，或重新打开磁盘文件：${message}`
@@ -2162,7 +2292,7 @@ export class DesktopSession {
     const next = this.recoveryQueue.then(() => documentStageAsync(DocumentStage.recovery, async () => {
       if (this.disposed || this.recoveryPaused) return
       await this.reconcileBaseline()
-      if (this.bridge.workspace && this.dirty && discardSnapshot !== this.generation &&
+      if (this.bridge.workspace && !this.portableFile && this.dirty && discardSnapshot !== this.generation &&
           this.pristineBlankGeneration !== this.generation && !this.editor.state.busy && !this.editor.interactionActive && !hasPendingEdits(this.editor)) {
         await this.persistCurrentWorkspace()
       }

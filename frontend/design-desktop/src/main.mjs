@@ -40,7 +40,7 @@ import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMe
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
-import { constants as fsConstants, existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -410,8 +410,8 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => backendEpoch)
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch)
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath))
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
   getWindow: () => window,
@@ -484,7 +484,7 @@ const openDesignFileFilters = () => [
 ]
 let sketchInspectionEpoch = 0
 
-function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath, { readOnly = false } = {}) {
+function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath, access = {}) {
   const handle = randomUUID()
   // Bound retained grants; old renderer capabilities are not accepted forever.
   // The bound must exceed a realistic workspace of open disk documents: open
@@ -493,10 +493,102 @@ function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePa
   // evicted.
   if (grants.size >= 256) {
     const unused = [...grants.keys()].find((key) => key !== activeHandle)
-    if (unused) grants.delete(unused)
+    if (unused) releaseGrant(unused)
   }
-  grants.set(handle, { path: filePath, hash, directoryHandle, pendingPath, sourcePath, readOnly: Boolean(readOnly) })
+  grants.set(handle, {
+    path: filePath, hash, directoryHandle, pendingPath, sourcePath,
+    readOnly: Boolean(access.readOnly),
+    readonly: !!access.readonly, immutable: !!access.immutable, externalLock: !!access.externalLock,
+  })
+  if (!access.readOnly) watchGrant(handle)
   return handle
+}
+const fileWatches = new Map()
+async function releaseFileLock(handle) {
+  const held = fileWatches.get(handle)
+  if (held) {
+    clearInterval(held.interval)
+    held.watcher?.close()
+    fileWatches.delete(handle)
+  }
+  const target = grants.get(handle)
+  if (target?.path && backend) {
+    try { await backend.request('file.release', { path: target.path }) } catch { /* sidecar shutdown still drops the lock */ }
+  }
+}
+async function releaseGrant(handle) {
+  await releaseFileLock(handle)
+  grants.delete(handle)
+}
+function publishFileAccess(handle, access) {
+  if (!window || window.isDestroyed()) return
+  window.webContents.send('design-desktop:file-access', {
+    handle,
+    sourceKind: 'portable',
+    readonly: !!access.readonly,
+    immutable: !!access.immutable,
+    externalLock: !!access.externalLock,
+    changed: !!access.changed,
+  })
+}
+function watchGrant(handle) {
+  const target = grants.get(handle)
+  if (!target?.path || fileWatches.has(handle)) return
+  const state = { interval: undefined, watcher: undefined }
+  const publish = async () => {
+    const current = grants.get(handle)
+    if (!current || quitRequested || !backend) return
+    let polled
+    try { polled = await backend.request('file.poll', { path: current.path }) }
+    catch { return }
+    const changed = !!polled.changed && polled.hash !== current.hash
+    const accessChanged = !!polled.readonly !== !!current.readonly || !!polled.externalLock !== !!current.externalLock || !!polled.immutable !== !!current.immutable
+    current.readonly = !!polled.readonly
+    current.externalLock = !!polled.externalLock
+    current.immutable = !!polled.immutable
+    if (changed && !current.changeNotified) {
+      current.changeNotified = true
+      publishFileAccess(handle, { ...polled, changed: true })
+    } else if (accessChanged) publishFileAccess(handle, { ...polled, changed: false })
+  }
+  try {
+    state.watcher = watch(target.path, { persistent: false }, () => { void publish() })
+    state.watcher.on('error', () => {
+      try { state.watcher?.close() } catch {}
+      state.watcher = undefined
+    })
+  } catch { /* polling still notices a replaced inode */ }
+  state.interval = setInterval(() => { void publish() }, 2000)
+  state.interval.unref?.()
+  state.watcher?.unref?.()
+  fileWatches.set(handle, state)
+}
+let sourceWatch
+function watchExternalSource(kind, filePath) {
+  sourceWatch?.close()
+  sourceWatch = undefined
+  if (!filePath) return
+  let last
+  try { last = statSync(filePath).mtimeMs } catch { return }
+  const notify = () => {
+    let mtime
+    try { mtime = statSync(filePath).mtimeMs } catch { return }
+    if (mtime === last) return
+    last = mtime
+    if (window && !window.isDestroyed()) window.webContents.send('design-desktop:file-access', { sourceKind: kind, changed: true })
+  }
+  let watcher
+  try {
+    watcher = watch(filePath, { persistent: false }, notify)
+    watcher.on('error', () => {
+      try { watcher?.close() } catch {}
+      watcher = undefined
+    })
+  } catch {}
+  const interval = setInterval(notify, 2000)
+  interval.unref?.()
+  watcher?.unref?.()
+  sourceWatch = { close() { clearInterval(interval); watcher?.close() } }
 }
 async function lookup(handle, metadataOnly = false) {
   if (!validHandle(handle) || !grants.has(handle)) throw new Error('Unknown file handle')
@@ -1124,6 +1216,29 @@ if (peerWindowId !== undefined && process.connected) {
   })
 }
 let chatViewRequest = 0
+register('live-claim-write',async value=>{
+  const request=record(value,['documentId']);workspaceIdentity(request.documentId)
+  const result=await backend.request('workspace.claimWrite',{id:localSessionId,documentId:request.documentId})
+  return {status:'ok',...result}
+},false)
+register('file-reload',async value=>{
+  const params=record(value,['handle'])
+  const target=await lookup(params.handle,true)
+  if(target.readOnly)throw Object.assign(new Error('No accepted source file'),{code:'SOURCE_UNAVAILABLE'})
+  const opened=await backend.request('open',{path:target.path,...(target.directoryHandle?{directoryId:(await directoryGrants.lookup(target.directoryHandle)).directoryId}:{})})
+  Object.assign(target,{hash:opened.hash,readonly:!!opened.readonly,immutable:!!opened.immutable,externalLock:!!opened.externalLock,changeNotified:false})
+  return {status:'ok',handle:params.handle,displayName:path.basename(opened.path),documentJson:publishedDocumentJson(opened),...portableAccess(opened)}
+})
+register('file-release',async value=>{
+  const params=record(value,['handle'])
+  const target=await lookup(params.handle,true)
+  const held=fileWatches.get(params.handle)
+  if(held){clearTimeout(held.timer);clearInterval(held.interval);held.watcher?.close();fileWatches.delete(params.handle)}
+  await backend.request('file.release',{path:target.path})
+  target.readonly=false
+  target.externalLock=false
+  return {status:'ok'}
+},false)
 register('live-observe',async value=>{
   const request=record(value,['documentId','pageId','view','cursor','selection','viewHash'])
   if(request.viewHash!==undefined&&(typeof request.viewHash!=='string'||request.viewHash.length>128))throw new Error('Invalid local view version')
@@ -1229,20 +1344,20 @@ register('workspace-commit', async (value) => {
   const r = record(value, ['documentJson', 'documentDeflate', 'expectedRevision', 'mutationId'])
   workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
   return workspacePublic(await requestDocumentWrite('workspace.commit', r, {
-    expectedRevision: r.expectedRevision, mutationId: r.mutationId,
+    expectedRevision: r.expectedRevision, mutationId: r.mutationId, sessionId: localSessionId,
   }))
 }, 'workspace')
 register('workspace-commit-delta', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'delta'])
   workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); mutationIdentity(r.mutationId)
   assertDocumentSerialization(r.delta, 256 * 1024)
-  return workspacePublic(await backend.request('workspace.commitDelta', r))
+  return workspacePublic(await backend.request('workspace.commitDelta', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-trash', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'deleted'])
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.expectedRevision)
   if (r.deleted !== undefined && typeof r.deleted !== 'boolean') throw new Error('Invalid trash state')
-  return workspacePublic(await backend.request('workspace.trash', r))
+  return workspacePublic(await backend.request('workspace.trash', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-revisions', async (value) => {
   const r = record(value, ['id', 'beforeRevision'])
@@ -1253,7 +1368,7 @@ register('workspace-revisions', async (value) => {
 register('workspace-restore', async (value) => {
   const r = record(value, ['id', 'revision', 'expectedRevision', 'mutationId'])
   workspaceIdentity(r.id); mutationIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
-  return workspacePublic(await backend.request('workspace.restore', r))
+  return workspacePublic(await backend.request('workspace.restore', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-reveal', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1388,8 +1503,9 @@ register('catalog-open', async (value) => {
   const selected = await directoryGrants.file(params.directoryHandle, params.fileId)
   const opened = await backend.request('open', { path: selected.path, directoryId: selected.entry.directoryId })
   await directoryGrants.lookup(selected.entry.handle)
-  return { status: 'ok', handle: grant(opened.path, opened.hash, selected.entry.handle),
-    displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened) }
+  return { status: 'ok', handle: grant(opened.path, opened.hash, selected.entry.handle, undefined, opened.path, opened),
+    displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened),
+    readonly: !!opened.readonly, immutable: !!opened.immutable, externalLock: !!opened.externalLock }
 })
 
 async function assertNoAncestorSymlinks(targetDir) {
@@ -1499,13 +1615,24 @@ register('sketch-inspect', async (value) => {
   return { status: 'ok', ...sketchInspection(result, documentId, epoch, path.basename(selected)) }
 })
 
+function portableAccess(opened) {
+  return {
+    readonly: !!opened.readonly,
+    immutable: !!opened.immutable,
+    externalLock: !!opened.externalLock,
+  }
+}
 async function readPortableDesign(selected, { readOnly = false } = {}) {
   const opened = await backend.request('open', { path: requireFd(selected) })
+  if (readOnly) {
+    try { await backend.request('file.release', { path: opened.path }) } catch {}
+  }
   return {
     status: 'ok',
-    handle: grant(opened.path, opened.hash, undefined, undefined, opened.path, { readOnly }),
+    handle: grant(opened.path, opened.hash, undefined, undefined, opened.path, { ...opened, readOnly }),
     displayName: path.basename(opened.path),
     documentJson: publishedDocumentJson(opened),
+    ...portableAccess(opened),
   }
 }
 
@@ -1604,8 +1731,9 @@ register('open-pending', async (value) => {
     }
     throw error
   }
-  return { status: 'ok', handle: grant(opened.path, opened.hash, undefined, selected),
-    displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened), pendingCount: pendingFiles.length - 1 }
+  return { status: 'ok', handle: grant(opened.path, opened.hash, undefined, selected, opened.path, opened),
+    displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened), pendingCount: pendingFiles.length - 1,
+    ...portableAccess(opened) }
 })
 register('open-pending-import', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1644,7 +1772,14 @@ register('save', async (value) => {
   let target = params.handle ? await lookup(params.handle, params.saveAs === true) : null
   const sourcePath = target?.sourcePath
   let handle = params.handle
-  if (params.saveAs || !target || target.path === sourcePath) {
+  if (!params.saveAs && target && (target.readonly || target.externalLock)) {
+    const error = new Error(target.externalLock
+      ? '另一个窗口正在编辑此文件，请另存为副本。'
+      : '此文件为只读或已锁定，请另存为副本。')
+    error.code = target.externalLock ? 'FILE_LOCKED' : 'READ_ONLY'
+    throw error
+  }
+  if (params.saveAs || !target || target.readOnly) {
     const selection = await dialog.showSaveDialog(window, {
       title: desktopText[interfaceLocale].saveDesign,
       defaultPath: target?.path ? target.path.replace(/\.fd$/i,'-copy.fd') : 'Untitled.fd',
@@ -1674,7 +1809,7 @@ register('save', async (value) => {
     target = { path: current.path, hash: current.hash, sourcePath }
     handle = undefined
   }
-  await assertIndependentExport(target.path,sourcePath)
+  if (!handle) await assertIndependentExport(target.path, sourcePath)
   const saveParams = {
     path: target.path,
     expectedHash: target.hash,
@@ -1683,9 +1818,14 @@ register('save', async (value) => {
   const saved = eagerDocument !== undefined
     ? await backend.request('save', { ...saveParams, document: eagerDocument })
     : await requestDocumentWrite('save', params, saveParams)
-  if (handle) grants.set(handle, { ...target, path: saved.path, hash: saved.hash })
-  else handle = grant(saved.path, saved.hash, undefined, undefined, sourcePath ?? null)
-  grants.get(handle).accepted = true
+  if (handle) {
+    const previous = grants.get(handle)
+    grants.set(handle, { ...previous, ...target, path: saved.path, hash: saved.hash, accepted: true, changeNotified: false })
+  } else {
+    if (params.handle) await releaseFileLock(params.handle)
+    handle = grant(saved.path, saved.hash, undefined, undefined, sourcePath ?? null)
+    grants.get(handle).accepted = true
+  }
   activeHandle = handle
   noteRecent(saved.path)
   return {
@@ -1702,11 +1842,19 @@ register('save', async (value) => {
 register('source-save', async (value) => {
   const params = record(value, ['handle', 'documentJson', 'documentDeflate'])
   const { target, location } = await sourceTarget(params.handle)
+  if (target.readonly || target.externalLock) {
+    const error = new Error(target.externalLock
+      ? '另一个窗口正在编辑此文件，请另存为副本。'
+      : '此文件为只读或已锁定，请另存为副本。')
+    error.code = target.externalLock ? 'FILE_LOCKED' : 'READ_ONLY'
+    throw error
+  }
   const eagerDocument = admitDocumentBytes(params)
   const saved = eagerDocument !== undefined
     ? await backend.request('save', { ...location, expectedHash: target.hash, document: eagerDocument })
     : await requestDocumentWrite('save', params, { ...location, expectedHash: target.hash })
   target.hash = saved.hash
+  target.changeNotified = false
   noteRecent(saved.path)
   return {
     status: 'ok',
@@ -2488,6 +2636,7 @@ else {
       refreshWindowsJumpList()
       screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
+      if (pendingFiles.length) sendCommand('openPending')
       if (!quitRequested) void pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
         void ensureLinuxFdMimeRegistered().catch(() => {})
@@ -2526,6 +2675,8 @@ async function shutdown() {
       await closeNativeRender()
       await closeNativePreparation()
       await memoryCleaner.dispose()
+      sourceWatch?.close()
+      await Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))
       let leaseTimer
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))

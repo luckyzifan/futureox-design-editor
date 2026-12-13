@@ -15,7 +15,7 @@ function isDefinitivelyAbsentSketch(error) {
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
   #active; #epoch = 0; #busy = false; #backendEpoch
-  constructor(request, dialog, currentWindow, backendEpoch = undefined) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined }
+  constructor(request, dialog, currentWindow, backendEpoch = undefined, onSource = () => {}) { this.request = request; this.dialog = dialog; this.currentWindow = currentWindow; this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined; this.onSource = onSource }
   #clearIfSidecarRestarted() {
     if (!this.#active || !this.#backendEpoch) return false
     if (this.#active.backendEpoch !== undefined && this.#backendEpoch() !== this.#active.backendEpoch) {
@@ -66,7 +66,7 @@ export class SketchSessionHost {
     const owner = { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: randomUUID(), session_epoch: epoch }
     const openedBackendEpoch = this.#backendEpoch?.()
     // Retain identity even when a reply is lost; do not retry or overwrite the native slot.
-    this.#active = { window, backendEpoch: openedBackendEpoch, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
+    this.#active = { window, backendEpoch: openedBackendEpoch, sourcePath: file, displayName: path.basename(file), status: { owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0, layers: [], layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved' } }
     let status
     try { status = admit(await this.request('sketch.session.open', { path: file, documentId: owner.document_id, sessionEpoch: epoch }), owner) }
     catch (error) {
@@ -82,9 +82,11 @@ export class SketchSessionHost {
       if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
     }
     this.#active.status = status
+    this.onSource(file)
     if (window !== this.currentWindow() || window.isDestroyed()) {
       await this.request('sketch.session.close', { owner, expectedRevision: 0, discard: false })
       this.#active = undefined
+      this.onSource(null)
       return { status: 'cancelled' }
     }
     return { status: 'ok', ...status, displayName: path.basename(file) }
@@ -203,6 +205,7 @@ export class SketchSessionHost {
       if (known.active) throw error
     }
     this.#active = undefined
+    this.onSource(null)
     return { status: 'ok' }
   }) }
   async beforeWindowClose() {

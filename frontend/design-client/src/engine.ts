@@ -363,11 +363,32 @@ export type EditorEditEvent = { documentId: string; session: number; revision: n
 export class Editor {
   private mutationRestriction?:string
   private pasteRootContainer?:string
+  private mutationReasons=new Map<string,string>()
+  private static readonly FIGMA_DEV_ALLOWED_LABELS = new Set([
+    '标记待开发', '清除交付状态',
+    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注',
+    '添加本地评论', '回复本地评论', '解决评论', '重新打开评论', '删除本地评论',
+  ])
   /** A navigation-only view may share camera/chrome without pretending that
-   * its small UI document owns every cold source node. */
-  setMutationRestriction(message?:string){this.mutationRestriction=message}
+   * its small UI document owns every cold source node. Reasons stack: a
+   * file lock is not cleared by leaving Dev Mode. */
+  setMutationRestriction(message?:string,reason='session'){
+    if(message)this.mutationReasons.set(reason,message)
+    else this.mutationReasons.delete(reason)
+    this.mutationRestriction=undefined
+    for(const key of ['file-readonly','workspace-observer','session','large-document','figma-dev']){
+      const value=this.mutationReasons.get(key)
+      if(value){this.mutationRestriction=value;return}
+    }
+    this.mutationRestriction=this.mutationReasons.values().next().value
+  }
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
+  private restricted(label?:string){
+    if(!this.mutationRestriction)return false
+    const keys=[...this.mutationReasons.keys()]
+    return !(keys.length===1&&keys[0]==='figma-dev'&&!!label&&Editor.FIGMA_DEV_ALLOWED_LABELS.has(label))
+  }
   private publishedScene?: CanvasSceneBorrow
   /** Borrow Canvas's two existing slots; no extra geometry/history cache. */
   bindPublishedScene(borrow: CanvasSceneBorrow | undefined) {
@@ -1141,7 +1162,7 @@ export class Editor {
     historySelection?: readonly string[],
     pointEdit?: PointEditHistory,
   ) {
-    if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
+    if(this.restricted(label)){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction||'');return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction||''}}
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
       this.lastChangeOutcome = 'rejected'
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
@@ -1950,7 +1971,7 @@ export class Editor {
       ? tool : 'select'
   }
   undo(source: EditorEditEvent['source'] = 'user') {
-    if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
+    if(this.restricted(this.undoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     // First Undo only cancels the owned draft or active drag transaction, not the preceding authored edit.
     if (this.propertyPreview) { this.cancelProperty(this.propertyPreview.lease); return }
@@ -1993,7 +2014,7 @@ export class Editor {
     finally { action.finish() }
   }
   redo(source: EditorEditEvent['source'] = 'user') {
-    if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
+    if(this.restricted(this.redoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     if (!this.settleOwnedPropertyPreview('edit')) return
     const action = beginEditorAction(this, CanvasAction.redo, ActionSource.unknown, 229)

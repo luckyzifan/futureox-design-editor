@@ -6,7 +6,8 @@ export type DesktopResult<T = Record<never, never>> =
   | ({ status: 'ok'; warning?: string } & T)
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
-export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string }
+export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean }
+export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'sketch' | 'large'; readonly?: boolean; immutable?: boolean; externalLock?: boolean; changed?: boolean }
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
  * `adaptive` is the host-owned switch; a disabled policy still reports state. */
 export type DesktopPowerSnapshot = Readonly<{ version: 1; state: 'ac' | 'battery' | 'unknown'; adaptive: boolean }>
@@ -468,8 +469,9 @@ export interface DesktopBridge {
   readonly largeDocument?: LargeDocumentBridge
   readonly live?: {
     initial():Promise<DesktopResult<{documentId:string|null;sessionId:string}>>
-    observe(value:{documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[];viewHash:string}):Promise<DesktopResult<{viewHash:string;changed:boolean;peers:LocalPeer[];documents:WorkspaceDocument[]|null}>>
+    observe(value:{documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[];viewHash:string}):Promise<DesktopResult<{viewHash:string;changed:boolean;writable?:boolean;peers:LocalPeer[];documents:WorkspaceDocument[]|null}>>
     openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
+    claimWrite?(value:{documentId:string}):Promise<DesktopResult<{writable:boolean}>>
   }
   readonly cursorChat?: {
     post(value: { text: string; documentId: string; pageId: string }): Promise<DesktopResult>
@@ -580,6 +582,9 @@ export interface DesktopBridge {
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
   inspectSketch?(): Promise<DesktopResult<import('./sketch-inspection').SketchInspection>>
   acceptDocument(request: { handle: string }): Promise<DesktopResult>
+  reloadDocument?(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
+  releaseDocument?(request: { handle: string }): Promise<DesktopResult>
+  onFileAccess?(callback: (access: FileAccessNotice) => void): () => void
   saveDocument(request: {
     handle?: string
     documentJson: string

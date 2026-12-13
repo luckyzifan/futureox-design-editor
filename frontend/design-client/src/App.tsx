@@ -437,6 +437,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiMinimized(false)
     setVariableWorkspace(null)
   }, [figmaDev, editor, setShowInspector])
+  useEffect(() => {
+    if (largeDocument || source) return
+    editor.setMutationRestriction(figmaDev ? '开发模式只能查看，不能修改文档' : undefined, 'figma-dev')
+    return () => { editor.setMutationRestriction(undefined, 'figma-dev') }
+  }, [figmaDev, editor, largeDocument, source])
   const previousToolLayout = useRef(uiMode)
   useLayoutEffect(() => {
     if (previousToolLayout.current === uiMode) return
@@ -2056,6 +2061,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       else {
         const command = resolveDesktopEditorCommand(name)
+        if (command && figmaDev && ['delete', 'cut', 'paste', 'duplicate', 'group', 'ungroup', 'frame-selection'].includes(command)) {
+          editor.notify('开发模式只能查看，不能修改文档')
+          return
+        }
         if (command) void dispatchEditorCommand(editor, command)
       }
     }
@@ -2734,6 +2743,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           return
         }
         if(decision.kind==='import-layers'){
+          if(figmaDev){editor.notify('开发模式只能查看，不能导入图片');return}
           try { void importDroppedFiles(decision.indexes.map(index=>files[index]), dropWorldPoint(editor, e.clientX, e.clientY)) }
           catch (error) { editor.notify(error instanceof Error ? error.message : String(error)) }
           return
@@ -3158,7 +3168,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         desktopPrompt.resolve(decision)
         setDesktopPrompt(null)
       }} />}
-      {desktopStatus.conflict && !desktopPrompt && (() => {
+      {desktopStatus.fileReadonly && !desktopPrompt && <div className="desktop-conflict" role="status" data-testid="file-readonly-banner">
+        <span>{translateProfessional('此文件为只读或已锁定，不能修改。可另存为副本。', locale)}</span>
+        <button type="button" data-testid="file-readonly-save-as" disabled={desktopStatus.busy} onClick={() => void desktopSession?.save(true)}>{translateProfessional('另存为', locale)}</button>
+      </div>}
+      {desktopStatus.externalChange && !desktopPrompt && <div className="desktop-conflict" role="alert" data-testid="external-change-banner">
+        <span>{translateProfessional('磁盘上的文件已变更。重新加载会放弃当前未保存的修改，或另存为副本。', locale)}</span>
+        <button type="button" data-testid="external-change-reload" disabled={desktopStatus.busy} onClick={() => void desktopSession?.reloadOpenFile()}>{translateProfessional('重新加载', locale)}</button>
+        <button type="button" data-testid="external-change-save-as" disabled={desktopStatus.busy} onClick={() => void desktopSession?.save(true)}>{translateProfessional('另存为', locale)}</button>
+      </div>}
+      {desktopStatus.workspaceObserver && !desktopStatus.fileReadonly && !desktopPrompt && <div className="desktop-conflict" role="status" data-testid="workspace-observer-banner">
+        <span>{translateProfessional('另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。', locale)}</span>
+        <button type="button" data-testid="workspace-reload" disabled={desktopStatus.busy} onClick={() => void desktopSession?.reloadWorkspaceHead()}>{translateProfessional('重新加载', locale)}</button>
+        <button type="button" data-testid="workspace-takeover" disabled={desktopStatus.busy} onClick={() => void desktopSession?.claimWorkspaceWrite()}>{translateProfessional('接管编辑', locale)}</button>
+      </div>}
+      {desktopStatus.sourceChanged && !desktopPrompt && <div className="desktop-conflict" role="status" data-testid="source-changed-banner">
+        <span>{translateProfessional('源文件已在磁盘上变更。请重新打开，或另存为副本。', locale)}</span>
+      </div>}
+      {desktopStatus.conflict && !desktopStatus.externalChange && !desktopPrompt && (() => {
         const sourceConflict = desktopStatus.conflictSource === 'source'
         return <div className="desktop-conflict" role="alert">
           <span>{sourceConflict
