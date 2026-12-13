@@ -1,3 +1,4 @@
+import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 
 import { SourceMaterialHover } from './SourceMaterialHover'
@@ -5540,12 +5541,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   const textPathNode = useMemo(() => {
     if (state.tool !== 'select' || state.selection.length !== 1 || textEdit || hidePanChrome || ownedDrag) return null
     const candidate = state.doc.nodes[state.selection[0]]
-    return candidate && !candidate.locked && candidate.kind === 'text' && candidate.textPath ? candidate : null
-  }, [state.tool, state.selection, state.doc, textEdit, hidePanChrome, ownedDrag])
+    return candidate && !isEffectivelyLocked(state.doc, candidate.id, editor.parentMap(state.doc)) && candidate.kind === 'text' && candidate.textPath ? candidate : null
+  }, [state.tool, state.selection, state.doc, textEdit, hidePanChrome, ownedDrag, editor])
   const startTextPathHandleDrag = (nodeId: string, mode: 'offset' | 'normal', event: React.PointerEvent<SVGElement>) => {
     if (event.button !== 0 || editor.interactionActive || !commitPendingEdits(editor)) return
     const initial = editor.state.doc.nodes[nodeId], binding = initial?.textPath
-    if (!binding || initial.locked) return
+    if (!binding || isEffectivelyLocked(editor.state.doc, nodeId, editor.parentMap(editor.state.doc))) return
     const matrix = worldMatrix(editor.state.doc, nodeId)
     if (Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]) < 1e-12) return
     const nodeInv = inverse(matrix)

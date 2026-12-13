@@ -344,7 +344,14 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
           <fieldset className="dialog-card" disabled={busy}>
             <label className="dialog-field">
               <span>{tx('搜索画框或页面', 'Search frames or pages')}</span>
-              <input type="search" value={query} onChange={event => setQuery(event.target.value)} />
+              <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' && query && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setQuery('')
+                  }
+                }} />
             </label>
             <div className="pdf-list-toolbar">
               <span role="status" aria-live="polite">

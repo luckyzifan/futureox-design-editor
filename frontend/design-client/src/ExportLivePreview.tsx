@@ -30,7 +30,7 @@ export function ExportLivePreview({
     format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
   const colorSpace = colorOutput?.space
   const colorToneMap = colorOutput?.toneMap
-  const previewQuality = previewFormat === 'jpeg' ? quality : undefined
+  const previewQuality = previewFormat === 'jpeg' || previewFormat === 'webp' ? quality : undefined
   useEffect(() => {
     const abort = new AbortController()
     let reader: FileReader | undefined
@@ -57,7 +57,10 @@ export function ExportLivePreview({
         const { exportImage } = exportModule
         if (typeof exportImage !== 'function') return
         const fitted = previewRasterScale(bounds)
-        if (fitted === undefined) return
+        if (fitted === undefined) {
+          setNote(label('导出区域过大，已跳过实时缩略图预览。', 'Export area is too large for a live thumbnail preview.'))
+          return
+        }
         const previewScale = Math.min(scale, fitted)
         const output = colorSpace && colorToneMap
           ? { space: colorSpace, toneMap: colorToneMap }
@@ -90,7 +93,9 @@ export function ExportLivePreview({
   return <figure className="export-live-preview">
     {src ? <img src={src} alt={label('导出目标预览', 'Export target preview')} /> : <span className="export-live-preview-empty" aria-hidden="true" />}
     <figcaption>
-      {size ? <span data-export-pixel-size="">{size.width} × {size.height} px</span> : <span>{label('正在计算输出尺寸…', 'Calculating output size…')}</span>}
+      {size ? <span data-export-pixel-size="">{size.width} × {size.height} px</span>
+        : note ? <span>{label('无法计算输出尺寸', 'Output size unavailable')}</span>
+        : <span>{label('正在计算输出尺寸…', 'Calculating output size…')}</span>}
       <span>{label(`按 ${scale}x`, `at ${scale}x`)}</span>
     </figcaption>
     {note && <p className="dialog-status-note">{note}</p>}

@@ -449,6 +449,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "星形": "Star",
   "直线": "Line",
   "矢量": "Vector",
+  "连接器": "Connector",
   "左上": "Top left",
   "右上": "Top right",
   "右下": "Bottom right",

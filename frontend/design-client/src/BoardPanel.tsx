@@ -1,51 +1,201 @@
+import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import type { DesignNode } from './model'
+import type { ConnectorEndpoint, DesignNode } from './model'
 import { NumberField } from './fields'
-import { resizeTable } from './board-tools'
-export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
-  const { tr } = useProfessionalDialogText()
-  const board = node.board
-  if (!board) return null
-  const text = node.children.map((id) => editor.state.doc.nodes[id]).find((n) => n.kind === 'text')
+import { isEffectivelyLocked } from './layer-lock'
+import { boardToolLabel, boardToolNames, resizeTable, type BoardTool } from './board-tools'
+
+function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode }) {
+  const { locale } = useProfessionalDialogText()
+  const en = locale === 'en'
+  const connector = node.connector
+  if (!connector) return null
+  const doc = editor.state.doc
+  const page = doc.pages.find(item => item.id === editor.state.page)
+  const parents = editor.parentMap(doc)
+  const locked = isEffectivelyLocked(doc, node.id, parents)
+  const eligibleTargets: DesignNode[] = []
+  const collect = (ids: readonly string[]) => {
+    for (const id of ids) {
+      const candidate = doc.nodes[id]
+      if (!candidate || candidate.id === node.id) continue
+      if (!candidate.connector && candidate.kind !== 'slice') eligibleTargets.push(candidate)
+      if (candidate.children.length) collect(candidate.children)
+    }
+  }
+  if (page) collect(page.children)
+
+  const updateEndpoint = (end: 'from' | 'to', patch: (current: ConnectorEndpoint) => ConnectorEndpoint, label: string) => {
+    editor.update([node.id], draft => {
+      if (!draft.connector) return
+      draft.connector = { ...draft.connector, [end]: patch(draft.connector[end]) }
+    }, label)
+  }
+  const renderEndpoint = (end: 'from' | 'to', title: string) => {
+    const endpoint = connector[end]
+    const boundNode = endpoint.nodeId ? doc.nodes[endpoint.nodeId] : undefined
+    return (
+      <div className="connector-endpoint" data-connector-endpoint={end}>
+        <label className="labeled-select">
+          <span>{title}</span>
+          <select
+            aria-label={title}
+            disabled={locked}
+            value={boundNode ? boundNode.id : ''}
+            onChange={event => {
+              const targetId = event.currentTarget.value
+              if (!targetId) {
+                updateEndpoint(end, current => ({ point: { ...current.point } }), '解绑连接线端点')
+              } else {
+                updateEndpoint(end, current => ({ point: { ...current.point }, nodeId: targetId, anchor: current.anchor ?? { x: 0.5, y: 0.5 } }), '绑定连接线端点')
+              }
+            }}
+          >
+            <option value="">{en ? 'Free point' : '自由端点'}</option>
+            {eligibleTargets.map(target => (
+              <option key={target.id} value={target.id}>{target.name}</option>
+            ))}
+          </select>
+        </label>
+        {boundNode ? (
+          <div className="connector-endpoint-actions">
+            <span className="connector-bound-name" title={boundNode.name}>{en ? `Attached: ${boundNode.name}` : `已绑定：${boundNode.name}`}</span>
+            <button
+              type="button"
+              data-testid={`connector-detach-${end}`}
+              disabled={locked}
+              onClick={() => updateEndpoint(end, current => ({ point: { ...current.point } }), '解绑连接线端点')}
+            >
+              {en ? 'Detach' : '解绑'}
+            </button>
+          </div>
+        ) : (
+          <div className="field-grid">
+            <NumberField
+              label={`${title} X`}
+              value={endpoint.point.x}
+              disabled={locked}
+              onChange={value => updateEndpoint(end, current => ({ point: { x: value, y: current.point.y } }), '移动连接线端点')}
+            />
+            <NumberField
+              label={`${title} Y`}
+              value={endpoint.point.y}
+              disabled={locked}
+              onChange={value => updateEndpoint(end, current => ({ point: { x: current.point.x, y: value } }), '移动连接线端点')}
+            />
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
-    <section aria-label={tr('白板内容')}>
-      <h3>{node.name}</h3>
-      {board.kind === 'table' && (
-        <div className="field-grid">
-          <NumberField
-            label="表格行数"
-            value={board.rows || 3}
-            min={1}
-            max={50}
-            onChange={(v) => {
-              try {
-                resizeTable(editor, node.id, v, board.columns || 3)
-              } catch (e) {
-                editor.notify(String(e))
-              }
+    <section className="connector-panel" data-testid="connector-inspector" aria-label={en ? 'Connector' : '连接器'}>
+      <h3>{en ? 'Connector' : '连接器'}</h3>
+      <label className="connector-label-field">
+        <span>{en ? 'Label' : '标签'}</span>
+        <DraftInput
+          key={`conn-label:${node.id}`}
+          editor={editor}
+          aria-label={en ? 'Connector label' : '连接器标签'}
+          disabled={locked}
+          value={node.name}
+          normalize={value => value.trim()}
+          validate={value => value.length > 0 && value.length <= 200}
+          onCommit={value => editor.update([node.id], { name: value }, '重命名连接器')}
+        />
+      </label>
+      <div className="connector-style-group" role="group" aria-label={en ? 'Connector style' : '连接线样式'}>
+        {(['straight', 'elbow'] as const).map(style => (
+          <button
+            key={style}
+            type="button"
+            data-testid={`connector-style-${style}`}
+            aria-pressed={connector.style === style}
+            disabled={locked}
+            onClick={() => {
+              if (connector.style === style) return
+              editor.update([node.id], draft => {
+                if (draft.connector) draft.connector = { ...draft.connector, style }
+              }, '修改连接线样式')
             }}
-          />
-          <NumberField
-            label="表格列数"
-            value={board.columns || 3}
-            min={1}
-            max={30}
-            onChange={(v) => {
-              try {
-                resizeTable(editor, node.id, board.rows || 3, v)
-              } catch (e) {
-                editor.notify(String(e))
-              }
-            }}
-          />
-        </div>
-      )}
-      {board.kind==='code-block'&&<label>{tr('代码语言')}<select aria-label={tr('代码语言')} value={board.language||'plain'} onChange={event=>editor.updateProperties([node.id],n=>{n.board!.language=event.target.value},'设置代码语言')}>
-        {['plain','javascript','typescript','rust','python','json'].map(l=><option key={l} value={l}>{l}</option>)}
-      </select></label>}
-      {text && <TextInput key={text.id} node={text} editor={editor} />}
+          >
+            {style === 'straight' ? (en ? 'Straight' : '直线') : (en ? 'Elbow' : '折线')}
+          </button>
+        ))}
+      </div>
+      {renderEndpoint('from', en ? 'Start' : '起点')}
+      {renderEndpoint('to', en ? 'End' : '终点')}
+      <button
+        type="button"
+        className="connector-swap-btn"
+        data-testid="connector-swap-ends"
+        disabled={locked}
+        onClick={() => editor.update([node.id], draft => {
+          if (!draft.connector) return
+          draft.connector = { ...draft.connector, from: draft.connector.to, to: draft.connector.from }
+        }, '交换连接线起终点')}
+      >
+        {en ? 'Swap ends' : '交换起终点'}
+      </button>
     </section>
+  )
+}
+
+export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
+  const { locale, tr } = useProfessionalDialogText()
+  const en = locale === 'en'
+  const board = node.board
+  if (!board && !node.connector) return null
+  if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
+  const text = node.children.map((id) => editor.state.doc.nodes[id]).find((n) => n?.kind === 'text')
+  const defaultTitle = board && board.kind in boardToolNames && node.name === boardToolNames[board.kind as BoardTool]
+    ? boardToolLabel(board.kind as BoardTool, locale)
+    : node.name
+  return (
+    <>
+      {node.connector && <ConnectorInspector editor={editor} node={node} />}
+      {board && (
+        <section aria-label={tr('白板内容')}>
+          <h3>{defaultTitle}</h3>
+          {board.kind === 'table' && (
+            <div className="field-grid">
+              <NumberField
+                label={en ? 'Rows' : '表格行数'}
+                value={board.rows || 3}
+                min={1}
+                max={50}
+                onChange={(v) => {
+                  try {
+                    resizeTable(editor, node.id, v, board.columns || 3, locale)
+                  } catch (e) {
+                    editor.notify(String(e))
+                  }
+                }}
+              />
+              <NumberField
+                label={en ? 'Columns' : '表格列数'}
+                value={board.columns || 3}
+                min={1}
+                max={30}
+                onChange={(v) => {
+                  try {
+                    resizeTable(editor, node.id, board.rows || 3, v, locale)
+                  } catch (e) {
+                    editor.notify(String(e))
+                  }
+                }}
+              />
+            </div>
+          )}
+          {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} value={board.language || 'plain'} onChange={event => editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言')}>
+            {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}
+          </select></label>}
+          {text && <TextInput key={text.id} node={text} editor={editor} />}
+        </section>
+      )}
+    </>
   )
 }

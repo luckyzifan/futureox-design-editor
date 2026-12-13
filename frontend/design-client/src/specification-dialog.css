@@ -20,12 +20,18 @@
 }
 .specification-preview { height: min(440px, 54vh); overflow: auto; overflow-wrap: anywhere; }
 .specification-preview pre { overflow: auto; }
-.specification-editor footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.specification-editor footer {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  height: auto; padding: 10px 0 0; background: var(--workspace-panel);
+  color: var(--workspace-text); font-size: 12px; border-top: 1px solid var(--workspace-border);
+}
 .specification-editor footer button {
   padding: 7px 12px; border-radius: 6px; border: 1px solid var(--workspace-border);
-  background: var(--workspace-field); color: inherit; cursor: pointer;
+  background: var(--workspace-field); color: inherit; cursor: pointer; font-size: 12px;
 }
-.specification-editor footer button:last-child:not(:disabled) { background: var(--workspace-accent); color: white; }
+.specification-editor footer button.primary:not(:disabled) {
+  background: var(--workspace-accent); border-color: var(--workspace-accent); color: #ffffff;
+}
 @media (max-width: 620px) {
   .specification-panes { grid-template-columns: 1fr; }
   .specification-panes textarea, .specification-preview { height: 250px; }

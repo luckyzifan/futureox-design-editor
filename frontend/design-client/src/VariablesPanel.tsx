@@ -174,6 +174,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [rows, setRows] = useState<{ collection: string; ids: string[]; anchor: string } | null>(null)
   const [detailsId, setDetailsId] = useState<string | null>(null), [modeMenu, setModeMenu] = useState<string | null>(null)
   const modeMenuRef = useRef<HTMLDivElement>(null)
+  const removalRef = useRef<HTMLElement>(null)
+  const removalCancelRef = useRef<HTMLButtonElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (!modeMenu) return
     modeMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
@@ -245,7 +248,21 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
   const create = (kind: VariableKind) => {
     let id = ''
-    if (run('新建变量', draft => { id = createVariable(draft, collectionId, kind, figma) })) revealVariable(id)
+    if (run('新建变量', draft => { id = createVariable(draft, collectionId, kind, figma, locale) })) revealVariable(id)
+  }
+  const createCollection = () => {
+    if (newName && !validVariableName(newName.trim())) return
+    let id = ''
+    if (run('新建变量集合', d => { id = createVariableCollection(d, newName, figma, locale) })) {
+      setSelected(id); setNewName(''); setQuery(''); setRowPage(0); setModePage(0); setRemoval(null)
+    }
+  }
+  const addMode = () => {
+    if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32) return
+    if (run('新增变量模式', d => addVariableMode(d, collectionId, newMode, copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode))) {
+      setNewMode('')
+      setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
+    }
   }
   const requestRemoval = (value: Removal) => navigate(() => setRemoval(value))
   const exportMode = (mode: string) => {
@@ -259,7 +276,12 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
   const details = detailsId && system.variables[detailsId]?.collection === collectionId ? system.variables[detailsId] : undefined
   const removalExists = removal && (removal.kind === 'variable' ? !!system.variables[removal.id] : !!system.collections[removal.id] && (removal.kind !== 'mode' || system.collections[removal.id].modes.includes(removal.mode!)))
-  const references = useMemo(() => !removal || !removalExists ? [] : removal.kind === 'variable' ? variableReferences(doc, removal.id) : removal.kind === 'collection' ? collectionReferences(doc, removal.id) : modeReferences(doc, removal.id, removal.mode!), [doc, removal, removalExists])
+  useEffect(() => {
+    if (!removal || !removalExists) return
+    removalRef.current?.scrollIntoView?.({ block: 'nearest' })
+    removalCancelRef.current?.focus({ preventScroll: true })
+  }, [removal, removalExists])
+  const references = useMemo(() => !removal || !removalExists ? [] : removal.kind === 'variable' ? variableReferences(doc, removal.id, locale) : removal.kind === 'collection' ? collectionReferences(doc, removal.id, locale) : modeReferences(doc, removal.id, removal.mode!, locale), [doc, removal, removalExists, locale])
   const removalName = removal && removalExists ? removal.kind === 'variable' ? system.variables[removal.id].name : removal.kind === 'mode' ? removal.mode : system.collections[removal.id].name : ''
   const n = doc.nodes[selection[0]]
   const bindingKind = selection.length && selection.every(id => doc.nodes[id]?.kind === n?.kind) ? n?.kind : undefined
@@ -289,8 +311,40 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       return
     }
     if (event.key !== 'Escape') return
-    if (onReturnToCanvas && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (modeMenu) {
       event.preventDefault()
+      event.stopPropagation()
+      setModeMenu(null)
+      return
+    }
+    if (removal && removalExists) {
+      event.preventDefault()
+      event.stopPropagation()
+      setRemoval(null)
+      return
+    }
+    if (detailsId) {
+      event.preventDefault()
+      event.stopPropagation()
+      setDetailsId(null)
+      return
+    }
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (target === searchInputRef.current && query) {
+        setQuery('')
+        setRowPage(0)
+      } else if (target instanceof HTMLElement) {
+        target.blur()
+      }
+      return
+    }
+    if (onReturnToCanvas && !event.defaultPrevented) {
+      event.preventDefault()
+      event.stopPropagation()
       navigate(onReturnToCanvas)
     }
     if (event.defaultPrevented) event.stopPropagation()
@@ -316,13 +370,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       </div>
     </div>
     {error && <p className="variables-error" role="alert">{tr(error)}</p>}
+    {removal && removalExists && <section ref={removalRef} tabIndex={-1} role="alertdialog" className="variables-removal" aria-label={tr('删除检查')}>
+      <strong>{removalTitle(references.length > 0, removalName || '', locale)}</strong>
+      {references.length ? <><p>{removalReferences(references.length, locale)}</p><ul>{references.slice(0, 30).map((ref, i) => <li key={i}>{ref}</li>)}</ul>{references.length > 30 && <p>{removalMore(references.length - 30, locale)}</p>}</> : <p>{removal.kind === 'mode' ? tr('此模式的所有变量值也会移除。') : tr('此资源当前没有引用。')}{locale === 'en' ? ' ' : ''}{tr('删除后可使用撤销恢复。')}</p>}
+      <button ref={removalCancelRef} type="button" onClick={() => setRemoval(null)}>{tr('取消删除')}</button>
+      <button type="button" disabled={references.length > 0} onClick={() => {
+        if (run('删除变量资源', d => { if (removal.kind === 'variable') deleteVariable(d, removal.id); else if (removal.kind === 'collection') deleteVariableCollection(d, removal.id); else deleteVariableMode(d, removal.id, removal.mode!) })) setRemoval(null)
+      }}>{tr('确认删除')}</button>
+    </section>}
     <div className="variables-layout">
       <aside aria-label={tr('变量集合')}>
-        <div className="variables-create"><input aria-label={tr('集合名称')} placeholder={tr('集合名称')} value={newName} onChange={e => setNewName(e.target.value)} />
-          <button type="button" disabled={!!newName && !validVariableName(newName.trim())} onClick={() => {
-            let id = ''
-            if (run('新建变量集合', d => { id = createVariableCollection(d, newName, figma) })) { setSelected(id); setNewName(''); setQuery(''); setRowPage(0); setModePage(0); setRemoval(null) }
-          }}>{tr('新建集合')}</button></div>
+        <div className="variables-create"><input aria-label={tr('集合名称')} placeholder={tr('集合名称')} value={newName} onChange={e => setNewName(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); createCollection() } }} />
+          <button type="button" disabled={!!newName && !validVariableName(newName.trim())} onClick={createCollection}>{tr('新建集合')}</button></div>
         <div className="variables-collections">{Object.entries(system.collections).map(([id, c]) =>
           <button type="button" key={id} aria-pressed={id === collectionId} onClick={() => navigate(() => { setSelected(id); setRowPage(0); setModePage(0); setCopyFrom(null); setNewMode('') })}>
             <span>{c.name}</span><small>{index.byCollection.get(id)?.length || 0}</small>
@@ -346,12 +406,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <label>{tr('默认模式')}<select aria-label={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} onChange={e => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
             <small>{tr('未指定当前模式时使用默认模式；图层局部模式优先。')}</small>
           </div>
-          <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)} />
+          <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />
             <select aria-label={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} onChange={e => setCopyFrom(e.target.value)}>{collection.modes.map(mode => <option key={mode} value={mode}>{copyModeOption(mode, locale)}</option>)}</select>
-            <button type="button" disabled={!validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32} onClick={() => {
-              if (run('新增变量模式', d => addVariableMode(d, collectionId, newMode, copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode))) { setNewMode(''); setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE)) }
-            }}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
-          <div className="variables-search"><input type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
+            <button type="button" disabled={!validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
+          <div className="variables-search"><input ref={searchInputRef} type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
             <select aria-label={tr('变量类型筛选')} value={kind} onChange={e => navigate(() => { setKind(e.target.value); setRowPage(0) })}><option value="all">{tr('全部类型')}</option>{variableKinds.map(kind => <option key={kind} value={kind}>{kindName(kind, locale)}</option>)}</select>
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
           <div className="variables-add">
@@ -386,8 +445,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               <div><DraftInput editor={editor} aria-label={tr('变量名称')} value={v.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('命名变量', d => renameVariable(d, id, value))} /><small>{kindName(v.kind, locale)}</small>
                 {scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
                   <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>
-                  <label><input type="checkbox" aria-label={`${v.name} 全部范围`} checked={v.scopes === undefined}
-                    onChange={event => { if (event.target.checked) run('设置变量范围', d => setVariableScopes(d, id, undefined)) }} />
+                  <label><input type="checkbox" aria-label={locale === 'en' ? `${v.name} All scopes` : `${v.name} 全部范围`} checked={v.scopes === undefined}
+                    onChange={event => {
+                      if (event.target.checked) run('设置变量范围', d => setVariableScopes(d, id, undefined))
+                      else {
+                        const all = scopesForKind(v.kind)
+                        if (all.length) run('设置变量范围', d => setVariableScopes(d, id, [...all]))
+                      }
+                    }} />
                     {locale === 'en' ? 'All scopes' : '全部范围'}</label>
                   {scopesForKind(v.kind).map(scope => <label key={scope}>
                     <input type="checkbox" aria-label={`${v.name} ${scopeName(scope, locale)}`}
@@ -396,7 +461,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                         const next = event.target.checked
                           ? [...(v.scopes === undefined ? [] : v.scopes), scope]
                           : (v.scopes || []).filter(item => item !== scope)
-                        run('设置变量范围', d => setVariableScopes(d, id, next))
+                        run('设置变量范围', d => setVariableScopes(d, id, next.length ? next : undefined))
                       }} />{scopeName(scope, locale)}</label>)}
                 </details>}
               </div>
@@ -413,14 +478,6 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         </>}
       </div>
     </div>
-    {removal && removalExists && <section className="variables-removal" aria-label={tr('删除检查')}>
-      <strong>{removalTitle(references.length > 0, removalName || '', locale)}</strong>
-      {references.length ? <><p>{removalReferences(references.length, locale)}</p><ul>{references.slice(0, 30).map((ref, i) => <li key={i}>{ref}</li>)}</ul>{references.length > 30 && <p>{removalMore(references.length - 30, locale)}</p>}</> : <p>{removal.kind === 'mode' ? tr('此模式的所有变量值也会移除。') : tr('此资源当前没有引用。')}{locale === 'en' ? ' ' : ''}{tr('删除后可使用撤销恢复。')}</p>}
-      <button type="button" onClick={() => setRemoval(null)}>{tr('取消删除')}</button>
-      <button type="button" disabled={references.length > 0} onClick={() => {
-        if (run('删除变量资源', d => { if (removal.kind === 'variable') deleteVariable(d, removal.id); else if (removal.kind === 'collection') deleteVariableCollection(d, removal.id); else deleteVariableMode(d, removal.id, removal.mode!) })) setRemoval(null)
-      }}>{tr('确认删除')}</button>
-    </section>}
     {n && <section className="variables-bindings"><h3>{bindingHeading(selection.length, n.name, locale)}</h3>
       <div className="variables-local-modes">{Object.entries(system.collections).map(([cid, c]) => {
         const localModes = selection.map(id => effectiveNodeVariableModes(doc.nodes[id])?.[cid])

@@ -48,7 +48,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
-      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="alertdialog"]')) return
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="alertdialog"], #variables-workspace .variables-removal, #variables-workspace .variables-details')) return
       const target = event.target
       if (target instanceof Element && target.closest('#variables-workspace :is(input, textarea, select, [contenteditable="true"])')) return
       if (target instanceof Element && editableOwnsKeyboard(target) && !host.current?.contains(target)) return

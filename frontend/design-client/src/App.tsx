@@ -2499,7 +2499,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const item = toolbarCommands.find(item => item.command === command)
     return !item || !!item.disabled
   }
-  const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} />
+  const cancelOpeningOverlay = useCallback(() => {
+    if (!openingActivity || openingActivity.phase === 'ready') return
+    fileImports.invalidate()
+    setImporting(false)
+    if (source?.busy) source.cancel()
+    settleOpening(openingActivity.token, 'failed')
+  }, [openingActivity, fileImports, source, settleOpening])
+  const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} onCancel={cancelOpeningOverlay} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
   const openingOverlayActive = Boolean(
@@ -2901,7 +2908,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }}
     >
-      {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice)}>
+      {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice ? translateProfessional(source.notice, locale) : undefined)}>
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
       {importing && !openingActivity && !showHome && !showFileActivity && <ActivityBanner activity="import" label={activityText[locale].importing} />}
@@ -3401,7 +3408,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (opened) { setMenu(false); setShowHome(false) }
           return opened
         }}
-        onSync={syncCurrentDesign} onClose={() => setShowCloudWorkspace(false)} />}
+        onSync={syncCurrentDesign} onOpenSettings={() => { setShowCloudWorkspace(false); setShowSettings(true) }} onClose={() => setShowCloudWorkspace(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
       {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
@@ -3591,7 +3598,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { setLiveAnimation(null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={setLiveAnimation} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
-          <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onClose={() => setPluginPanelView(null)} />
+          <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
         </Suspense>
       </ErrorBoundary>}
       {pluginPanelMounted && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }}>

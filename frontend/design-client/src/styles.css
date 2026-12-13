@@ -902,7 +902,7 @@ main {
   align-items: center;
   gap: 10px;
   font-size: 10px;
-  color: #9598a5;
+  color: var(--workspace-muted, #5d6673);
   justify-content: space-between;
   margin-top: 9px;
   white-space: nowrap;
@@ -2526,13 +2526,15 @@ body[data-color-picking="true"] .feature-backdrop{visibility:hidden;pointer-even
 
 .canvas-layout-handles{position:absolute;inset:0;z-index:14;pointer-events:none}.canvas-layout-handles svg{position:absolute;inset:0;pointer-events:none}.layout-handle-input{position:absolute;z-index:15;padding:6px 10px;border:1px solid #f24eaa;border-radius:6px;background:var(--workspace-panel,white);color:var(--workspace-text,#333);pointer-events:auto;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px #0002}.layout-handle-input input{background:var(--workspace-field,#f6f6f7);color:var(--workspace-text,#333);border-color:var(--workspace-border,#ddd)}.layout-handle-capsule{position:absolute;z-index:2;transform:translate(10px,-28px);padding:1px 8px;border-radius:999px;background:#f24eaa;color:#fff;font:12px/18px sans-serif;pointer-events:none;white-space:nowrap}
 
-.remote-modal.sketch-preview-dialog{width:min(1180px,calc(100vw - 64px));max-width:calc(100vw - 64px);max-height:calc(100vh - 48px);overflow:auto}.sketch-preview-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sketch-preview-controls label{display:flex;gap:8px;align-items:center}.sketch-preview-controls select{max-width:400px}.sketch-native-canvas{height:min(48vh,540px);min-height:240px;position:relative;overflow:hidden;background:#f5f5f5;cursor:grab;touch-action:none;outline:none}.sketch-native-canvas:active{cursor:grabbing}.sketch-display-preview details{font-size:12px}.sketch-native-canvas .kernel-status{pointer-events:auto}
+.remote-modal.sketch-preview-dialog{width:min(1180px,calc(100vw - 64px));max-width:calc(100vw - 64px);max-height:calc(100vh - 48px);overflow:auto}.sketch-preview-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sketch-preview-controls label{display:flex;gap:8px;align-items:center}.sketch-preview-controls select{max-width:400px}.sketch-native-canvas{height:min(48vh,540px);min-height:240px;position:relative;overflow:hidden;background:var(--workspace-field,#f5f5f5);cursor:grab;touch-action:none;outline:none}.sketch-native-canvas:active{cursor:grabbing}.sketch-display-preview details{font-size:12px}.sketch-native-canvas .kernel-status{pointer-events:auto}
 .sketch-open-dialog{display:flex;flex-direction:column;width:min(1100px,calc(100vw - 40px));height:min(820px,calc(100dvh - 40px));max-height:calc(100dvh - 40px);padding:0;overflow:hidden;box-sizing:border-box}
 .sketch-open-dialog.is-confirmation{width:min(520px,calc(100vw - 40px));height:auto}
-.sketch-open-dialog>.sketch-open-header{display:block;height:auto;padding:20px 24px 12px;flex:0 0 auto;border-bottom:1px solid #ececf0}.sketch-open-header h2{overflow-wrap:anywhere}.sketch-open-header p{margin:8px 0 0;font-size:12px}
-.sketch-open-body{padding:16px 24px;flex:1 1 auto;min-height:0;overflow:auto}.sketch-open-dialog.is-open .sketch-open-body{display:flex;flex-direction:column;overflow:hidden}
+.sketch-open-dialog>.sketch-open-header{display:block;height:auto;padding:20px 24px 12px;flex:0 0 auto;border-bottom:1px solid var(--workspace-border,#ececf0)}.sketch-open-header h2{overflow-wrap:anywhere}.sketch-open-header p{margin:8px 0 0;font-size:12px}
+.sketch-open-body{padding:16px 24px;flex:1 1 auto;min-height:0;overflow:auto}.sketch-open-dialog.is-open .sketch-open-body{display:flex;flex-direction:column;overflow:auto}
+.sketch-readonly-preview{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;gap:8px;overflow:auto}.sketch-readonly-preview>p{margin:0;font-size:12px;flex:none}
+.sketch-readonly-canvas{display:block;width:min(512px,100%);max-width:100%;max-height:100%;height:auto;aspect-ratio:512/384;object-fit:contain;flex:0 1 auto;min-height:0;border:1px solid var(--workspace-border,#e3e4e8);border-radius:6px;background:var(--workspace-field,#f5f5f5)}
 .sketch-open-dialog .sketch-display-preview{display:flex;flex-direction:column;flex:1;min-height:0;gap:8px}.sketch-open-dialog .sketch-display-preview>p{margin:0;font-size:12px;flex:none}.sketch-open-dialog .sketch-preview-controls{flex:none}
-.sketch-open-dialog .sketch-native-canvas{flex:1 1 160px;height:auto;min-height:120px;max-height:100%;contain:layout paint size;border:1px solid #e3e4e8;border-radius:6px}.sketch-open-dialog .sketch-display-preview>details{flex:none;max-height:76px;overflow:auto}.sketch-open-dialog .sketch-preview-controls select{max-width:min(360px,40vw)}
+.sketch-open-dialog .sketch-native-canvas{flex:1 1 160px;height:auto;min-height:120px;max-height:100%;contain:layout paint size;border:1px solid var(--workspace-border,#e3e4e8);border-radius:6px}.sketch-open-dialog .sketch-display-preview>details{flex:none;max-height:76px;overflow:auto}.sketch-open-dialog .sketch-preview-controls select{max-width:min(360px,40vw)}
 .sketch-open-dialog>.sketch-open-footer{height:auto;display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:0 0 auto;padding:14px 24px;background:var(--workspace-panel,#fff);color:var(--workspace-text,#30323b);border-top:1px solid var(--workspace-border,#e3e4e8);z-index:3}.sketch-open-footer>span{margin-right:auto;font-size:11px;color:var(--workspace-muted)}.sketch-open-footer button{min-height:32px;padding:5px 16px;color:var(--workspace-text,#30323b);background:var(--workspace-field,#f4f5f7);border:1px solid var(--workspace-border,#e3e4e8);border-radius:6px;font-size:12px}.sketch-open-footer .primary{background:var(--workspace-accent,#0d99ff);color:#fff;border:1px solid var(--workspace-accent,#0d99ff)}
 .alignment-controls { display:flex; flex-wrap:wrap; gap:4px; margin:8px 0 12px; }
 .alignment-controls button { display:grid; place-items:center; width:28px; height:28px; border:0; border-radius:5px; background:transparent; color:inherit; }
@@ -2555,6 +2557,20 @@ body[data-color-picking="true"] .feature-backdrop{visibility:hidden;pointer-even
 .geometry-position, .geometry-rotation, .geometry-dimensions { display: grid; gap: 6px; align-items: center; margin: 4px 0 8px; }
 fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 0; min-inline-size: 0; }
 .property-variable-slot, .property-variable-field, .variable-picker, .layer-variable-modes { display: grid; gap: 4px; min-width: 0; }
+.sketch-smart-layout-editor { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sketch-smart-layout-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 4px; min-width: 0; }
+.sketch-smart-layout-limits > label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 10px; color: var(--workspace-muted); }
+.sketch-smart-layout-limits > label > input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 4px 6px; font-size: 11px; }
+.sketch-smart-layout-error { margin: 4px 0 0; font-size: 10px; color: var(--workspace-danger); }
+.connector-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.connector-label-field { display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: var(--workspace-muted); min-width: 0; }
+.connector-label-field input { width: 100%; min-width: 0; box-sizing: border-box; padding: 4px 6px; font-size: 11px; }
+.connector-style-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.connector-style-group button[aria-pressed="true"] { background: var(--workspace-selected); color: var(--workspace-selected-ink, var(--workspace-accent)); border-color: var(--workspace-accent); }
+.connector-endpoint { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.connector-endpoint-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.connector-bound-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workspace-muted); }
+.connector-swap-btn { align-self: flex-start; }
 .property-variable-field { grid-template-columns: minmax(0, 1fr); }
 .property-variable-slot > button, .property-variable-field > button { justify-self: start; }
 .variable-capsule { display: flex; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
@@ -2885,7 +2901,7 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .source-page-range { display:flex; align-items:center; gap:4px; flex:none; margin:4px 10px 8px; padding:4px 5px 4px 9px; border-radius:6px; background:var(--workspace-field); border:1px solid var(--workspace-border); }
 .source-page-range span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--workspace-muted); font-variant-numeric:tabular-nums; }
 .source-page-range button { display:flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; border-radius:4px; }
-.source-history { display:flex; align-items:center; gap:4px; padding:3px 10px; min-height:30px; flex:none; border-top:1px solid var(--workspace-border); color:var(--workspace-muted); }
+.source-history { display:flex; align-items:center; gap:4px; padding:3px 10px; height:auto; min-height:30px; flex:none; background:var(--workspace-panel); border-top:1px solid var(--workspace-border); color:var(--workspace-muted); font-size:10px; }
 .source-history span { flex:1; font-size:10px; }
 .source-history button { display:flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:4px; }
 .source-board-navigation button:focus-visible { outline:2px solid var(--workspace-accent); outline-offset:-2px; }
@@ -3115,10 +3131,11 @@ html[data-reduced-motion=true] .animation-modal * {
 .canvas-context-menu .context-danger:hover:not(:disabled),
 .canvas-context-menu .context-danger:focus-visible { background: #0d99ff; color: #fff; }
 
-.export-region-picker {position:absolute;inset:0;z-index:30;overflow:hidden;cursor:crosshair;touch-action:none;outline:none;}
-.export-region-prompt {position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:7px 12px;border-radius:8px;background:#292929;color:white;box-shadow:0 2px 10px #0003;cursor:default;font-size:12px;}
+.export-region-picker {position:absolute;inset:0;z-index:60;overflow:hidden;cursor:crosshair;touch-action:none;outline:none;}
+.export-region-prompt {position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:7px 12px;border-radius:8px;background:#292929;color:white;box-shadow:0 2px 10px #0003;cursor:default;font-size:12px;font-variant-numeric:tabular-nums;}
 .export-region-prompt button {color:inherit;text-decoration:underline;}
 .export-region-outline {position:absolute;pointer-events:none;box-sizing:border-box;border:1px solid #4597f7;background:#4597f71c;}
+.export-region-size {position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);padding:2px 6px;border-radius:4px;background:#292929;color:#fff;font-size:11px;line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums;}
 
 /* The layers shell stays a fixed grid track. Its content clips in its own box.
    The resize handle is an 8px sibling centered on the edge (`right: -4px`).

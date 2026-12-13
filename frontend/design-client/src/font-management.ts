@@ -16,9 +16,18 @@ export function searchFontChoices<T extends FontChoice>(fonts: readonly T[], que
     return tokens.every(token => text.includes(token))
   })
 }
+export function documentFontStyleLabel(font: { family: string; style?: string; postscript?: string }): string | undefined {
+  const explicit = font.style?.trim()
+  if (explicit) return explicit
+  const ps = font.postscript?.trim()
+  if (!ps) return undefined
+  const dash = ps.lastIndexOf('-')
+  if (dash > 0 && dash < ps.length - 1) return ps.slice(dash + 1)
+  return undefined
+}
 export function documentFontChoices(doc: DesignDocument, locale: 'zh-CN' | 'en' = 'zh-CN'): FontChoice[] {
   return [{ id: 'default', family: 'Noto Sans SC', style: locale === 'en' ? 'Built-in' : '内置' },
-    ...Object.entries(doc.fonts || {}).map(([id, font]) => ({ id, family: font.family, postscript: font.postscript }))]
+    ...Object.entries(doc.fonts || {}).map(([id, font]) => ({ id, family: font.family, style: documentFontStyleLabel(font), postscript: font.postscript }))]
 }
 export type FontScope = { kind: 'selection'; ids: readonly string[] } | { kind: 'document' }
 export type FontEditOptions = {

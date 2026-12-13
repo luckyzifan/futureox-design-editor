@@ -92,7 +92,7 @@ export function SourceMaterialHover(props:Props){
     }
   },[props.host,props.detail])
   useLayoutEffect(()=>refresh.current(),[props.view.x,props.view.y,props.view.zoom,props.pick,props.panning,hoverDisabled])
-  return <svg aria-hidden="true" className="source-material-hover" width="100%" height="100%" style={{position:'absolute',inset:0,overflow:'hidden',pointerEvents:'none'}}>
+  return <svg aria-hidden="true" className="source-material-hover" width="100%" height="100%" style={{position:'absolute',inset:0,overflow:'hidden',pointerEvents:'none',zIndex:4}}>
     <g transform={`translate(${props.view.x} ${props.view.y}) scale(${props.view.zoom})`}>
       <path ref={path} data-testid="source-hover-outline" fill={hoverColor} stroke="none" shapeRendering="crispEdges" style={{display:'none'}}/>
     </g>

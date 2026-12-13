@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Search } from 'lucide-react'
 import type { Editor } from './engine'
-import { useInterfaceText } from './interface-preference'
+import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind } from './layer-find-session'
@@ -18,6 +18,8 @@ type FindRow = { kind: 'heading'; key: string; label: string } | { kind: 'hit'; 
 /** Figma-layout Find. Replaces the layer tree while open; it does not edit the document. */
 export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor; generation: number; refocus: number }) {
   const text = useInterfaceText()
+  const { locale } = useInterfacePreferences()
+  const en = locale === 'en'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -87,8 +89,17 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
     previousSearch.current = search
-    if (query.trim() && results.length && mode === 'find') locateLayerFindResult(editor, results[0])
-  }, [editor, search, results, query, mode])
+    if (query.trim() && results.length) locateLayerFindResult(editor, results[0])
+  }, [editor, search, results, query])
+  const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
+  const selectedResult = selectedIndex >= 0 ? results[selectedIndex] : null
+  const selectedEditable = !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents)
+  const editableCount = useMemo(
+    () => mode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents)).length : 0,
+    [mode, results, s.doc, parents],
+  )
+  const [replaceNotice, setReplaceNotice] = useState('')
+  useEffect(() => { setReplaceNotice('') }, [query, replacement, mode, selectedIndex, s.doc])
   function move(direction: 1 | -1) {
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
@@ -97,7 +108,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
-    replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords, which)
+    const changed = replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords, which)
+    if (changed === 0) {
+      setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
+    } else {
+      setReplaceNotice('')
+    }
   }
   function toggleType(type: LayerFindType) {
     setTypes(current => {
@@ -150,13 +166,13 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     </label>}
     <div className="layer-find-toolbar">
       <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
-      <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => setMode('replace')}>{text.findReplace}</button>
+      <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { setMode('replace'); setFilterOpen(false) }}>{text.findReplace}</button>
       <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
       <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
-      <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
+      <button type="button" disabled={mode === 'replace'} aria-expanded={mode !== 'replace' && filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
       <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
     </div>
-    {filterOpen && <div id="layer-find-types" className="layer-find-options">
+    {filterOpen && mode !== 'replace' && <div id="layer-find-types" className="layer-find-options">
       {layerFindTypes.map(type => <label key={type}>
         <input type="checkbox" checked={types.has(type)} onChange={() => toggleType(type)} />
         {text[typeTextKey[type]]}
@@ -167,11 +183,18 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
     </div>}
     {mode === 'replace' && <div className="layer-find-nav">
-      <button type="button" data-find-action="replace" disabled={!trimmed || selectedIndex < 0 || results[selectedIndex]?.type !== 'text' || editor.state.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || editor.state.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={!trimmed || !results.length || editor.state.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || editor.state.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
+    {mode === 'replace' && (replaceNotice || (trimmed && selectedResult && !selectedEditable) || (trimmed && results.length > 0 && editableCount === 0)) && (
+      <p className="layer-find-locked-notice" role="status" style={{ margin: '2px 8px', fontSize: 11, color: 'var(--workspace-muted)' }}>
+        {replaceNotice || (selectedResult && !selectedEditable
+          ? (en ? 'Selected text layer is locked and cannot be replaced.' : '所选文字图层已锁定，无法替换。')
+          : (en ? 'All matching text layers are locked.' : '所有匹配文字图层均已锁定。'))}
+      </p>
+    )}
     <div className="layer-find-nav">
       <button type="button" aria-label={text.findPrevious} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
       <button type="button" aria-label={text.findNext} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>

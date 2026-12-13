@@ -47,6 +47,7 @@
   }
   .canvas-workspace:not(:has(.source-canvas-status)) .import-notice { top: 64px; }
   .canvas-workspace:has(.source-canvas-status) .import-notice { top: auto; bottom: 16px; }
+  .export-region-prompt { top: 64px; }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
   .selection-size-pill { fill: #595bff; }
   .editor-header .sketch-workspace-switch, .editor-header .header-right {
@@ -542,6 +543,7 @@
   --workspace-selected: var(--sketch-selected);
   --workspace-selected-ink: var(--sketch-link);
   --workspace-accent: #8283ff;
+  --workspace-danger: #f0655c;
 
   .editor-shell[data-ui-mode="sketch"] {
     --workspace-panel: var(--sketch-panel);
@@ -551,6 +553,7 @@
     --workspace-text: var(--sketch-ink);
     --workspace-muted: var(--sketch-secondary);
     --workspace-accent: #8586ff;
+    --workspace-danger: #f0655c;
     --workspace-selected: var(--sketch-selected);
     --workspace-selected-ink: var(--sketch-link);
     --inspector-field: var(--sketch-field);

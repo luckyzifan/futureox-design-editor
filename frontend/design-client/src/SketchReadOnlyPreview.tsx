@@ -50,9 +50,9 @@ export function SketchReadOnlyPreview({ result, revision = 0, firstPage = true }
   }, [result, revision])
   if(result.preview.status==='display')return <SketchDisplayPreview snapshot={result.preview.snapshot}/>
   if (result.preview.status !== 'ready') return <p role="status">{tr(`不可预览：${result.preview.reason}`)}</p>
-  return <div>
+  return <div className="sketch-readonly-preview">
     <p>{sketchViewportDescription(firstPage, result.preview.pageName, result.preview.pageId, result.pageCount, locale)}</p>
     <p role="status">{tr(status)}</p>
-    <canvas ref={canvas} width={512} height={384} style={{ width: 512, height: 384, maxWidth: 'none' }} aria-label={tr('Sketch 当前选页只读视口')} />
+    <canvas ref={canvas} width={512} height={384} className="sketch-readonly-canvas" aria-label={tr('Sketch 当前选页只读视口')} />
   </div>
 }

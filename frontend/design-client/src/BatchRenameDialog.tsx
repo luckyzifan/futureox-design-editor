@@ -23,7 +23,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const { locale, tr } = useProfessionalDialogText()
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), first = useRef<HTMLInputElement>(null)
   const [renameTo, setRenameTo] = useState(''), [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
-  const [activeField, setActiveField] = useState<'renameTo' | 'prefix' | 'suffix' | 'replace'>('renameTo')
+  const [activeField, setActiveField] = useState<'renameTo' | 'prefix' | 'suffix' | 'find' | 'replace'>('renameTo')
   const [matchCase, setMatchCase] = useState(true), [useRegex, setUseRegex] = useState(false)
   const [numbered, setNumbered] = useState(false), [start, setStart] = useState('1'), [step, setStep] = useState('1'), [padding, setPadding] = useState('2')
   const [position, setPosition] = useState<'prefix' | 'suffix'>('suffix'), [separator, setSeparator] = useState(' '), [failure, setFailure] = useState('')
@@ -78,14 +78,16 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label className="batch-rename-field-wide">{tr('重命名为')}<input ref={first} value={renameTo} maxLength={200} placeholder={locale === 'en' ? 'Leave empty to keep current name (e.g. %* %nn or $& $nn)' : '留空保留原名（例如 %* %nn 或 $& $nn）'} onFocus={() => setActiveField('renameTo')} onChange={event => { setRenameTo(event.target.value); setFailure('') }} /></label>
             <label>{tr('前缀')}<input value={prefix} maxLength={200} onFocus={() => setActiveField('prefix')} onChange={event => { setPrefix(event.target.value); setFailure('') }} /></label>
             <label>{tr('后缀')}<input value={suffix} maxLength={200} onFocus={() => setActiveField('suffix')} onChange={event => { setSuffix(event.target.value); setFailure('') }} /></label>
-            <label>{tr('查找文字')}<input value={find} maxLength={200} onChange={event => { setFind(event.target.value); setFailure('') }} /></label>
+            <label>{tr('查找文字')}<input value={find} maxLength={200} onFocus={() => setActiveField('find')} onChange={event => { setFind(event.target.value); setFailure('') }} /></label>
             <label>{tr('替换为')}<input value={replace} maxLength={200} onFocus={() => setActiveField('replace')} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
           </div>
           <div className="batch-rename-tokens" role="toolbar" aria-label={tr('插入名称格式')}>
             {([['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['%N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
               ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称']] as const)
               .map(([token, label]) => <button type="button" key={token} aria-label={`${label} ${token}`} title={label}
+                disabled={activeField === 'find'}
                 onClick={() => {
+                  if (activeField === 'find') return
                   const append = (previous: string) => (previous + token).slice(0, 200)
                   if (token === '%*' && (activeField === 'prefix' || activeField === 'suffix')) {
                     setActiveField('renameTo')

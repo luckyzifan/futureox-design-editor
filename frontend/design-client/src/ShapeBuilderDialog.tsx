@@ -177,7 +177,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
               e.preventDefault()
               dragging.current = true
               lastPointer.current = null
-              setMode(e.altKey ? 'erase' : 'merge')
+              if (e.altKey) setMode('erase')
               svg.current?.setPointerCapture?.(e.pointerId)
               sweep(e)
             }}

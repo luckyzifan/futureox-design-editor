@@ -49,6 +49,19 @@
 }
 .document-opening-mark::after { animation-direction: alternate-reverse; }
 .document-opening-label { font-size: 13px; font-weight: 600; }
+.document-opening-cancel {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-field, #f3f5f8);
+  color: var(--workspace-text, #1c212b);
+  font-size: 12px;
+}
+.document-opening-cancel:hover {
+  background: var(--workspace-hover, #e8ecf3);
+}
 .document-opening-track {
   position: relative;
   width: 100%;

@@ -18,7 +18,7 @@ export function SketchSessionPreview({ bridge, session, pageId }: { bridge: Sket
     // Scalar snapshot key deliberately excludes savedRevision/dirty: saving is not an edit.
   }, [bridge, key, requests])
   if (!pageId) return <p>{tr('选择原生页面后请求当前编辑会话预览。')}</p>
-  if (result?.key !== key) return <p role="status">{tr(`正在生成 revision ${revision} 的原生页面快照…`)}</p>
+  if (result?.key !== key) return <p role="status">{tr(`正在生成修订 ${revision} 的原生页面快照…`)}</p>
   if (result.error) return <p role="status">{tr(`不可预览：${result.error}`)}</p>
   return result.value ? <SketchReadOnlyPreview result={result.value} revision={revision} firstPage={false} /> : null
 }

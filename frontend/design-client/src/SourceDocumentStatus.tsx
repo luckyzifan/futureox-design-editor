@@ -42,7 +42,7 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
   return <aside className="source-canvas-status" aria-label={tr('源文件状态')}>
     {showStatus&&<section className={`source-status-card${pending?' is-pending':''}`} data-error={!!source.error} data-failure-stage={source.failureStage||undefined}>
       <div className="source-status-title">{source.error?<AlertCircle size={15}/>:pending?<LoaderCircle size={15}/>:<CheckCircle2 size={15}/>}<strong>{title}</strong><button aria-label={tr('关闭状态提示')} onClick={()=>{setDismissed(identity);if(source.error)source.dismissError?.()}}><X size={14}/></button></div>
-      <p role={source.error?'alert':'status'}>{source.error?tr(sourceErrorSummary(source.error)):tr(source.notice||'正在准备页面…')}</p>
+      <p role={source.error?'alert':'status'}>{source.error?sourceErrorSummary(source.error,locale):tr(source.notice||'正在准备页面…')}</p>
       {kind==='window'&&<button type="button" className="source-window-action" onClick={()=>focusSmallerSourceEntry()}>{tr('选择较小页面、素材或子树')}</button>}
       {source.error&&stages&&<ul className="source-stage-report" aria-label={tr('阶段结果')}>{(['directory','preview','refine','edit'] as const).map(stage=><li key={stage} data-stage={stage} data-status={stages[stage].status}>{tr(stages[stage].detail)}</li>)}</ul>}
       {source.error&&<details><summary>{tr('技术详情')}</summary><pre>{source.error}</pre></details>}

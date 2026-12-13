@@ -315,7 +315,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </aside>
     )
   }
-  const layerKind = tr(n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
+  const layerKind = tr(n.connector ? '连接器' : n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
     slice: '切片', frame: '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
     polygon: '多边形', star: '星形', line: '直线', vector: '矢量', text: '文字',
   }[n.kind])
@@ -413,7 +413,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
   const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
-  const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
+  const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined

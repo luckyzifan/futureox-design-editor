@@ -1,4 +1,5 @@
 import { bundledTypefaceOptions, isBundledTypeface } from './bundled-import-fonts'
+import { documentFontStyleLabel } from './font-management'
 import type { DesignDocument } from './model'
 import { usePropertyText } from './property-interface-messages'
 
@@ -11,7 +12,10 @@ export function FontFaceOptions({ fonts }: { fonts: DesignDocument['fonts'] }) {
       {bundledTypefaceOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
     </optgroup>
     {documentFonts.length > 0 && <optgroup label={tr('文档字体')}>
-      {documentFonts.map(([id, font]) => <option key={id} value={id}>{font.family}</option>)}
+      {documentFonts.map(([id, font]) => {
+        const style = documentFontStyleLabel(font)
+        return <option key={id} value={id}>{font.family}{style ? ` · ${style}` : ''}</option>
+      })}
     </optgroup>}
   </>
 }

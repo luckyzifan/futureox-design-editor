@@ -5,9 +5,10 @@ import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
+import { modalTabStops } from './modal-keyboard'
 import { NudgeSettings } from './NudgeSettings'
 import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
@@ -63,11 +64,19 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const section = tab
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
+  const nudgeGuard = useRef<(() => boolean) | null>(null)
+  const registerNudgeGuard = useCallback((guard: (() => boolean) | null) => { nudgeGuard.current = guard }, [])
   close.current = onClose
-  const dismiss = () => { if (!busy && !closing.current) { closing.current = true; close.current() } }
-  const controls = () => [...(dialog.current?.querySelectorAll<HTMLElement>(
-    'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]',
-  ) || [])].filter(element => element.tabIndex >= 0 && !element.closest('[hidden],[inert]') && element.getAttribute('aria-hidden') !== 'true')
+  const dismiss = () => {
+    if (busy || closing.current) return
+    if (nudgeGuard.current && !nudgeGuard.current()) {
+      setSection('input')
+      return
+    }
+    closing.current = true
+    close.current()
+  }
+  const controls = () => (dialog.current ? modalTabStops(dialog.current) : [])
 
   useLayoutEffect(() => {
     const previous = restoreTarget.current || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -180,7 +189,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{text.keyboard}</h3>
               <KeyboardProfileSettings key={keyboardReset} />
             </div>
-            <NudgeSettings key={`nudge-${keyboardReset}`} />
+            <NudgeSettings key={`nudge-${keyboardReset}`} onRegisterGuard={registerNudgeGuard} />
             <div className="settings-card">
               <h3>{text.canvasNavigation}</h3>
               <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}

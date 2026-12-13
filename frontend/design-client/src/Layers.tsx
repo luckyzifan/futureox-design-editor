@@ -146,6 +146,7 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
   if (n.kind === 'line') return { Icon: Slash, kind: 'line' }
   if (n.kind === 'polygon') return { Icon: Triangle, kind: 'polygon' }
   if (n.kind === 'star') return { Icon: Star, kind: 'star' }
+  if (n.connector) return { Icon: ArrowRight, kind: 'connector' }
   if (n.kind === 'vector') return { Icon: PenTool, kind: 'vector' }
   return { Icon: Square, kind: 'rectangle' }
 }
@@ -248,7 +249,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
   const findOpen = findGeneration > 0
   const findWasOpen = useRef(false)
-  const findDocument = useRef({ editor, session: renderSession, id: s.doc.id })
+  const findDocument = useRef({ editor, session: renderSession, id: s.doc.id, uiMode })
   const searchField = useRef<HTMLInputElement>(null), searchToggle = useRef<HTMLButtonElement>(null)
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
@@ -498,9 +499,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [rememberDisclosures, disclosure, renderSession, s.doc.id])
   useEffect(() => {
     const previous = findDocument.current
-    findDocument.current = { editor, session: renderSession, id: s.doc.id }
-    if (previous.editor !== editor || previous.session !== renderSession || previous.id !== s.doc.id) closeLayerFind()
-  }, [editor, renderSession, s.doc.id])
+    findDocument.current = { editor, session: renderSession, id: s.doc.id, uiMode }
+    if (previous.editor !== editor || previous.session !== renderSession || previous.id !== s.doc.id || previous.uiMode !== uiMode) closeLayerFind()
+  }, [editor, renderSession, s.doc.id, uiMode])
   useLayoutEffect(() => {
     if (!findGeneration) {
       if (!findWasOpen.current) return
@@ -706,6 +707,24 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [rows, s.selection, height, rowHeight, revealSerial, findOpen])
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
     end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
+  // If virtual scrolling or filtering removes the renaming row from the rendered
+  // slice, clear renamingLayer so drag-and-drop across the tree never locks up.
+  const renamingRendered = !!renaming && rows.slice(start, end).some(row => row.id === renaming)
+  const hadRenamingRendered = useRef<string | null>(null)
+  useEffect(() => {
+    if (!renaming) {
+      hadRenamingRendered.current = null
+      return
+    }
+    if (renamingRendered) {
+      hadRenamingRendered.current = renaming
+      return
+    }
+    if (hadRenamingRendered.current === renaming) {
+      hadRenamingRendered.current = null
+      setRenaming(null)
+    }
+  }, [renaming, renamingRendered])
   // Keyboard ownership follows the rendered virtual slice. If the focused
   // row scrolled away, the first visible row must still expose tabindex=0.
   const focusedInView = !!focused && rows.slice(start, end).some(row => row.id === focused)
@@ -1000,7 +1019,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
         ref={list}
-        onScroll={(e) => { setScroll(e.currentTarget.scrollTop); if (s.hover && s.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }}
+        onScroll={(e) => {
+          const nextScroll = e.currentTarget.scrollTop
+          if (renaming) {
+            const nextStart = Math.max(0, Math.floor(nextScroll / rowHeight) - 6)
+            const nextEnd = Math.min(rows.length, nextStart + Math.ceil(height / rowHeight) + 12)
+            const renamingIndex = rows.findIndex(row => row.id === renaming)
+            if (renamingIndex >= 0 && (renamingIndex < nextStart || renamingIndex >= nextEnd)) {
+              // Commit any valid dirty rename draft while DraftInput is still mounted,
+              // then clear renamingLayer so virtual unmount never drops drafts or blocks drag-and-drop.
+              commitPendingEdits(editor)
+              setRenaming(null)
+            }
+          }
+          setScroll(nextScroll)
+          if (s.hover && s.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
+        }}
         onClick={(event) => {
           if (suppressClick.current || event.defaultPrevented) return
           const target = event.target as Element | null
@@ -1055,14 +1089,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 aria-label={n.name}
                 aria-selected={selected}
                 aria-level={depth + 1}
-                aria-expanded={n.children.length ? !!layerQuery.trim() || expanded : undefined}
+                aria-expanded={n.children.length && !activeTypeFilters ? !!layerQuery.trim() || expanded : undefined}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return
                   const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
                     !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229
                   if (uiMode === 'sketch' && plainKey && e.key === 'Enter' && n.children.length) {
                     e.preventDefault(); e.stopPropagation()
-                    if (!e.repeat && !layerQuery.trim()) setLayerExpanded(id, !expanded)
+                    if (!e.repeat && !layerQuery.trim() && !activeTypeFilters) setLayerExpanded(id, !expanded)
                     return
                   }
                   if (uiMode === 'sketch' && plainKey && e.key === 'Escape') {
@@ -1087,7 +1121,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
                     e.preventDefault(); e.stopPropagation()
                     const expand = e.key === 'ArrowRight'
-                    if (n.children.length && !layerQuery.trim() && expanded !== expand) setLayerExpanded(id, expand)
+                    if (n.children.length && !layerQuery.trim() && !activeTypeFilters && expanded !== expand) setLayerExpanded(id, expand)
                     else {
                       const parent = expand ? undefined : editor.parentMap(s.doc).get(id)
                       const next = expand ? rows[rows.findIndex((row) => row.id === id) + 1] : rows.find((row) => row.id === parent)
@@ -1233,7 +1267,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
-                  onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) setRenaming(null) }}>
+                  onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) } }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />

@@ -9,7 +9,7 @@ export function modalTabStops(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], summary, [tabindex]')].filter(element => {
     if ('disabled' in element && (element as HTMLButtonElement).disabled) return false
     if (element.getAttribute('aria-hidden') === 'true' || element.closest('[hidden],[inert]')) return false
-    if (element.tabIndex < 0) return false
+    if (element.tagName === 'SUMMARY' ? element.getAttribute('tabindex') === '-1' : element.tabIndex < 0) return false
     const disabledFieldset = element.closest('fieldset[disabled]')
     if (disabledFieldset) {
       const firstLegend = disabledFieldset.querySelector(':scope > legend')

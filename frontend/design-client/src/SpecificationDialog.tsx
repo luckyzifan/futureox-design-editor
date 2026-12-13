@@ -93,7 +93,7 @@ export function SpecificationDialog({ editor, session, onClose }: {
     <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="specification-editor"
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
       <header>
-        <h2 id={titleId}>{copy.edit}</h2>
+        <h2 id={titleId}>{isInsert ? copy.insert : copy.edit}</h2>
         <label>{copy.name}<input maxLength={MAX_SPECIFICATION_NAME_LENGTH} value={name}
           onChange={event => { setName(event.currentTarget.value); setFailure('') }} /></label>
       </header>
@@ -113,7 +113,7 @@ export function SpecificationDialog({ editor, session, onClose }: {
         <button type="button" disabled={!markdown.length} onClick={() => download(`${filename(name.trim() || copy.untitled)}.md`,
           new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))}>{copy.export}</button>
         <button type="button" onClick={onClose}>{copy.cancel}</button>
-        <button type="button" disabled={tooLong || nameTooLong} onClick={save}>{copy.save}</button>
+        <button type="button" className="primary" disabled={tooLong || nameTooLong} onClick={save}>{copy.save}</button>
       </footer>
     </section>
   </div>

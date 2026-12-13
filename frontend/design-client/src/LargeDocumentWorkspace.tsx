@@ -1065,10 +1065,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       </nav>
     </div>}
     <div className="source-pages-heading"><Frame size={15}/><span title={currentPageEntry?.[1]||tr('画板')}>{currentPageEntry?.[1]||tr('画板')}</span><small>{pageMaterialRows.length}</small></div>
-    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={tr('搜索画板…')} value={query} onChange={event=>setQuery(event.target.value)}/></form>
+    <form className="layer-search source-search" onSubmit={event=>event.preventDefault()}><Search size={13}/><input aria-label={tr('搜索素材')} placeholder={tr('搜索画板…')} value={query} onChange={event=>setQuery(event.target.value)}/>{query&&<button type="button" aria-label={tr('清除搜索')} onClick={()=>setQuery('')}><X size={12}/></button>}</form>
     <div className="source-workspace-rows" role="list" data-source-material-list aria-label={tr('全部素材')}>{filteredMaterialRows.map(item=><div className="source-page-row" data-active={browsing?selectedMaterialId===item.id:active?.id===item.id} role="listitem" key={item.key}>
       <button className="source-page-entry" data-source-material-id={item.id} disabled={busy&&!browsing} title={`${item.pageName} · ${item.name}${tr('；双击编辑')}`} onClick={event=>{if(browsing)navigate(activeSourcePage,item);else if(event.detail<2)editMaterial(item)}} onDoubleClick={()=>{if(browsing)editMaterial(item)}}><span className="source-row-icon"><Frame size={14}/></span><span className="source-row-copy"><span className="source-row-name">{item.name}</span><small className="source-row-page">{item.pageName}</small></span></button>
-    </div>)}</div>
+    </div>)}{!busy&&filteredMaterialRows.length===0&&<p className="source-list-empty">{tr(query.trim()?'没有匹配的页面或画板':'没有可显示的页面或画板')}</p>}</div>
     <footer className="source-history"><span>{tr('完整源文件保留全部内容')}</span><button aria-label={tr('撤销已保存修改')} disabled={busy||!status?.undoCount} onClick={()=>void history('undo')}><Undo2 size={14}/></button><button aria-label={tr('重做已保存修改')} disabled={busy||!status?.redoCount} onClick={()=>void history('redo')}><Redo2 size={14}/></button></footer>
   </section>
   const navigation=nativeSnapshot||opening||active&&catalogue.length?nativeNavigation:<section className="source-board-navigation" data-listing={viewTab==='source'} data-has-canvas={!!active} aria-label={tr('源文件页面')}>
