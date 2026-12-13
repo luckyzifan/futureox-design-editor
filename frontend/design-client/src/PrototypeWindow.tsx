@@ -15,7 +15,7 @@ declare global {
 }
 type Playback = Omit<PrototypeWindowState, 'snapshot'> & { doc: DesignDocument; initial: string; generation: number }
 
-function Preview({ host }: { host: PrototypeWindowBridge }) {
+export function Preview({ host }: { host: PrototypeWindowBridge }) {
   // Browser-initiated key events may skip Electron's native accelerator
   // route. Cmd/Ctrl+W closes immediately; Escape closes overlays first via
   // PrototypePlayer and falls back to closing the window if unhandled.
@@ -55,25 +55,30 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
         await initializePicking()
         while (dirty && mounted) {
           dirty = false
-          const { snapshot, ...value } = await host.read(previous?.revision ?? null)
-          if (!mounted) return
-          const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
-          if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
-          const frameName = doc.nodes[value.start]?.name?.trim()
-          const suffix = value.locale === 'en' ? 'Preview' : '预览'
-          document.title = frameName ? `${frameName} — ${suffix}` : suffix
-          interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
-          const replay = previous?.playbackRequest !== value.playbackRequest
-          let target = replay ? value.start : current.current ?? value.start
-          // A deliberate Play is independent of Follow Selection.
-          if (!replay && value.selection && previous && value.follow &&
-              (!previous.follow || value.selection !== previous.selection)) target = value.selection
-          if (doc.nodes[target]?.kind !== 'frame') target = value.start
-          const restart = !previous || replay || previous.revision !== value.revision || target !== current.current
-          current.current = target
-          previous = { ...value, doc, initial: restart ? target : previous!.initial,
-            generation: (previous?.generation ?? 0) + (restart ? 1 : 0) }
-          setPlayback(previous)
+          try {
+            const { snapshot, ...value } = await host.read(previous?.revision ?? null)
+            if (!mounted) return
+            const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
+            if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
+            const frameName = doc.nodes[value.start]?.name?.trim()
+            const suffix = value.locale === 'en' ? 'Preview' : '预览'
+            document.title = frameName ? `${frameName} — ${suffix}` : suffix
+            interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
+            const replay = previous?.playbackRequest !== value.playbackRequest
+            let target = replay ? value.start : current.current ?? value.start
+            // A deliberate Play is independent of Follow Selection.
+            if (!replay && value.selection && previous && value.follow &&
+                (!previous.follow || value.selection !== previous.selection)) target = value.selection
+            if (doc.nodes[target]?.kind !== 'frame') target = value.start
+            const restart = !previous || replay || previous.revision !== value.revision || target !== current.current
+            current.current = target
+            previous = { ...value, doc, initial: restart ? target : previous!.initial,
+              generation: (previous?.generation ?? 0) + (restart ? 1 : 0) }
+            setPlayback(previous)
+            setError('')
+          } catch (failure) {
+            if (mounted) setError(String(failure))
+          }
         }
       } catch (failure) { if (mounted) setError(String(failure)) }
       finally { waiting = false }
@@ -98,6 +103,11 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
       page: playback.page,
       onFlag: (id, enabled) => void host.flag(id, playback.page, playback.revision, enabled).catch(error => setError(String(error))),
       onReveal: id => void host.reveal(id, playback.revision).catch(error => setError(String(error))),
+    }}
+    onOpenExternalLink={({ url }) => {
+      if (host.openExternalLink) {
+        void host.openExternalLink(url).catch(failure => setError(String(failure)))
+      }
     }}
     onClose={() => void host.close()} />
 }

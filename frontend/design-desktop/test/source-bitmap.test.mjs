@@ -22,3 +22,25 @@ test('native source reads are owner-scoped; sparse samples preserve original tex
   await assert.rejects(sample([1,1,4,0]))
  }finally{await rm(root,{recursive:true,force:true})}
 })
+
+test('concurrent sampler overload >=8 returns HTTP 503 instead of throwing an unmapped error (#2686)', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'source-busy-'))
+  const owner = 'sample-busy', key = 'b'.repeat(64) + '-4x3'
+  const dir = path.join(root, 'large-documents', owner, 'bitmaps')
+  try {
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, key + '.rgba'), Buffer.alloc(48, 7))
+    const url = `design-app://app/source-image/${owner}/${key}.png?samples=1&span=1`
+    const active = id => id === owner
+    const responses = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        serveSourceBitmap(new Request(url, { method: 'POST', body: new Uint32Array([0, 0, 2, 2]) }), active, root),
+      ),
+    )
+    const statuses = responses.map(r => r.status)
+    assert.ok(statuses.every(s => s === 200 || s === 503), `expected only 200/503, got ${statuses.join(',')}`)
+    assert.ok(statuses.includes(503), 'expected concurrency >=8 to return HTTP 503')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

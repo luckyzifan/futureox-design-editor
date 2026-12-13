@@ -38,6 +38,7 @@ import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
+import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
 import {
   encodeDesktopFrames,
   MOTION_PREVIEW_FPS,
@@ -45,7 +46,7 @@ import {
   useVideoEncodeAvailable,
 } from './motion-video'
 import { kernelLayout } from './kernel/picking'
-import { allParents, scene } from './geometry'
+import { allParents, apply, boxPoints, inverse, scene, type SceneEntry } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
@@ -90,6 +91,10 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
     delete copy.componentSet
     delete copy.componentKey
     delete copy.layout
+    if (copy.kind !== 'text' && copy.sizing) {
+      if (copy.sizing.width === 'hug') copy.sizing.width = 'fixed'
+      if (copy.sizing.height === 'hug') copy.sizing.height = 'fixed'
+    }
     delete copy.devStatus
     nodes[freshId] = copy
     return freshId
@@ -98,6 +103,87 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
   nodes[fromRootId] = { ...nodes[fromRootId], visible: false }
   const pages = settled.pages.map((p, idx) => idx === pageIndex ? { ...p, children: [...p.children, fromRootId] } : p)
   return { document: { ...settled, nodes, pages }, fromRootId }
+}
+
+function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: string, ancestorId: string): boolean {
+  let at = parents.get(candidateId)
+  while (at) {
+    if (at === ancestorId) return true
+    at = parents.get(at)
+  }
+  return false
+}
+
+function computeEffectiveLayerOpacity(
+  doc: DesignDocument,
+  entry: SceneEntry,
+  rootId: string,
+  fillOpacity: number,
+): number {
+  const node = doc.nodes[entry.id]
+  let opacity = (Number.isFinite(fillOpacity) ? fillOpacity : 1) * (node && Number.isFinite(node.opacity) ? node.opacity : 1)
+  const rootIndex = entry.ancestors.indexOf(rootId)
+  const start = rootIndex >= 0 ? rootIndex + 1 : 0
+  for (let i = start; i < entry.ancestors.length; i++) {
+    const ancestor = doc.nodes[entry.ancestors[i]]
+    if (ancestor && Number.isFinite(ancestor.opacity)) opacity *= ancestor.opacity
+  }
+  return Math.max(0, Math.min(1, opacity))
+}
+
+/** Intersect the video node's transformed box against every clipping ancestor
+ * inside `rootId` and return a CSS `clip-path` polygon in the video node's local space. */
+function computeVideoLocalClipPath(
+  doc: DesignDocument,
+  table: ReadonlyMap<string, SceneEntry>,
+  entry: SceneEntry,
+  rootId: string,
+  nestedRanges?: ReadonlyMap<string, unknown>,
+): string | undefined {
+  const node = doc.nodes[entry.id]
+  if (!node) return undefined
+  const rootIndex = entry.ancestors.indexOf(rootId)
+  const start = rootIndex >= 0 ? rootIndex + 1 : 0
+  let polygon: Array<{ x: number; y: number }> | undefined
+  for (let i = start; i < entry.ancestors.length; i++) {
+    const ancId = entry.ancestors[i]
+    const anc = doc.nodes[ancId]
+    const ancEntry = table.get(ancId)
+    if (!anc || !ancEntry || (!anc.clip && !nestedRanges?.has(ancId))) continue
+    const m = entry.matrix
+    polygon ??= [
+      apply(m, { x: 0, y: 0 }),
+      apply(m, { x: node.width, y: 0 }),
+      apply(m, { x: node.width, y: node.height }),
+      apply(m, { x: 0, y: node.height }),
+    ]
+    const invAnc = inverse(ancEntry.matrix)
+    for (const distance of [
+      (p: { x: number; y: number }) => p.x,
+      (p: { x: number; y: number }) => anc.width - p.x,
+      (p: { x: number; y: number }) => p.y,
+      (p: { x: number; y: number }) => anc.height - p.y,
+    ]) {
+      const kept: Array<{ x: number; y: number }> = []
+      for (let k = 0; k < polygon.length; k++) {
+        const a = polygon[k], b = polygon[(k + 1) % polygon.length]
+        const da = distance(apply(invAnc, a)), db = distance(apply(invAnc, b))
+        if (da >= 0) kept.push(a)
+        if ((da >= 0) !== (db >= 0)) {
+          const t = da / (da - db)
+          kept.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+        }
+      }
+      polygon = kept
+      if (!polygon.length) return 'inset(100%)'
+    }
+  }
+  if (!polygon) return undefined
+  const invLocal = inverse(entry.matrix)
+  return 'polygon(' + polygon.map(p => {
+    const local = apply(invLocal, p)
+    return `${local.x}px ${local.y}px`
+  }).join(',') + ')'
 }
 
 export function PrototypePlayer({
@@ -330,13 +416,14 @@ export function PrototypePlayer({
   // Preview deliberately owns an immutable design version and temporary values.
   const [progress, setProgress] = useState(1)
   const transition = state.transition
+  const animateBaseScreen = state.transitionTarget !== 'overlay'
   const lightweight = !!state.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
   useLayoutEffect(() => {
-    const crossfade = lightweight || state.transitionStyle === 'dissolve' || !!state.transitionStyle?.startsWith('slide-')
+    const crossfade = animateBaseScreen && (lightweight || state.transitionStyle === 'dissolve' || !!state.transitionStyle?.startsWith('slide-'))
     if ((!transition && !crossfade) || !state.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
-  }, [lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
+  }, [animateBaseScreen, lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
   const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, state)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
@@ -442,8 +529,10 @@ export function PrototypePlayer({
   })
   const descendants = new Set<string>()
   const visit = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || node.visible === false) return
     descendants.add(id)
-    doc.nodes[id].children.forEach(visit)
+    node.children.forEach(visit)
   }
   visit(current)
   const frame = entry?.bounds || { x: 0, y: 0, width: n.width, height: n.height }
@@ -509,11 +598,17 @@ export function PrototypePlayer({
     Math.ceil(screen.width * zoom)
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
     : Math.ceil(screen.height * zoom)
-  const nestedEntries = nested.ranges.size ? new Map(entries.map(item => [item.id, item])) : undefined
+  const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
+  const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
+  const activeHoveredRef = useRef<Set<string>>(new Set())
+  const activePressedRef = useRef<Map<string, HTMLElement>>(new Map())
   useLayoutEffect(() => {
     if (state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
     touchPoint.current = null
+    pointer.current = { gesture: null, suppressClick: false }
+    activeHoveredRef.current.clear()
+    activePressedRef.current.clear()
   }, [state.navigation?.serial])
   useLayoutEffect(() => {
     const host = scroll.current
@@ -552,7 +647,7 @@ export function PrototypePlayer({
     }
   }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom])
   const slideProgress = prototypeEase(state.transitionEasing, progress)
-  const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
+  const slideOffset = animateBaseScreen && state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
   const previous = useMemo(()=> {
     if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
@@ -598,10 +693,63 @@ export function PrototypePlayer({
     publish(current => {
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
-          current = endPrototypeMaintainedTrigger(settled, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
-        } else current = prototypeEvent(settled, current, cue.id, cue.trigger)
+          current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
+        } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger)
       }
       return current
+    })
+  }
+  const runPointerRef = useRef(runPointer)
+  runPointerRef.current = runPointer
+  const parentsRef = useRef(parents)
+  parentsRef.current = parents
+  // Global pointerup/pointercancel safety net: if the user drags outside a
+  // hotspot or a variant switch remounts the button before release, finish
+  // `while-pressing` (and outside `while-hovering`) so Hover never deadlocks.
+  useEffect(() => {
+    const releaseStrayPress = (event: globalThis.PointerEvent) => {
+      if (activePressedRef.current.size === 0) return
+      const pending = [...activePressedRef.current.entries()]
+      activePressedRef.current.clear()
+      const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
+      for (const [pressedId, buttonEl] of pending) {
+        runPointerRef.current({ type: 'up', id: pressedId })
+        const stillInsideByDom = !!targetOwner && (targetOwner === pressedId || isDesignDescendant(parentsRef.current, targetOwner, pressedId))
+        const rect = buttonEl.isConnected ? buttonEl.getBoundingClientRect() : null
+        const hasBox = !!rect && rect.width > 0 && rect.height > 0
+        const insideRect = hasBox && event.clientX >= rect!.left && event.clientX <= rect!.right &&
+          event.clientY >= rect!.top && event.clientY <= rect!.bottom
+        const outside = hasBox ? !insideRect : !stillInsideByDom
+        if (outside && (activeHoveredRef.current.has(pressedId) || !!stateRef.current.maintainedInteractions?.[pressedId]?.some(m => m.trigger === 'while-hovering'))) {
+          activeHoveredRef.current.delete(pressedId)
+          runPointerRef.current({ type: 'leave', id: pressedId })
+        }
+      }
+    }
+    window.addEventListener('pointerup', releaseStrayPress)
+    window.addEventListener('pointercancel', releaseStrayPress)
+    return () => {
+      window.removeEventListener('pointerup', releaseStrayPress)
+      window.removeEventListener('pointercancel', releaseStrayPress)
+    }
+  }, [])
+  const syncVideoRuntime = (nodeId: string, update: { currentTime: number; playing?: boolean }) => {
+    setState(currentState => {
+      const prev = currentState.mediaRuntime?.[nodeId] ?? { playing: false, currentTime: 0, muted: false, serial: 0, seekSerial: 0 }
+      const nextTime = Number.isFinite(update.currentTime) ? Math.max(0, update.currentTime) : prev.currentTime
+      const nextPlaying = update.playing !== undefined ? update.playing : prev.playing
+      if (Math.abs(prev.currentTime - nextTime) < 1e-4 && prev.playing === nextPlaying) return currentState
+      const nextMediaRuntime = {
+        ...(currentState.mediaRuntime ?? {}),
+        [nodeId]: {
+          ...prev,
+          currentTime: nextTime,
+          playing: nextPlaying,
+        },
+      }
+      const nextState = { ...currentState, mediaRuntime: nextMediaRuntime }
+      stateRef.current = nextState
+      return nextState
     })
   }
   const playKey = (key: string) => {
@@ -610,7 +758,12 @@ export function PrototypePlayer({
     const activeScope = new Set<string>()
     const topOverlay = visibleOverlays.at(-1)?.id
     if (topOverlay && doc.nodes[topOverlay]) {
-      const walkOverlay = (id: string) => { activeScope.add(id); doc.nodes[id]?.children.forEach(walkOverlay) }
+      const walkOverlay = (id: string) => {
+        const node = doc.nodes[id]
+        if (!node || node.visible === false) return
+        activeScope.add(id)
+        node.children.forEach(walkOverlay)
+      }
       walkOverlay(topOverlay)
     } else {
       for (const id of descendants) activeScope.add(id)
@@ -651,17 +804,49 @@ export function PrototypePlayer({
   }, [watchesGamepad])
   const hotspotEvents = (id: string) => ({
     onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
-      if (!event.currentTarget.disabled) runPointer({ type: 'enter', id })
+      if (event.currentTarget.disabled) return
+      activeHoveredRef.current.add(id)
+      runPointer({ type: 'enter', id })
     },
-    onPointerLeave: () => runPointer({ type: 'leave', id }),
+    onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+      const relatedOwner = (event.relatedTarget as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
+      // Moving into a child hotspot inside this same component/container must not
+      // prematurely end the ancestor's hover hold.
+      if (relatedOwner && relatedOwner !== id && isDesignDescendant(parentsRef.current, relatedOwner, id)) return
+      activeHoveredRef.current.delete(id)
+      runPointer({ type: 'leave', id })
+      for (const hoveredId of [...activeHoveredRef.current]) {
+        if (hoveredId === relatedOwner) continue
+        if (relatedOwner && isDesignDescendant(parentsRef.current, relatedOwner, hoveredId)) continue
+        if (isDesignDescendant(parentsRef.current, id, hoveredId)) {
+          activeHoveredRef.current.delete(hoveredId)
+          runPointer({ type: 'leave', id: hoveredId })
+        }
+      }
+    },
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.currentTarget.disabled) return
+      activePressedRef.current.set(id, event.currentTarget)
       event.currentTarget.setPointerCapture?.(event.pointerId)
       runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => runPointer({ type: 'move', id, x: event.clientX, y: event.clientY }),
-    onPointerUp: () => runPointer({ type: 'up', id }),
-    onPointerCancel: () => runPointer({ type: 'up', id }),
+    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
+      activePressedRef.current.delete(id)
+      runPointer({ type: 'up', id })
+      const rect = event.currentTarget.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0 &&
+          (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
+        if (activeHoveredRef.current.has(id) || !!stateRef.current.maintainedInteractions?.[id]?.some(m => m.trigger === 'while-hovering')) {
+          activeHoveredRef.current.delete(id)
+          runPointer({ type: 'leave', id })
+        }
+      }
+    },
+    onPointerCancel: () => {
+      activePressedRef.current.delete(id)
+      runPointer({ type: 'up', id })
+    },
     onClick: () => runPointer({ type: 'click', id }),
   })
   const dispatchRef = useRef<(id: string, trigger: Interaction['trigger'], only?: Interaction) => void>(() => {})
@@ -692,17 +877,76 @@ export function PrototypePlayer({
     return () => timers.forEach(clearTimeout)
   }, [current, valuesKey])
   useEffect(() => {
-    if (state.scrollTarget) {
-      const target = entries.find((e) => e.id === state.scrollTarget)
-      const element=scroll.current
-      if (target && element) {
-        const cancel=animatePrototypeScroll(element,{
-          left: scrollX ? (target.bounds.x - frame.x) * zoom : 0,
-          top: scrollY || overflow === undefined ? (target.bounds.y - frame.y) * zoom : 0,
-        },state.transitionMs,state.transitionEasing)
-        const interrupt=()=>cancel()
-        for(const event of ['wheel','touchstart','pointerdown'])element.addEventListener(event,interrupt,{passive:true})
-        return ()=>{cancel();for(const event of ['wheel','touchstart','pointerdown'])element.removeEventListener(event,interrupt)}
+    if (!state.scrollTarget) return
+    const target = entries.find((e) => e.id === state.scrollTarget)
+    const element = scroll.current
+    if (!target) return
+    const cancels: Array<() => void> = []
+    // Scroll any nested overflow containers that contain `state.scrollTarget`.
+    if (nested.ranges.size > 0) {
+      const baseEntries = scene(sampled.document, page.id)
+      const baseMap = new Map(baseEntries.map(item => [item.id, item]))
+      const baseTarget = baseMap.get(state.scrollTarget)
+      if (baseTarget) {
+        const nestedTargets = new Map<string, { from: { x: number; y: number }; to: { x: number; y: number } }>()
+        for (const ancId of baseTarget.ancestors) {
+          const range = nested.ranges.get(ancId)
+          const ancNode = sampled.document.nodes[ancId]
+          const baseAnc = baseMap.get(ancId)
+          if (!range || !ancNode || !baseAnc) continue
+          const invAnc = inverse(baseAnc.matrix)
+          const corners = boxPoints(baseTarget.bounds).map(pt => apply(invAnc, pt))
+          const localX = Math.min(...corners.map(pt => pt.x))
+          const localY = Math.min(...corners.map(pt => pt.y))
+          const mode = ancNode.prototypeOverflow
+          const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX)) : range.offset.x
+          const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY)) : range.offset.y
+          if (toX !== range.offset.x || toY !== range.offset.y) {
+            nestedTargets.set(ancId, { from: range.offset, to: { x: toX, y: toY } })
+          }
+        }
+        if (nestedTargets.size > 0) {
+          if (!state.transitionMs || reducedMotionRequested()) {
+            setNestedOffsets(prev => {
+              const next = { ...prev }
+              for (const [ancId, move] of nestedTargets) next[ancId] = move.to
+              return next
+            })
+          } else {
+            const stopClock = startTransitionClock(state.transitionMs, t => {
+              const eased = prototypeEase(state.transitionEasing, t)
+              setNestedOffsets(prev => {
+                const next = { ...prev }
+                for (const [ancId, move] of nestedTargets) {
+                  next[ancId] = {
+                    x: move.from.x + (move.to.x - move.from.x) * eased,
+                    y: move.from.y + (move.to.y - move.from.y) * eased,
+                  }
+                }
+                return next
+              })
+            })
+            cancels.push(stopClock)
+          }
+        }
+      }
+    }
+    if (element && (scrollX || scrollY || overflow === undefined)) {
+      const cancelTop = animatePrototypeScroll(element, {
+        left: scrollX ? (target.bounds.x - frame.x) * zoom : 0,
+        top: scrollY || overflow === undefined ? (target.bounds.y - frame.y) * zoom : 0,
+      }, state.transitionMs, state.transitionEasing)
+      cancels.push(cancelTop)
+    }
+    if (!cancels.length) return
+    const interrupt = () => { for (const stop of cancels) stop() }
+    if (element) {
+      for (const event of ['wheel', 'touchstart', 'pointerdown']) element.addEventListener(event, interrupt, { passive: true })
+    }
+    return () => {
+      interrupt()
+      if (element) {
+        for (const event of ['wheel', 'touchstart', 'pointerdown']) element.removeEventListener(event, interrupt)
       }
     }
   }, [state.scrollTarget, state.current, state.scrollRequest])
@@ -777,20 +1021,28 @@ export function PrototypePlayer({
     setExporting(true)
     try {
       const times = motionPreviewTimes(state.transitionMs)
-      const destination = prototypeFrameView(settled, transition.to)
-      const box = scene(destination.document, destination.pageId).find(entry => entry.id === transition.to)?.bounds
-        || { x: 0, y: 0, width: settled.nodes[transition.to]?.width || 1, height: settled.nodes[transition.to]?.height || 1 }
+      // When exporting a `change-to` interactive component transition, bake the
+      // live screen with the switched variant instead of the raw master component.
+      const changeToExport = state.changeToTransition && beforeChangeDoc
+        ? buildChangeToBakeDocument(settled, beforeChangeDoc, state.changeToTransition.root)
+        : undefined
+      const exportDoc = changeToExport ? changeToExport.document : settled
+      const exportFrom = changeToExport ? changeToExport.fromRootId : transition.from
+      const exportTo = changeToExport ? state.changeToTransition!.root : transition.to
+      const destination = prototypeFrameView(exportDoc, exportTo)
+      const box = scene(destination.document, destination.pageId).find(entry => entry.id === exportTo)?.bounds
+        || { x: 0, y: 0, width: exportDoc.nodes[exportTo]?.width || 1, height: exportDoc.nodes[exportTo]?.height || 1 }
       const fitted = Math.min(960 / Math.max(1, box.width), 540 / Math.max(1, box.height), 1)
       const width = Math.max(2, Math.ceil(box.width * fitted))
       const height = Math.max(2, Math.ceil(box.height * fitted))
       const camera = { x: -box.x * fitted, y: -box.y * fitted, zoom: fitted }
-      const settledJson = JSON.stringify(settled)
+      const exportJson = JSON.stringify(exportDoc)
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
         const eased = prototypeEase(state.transitionEasing, progress)
-        const sampled = JSON.parse(animation_plan_sample_json(settledJson, transition.from, transition.to, eased)) as DesignDocument
-        const view = prototypeFrameView(sampled, transition.to)
+        const sampled = JSON.parse(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
+        const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
           pageId: view.pageId,
           width,
@@ -966,7 +1218,7 @@ export function PrototypePlayer({
     // Handle shortcuts from window when focus is outside the player root (never double-firing).
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      const inside = backdrop.current?.contains(event.target as Node)
+      const inside = event.target instanceof Node && !!backdrop.current?.contains(event.target)
       if (inside) {
         // Native select popups can swallow the bubble for Escape. Close the
         // inline Options layer at capture so the preview stays open.
@@ -1275,7 +1527,7 @@ export function PrototypePlayer({
             background: 'transparent',
           }}
         >
-          {previous?.entry && progress < 1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+          {animateBaseScreen && previous?.entry && progress < 1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
             <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width * zoom)} height={sketch ? height : Math.ceil(frame.height * zoom)} x={-previous.entry.bounds.x * zoom} y={-previous.entry.bounds.y * zoom} zoom={zoom} />
           </div>}
           <div
@@ -1285,7 +1537,7 @@ export function PrototypePlayer({
               width: contentWidth,
               height: contentHeight,
               transform: `translate(${slideOffset})`,
-              opacity: state.transitionStyle === 'dissolve' && progress < 1 ? slideProgress : lightweight && progress < 1 ? progress : 1,
+              opacity: animateBaseScreen && state.transitionStyle === 'dissolve' && progress < 1 ? slideProgress : animateBaseScreen && lightweight && progress < 1 ? progress : 1,
               background: 'transparent',
             }}
           >
@@ -1302,13 +1554,14 @@ export function PrototypePlayer({
               </div>
               {entries
                 .filter((e) => {
-                  if (!descendants.has(e.id) || fixedIds.has(e.id)) return false
+                  if (!descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) return false
                   const node = doc.nodes[e.id]
                   return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
                 })
                 .map((e) => {
                   const node = doc.nodes[e.id]
                   const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+                  const m = e.matrix
                   return (
                     <PrototypeVideoLayer
                       key={`video-${e.id}`}
@@ -1316,12 +1569,14 @@ export function PrototypePlayer({
                       src={fill.video!}
                       poster={fill.image}
                       fit={fill.fit}
-                      left={(e.bounds.x - frame.x) * zoom}
-                      top={(e.bounds.y - frame.y) * zoom}
-                      width={Math.max(1, e.bounds.width * zoom)}
-                      height={Math.max(1, e.bounds.height * zoom)}
-                      radii={node.radii.map(r => r * zoom) as [number, number, number, number]}
+                      width={Math.max(1, node.width)}
+                      height={Math.max(1, node.height)}
+                      transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
+                      opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
+                      clipPath={computeVideoLocalClipPath(doc, entryTable, e, current, nested.ranges)}
+                      radii={node.radii}
                       runtime={state.mediaRuntime?.[e.id]}
+                      onRuntimeSync={syncVideoRuntime}
                     />
                   )
                 })}
@@ -1363,7 +1618,35 @@ export function PrototypePlayer({
               const dx = scrollX ? computeStickyScreenTop(layer.naturalX, layer.maxX, scrollPosition.left / zoom) - layer.naturalX : 0
               const dy = scrollY ? computeStickyScreenTop(layer.naturalY, layer.maxY, scrollPosition.top / zoom) - layer.naturalY : 0
               const stuck = scrollY && scrollPosition.top / zoom >= layer.naturalY && scrollPosition.top / zoom <= layer.maxY
-              return entries.filter(entry => layer.descendantIds.has(entry.id) && effectivePrototypeInteractions(doc, entry.id).length > 0)
+              const stickyVideos = entries
+                .filter(entry => {
+                  if (!layer.descendantIds.has(entry.id)) return false
+                  const node = doc.nodes[entry.id]
+                  return !!node?.visible && node.fills.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
+                })
+                .map(entry => {
+                  const node = doc.nodes[entry.id]
+                  const fill = node.fills.find(f => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+                  const m = entry.matrix
+                  return (
+                    <PrototypeVideoLayer
+                      key={`sticky-video-${entry.id}`}
+                      nodeId={entry.id}
+                      src={fill.video!}
+                      poster={fill.image}
+                      fit={fill.fit}
+                      width={Math.max(1, node.width)}
+                      height={Math.max(1, node.height)}
+                      transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x + dx) * zoom},${(m[5] - frame.y + dy) * zoom})`}
+                      opacity={computeEffectiveLayerOpacity(doc, entry, current, fill.opacity)}
+                      clipPath={computeVideoLocalClipPath(doc, entryTable, entry, current, nested.ranges)}
+                      radii={node.radii}
+                      runtime={state.mediaRuntime?.[entry.id]}
+                      onRuntimeSync={syncVideoRuntime}
+                    />
+                  )
+                })
+              const stickyHotspots = entries.filter(entry => layer.descendantIds.has(entry.id) && effectivePrototypeInteractions(doc, entry.id).length > 0)
                 .map(entry => (
                   <button type="button" key={`sticky-${entry.id}`} data-prototype-owner={entry.id} data-sticky-node={layer.id}
                     data-sticky-pinned={stuck ? 'true' : 'false'} aria-label={doc.nodes[entry.id].name || tr('交互区域')}
@@ -1381,6 +1664,7 @@ export function PrototypePlayer({
                     {...hotspotEvents(entry.id)}
                   />
                 ))
+              return [...stickyVideos, ...stickyHotspots]
             })}
           </div>}
           {fixedViews && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
@@ -1388,6 +1672,34 @@ export function PrototypePlayer({
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
             </div>
+            {entries
+              .filter((e) => {
+                if (!fixedIds.has(e.id)) return false
+                const node = doc.nodes[e.id]
+                return !!node?.visible && node.fills.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
+              })
+              .map((e) => {
+                const node = doc.nodes[e.id]
+                const fill = node.fills.find(f => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+                const m = e.matrix
+                return (
+                  <PrototypeVideoLayer
+                    key={`fixed-video-${e.id}`}
+                    nodeId={e.id}
+                    src={fill.video!}
+                    poster={fill.image}
+                    fit={fill.fit}
+                    width={Math.max(1, node.width)}
+                    height={Math.max(1, node.height)}
+                    transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
+                    opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
+                    clipPath={computeVideoLocalClipPath(doc, entryTable, e, current, nested.ranges)}
+                    radii={node.radii}
+                    runtime={state.mediaRuntime?.[e.id]}
+                    onRuntimeSync={syncVideoRuntime}
+                  />
+                )
+              })}
             {entries
               .filter((e) => fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
               .map((e) => (
@@ -1453,6 +1765,7 @@ export function PrototypePlayer({
               <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold ? 'none' : 'auto' }}>
                 <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
                   entries={layers} box={box} zoom={zoom} valuesKey={valuesKey}
+                  mediaRuntime={state.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents} />
               </div>
@@ -1546,7 +1859,7 @@ export function PrototypePlayer({
           <header hidden={hideToolbar}>
             {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
               disabled={!state.history.length && !state.overlays.length}
-              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}>
+              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}>
               <ChevronLeft size={17} /></button>}
             {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
               disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
@@ -1600,7 +1913,7 @@ export function PrototypePlayer({
             {!native && <button
               type="button"
               disabled={!state.history.length && !state.overlays.length}
-              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+              onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
             >
               {tr('返回')}
             </button>}
@@ -1645,7 +1958,7 @@ export function PrototypePlayer({
                 disabled={!state.history.length && !state.overlays.length}
                 aria-label={tr('返回')}
                 title={tr('返回')}
-                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
               >
                 <ChevronLeft size={16} />
               </button>
@@ -1750,7 +2063,7 @@ export function PrototypePlayer({
                 disabled={!state.history.length && !state.overlays.length}
                 aria-label={tr('返回')}
                 title={tr('返回')}
-                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back', durationMs: state.transitionMs }] })}
+                onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
               >
                 <ChevronLeft size={15} />
               </button>
@@ -1811,9 +2124,15 @@ export function PrototypePlayer({
                 if (!pending) return
                 const safe = normalizeSafePrototypeUrl(pending.url)
                 if (!safe) { setError('外部链接仅支持 http、https 或 mailto 协议'); return }
-                if (onOpenExternalLink) onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
-                else if (typeof window !== 'undefined' && typeof window.open === 'function')
+                if (onOpenExternalLink) {
+                  onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
+                } else if (desktopBridge()?.openExternalLink) {
+                  void desktopBridge()!.openExternalLink!({ url: safe }).then(res => {
+                    if (res.status !== 'ok' && res.status !== 'cancelled') setError(res.message)
+                  }).catch(err => setError(String(err)))
+                } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
                   window.open(safe, pending.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
+                }
               }}
             >
               {tr('打开链接')}
@@ -1951,46 +2270,87 @@ function PrototypeVideoLayer({
   src,
   poster,
   fit,
-  left,
-  top,
   width,
   height,
+  transform,
+  opacity = 1,
+  clipPath,
   radii,
   runtime,
+  onRuntimeSync,
 }: {
   nodeId: string
   src: string
   poster?: string
   fit?: string
-  left: number
-  top: number
   width: number
   height: number
-  radii: [number, number, number, number]
+  transform: string
+  opacity?: number
+  clipPath?: string
+  radii: readonly [number, number, number, number]
   runtime?: PrototypeMediaRuntime
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean }) => void
 }) {
   const ref = useRef<HTMLVideoElement>(null)
+  const syncRef = useRef(onRuntimeSync)
+  syncRef.current = onRuntimeSync
+  const runtimeTimeRef = useRef(runtime?.currentTime ?? 0)
+  runtimeTimeRef.current = runtime?.currentTime ?? 0
+
   useEffect(() => {
     const video = ref.current!
-    video.src = src
+    let objectUrl: string | undefined
+    try {
+      objectUrl = isLocalVideoData(src) ? localVideoObjectUrl(src) : undefined
+    } catch {
+      objectUrl = undefined
+    }
+    if (objectUrl) {
+      video.src = objectUrl
+    } else if (src.startsWith('blob:')) {
+      video.src = src
+    } else {
+      video.removeAttribute('src')
+    }
     return () => {
       video.pause()
       video.removeAttribute('src')
       video.load()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [src])
 
   useEffect(() => {
     const video = ref.current!
+    const handleTimeUpdate = () => {
+      if (Number.isFinite(video.currentTime)) {
+        syncRef.current?.(nodeId, { currentTime: video.currentTime })
+      }
+    }
+    const handleEnded = () => {
+      const endTime = Number.isFinite(video.duration) ? video.duration : video.currentTime
+      syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false })
+    }
+    video.addEventListener('timeupdate', handleTimeUpdate)
+    video.addEventListener('ended', handleEnded)
+    return () => {
+      video.removeEventListener('timeupdate', handleTimeUpdate)
+      video.removeEventListener('ended', handleEnded)
+    }
+  }, [nodeId])
+
+  useEffect(() => {
+    const video = ref.current!
     const seek = () => {
-      const time = runtime?.currentTime ?? 0
+      const time = runtimeTimeRef.current
       if (Math.abs(video.currentTime - time) > 0.05) video.currentTime = time
     }
     if (video.readyState >= video.HAVE_METADATA) seek()
     // Some media engines apply a pre-metadata seek only once metadata is ready.
     video.addEventListener('loadedmetadata', seek)
     return () => video.removeEventListener('loadedmetadata', seek)
-  }, [src, runtime?.currentTime, runtime?.seekSerial])
+  }, [src, runtime?.seekSerial])
 
   useEffect(() => {
     const video = ref.current!
@@ -2014,10 +2374,14 @@ function PrototypeVideoLayer({
       playsInline
       style={{
         position: 'absolute',
-        left,
-        top,
+        left: 0,
+        top: 0,
         width,
         height,
+        transformOrigin: '0 0',
+        transform,
+        opacity,
+        clipPath,
         objectFit,
         borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
         pointerEvents: 'none',
@@ -2037,6 +2401,8 @@ function Overlay({
   box,
   zoom,
   valuesKey,
+  mediaRuntime,
+  onRuntimeSync,
   inactive = false,
   blocked,
   dispatch,
@@ -2051,6 +2417,8 @@ function Overlay({
   box: ReturnType<typeof scene>[number]['bounds']
   zoom: number
   valuesKey: string
+  mediaRuntime?: Record<string, PrototypeMediaRuntime>
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean }) => void
   inactive?: boolean
   blocked: (id: string) => boolean
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
@@ -2060,11 +2428,14 @@ function Overlay({
   const parents = allParents(doc)
   const nodes = { ...doc.nodes },
     children = new Set<string>()
-  const visit = (id: string) => {
-    children.add(id)
-    doc.nodes[id].children.forEach(visit)
+  const visit = (target: string) => {
+    const node = doc.nodes[target]
+    if (!node || node.visible === false) return
+    children.add(target)
+    node.children.forEach(visit)
   }
   visit(id)
+  const overlayEntryTable = new Map(entries.map(item => [item.id, item]))
   const transparent = shouldUseTransparentOverlay(doc, nodes[id], sketch)
   const element = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -2105,6 +2476,8 @@ function Overlay({
     <div
       className="prototype-overlay"
       ref={element}
+      data-overlay-motion-style={motion?.style}
+      data-overlay-motion-duration={motion?.duration}
       style={{
         position: 'relative',
         width: box.width * zoom,
@@ -2123,6 +2496,34 @@ function Overlay({
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
       />}
+      {entries
+        .filter((e) => {
+          if (!children.has(e.id)) return false
+          const node = doc.nodes[e.id]
+          return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
+        })
+        .map((e) => {
+          const node = doc.nodes[e.id]
+          const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+          const m = e.matrix
+          return (
+            <PrototypeVideoLayer
+              key={`overlay-video-${e.id}`}
+              nodeId={e.id}
+              src={fill.video!}
+              poster={fill.image}
+              fit={fill.fit}
+              width={Math.max(1, node.width)}
+              height={Math.max(1, node.height)}
+              transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`}
+              opacity={computeEffectiveLayerOpacity(doc, e, id, fill.opacity)}
+              clipPath={computeVideoLocalClipPath(doc, overlayEntryTable, e, id)}
+              radii={node.radii}
+              runtime={mediaRuntime?.[e.id]}
+              onRuntimeSync={onRuntimeSync}
+            />
+          )
+        })}
       {entries
         .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
         .map((e) => {

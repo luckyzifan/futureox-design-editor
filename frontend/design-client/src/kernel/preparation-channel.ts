@@ -246,12 +246,13 @@ export class PreparationChannel {
         [...this.inFlight.values()].some(inFlightJob => inFlightJob.method !== 'compile_gpu_packet'))) return
     this.queued.shift()
     if (overlapped) this.overlappedPreparations++
-    // The native canvas compile port is single-flight on the host and rejects a
-    // second concurrent request with an error, so an overlapped compile falls
-    // back to the generic port whose host queue accepts it (both backends still
-    // execute one compile at a time).
-    if (overlapped && job.terminal === this.canvasCompilePort &&
-        [...this.inFlight.values()].some(inFlightJob => inFlightJob.terminal === this.canvasCompilePort)) job.terminal = undefined
+    // All direct native ports (pose terminalPort, canvasCompilePort,
+    // canvasPatchPort) are single-flight on the host and reject a second
+    // concurrent request with an error, so an overlapped compile targeting an
+    // already-busy direct port falls back to the generic port whose host queue
+    // accepts it (both backends still execute one compile at a time).
+    if (overlapped && job.terminal &&
+        [...this.inFlight.values()].some(inFlightJob => inFlightJob.terminal === job.terminal)) job.terminal = undefined
     this.inFlight.set(job.id, job)
     if (this.diagnostics?.enabled()) job.startedAt = performance.now()
     this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })

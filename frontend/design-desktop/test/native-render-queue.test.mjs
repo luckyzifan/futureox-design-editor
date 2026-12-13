@@ -149,3 +149,24 @@ test('the bridge rejects an invalid request bound instead of guessing one', () =
   assert.equal(new NativeRenderProcess('/owned/design-render', undefined, 'cpu').timeoutMs, 120_000)
   assert.equal(new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { timeoutMs: 30_000 }).timeoutMs, 30_000)
 })
+
+test('queued requests start their per-request timer on dispatch and survive active compile heartbeats (#2686)', async t => {
+  const f = fixture(t, { timeoutMs: 120, maxTimeoutMs: 1000 })
+  const r1 = f.bridge.load('{"id":"compiling"}')
+  const r2 = f.bridge.stats()
+  const heartbeat = setInterval(() => {
+    f.child.stderr.write('FUTUREOX_NATIVE_PROGRESS compiling\n')
+  }, 40)
+  try {
+    // Wait past timeoutMs (120ms) while load is actively compiling with heartbeats.
+    await new Promise(resolve => setTimeout(resolve, 220))
+    assert.equal(f.bridge.closed, false, 'queued request must not time out while active request is emitting heartbeats')
+    assert.deepEqual(f.signals, [])
+    f.reply({ type: 'loaded' })
+    await r1
+    f.reply({ type: 'stats', stats: { ok: true } })
+    assert.deepEqual(await r2, { ok: true })
+  } finally {
+    clearInterval(heartbeat)
+  }
+})

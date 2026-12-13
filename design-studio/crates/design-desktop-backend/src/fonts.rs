@@ -308,6 +308,15 @@ impl FontCache {
         let entry = state.entries.get(key)?;
         (&entry.stamp == stamp && entry.source == source).then(|| entry.clone())
     }
+    /// True when the persisted cache contains entries no longer observed on
+    /// disk (e.g. deleted font files) so `finish` evicts them from disk too.
+    fn differs_from(&self, observed: &HashMap<String, CachedFile>) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        state.entries.len() != observed.len()
+            || state.entries.keys().any(|key| !observed.contains_key(key))
+    }
     /// Replace the on-disk cache with exactly the files this complete scan
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
     /// skipped, never partially written over the previous one.
@@ -624,20 +633,32 @@ impl FontCatalog {
     }
 /// Full enumeration used by tests and non-desktop callers.
     pub fn list(&self) -> Result<FontList> {
-        self.scan_page(true, None, &AtomicBool::new(false))
+        self.scan_page(true, None, None, &AtomicBool::new(false))
     }
     /// One bounded chunk of the system enumeration. Without `fresh` an
-    /// in-progress scan resumes; `fresh` restarts from the first root. The
-    /// final chunk returns `complete: true` and replaces the read grants.
-    pub fn list_page(&self, fresh: bool, cancel: &AtomicBool) -> Result<FontList> {
-        self.scan_page(fresh, Some(SCAN_PAGE), cancel)
+    /// in-progress scan resumes (matching `scan_id` when supplied); `fresh`
+    /// restarts from the first root. The final chunk returns `complete: true`
+    /// and replaces the read grants.
+    pub fn list_page(
+        &self,
+        fresh: bool,
+        scan_id: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<FontList> {
+        self.scan_page(fresh, scan_id, Some(SCAN_PAGE), cancel)
     }
     fn scan_page(
         &self,
         fresh: bool,
+        scan_id: Option<&str>,
         budget: Option<PageBudget>,
         cancel: &AtomicBool,
     ) -> Result<FontList> {
+        if let Some(requested) = scan_id {
+            if requested.is_empty() || requested.len() > 128 {
+                return Err(error("INVALID_REQUEST", "Invalid font scan identifier"));
+            }
+        }
         let mut scans = self
             .scans
             .lock()
@@ -645,8 +666,27 @@ impl FontCatalog {
         if fresh {
             *scans = None;
         }
-        let mut session = match scans.take() {
-            Some(session) if session.touched.elapsed() <= SCAN_IDLE => session,
+        let mut session = match (fresh, scan_id, scans.take()) {
+            (false, Some(requested), Some(session)) if session.touched.elapsed() <= SCAN_IDLE => {
+                if session.id == requested {
+                    session
+                } else {
+                    // Put the active session back untouched so a stale caller
+                    // cannot hijack or drop a newer scan.
+                    *scans = Some(session);
+                    return Err(error(
+                        "FONT_SCAN_STALE",
+                        "Font catalog scan session was superseded; restart the font listing",
+                    ));
+                }
+            }
+            (false, Some(_), _) => {
+                return Err(error(
+                    "FONT_SCAN_STALE",
+                    "Font catalog scan session expired; restart the font listing",
+                ));
+            }
+            (_, _, Some(session)) if session.touched.elapsed() <= SCAN_IDLE => session,
             _ => self.start_scan()?,
         };
         match session.advance(self, budget, cancel) {
@@ -1173,8 +1213,10 @@ impl ScanSession {
         });
         if let Some(cache) = &catalog.cache {
             // A truncated walk never recorded every installed file, so it must
-            // not claim the observed set is the whole cache.
-            if !self.output.truncated && self.cache_dirty {
+            // not claim the observed set is the whole cache. Also rewrite when
+            // previously cached files disappeared from disk even if all
+            // remaining files were cache hits.
+            if !self.output.truncated && (self.cache_dirty || cache.differs_from(&self.cache_entries)) {
                 cache.store(&self.cache_entries);
             }
         }
@@ -1852,14 +1894,18 @@ mod tests {
             bytes: 1,
             time: std::time::Duration::ZERO,
         };
-        let mut page = catalog.scan_page(false, Some(budget), &cancel).unwrap();
+        let mut page = catalog
+            .scan_page(false, None, Some(budget), &cancel)
+            .unwrap();
         assert!(!page.complete);
         assert!(page.scan_id.is_some());
         let mut chunks = 0;
         while !page.complete {
             chunks += 1;
             assert!(chunks < 64, "chunked scan did not converge");
-            page = catalog.scan_page(false, Some(budget), &cancel).unwrap();
+            page = catalog
+                .scan_page(false, page.scan_id.as_deref(), Some(budget), &cancel)
+                .unwrap();
         }
         assert!(page.scan_id.is_none());
         assert_eq!(page.fonts, expected.fonts);
@@ -1884,6 +1930,7 @@ mod tests {
         let first = catalog
             .scan_page(
                 false,
+                None,
                 Some(PageBudget {
                     files: 1,
                     entries: 1,
@@ -1894,8 +1941,75 @@ mod tests {
             )
             .unwrap();
         assert!(!first.complete);
-        let refreshed = catalog.scan_page(true, None, &cancel).unwrap();
+        let refreshed = catalog.scan_page(true, None, None, &cancel).unwrap();
         assert!(refreshed.complete);
         assert_eq!(refreshed.fonts, expected.fonts);
+    }
+
+    #[test]
+    fn persisted_font_cache_evicts_deleted_fonts_even_when_surviving_files_hit_cache() {
+        let f = Fixture::new();
+        let first_path = f.font();
+        let second_path = f.0.join("second.ttf");
+        fs::copy(&first_path, &second_path).unwrap();
+        let cache = f.0.join("font-catalog-v1.json");
+
+        let catalog = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache.clone());
+        let initial = catalog.list().unwrap();
+        assert_eq!(initial.fonts.len(), 2);
+        let initial_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(initial_disk["entries"].as_array().unwrap().len(), 2);
+
+        // Delete one font while the surviving font remains an untouched cache hit.
+        fs::remove_file(&second_path).unwrap();
+        let after_one_delete = catalog.list().unwrap();
+        assert_eq!(after_one_delete.fonts.len(), 1);
+        let after_one_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(after_one_disk["entries"].as_array().unwrap().len(), 1);
+
+        // Delete the remaining font so the observed set is empty.
+        fs::remove_file(&first_path).unwrap();
+        let after_all_deleted = catalog.list().unwrap();
+        assert!(after_all_deleted.fonts.is_empty());
+        let after_all_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+        assert!(after_all_disk["entries"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mismatched_scan_id_returns_stale_without_disturbing_active_scan() {
+        let f = Fixture::new();
+        let source = f.font();
+        fs::copy(&source, f.0.join("second.ttf")).unwrap();
+        let catalog = FontCatalog::for_directories(vec![f.0.clone()]);
+        let expected = catalog.list().unwrap();
+        let cancel = AtomicBool::new(false);
+        let budget = PageBudget {
+            files: 1,
+            entries: 1,
+            bytes: 1,
+            time: std::time::Duration::ZERO,
+        };
+        let page1 = catalog.scan_page(false, None, Some(budget), &cancel).unwrap();
+        assert!(!page1.complete);
+        let active_id = page1.scan_id.clone().expect("active scan id");
+
+        let stale = catalog
+            .scan_page(false, Some("0000000000000000"), Some(budget), &cancel)
+            .unwrap_err();
+        assert_eq!(stale.code, "FONT_SCAN_STALE");
+
+        let mut page = page1;
+        let mut steps = 0;
+        while !page.complete {
+            steps += 1;
+            assert!(steps < 32);
+            page = catalog
+                .scan_page(false, Some(&active_id), Some(budget), &cancel)
+                .unwrap();
+        }
+        assert_eq!(page.fonts, expected.fonts);
     }
 }

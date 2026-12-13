@@ -198,3 +198,81 @@ it.each(['cell','short','status'])('dense byte transport rejects %s without retu
  const field=new Float32Array([kind==='cell'?100:0,0,.5,.5])
  expect(()=>readDenseSourceGridBytes('source?x=1',field,{x:0,y:0,w:1,h:1},2,2)).toThrow()
 })
+
+it('readSourceGrid keeps POST bodies <= 65544 bytes for skinny-tall (16x16370) and ultra-wide (17000x1) grids (#2686)',()=>{
+ const MAX_BODY=65544
+ let maxBytes=0,calls=0
+ vi.stubGlobal('XMLHttpRequest',class{
+  status=200;responseType='';response:ArrayBuffer=new ArrayBuffer(0)
+  open(_method:string,_url:string){}
+  send(payload:Uint32Array){
+   calls++
+   maxBytes=Math.max(maxBytes,payload.byteLength)
+   expect(payload.byteLength).toBeLessThanOrEqual(MAX_BODY)
+   const w=payload[0],h=payload[1]
+   const xs=payload.subarray(2,2+w),ys=payload.subarray(2+w,2+w+h)
+   const raw=new Uint8Array(w*h*4)
+   for(let r=0;r<h;r++)for(let c=0;c<w;c++){
+    const o=(r*w+c)*4
+    raw[o]=(xs[c]*3+ys[r])&255;raw[o+1]=(xs[c]+ys[r]*5)&255;raw[o+2]=77;raw[o+3]=255
+   }
+   this.response=raw.buffer
+  }
+ })
+ const table=straight_srgb8_table(),lut=new Float32Array(table.buffer,table.byteOffset,512)
+ // Skinny tall: 16 x 16370 -> previously (2+16+16370)*4 = 65552 > 65544
+ const xsTall=Array.from({length:16},(_,i)=>i),ysTall=Array.from({length:16370},(_,i)=>i)
+ const tall=readSourceGrid('source?samples=1',xsTall,ysTall,lut)
+ expect(tall.length).toBe(16*16370*4)
+ expect(calls).toBeGreaterThan(1)
+ expect(maxBytes).toBeLessThanOrEqual(MAX_BODY)
+ const lastRowOff=((16369*16)+15)*4
+ expect(tall[lastRowOff]).toBeCloseTo(lut[(15*3+16369)&255],6)
+ expect(tall[lastRowOff+3]).toBeCloseTo(1,6)
+
+ // Ultra wide: 17000 x 1 -> previously (2+17000+1)*4 = 68012 > 65544
+ calls=0;maxBytes=0
+ const xsWide=Array.from({length:17000},(_,i)=>i),ysWide=[42]
+ const wide=readSourceGrid('source?samples=1',xsWide,ysWide,lut)
+ expect(wide.length).toBe(17000*4)
+ expect(calls).toBeGreaterThan(1)
+ expect(maxBytes).toBeLessThanOrEqual(MAX_BODY)
+ expect(wide[0]).toBeCloseTo(lut[42&255],6)
+ expect(wide[16999*4]).toBeCloseTo(lut[(16999*3+42)&255],6)
+ expect(wide[16999*4+1]).toBeCloseTo(lut[(16999+42*5)&255],6)
+})
+
+it('dense pairs transport slices horizontally when width > 8192 so POST body stays <= 65544 bytes (#2686)',()=>{
+ const MAX_BODY=65544,width=8193,height=1,iw=10000,ih=10
+ const byteLengths:number[]=[]
+ vi.stubGlobal('XMLHttpRequest',class{
+  status=200;responseType='';response:ArrayBuffer=new ArrayBuffer(0);url=''
+  open(_method:string,url:string){this.url=url}
+  send(payload:Uint32Array){
+   if(this.url.endsWith('&span=1')){this.status=503;return}
+   byteLengths.push(payload.byteLength)
+   expect(payload.byteLength).toBeLessThanOrEqual(MAX_BODY)
+   const w=payload[0],h=payload[1],raw=new Uint8Array(w*h*16)
+   for(let row=0;row<h;row++)for(let col=0;col<w;col++){
+    const idx=(row*w+col)*2+2,sx=payload[idx],sy=payload[idx+1]
+    for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+     const off=((2*row+dy)*2*w+2*col+dx)*4
+     raw[off]=(sx+dx)&255;raw[off+1]=(sy+dy)&255;raw[off+2]=99;raw[off+3]=255
+    }
+   }
+   this.response=raw.buffer
+  }
+ })
+ const field=new Float32Array(width*height*4)
+ for(let x=0;x<width;x++)field.set([x,3,0.25,0.5],x*4)
+ const bytes=readDenseSourceGridBytes('source?x=1',field,{x:0,y:0,w:width,h:height},iw,ih)
+ expect(byteLengths.length).toBe(2)
+ expect(Math.max(...byteLengths)).toBeLessThanOrEqual(MAX_BODY)
+ expect(bytes.length).toBe(width*2*height*2*4)
+ // Verify last column texel (x=8192) was stitched into the right offset
+ const lastX=8192,off=(0*(width*2)+lastX*2)*4
+ expect(bytes[off]).toBe(lastX&255)
+ expect(bytes[off+1]).toBe(3)
+ expect(bytes[off+2]).toBe(99)
+ expect(bytes[off+4]).toBe((lastX+1)&255)
+})

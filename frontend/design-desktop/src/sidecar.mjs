@@ -202,6 +202,8 @@ export class Sidecar extends EventEmitter {
         event.phase==='running' && pending.phase!=='queued') throw Error('Invalid scheduling receipt')
       clearTimeout(pending.timer);pending.phase=event.phase
       pending.timer=setTimeout(()=>{
+        // Best-effort cancellation never fails the sidecar if the backend is wedged.
+        if (pending.bestEffort) return this.expireControl(pending)
         // Scheduled read-only enumeration keeps the recoverable contract of the
         // unscheduled path; everything else must still fail closed.
         if (cancellableReads.has(pending.method)) return this.expireRead(pending)
@@ -276,6 +278,23 @@ export class Sidecar extends EventEmitter {
   }
   request(method, params = {}) {
     if (this.stopped || this.closing) return Promise.reject(failure('BACKEND_UNAVAILABLE', 'Backend unavailable'))
+    // Prevent stalled/retrying read-only enumerations from stacking up and
+    // exhausting the 8-slot admission queue needed by saves and health checks.
+    if (cancellableReads.has(method)) {
+      for (const existing of this.pending.values()) {
+        if (existing.method !== method) continue
+        if (existing.expired) {
+          return Promise.reject(Object.assign(
+            failure('BACKEND_TIMEOUT', 'Previous font catalog scan is still cancelling; wait briefly before retrying'),
+            { recoverable: true },
+          ))
+        }
+        return Promise.reject(Object.assign(
+          failure('BUSY', 'Font catalog scan already in progress'),
+          { recoverable: true },
+        ))
+      }
+    }
     // Reserve one small control request for cancelling already-admitted work.
     // This cannot add a ninth data job or bypass its byte admission.
     const control = method === 'cancel' && typeof params.requestId === 'string' && this.pending.has(params.requestId) && ![...this.pending.values()].some(p => p.method === 'cancel')
@@ -306,14 +325,15 @@ export class Sidecar extends EventEmitter {
     return this.enqueue(method, id, frame, bytes)
   }
 
-  enqueue(method, id, frame, bytes) {
+  enqueue(method, id, frame, bytes, { bestEffort = false } = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        if (bestEffort) return this.expireControl(pending)
         if (cancellableReads.has(method)) return this.expireRead(pending)
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
       }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now()))
-      const pending = { id, resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
+      const pending = { id, resolve, reject, timer, bytes, method, bestEffort, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
       this.pending.set(id, pending)
@@ -334,7 +354,32 @@ export class Sidecar extends EventEmitter {
       failure('BACKEND_TIMEOUT', 'Font catalog scan exceeded its bound; refresh the font list to retry'),
       { recoverable: true },
     ))
-    this.request('cancel', { requestId: pending.id }).catch(() => {})
+    this.sendBestEffortCancel(pending.id)
+  }
+
+  expireControl(pending) {
+    pending.expired = true
+    clearTimeout(pending.timer)
+    pending.reject(Object.assign(
+      failure('BACKEND_TIMEOUT', 'Backend cancellation timed out'),
+      { recoverable: true },
+    ))
+  }
+
+  sendBestEffortCancel(requestId) {
+    if (this.stopped || this.closing) return
+    if (typeof requestId !== 'string' || !this.pending.has(requestId)) return
+    if ([...this.pending.values()].some((p) => p.method === 'cancel')) return
+    const id = randomUUID()
+    let frame, bytes
+    try {
+      const params = { requestId }
+      const wireBytes = assertDocumentSerialization({ id, method: 'cancel', params, scheduling: true }, DOCUMENT_TRANSFER_BYTES)
+      bytes = Math.max(wireBytes, responseReservation('cancel'))
+      if (this.pendingBytes + bytes > this.maxPendingBytes + 4096) return
+      frame = JSON.stringify({ id, method: 'cancel', params, scheduling: true })
+    } catch { return }
+    this.enqueue('cancel', id, Buffer.from(frame), bytes, { bestEffort: true }).catch(() => {})
   }
 
   async cancelLargeDocument() {

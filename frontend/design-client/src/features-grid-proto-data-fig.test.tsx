@@ -312,6 +312,16 @@ test('2. Prototype media playback, transitionResetInteractiveComponents state re
     const playSpy = vi.fn(() => Promise.resolve())
     const pauseSpy = vi.fn()
     const loadSpy = vi.fn()
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => {
+      const next = `blob:design-app://app/video-${createdUrls.length + 1}`
+      createdUrls.push(next)
+      return next
+    })
+    URL.revokeObjectURL = vi.fn((url: string) => { revokedUrls.push(url) })
     Object.defineProperty(window.HTMLMediaElement.prototype, 'load', { configurable: true, value: loadSpy })
     Object.defineProperty(window.HTMLMediaElement.prototype, 'play', { configurable: true, value: playSpy })
     Object.defineProperty(window.HTMLMediaElement.prototype, 'pause', { configurable: true, value: pauseSpy })
@@ -323,7 +333,8 @@ test('2. Prototype media playback, transitionResetInteractiveComponents state re
         expect(found).toBeTruthy()
         return found!
       })
-      expect(videoEl.getAttribute('src')).toBe(mp4Uri)
+      expect(videoEl.getAttribute('src')).toBe(createdUrls[0])
+      expect(videoEl.getAttribute('src')?.startsWith('blob:')).toBe(true)
       const hotspot = document.querySelector<HTMLButtonElement>('button[aria-label="Play Seek"]')!
       expect(hotspot).toBeTruthy()
       await act(async () => hotspot.click())
@@ -333,7 +344,10 @@ test('2. Prototype media playback, transitionResetInteractiveComponents state re
       pauseSpy.mockClear()
     } finally {
       await act(async () => root.unmount())
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
     }
+    expect(revokedUrls).toEqual(createdUrls)
     expect(pauseSpy).toHaveBeenCalledOnce()
     expect(loadSpy).toHaveBeenCalledOnce()
   })

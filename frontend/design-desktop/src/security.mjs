@@ -95,6 +95,65 @@ export function validHandle(value) {
   return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 }
 
+const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
+
+/** Fail-closed external URL validation shared by Electron main and prototype
+ * window IPC handlers. Mirrors Rust `normalize_safe_prototype_url` and TS
+ * `normalizeSafePrototypeUrl`: allows only `https:`, `http:`, and `mailto:`,
+ * rejecting userinfo (`@`), invalid host/port, and Unicode BiDi/control chars. */
+export function normalizeSafeExternalUrl(raw) {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 2048 || FORBIDDEN_EXTERNAL_URL_RE.test(trimmed)) return undefined
+  const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
+  if (encoded.length > 2048 || FORBIDDEN_EXTERNAL_URL_WS_RE.test(encoded)) return undefined
+  const colon = encoded.indexOf(':')
+  if (colon <= 0) return undefined
+  const scheme = encoded.slice(0, colon).toLowerCase()
+  const rest = encoded.slice(colon + 1)
+  if (scheme === 'https' || scheme === 'http') {
+    if (!rest.startsWith('//')) return undefined
+    const afterSlashes = rest.slice(2)
+    const end = afterSlashes.search(/[/?#]/)
+    const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
+    if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
+    if (authority.startsWith('[')) {
+      const close = authority.indexOf(']')
+      if (close < 0) return undefined
+      const tail = authority.slice(close + 1)
+      if (tail && !/^:\d{1,5}$/.test(tail)) return undefined
+    } else {
+      const colonIdx = authority.indexOf(':')
+      const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx)
+      const port = colonIdx === -1 ? undefined : authority.slice(colonIdx + 1)
+      if (port !== undefined && !/^\d{1,5}$/.test(port)) return undefined
+      if (port !== undefined && Number(port) > 65535) return undefined
+      if (!host || host.startsWith('.') || host.includes('..') || FORBIDDEN_HOST_CHAR_RE.test(host)) return undefined
+      const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
+      const labels = trimmedHost.split('.')
+      if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
+    }
+    const candidate = `${scheme}://${afterSlashes}`
+    try {
+      const parsed = new URL(candidate)
+      if (parsed.protocol !== `${scheme}:` || !parsed.hostname || parsed.username || parsed.password) return undefined
+      return candidate
+    } catch {
+      return undefined
+    }
+  }
+  if (scheme === 'mailto') {
+    if (!rest || rest.startsWith('//')) return undefined
+    const end = rest.search(/[?#]/)
+    const recipient = end === -1 ? rest : rest.slice(0, end)
+    if (!recipient) return undefined
+    return `mailto:${rest}`
+  }
+  return undefined
+}
+
 const workspaceEnglish = {
   WORKSPACE_CONFLICT: 'This document has a newer version in the local library. Reopen it or save a copy. The current edit was kept.',
   WORKSPACE_MUTATION_CONFLICT: 'The save request id does not match its content. The local data was not overwritten.',
@@ -151,6 +210,7 @@ export function resultError(error, locale = 'zh-CN') {
     RECOVERY_LIMIT:
       'The recovery store is full. Recover and save an earlier snapshot to free space, or save this design manually.',
     BUSY: 'Another file operation is in progress. Please try again after it finishes.',
+    INVALID_EXTERNAL_URL: 'External links only allow valid http, https, or mailto URLs.',
     PLUGIN_STORAGE_SESSION: 'The plugin storage session has ended.',
     PLUGIN_STORAGE_LIMIT: 'Plugin storage is full.',
     PLUGIN_STORAGE_BUSY: 'Plugin storage is busy.',

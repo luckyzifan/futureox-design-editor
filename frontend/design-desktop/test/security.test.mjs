@@ -10,6 +10,7 @@ import {
   assertSender,
   documentFromString,
   isAppResource,
+  normalizeSafeExternalUrl,
   record,
   resourcePath,
   resultError,
@@ -112,5 +113,31 @@ test('backend errors preserve conflict status without leaking local paths', () =
     assert.equal(item.message.includes('/private'), false)
     assert.equal(item.message.includes('saved'), false)
     assert.equal(item.message.includes('没有写入') || item.message.includes('未改动'), true)
+  }
+})
+
+test('normalizeSafeExternalUrl enforces allowlist and rejects malformed hosts, oversized ports, and BiDi spoofing (#2682)', () => {
+  assert.equal(normalizeSafeExternalUrl('  https://figma.com/file/abc?x=1#s  '), 'https://figma.com/file/abc?x=1#s')
+  assert.equal(normalizeSafeExternalUrl('HTTP://localhost:5173/demo'), 'http://localhost:5173/demo')
+  assert.equal(normalizeSafeExternalUrl('http://[::1]:8080/ok'), 'http://[::1]:8080/ok')
+  assert.equal(normalizeSafeExternalUrl('MAILTO:design@example.com?subject=Spec'), 'mailto:design@example.com?subject=Spec')
+  for (const unsafe of [
+    '',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'data:text/html,<script>alert(1)</script>',
+    'https://@@@@/evil',
+    'https://google.com@evil.com/phish',
+    'https://evil.com:999999/phish',
+    'https://evil.com:65536/phish',
+    'https://evil.com:/phish',
+    'https://evil.com/\u202emoc.elgoog',
+    'https://evil.com/\u202afoo',
+    'https://evil.com/\u2066foo',
+    'https://evil.com/\u200efoo',
+    'https://evil.com/\u061cfoo',
+    'mailto:user@evil.com?subject=\u202efake',
+  ]) {
+    assert.equal(normalizeSafeExternalUrl(unsafe), undefined, unsafe)
   }
 })

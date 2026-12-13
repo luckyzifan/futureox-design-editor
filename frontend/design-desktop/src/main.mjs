@@ -51,6 +51,7 @@ import {
   assertSender,
   documentFromString,
   isAppResource,
+  normalizeSafeExternalUrl,
   record,
   resourcePath,
   resultError,
@@ -442,6 +443,8 @@ let rendererReady = false
 let pendingOverflow = false
 let fontListing
 let fontListedAt = 0
+let fontScanEpoch = 0
+let fontScanChain = Promise.resolve()
 const grants = new Map()
 const directoryGrants = new DirectoryGrants()
 let activeHandle
@@ -736,7 +739,7 @@ register('set-interface-locale', async value => {
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
-  session, BrowserWindow, ipcMain, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  session, BrowserWindow, ipcMain, shell, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
 register('prototype-open', prototypeWindow.open, false)
@@ -744,6 +747,13 @@ register('prototype-update', prototypeWindow.update, false)
 register('prototype-close', value => {
   if (typeof value !== 'string') throw new TypeError('Missing prototype owner')
   return prototypeWindow.close(value)
+}, false)
+register('open-external-link', async (value) => {
+  const r = record(value, ['url'])
+  const url = normalizeSafeExternalUrl(r.url)
+  if (!url) throw Object.assign(new Error('Unsupported external URL'), { code: 'INVALID_EXTERNAL_URL' })
+  await shell.openExternal(url)
+  return { status: 'ok', url }
 }, false)
 register('set-edit-history', value => {
   if (!value || typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
@@ -1214,29 +1224,58 @@ register('workspace-reveal', async (value) => {
   catch { throw Object.assign(new Error('Could not reveal the workspace'), { code: 'WORKSPACE_REVEAL_FAILED' }) }
   return { status: 'ok' }
 }, false)
+function runFontScan(fresh) {
+  const epoch = ++fontScanEpoch
+  fontListedAt = Date.now()
+  const run = async () => {
+    let result = fresh
+      ? await backend.request('fonts.list', { fresh: true })
+      : await backend.request('fonts.list')
+    for (let pages = 0; result.complete === false && pages < 64 && epoch === fontScanEpoch; pages++) {
+      const nextParams = typeof result.scanId === 'string' && result.scanId ? { scanId: result.scanId } : undefined
+      result = nextParams
+        ? await backend.request('fonts.list', nextParams)
+        : await backend.request('fonts.list')
+    }
+    return result
+  }
+  // Serialize font scans so `fonts-list` and `fonts-refresh` never race on the
+  // backend's single ScanSession or collide on Sidecar admission.
+  // Coalesce superseded callers after releasing their queue entry. The latest
+  // listing may itself be waiting for this entry to finish.
+  const chained = fontScanChain.then(() => epoch === fontScanEpoch ? run() : null)
+  fontScanChain = chained.then(() => undefined, () => undefined)
+  const pending = chained.then((result) => {
+    if (epoch !== fontScanEpoch && fontListing && fontListing !== pending) {
+      return fontListing
+    }
+    if (result === null) throw Object.assign(new Error('Font scan was superseded'), { code: 'FONT_SCAN_STALE' })
+    // A capped partial listing must not be pinned to the TTL cache.
+    if (result.complete === false && fontListing === pending) {
+      fontListing = undefined
+      fontListedAt = 0
+    } else if (fontListing === pending) {
+      fontListedAt = Date.now()
+    }
+    return result
+  }).catch((error) => {
+    if (fontListing === pending) {
+      fontListing = undefined
+      fontListedAt = 0
+    }
+    throw error
+  })
+  fontListing = pending
+  return pending
+}
 register('fonts-list', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   // Each backend chunk is bounded so it can never hit the sidecar deadline; the
-  // host loop below keeps the bridge contract of returning a complete listing.
+  // host loop keeps the bridge contract of returning a complete listing.
   // Only a completed listing is shared across document/window changes. Reads
   // still validate the actual font hash; expiration or stale reads rescan.
   if (!fontListing || Date.now() - fontListedAt > 5 * 60_000) {
-    fontListedAt = Date.now()
-    const pending = (async () => {
-      let result = await backend.request('fonts.list')
-      for (let pages = 0; result.complete === false && pages < 64; pages++) {
-        result = await backend.request('fonts.list')
-      }
-      return result
-    })().then(result => {
-      // A capped partial listing must not be pinned to the TTL cache.
-      if (result.complete === false && fontListing === pending) fontListing = undefined
-      return result
-    }).catch(error => {
-      if (fontListing === pending) fontListing = undefined
-      throw error
-    })
-    fontListing = pending
+    runFontScan(false)
   }
   return { status: 'ok', ...await fontListing }
 }, false)
@@ -1247,15 +1286,7 @@ register('fonts-refresh', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   fontListing = undefined
   fontListedAt = 0
-  let result = await backend.request('fonts.list', { fresh: true })
-  for (let pages = 0; result.complete === false && pages < 64; pages++) {
-    result = await backend.request('fonts.list')
-  }
-  if (result.complete !== false) {
-    fontListing = Promise.resolve(result)
-    fontListedAt = Date.now()
-  }
-  return { status: 'ok', ...result }
+  return { status: 'ok', ...await runFontScan(true) }
 }, false)
 register('fonts-read', async (value) => {
   const r = record(value, ['id']); fontIdentity(r.id)

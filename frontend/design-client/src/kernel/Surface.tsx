@@ -534,6 +534,10 @@ export function ReferenceSurface(
     x: view.x, y: view.y, zoom: view.zoom,
   })
   useEffect(() => {
+    referenceScheduleMounted.current = true
+    return () => { referenceScheduleMounted.current = false }
+  }, [])
+  useEffect(() => {
     const publishCounts = () => {
       const node = referenceHost.current
       if (!node) return
@@ -606,6 +610,7 @@ export function ReferenceSurface(
     }
     const dpr = devicePixelRatio
     request(dpr)
+    return () => { releaseSchedule() }
   }, [
     document,
     pageId,
@@ -636,10 +641,6 @@ export function ReferenceSurface(
     referenceNavigation.zoomingOut,
     referenceNavigation.panAfterZoomOut,
   ])
-  useEffect(() => {
-    referenceScheduleMounted.current = true
-    return () => { referenceScheduleMounted.current = false }
-  }, [])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
     frame && frame.request.document.id === document.id && frame.request.options.pageId === pageId

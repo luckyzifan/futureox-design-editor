@@ -561,6 +561,7 @@ export interface DesktopBridge {
   openPendingImport?(): Promise<DesktopResult<{ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: unknown }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
+  openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
   inspectSketch?(): Promise<DesktopResult<import('./sketch-inspection').SketchInspection>>
@@ -618,9 +619,3 @@ export function desktopBridge(): DesktopBridge | undefined {
     ? window.coreDesktop
     : undefined
 }
-// Desktop-only opt-in native render session (design-render serve mode over
-// the bridge above). Imported for its side effect: it registers the dev probe
-// entry and runs it only when explicitly enabled; web/test hosts without
-// coreDesktop.nativeRender evaluate to a no-op. It consumes only this
-// capability bridge — no native paths, Node or raw IPC enter the renderer.
-import './kernel/native-render-session'

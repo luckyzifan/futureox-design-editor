@@ -242,16 +242,37 @@ export class NativeRenderProcess {
     }
   }
 
+  armTimers(request) {
+    clearTimeout(request.timer)
+    clearTimeout(request.hardTimer)
+    request.hardDeadline = Date.now() + this.maxTimeoutMs
+    request.timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
+    request.hardTimer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.maxTimeoutMs)
+  }
+
   noteProgress() {
     const pending = this.pending
     if (this.closed || !pending) return
-    const remainingTotal = pending.hardDeadline - Date.now()
+    const now = Date.now()
+    const remainingTotal = pending.hardDeadline - now
     if (remainingTotal <= 0) return
     clearTimeout(pending.timer)
     pending.timer = setTimeout(
       () => { void this.stop(new Error('Native render timed out')) },
       Math.min(this.timeoutMs, remainingTotal),
     )
+    // If any queued request already carries a deadline, extend it in lockstep
+    // with active progress heartbeats so queued items never kill a live compile.
+    for (const queued of this.queue) {
+      if (!queued.timer) continue
+      const queuedRemaining = queued.hardDeadline - now
+      if (queuedRemaining <= 0) continue
+      clearTimeout(queued.timer)
+      queued.timer = setTimeout(
+        () => { void this.stop(new Error('Native render timed out')) },
+        Math.min(this.timeoutMs, queuedRemaining),
+      )
+    }
   }
 
   settle(request, error, value) {
@@ -266,6 +287,7 @@ export class NativeRenderProcess {
     if (this.closed || this.pending || this.writeBlocked || !this.queue.length) return
     const request = this.queue.shift()
     this.pending = request
+    this.armTimers(request)
     try {
       this.writeBlocked = !this.proc.stdin.write(request.frame, error => {
         if (error) void this.stop(error)
@@ -280,6 +302,9 @@ export class NativeRenderProcess {
     this.pending = undefined
     this.settle(pending, msg.type === 'error' ? new Error(msg.message || 'Native render error') : undefined, msg)
     this.flush()
+    if (!this.closed && !this.pending && this.writeBlocked && this.queue.length && !this.queue[0].timer) {
+      this.armTimers(this.queue[0])
+    }
   }
 
   enqueueRequest(kind, msg, { supersedable = false } = {}) {
@@ -317,12 +342,20 @@ export class NativeRenderProcess {
       }
     }
     return new Promise((resolve, reject) => {
-      const hardDeadline = Date.now() + this.maxTimeoutMs
-      const timer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.timeoutMs)
-      const hardTimer = setTimeout(() => { void this.stop(new Error('Native render timed out')) }, this.maxTimeoutMs)
       this.pendingBytes += bytes
-      this.queue.push({ resolve, reject, kind, frame, bytes, timer, hardTimer, hardDeadline, id, supersedable })
+      const request = {
+        resolve, reject, kind, frame, bytes,
+        timer: undefined, hardTimer: undefined, hardDeadline: 0,
+        id, supersedable,
+      }
+      this.queue.push(request)
       this.flush()
+      // Only guard stdin backpressure when nothing is actively pending.
+      // Queued requests behind an active pending request start their per-request
+      // timeout in flush() once actually dispatched to stdin.
+      if (!this.closed && !this.pending && this.writeBlocked && this.queue[0] === request && !request.timer) {
+        this.armTimers(request)
+      }
     })
   }
 

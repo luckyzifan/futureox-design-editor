@@ -202,7 +202,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       encryptString() { throw new Error('unavailable') },
       decryptString() { throw new Error('unavailable') },
     },
-    shell: { showItemInFolder(target) { state.revealed.push(target) } },
+    shell: {
+      showItemInFolder(target) { state.revealed.push(target) },
+      async openExternal(url) { (state.openedExternal ??= []).push(url) },
+    },
     // The Node host test never sets process.versions.electron, so NativePreparation
     // keeps the worker_threads path; this stub only satisfies the named import.
     utilityProcess: {
@@ -254,6 +257,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
       if (method === 'fonts.list') {
+        if (state.fontScanWait) await state.fontScanWait
         if (state.fontPartialOnce) {
           state.fontPartialOnce = false
           return { fonts: [], truncated: false, complete: false, scanId: 'scan-1' }
@@ -1509,6 +1513,68 @@ test('font refresh bypasses the listing TTL and restarts the backend scan', asyn
     const calls = state.requests.filter(request => request.method === 'fonts.list')
     assert.equal(calls.length, 2)
     assert.deepEqual(calls[1].params, { fresh: true })
+  } finally { await state.dispose() }
+})
+
+test('queued font refreshes coalesce behind an active scan without blocking the latest request', async () => {
+  const state = await host()
+  let release
+  let timer
+  state.fontScanWait = new Promise(resolve => { release = resolve })
+  const calls = () => state.requests.filter(request => request.method === 'fonts.list')
+  try {
+    const active = state.invoke('fonts-list')
+    await state.waitFor(() => calls().length === 1)
+    assert.equal(calls().length, 1)
+    const superseded = state.invoke('fonts-refresh')
+    const latest = state.invoke('fonts-refresh')
+    release()
+    const [first, second, third] = await Promise.race([
+      Promise.all([active, superseded, latest]),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Queued font refreshes did not settle')), 2000)
+      }),
+    ])
+    assert.equal(third.status, 'ok')
+    assert.deepEqual(first, third)
+    assert.deepEqual(second, third)
+    assert.deepEqual(calls().map(call => call.params), [{}, { fresh: true }])
+  } finally {
+    clearTimeout(timer)
+    release()
+    await state.dispose()
+  }
+})
+
+test('fonts-list continuation forwards scanId and open-external-link validates URLs fail-closed (#2656, #2682)', async () => {
+  const state = await host()
+  try {
+    state.fontPartialOnce = true
+    const listed = await state.invoke('fonts-list')
+    assert.equal(listed.status, 'ok')
+    const calls = state.requests.filter(request => request.method === 'fonts.list')
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1].params, { scanId: 'scan-1' })
+
+    const okHttps = await state.invoke('open-external-link', { url: 'https://example.com/proto?x=1' })
+    assert.equal(okHttps.status, 'ok')
+    assert.equal(okHttps.url, 'https://example.com/proto?x=1')
+    const okMail = await state.invoke('open-external-link', { url: 'MAILTO:design@example.com' })
+    assert.equal(okMail.status, 'ok')
+    assert.deepEqual(state.openedExternal, ['https://example.com/proto?x=1', 'mailto:design@example.com'])
+
+    for (const unsafe of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'https://@@@@/evil',
+      'https://evil.com:999999/phish',
+      'https://evil.com/\u202emoc.elgoog',
+    ]) {
+      const rejected = await state.invoke('open-external-link', { url: unsafe })
+      assert.equal(rejected.status, 'error', unsafe)
+      assert.equal(rejected.code, 'INVALID_EXTERNAL_URL', unsafe)
+    }
+    assert.equal(state.openedExternal.length, 2)
   } finally { await state.dispose() }
 })
 

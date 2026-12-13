@@ -511,3 +511,44 @@ test('cold-start grace ends on the first reply and cannot be extended by request
   await later
   assert.equal(await client.stop(), true)
 })
+
+test('fonts.list timeout auto-cancel timeout never kills the sidecar (#2656)', async () => {
+  // Backend hangs completely on both fonts.list AND the automatic cancel request.
+  const fixture = fake({ skip: new Set(['fonts.list', 'cancel']) })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 25 })
+  await assert.rejects(
+    client.request('fonts.list'),
+    (error) => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true,
+  )
+  // Wait well past another timeoutMs so the best-effort cancel itself times out.
+  await new Promise((resolve) => setTimeout(resolve, 65))
+  assert.equal(client.stopped, false, 'auto-cancel timeout must never stop the sidecar')
+  assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
+  assert.deepEqual(await client.request('save', { ok: true }), { protocolVersion: 1 })
+  assert.equal(client.stopped, false)
+  assert.equal(await client.stop(), true)
+})
+
+test('blocked fonts.list retries never exhaust the 8-slot queue or cause BUSY on save (#2656)', async () => {
+  // Backend answers cancel immediately, but the blocked OS font IO thread holds fonts.list.
+  const fixture = fake({ skip: new Set(['fonts.list']) })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 15 })
+  await assert.rejects(
+    client.request('fonts.list'),
+    (error) => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true,
+  )
+  // Allow cancel reply to drain.
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  // Repeated retries while the prior scan is still cancelling must not consume extra slots.
+  for (let i = 0; i < 12; i++) {
+    await assert.rejects(
+      client.request('fonts.list'),
+      (error) => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true,
+    )
+  }
+  assert.equal(client.admittedCount, 1)
+  assert.equal(client.stopped, false)
+  assert.deepEqual(await client.request('workspace.save', {}), { protocolVersion: 1 })
+  assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
+  assert.equal(await client.stop(), true)
+})

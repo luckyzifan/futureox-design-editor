@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld('prototypeWindow', Object.freeze({
   flag: (id, page, revision, enabled) =>
     ipcRenderer.invoke('design-prototype:action', { kind: 'flag', id, page, revision, enabled }),
   reveal: (id, revision) => ipcRenderer.invoke('design-prototype:action', { kind: 'reveal', id, revision }),
+  openExternalLink: url => ipcRenderer.invoke('design-prototype:action', { kind: 'open-external-link', url }),
 }))

@@ -1,5 +1,12 @@
-import { expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { scheduleRasterMaintenance, type MaintenanceDriver } from './idle-raster-maintenance'
+import { maintenanceDelayMs } from './power-policy'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 function clock() {
   const delay = new Set<() => void>(), idle = new Set<() => void>()
@@ -41,4 +48,42 @@ test('maintenance failure is reported once without retrying a write or continuin
   scheduleRasterMaintenance([1, 2], submit, () => true, error, c.driver)
   c.advance(); c.opportunity(); await flush(); c.advance(); c.opportunity(); await flush()
   expect(error).toHaveBeenCalledWith(failure); expect(submit).toHaveBeenCalledTimes(1)
+})
+
+test('browser driver tracks live host display frequency updates via onDisplayFrequency (#2664)', () => {
+  let frequencyListener: ((hz: number | undefined) => void) | undefined
+  vi.stubGlobal('window', {
+    coreDesktop: {
+      version: 1,
+      displayFrequencyHz: 60,
+      onDisplayFrequency: (listener: (hz: number | undefined) => void) => {
+        frequencyListener = listener
+        return () => { frequencyListener = undefined }
+      },
+    },
+  })
+  const delays: number[] = []
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((_fn: TimerHandler, ms?: number) => {
+    delays.push(Number(ms ?? 0))
+    return delays.length as unknown as ReturnType<typeof setTimeout>
+  }) as unknown as typeof setTimeout)
+  vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {})
+
+  const cancel60 = scheduleRasterMaintenance([1], async () => {}, () => true, () => {})
+  expect(delays.at(-1)).toBe(maintenanceDelayMs(undefined, 60))
+  cancel60()
+
+  // Cross-display move from 60 Hz to 120 Hz must take effect without reload
+  expect(frequencyListener).toBeTypeOf('function')
+  frequencyListener?.(120)
+  const cancel120 = scheduleRasterMaintenance([1], async () => {}, () => true, () => {})
+  expect(delays.at(-1)).toBe(maintenanceDelayMs(undefined, 120))
+  expect(delays.at(-1)).toBeLessThan(maintenanceDelayMs(undefined, 60))
+  cancel120()
+
+  // Moving back to 60 Hz restores the 60 Hz delay
+  frequencyListener?.(60)
+  const cancelBack = scheduleRasterMaintenance([1], async () => {}, () => true, () => {})
+  expect(delays.at(-1)).toBe(maintenanceDelayMs(undefined, 60))
+  cancelBack()
 })

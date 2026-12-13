@@ -316,12 +316,100 @@ pub fn valid_media_action(action: &str) -> bool {
             | "toggle-mute"
     )
 }
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_forbidden_url_char(c: char) -> bool {
+    c.is_control() || is_bidi_control(c)
+}
+
+fn valid_http_authority(authority: &str) -> bool {
+    // Reject empty authority, credentials/userinfo (`@`), and backslashes.
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some(end) = rest.find(']') else {
+            return false;
+        };
+        let ipv6 = &rest[..end];
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let tail = &rest[end + 1..];
+        if tail.is_empty() {
+            return true;
+        }
+        let Some(p) = tail.strip_prefix(':') else {
+            return false;
+        };
+        return !p.is_empty()
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok();
+    } else if let Some((h, p)) = authority.split_once(':') {
+        if p.is_empty() || p.contains(':') {
+            return false;
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if let Some(p) = port {
+        if p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err() {
+            return false;
+        }
+    }
+    if host.is_empty() || host.starts_with('.') || host.contains("..") || host.chars().all(|c| c == '.') {
+        return false;
+    }
+    if host.chars().any(|c| {
+        is_forbidden_url_char(c)
+            || c.is_ascii_whitespace()
+            || matches!(
+                c,
+                '!' | '"' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | '/'
+                    | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '`'
+                    | '{' | '|' | '}' | '~'
+            )
+    }) {
+        return false;
+    }
+    let trimmed_host = host.strip_suffix('.').unwrap_or(host);
+    if trimmed_host.is_empty() {
+        return false;
+    }
+    let labels: Vec<&str> = trimmed_host.split('.').collect();
+    if labels
+        .iter()
+        .any(|label| label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-'))
+    {
+        return false;
+    }
+    // If the final label is all ASCII digits (IPv4-like host), require strict IPv4.
+    if labels.last().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+        && trimmed_host.parse::<std::net::Ipv4Addr>().is_err()
+    {
+        return false;
+    }
+    true
+}
+
 /// Normalize and validate an external prototype URL. Only `https://`, `http://`,
 /// and `mailto:` are admitted; executable/local schemes (`javascript:`, `data:`,
-/// `file:`, `blob:`, `vbscript:`, custom OS handlers) are rejected.
+/// `file:`, `blob:`, `vbscript:`, custom OS handlers), malformed host/port/userinfo,
+/// and BiDi/control characters are rejected fail-closed.
 pub fn normalize_safe_prototype_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(is_forbidden_url_char) {
         return None;
     }
     let encoded = if trimmed.contains(' ') {
@@ -329,7 +417,11 @@ pub fn normalize_safe_prototype_url(raw: &str) -> Option<String> {
     } else {
         trimmed.to_string()
     };
-    if encoded.len() > 2048 || encoded.chars().any(|c| c.is_control() || c.is_ascii_whitespace()) {
+    if encoded.len() > 2048
+        || encoded
+            .chars()
+            .any(|c| is_forbidden_url_char(c) || c.is_ascii_whitespace())
+    {
         return None;
     }
     let colon = encoded.find(':')?;
@@ -342,11 +434,7 @@ pub fn normalize_safe_prototype_url(raw: &str) -> Option<String> {
                 .find(['/', '?', '#'])
                 .unwrap_or(after_slashes.len());
             let authority = &after_slashes[..authority_end];
-            if authority.is_empty()
-                || authority.starts_with(':')
-                || authority.contains('\\')
-                || authority.chars().all(|c| c == '.')
-            {
+            if !valid_http_authority(authority) {
                 return None;
             }
             Some(format!("{scheme}://{after_slashes}"))
@@ -367,7 +455,9 @@ pub fn normalize_safe_prototype_url(raw: &str) -> Option<String> {
 pub fn valid_prototype_link_url(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= 2048
-        && !url.chars().any(|c| c.is_control() || c.is_ascii_whitespace())
+        && !url
+            .chars()
+            .any(|c| is_forbidden_url_char(c) || c.is_ascii_whitespace())
         && normalize_safe_prototype_url(url).is_some()
 }
 fn resolved_variable<'a>(doc: &'a Document, id: &str) -> Option<&'a crate::design_system::Variable> {
@@ -1034,5 +1124,37 @@ mod tests {
             validate(&slide_change).unwrap_err(),
             "Invalid directional prototype transition"
         );
+    }
+
+    #[test]
+    fn open_link_url_validation_rejects_malformed_hosts_userinfo_oversized_ports_and_bidi() {
+        for valid in [
+            "https://example.com/docs",
+            "http://localhost:3000/path?q=1#top",
+            "https://[::1]:8443/api",
+            "mailto:team@example.com",
+        ] {
+            assert!(valid_prototype_link_url(valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            "https://@@@@/evil",
+            "https://user@evil.com/phish",
+            "https://user:pass@evil.com/",
+            "https://evil.com:999999/phish",
+            "https://evil.com:65536/",
+            "https://evil.com:/",
+            "https://example.com/\u{202E}fdp.exe",
+            "https://example.com/\u{202D}spoof",
+            "https://example.com/\u{2066}isolate",
+            "https://example.com/\u{200E}mark",
+            "https://example.com/\u{061C}alm",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                !valid_prototype_link_url(invalid),
+                "expected invalid: {invalid:?}"
+            );
+        }
     }
 }

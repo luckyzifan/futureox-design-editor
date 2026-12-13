@@ -33,7 +33,7 @@ export async function closeSourceBitmapSampler(){
   if(worker){try{await worker.terminate()}catch{}}
 }
 function sample(file,iw,ih,body,pairs,span=false){
- if(requests.size>=8)throw Error('Source sampler busy')
+ if(requests.size>=8)throw new SpanUnavailable('Source sampler busy')
  let spanBytes=0
  if(span){
   if(body.length!==16)throw Error('Invalid sample indices')
