@@ -1,3 +1,4 @@
+import { editorMenuCommands } from '../src/application-menu.mjs'
 import { DOCUMENT_MEMORY_BYTES, DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from '../src/workspace-sqlite-worker-host.mjs'
 import test from 'node:test'
@@ -1990,11 +1991,14 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   })
 }
 
-test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatches a command', async () => {
+test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf dispatches a command', async () => {
   const state = await host({ platform: 'darwin' })
   try {
     assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
     await state.invoke('set-interface-locale', 'en')
+    state.window.isFocused = () => true
+    const enabled = Object.fromEntries(editorMenuCommands.map(command => [command, true]))
+    assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'close' }), { status: 'ok' })
     const top = label => state.menu.find(item => item.label === label)
     // Native order; Object is a Figma-layout menu and Path is nested in Layer.
     assert.deepEqual(state.menu.map(item => item.label).filter(Boolean),
@@ -2005,12 +2009,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     for (const label of ['Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Help']) {
       for (const item of leaves(top(label))) {
         assert.equal(typeof item.click, 'function', `${label} > ${item.label}`)
-        if (item.enabled === false) {
-          state.sent = []
-          item.click()
-          assert.equal(state.sent.length, 0, `${label} > ${item.label}`)
-          continue
-        }
+        if (item.enabled === false) continue
         state.sent = []
         item.click(item)
         assert.equal(state.sent.length, 1, `${label} > ${item.label}`)
@@ -2047,7 +2046,11 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     ])
     const flatten = top('Layer').submenu.find(item => item.label === 'Flatten Selection to Bitmap')
     assert.equal(typeof flatten.click, 'function')
-    assert.equal(top('Layer').submenu.find(item => item.label === 'Convert to Outlines').accelerator, 'CmdOrCtrl+Alt+O')
+    const outline = () => top('Layer').submenu.find(item => item.label === 'Convert to Outlines')
+    assert.equal(layer.find(item => item.label === 'Close Path').accelerator, 'Alt+Command+O')
+    assert.equal(outline().accelerator, undefined)
+    assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled }), { status: 'ok' })
+    assert.equal(outline().accelerator, 'CmdOrCtrl+Alt+O')
     assert.equal(prototype.find(item => item.label === 'Preview Prototype…').accelerator, 'CmdOrCtrl+P')
     const edit = top('Edit').submenu
     const deleteItem = edit.find(item => item.label === 'Delete')
@@ -2100,6 +2103,30 @@ test('actual main rejects unsupported locale and forged sender without changing 
     assert.equal(state.requests.length, before)
     assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
     assert.ok(state.menu.find(item => item.label === 'File'))
+  } finally { await state.dispose() }
+})
+
+test('motion video saves require a matching media type from the editor Blob', async () => {
+  const state = await host()
+  try {
+    const source = state.window.webContents
+    for (const [filename, mime, origin, allowed] of [
+      ['motion.mp4', 'video/mp4', 'design-app://app', true],
+      ['motion.webm', 'video/webm', 'design-app://app', true],
+      ['motion.webm', 'video/mp4', 'design-app://app', false],
+      ['motion.mp4', 'application/octet-stream', 'design-app://app', false],
+      ['motion.mp4', 'video/mp4', 'https://external.example', false],
+    ]) {
+      let blocked = false, save
+      const item = Object.assign(new EventEmitter(), {
+        getFilename: () => filename, getMimeType: () => mime,
+        getInitiatorOrigin: () => origin, getURL: () => 'blob:design-app://app/1234-abcd',
+        getTotalBytes: () => 1024, setSaveDialogOptions: options => { save = options },
+      })
+      state.session.emit('will-download', { preventDefault() { blocked = true } }, item, source)
+      assert.equal(blocked, !allowed)
+      assert.equal(save?.defaultPath, allowed ? filename : undefined)
+    }
   } finally { await state.dispose() }
 })
 

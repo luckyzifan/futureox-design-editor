@@ -7,6 +7,7 @@ import { Readable } from 'node:stream'
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.md',
 ])
+const MOTION_DOWNLOAD_MIME = new Map([['.mp4', 'video/mp4'], ['.webm', 'video/webm']])
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
 const HASHED_FONT_OR_KERNEL_RE = /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/
@@ -62,8 +63,10 @@ export async function configureIsolatedSession({
       return
     }
     // FD and ZIP panel exports use export-product-file.
-    if (!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) ||
-        (extension === '.md' && item.getMimeType()?.split(';', 1)[0] !== 'text/markdown')) {
+    const motionMime = MOTION_DOWNLOAD_MIME.get(extension)
+    const expectedMime = extension === '.md' ? 'text/markdown' : motionMime
+    if ((!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) && !motionMime) ||
+        (expectedMime && item.getMimeType?.()?.split(';', 1)[0] !== expectedMime)) {
       event.preventDefault()
       void dialog.showMessageBox(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
       return

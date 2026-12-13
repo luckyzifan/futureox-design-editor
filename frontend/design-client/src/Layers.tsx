@@ -327,6 +327,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         payload.document === editor.state.doc.id && payload.revision === editor.state.version)
       editor.select(active.range.initial)
   }
+  const handleLostLayerCapture = (event: React.PointerEvent) => {
+    if (sweep.current) { sweep.current = null; setSweepView(null) }
+    const active = pointerDrag.current
+    if (active?.target === event.target && active.pointer === event.pointerId &&
+        !active.target.hasPointerCapture?.(active.pointer)) cancelPointerDrag()
+  }
   useEffect(() => () => { clearTrailingClickSuppression() }, [])
   useEffect(() => {
     const cancel = () => cancelPointerDrag()
@@ -373,6 +379,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (!active || !payload || event.pointerId !== active.pointer) return
     if (payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) { cancelPointerDrag(); return }
     if (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 4) return
+    // Capture a drag on the persistent list so virtualization cannot end it.
+    // Plain clicks must keep their original row as the event target.
+    if (!active.moved && allowScroll) active.target.setPointerCapture?.(event.pointerId)
     event.preventDefault()
     const underPointer = document.elementFromPoint?.(event.clientX, event.clientY)
     if (active.range) {
@@ -946,10 +955,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         onPointerMove={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) moveSweep(event); else moveLayerPointer(event) }}
         onPointerUp={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) endSweep(event); else endLayerPointer(event) }}
         onPointerCancel={() => { sweep.current = null; setSweepView(null); cancelPointerDrag() }}
-        onLostPointerCapture={() => {
-          if (sweep.current) { sweep.current = null; setSweepView(null) }
-          if (pointerDrag.current) cancelPointerDrag()
-        }}
+        onLostPointerCapture={handleLostLayerCapture}
         onDragOver={(event) => {
           if ((event.target as Element).closest('[role="treeitem"]') || !dropPlan(null, 'below')) return
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDrop({ id: null, position: 'below' })
@@ -1084,18 +1090,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   const capture = list.current ?? event.currentTarget
                   pointerDrag.current = { pointer: event.pointerId, target: capture, x: event.clientX, y: event.clientY, id, moved: false,
                     ...(fromName ? {range:{initial:[...editor.state.selection],rows:rows.map(row=>row.id)}} : {}) }
-                  // Capture on the persistent scroll host. The source row can be
-                  // virtualized away during auto-scroll; row-level capture would
-                  // die with it and truncate the drag.
-                  capture.setPointerCapture?.(event.pointerId)
                 }}
                 onPointerMove={moveLayerPointer}
                 onPointerUp={endLayerPointer}
                 onPointerCancel={() => cancelPointerDrag()}
-                onLostPointerCapture={() => {
-                  if (sweep.current) { sweep.current = null; setSweepView(null) }
-                  if (pointerDrag.current) cancelPointerDrag()
-                }}
+                onLostPointerCapture={handleLostLayerCapture}
                 onDragStart={(e) => {
                   if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
