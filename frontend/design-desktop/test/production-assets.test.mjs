@@ -22,7 +22,7 @@ test('actual Vite production build excludes references and preserves font, brand
     await assert.rejects(access(path.join(temp, 'dist/sdf-shadow-verify.html')), { code: 'ENOENT' })
     await access(path.join(temp, 'dist/color-fixtures/PROVENANCE.json'))
     await access(path.join(temp, 'dist/color-fixtures/p3-red-icc.png'))
-    for (const name of ['manifest.webmanifest', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json', 'branding/futureox-desgin.svg', 'licenses/lucide-react-LICENSE.txt', 'licenses/NotoSansSC-OFL.txt', 'licenses/inventory.json']) {
+    for (const name of ['fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json', 'branding/futureox-desgin.svg', 'licenses/lucide-react-LICENSE.txt', 'licenses/NotoSansSC-OFL.txt', 'licenses/inventory.json']) {
       assert.deepEqual(await readFile(path.join(temp, 'dist', name)), await readFile(path.join(publicDir, name)))
     }
     // Exclusion must never delete the original reference/evidence source.
@@ -115,7 +115,6 @@ test('desktop renderer staging filter excludes verification HTML and fidelity as
     const stagedApp = path.join(temp, 'staged-app')
     const retained = [
       ['index.html', '<!doctype html><title>Futureox Design</title>\n'],
-      ['manifest.webmanifest', '{"name":"Futureox"}\n'],
       ['assets/index.js', 'console.log("app")\n'],
       ['assets/index.js.map', '{"version":3,"sources":[]}\n'],
       ['assets/index.css', 'body{margin:0}\n'],

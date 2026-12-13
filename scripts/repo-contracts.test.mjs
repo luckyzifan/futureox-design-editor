@@ -131,3 +131,27 @@ test('negative control: catches duplicated plugin host coverage rows', async t =
   assert.equal(res.ok, false)
   assert.ok(res.violations.some(v => v.rule === 'docs-duplicate-table-rows' && v.file === 'docs/FIGMA_PLUGIN_HOST_V1.md'))
 })
+
+test('negative control: catches reintroduced collaboration, web server, cursor chat, or PWA manifest artifacts in pure-local desktop repo', async t => {
+  const dir = await createTempRepo(t, {
+    'design-studio/crates/design-server/Cargo.toml': '[package]\nname = "futureox-design-server"\n',
+    'frontend/design-client/src/CloudWorkspacePanel.tsx': 'export function CloudWorkspacePanel() { return null }\n',
+    'frontend/design-client/src/CursorChat.tsx': 'export function CursorChat() { return null }\n',
+    'frontend/design-client/public/manifest.webmanifest': '{"name":"Futureox"}\n',
+    'frontend/design-client/index.html': '<!doctype html><link rel="manifest" href="/manifest.webmanifest"/>\n',
+    'frontend/design-desktop/src/preload.cjs': "const api = { cloud: Object.freeze({ status: () => invoke('cloud-status') }) }\n",
+    'frontend/design-desktop/src/main.mjs': "registerMethods('cloud', cloud, ['status'])\n",
+    'frontend/design-client/src/persistence.ts': "export class Backend { list() { return fetch('/api/design/documents') } }\n",
+  })
+  const res = checkRepoContracts(dir)
+  assert.equal(res.ok, false)
+  const rules = res.violations.filter(v => v.rule === 'pure-local-desktop-only').map(v => v.file)
+  assert.ok(rules.includes('design-studio/crates/design-server'))
+  assert.ok(rules.includes('frontend/design-client/src/CloudWorkspacePanel.tsx'))
+  assert.ok(rules.includes('frontend/design-client/src/CursorChat.tsx'))
+  assert.ok(rules.includes('frontend/design-client/public/manifest.webmanifest'))
+  assert.ok(rules.includes('frontend/design-client/index.html'))
+  assert.ok(rules.includes('frontend/design-desktop/src/preload.cjs'))
+  assert.ok(rules.includes('frontend/design-desktop/src/main.mjs'))
+  assert.ok(rules.includes('frontend/design-client/src/persistence.ts'))
+})

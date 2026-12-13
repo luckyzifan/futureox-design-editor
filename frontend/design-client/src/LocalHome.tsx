@@ -64,11 +64,11 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onCreateTemplate,onSettings,onServerWorkspace}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onCreateTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
  libraries?:readonly {id:string;name:string}[]
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>
- onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onSettings:()=>void;onServerWorkspace?:()=>void
+ onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onSettings:()=>void
 }) {
  const { locale } = useInterfacePreferences()
  const text = useInterfaceText()
@@ -359,7 +359,6 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}>{SECTIONS.map(id=>{const Icon=sectionIcon(id);return <button key={id} type="button" data-home-section={id} aria-current={section===id?'page':undefined} onClick={()=>chooseSection(id)}><Icon size={16}/>{id==='recent'?text.homeRecent:sectionTitle[id]}</button>})}</nav>
    <nav aria-label={text.settingsTitle}>
-    {onServerWorkspace&&<button type="button" disabled={disabled} onClick={onServerWorkspace}><FolderOpen size={16}/>{locale==='en'?'Server workspace':'服务器工作区'}</button>}
     <button type="button" data-home-nav="settings" disabled={working || (ready && busy)} onClick={onSettings}><Settings size={16}/>{text.settingsTitle}</button>
    </nav>
    <p>{text.localIdentityNote}</p>

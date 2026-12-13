@@ -35,7 +35,6 @@ export type CanvasContextMenuProps = {
   onClose: () => void
   onEditText?: (id: string) => void
   onToggleUi?: () => void
-  onOpenCursorChat?: (point: Point) => void
   interfaceVisible?: boolean
   /** Figma layer rows. Collapses the tree; it does not edit the document. */
   onCollapseLayers?: () => void
@@ -100,7 +99,7 @@ function menuButtons(menu: HTMLElement) {
 
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
   candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
-  onCollapseLayers, onOpenCursorChat }: CanvasContextMenuProps) {
+  onCollapseLayers }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
@@ -488,11 +487,6 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <button type="button" role="menuitem" onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
             {figma ? commandSearchCopy(uiMode, locale).label : text.commandBar}
           </button>
-          {figma && <button type="button" role="menuitem"
-            disabled={!onOpenCursorChat || state.busy || editor.interactionActive}
-            onClick={() => { close.current(); onOpenCursorChat?.({ x, y }) }}>
-            <span className="context-label">{text.cursorChat}</span><kbd>/</kbd>
-          </button>}
           {figma && pluginPicker}
           {figma && branchButton('widgets', !desktopBridge()?.plugins?.list || state.busy || editor.interactionActive)}
         </>}

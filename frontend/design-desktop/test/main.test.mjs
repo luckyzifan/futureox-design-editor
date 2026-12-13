@@ -2566,7 +2566,6 @@ test('design-app protocol serves all Home startup, manifest, branding, kernel, f
     async prepare(root) {
       const files = {
         'renderer/index.html': '<!doctype html><title>Futureox Design</title>',
-        'renderer/manifest.webmanifest': '{"name":"Futureox Design"}',
         'renderer/branding/futureox-desgin.svg': '<svg/>',
         'renderer/branding/favicon.ico': 'ico',
         'renderer/branding/apple-touch-icon.png': 'png',
@@ -2585,7 +2584,6 @@ test('design-app protocol serves all Home startup, manifest, branding, kernel, f
   try {
     const expectations = [
       ['design-app://app/index.html', 'text/html; charset=utf-8', 'no-store'],
-      ['design-app://app/manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-store'],
       ['design-app://app/branding/futureox-desgin.svg', 'image/svg+xml', 'no-store'],
       ['design-app://app/branding/favicon.ico', 'image/x-icon', 'no-store'],
       ['design-app://app/branding/apple-touch-icon.png', 'image/png', 'no-store'],

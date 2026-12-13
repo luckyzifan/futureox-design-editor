@@ -98,8 +98,7 @@ import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAli
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
-import { desktopBridge, type LocalCursorChat, type LocalPeer } from './desktop'
-import { CursorChat } from './CursorChat'
+import { desktopBridge } from './desktop'
 import { kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -171,16 +170,14 @@ import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandle
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers = [], cursorChats, postCursorChat, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
   animation?: AnimationSample
   checkVisual?: DesignCheckVisual
-  editor: Editor; vectorToolbarDocked?: boolean; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
+  editor: Editor; vectorToolbarDocked?: boolean; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   fitInitialSession?: number
-  cursorChats?: ReadonlyMap<string, LocalCursorChat>
-  postCursorChat?: (text: string) => void
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
   onEditSpecification?: (id: string) => void
@@ -1383,11 +1380,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
-  const [cursorChat, setCursorChat] = useState<Point | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu && uiMode === 'sketch' ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
-  useEffect(() => setCursorChat(null), [uiMode, state.page, state.tool, editor.sessionGeneration, postCursorChat])
   const [pen, setPen] = useState<Pen | null>(null)
   const [penShift, setPenShift] = useState(false)
   const prototypeTab = usePrototypeTab()
@@ -2304,17 +2299,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         keyboardBox.current.session !== editor.sessionGeneration)) closeKeyboardBox()
   }, [editor, uiMode, state.page, editor.sessionGeneration])
   useEffect(() => () => { cancelComponentPlacement(editor) }, [editor, uiMode, state.page, editor.sessionGeneration])
-  const openCursorChat = useCallback((point?: Point) => {
-    const canvas = host.current
-    if (!canvas || !postCursorChat || interfacePreference.getSnapshot().uiMode !== 'figma' ||
-        editor.state.busy || editor.interactionActive || drag.current || penRef.current || pencil.current ||
-        ownsTextEntry(textEntryOwner.current) || !commitPendingEdits(editor)) return false
-    const box = canvas.getBoundingClientRect()
-    const cursor = editor.pointerScreen ?? { x: box.width / 2, y: box.height / 2 }
-    setContextMenu(null)
-    setCursorChat(point ?? { x: box.left + cursor.x, y: box.top + cursor.y })
-    return true
-  }, [editor, ownsTextEntry, postCursorChat])
   useEffect(() => {
     const nudge = createKeyboardNudgeGesture(editor)
     const arrows = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
@@ -2335,8 +2319,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
-      if (e.target === host.current && e.key === '/' && !e.altKey && !e.ctrlKey && !e.metaKey &&
-          !e.repeat && openCursorChat()) { e.preventDefault(); return }
       if (e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat &&
           interfacePreference.getSnapshot().uiMode === 'figma') {
         if (drag.current || pencil.current || penRef.current || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
@@ -3029,7 +3011,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       document.removeEventListener('focusin', focus)
       unsubscribeLayout()
     }
-  }, [editor, gradientKeyboardTarget, openCursorChat])
+  }, [editor, gradientKeyboardTarget])
   useEffect(() => {
     const el = host.current!
     const wheelGesture=new WheelCameraGesture()
@@ -6065,14 +6047,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
       })()}
       {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
-        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible} onOpenCursorChat={postCursorChat ? openCursorChat : undefined}
+        onToggleUi={onToggleUi} interfaceVisible={interfaceVisible}
         onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
-      {uiMode === 'figma' && cursorChat && host.current && postCursorChat && <CursorChat canvas={host.current}
-        point={cursorChat} label={canvasText[locale].cursorChat} placeholder={canvasText[locale].cursorChatPlaceholder}
-        onText={postCursorChat} onClose={restore => {
-          setCursorChat(null)
-          if (restore) host.current?.focus({ preventScroll: true })
-        }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
           viewport={size}
@@ -6299,8 +6275,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           utilityOverlay={utility.overlay}
           utilityPins={utility.pins}
           cursor={cursor}
-          peers={peers}
-          cursorChats={cursorChats}
           widthNode={widthNode}
           widthHandles={widthHandles}
           onStartWidth={startWidth}

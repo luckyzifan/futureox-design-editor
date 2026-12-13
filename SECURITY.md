@@ -8,9 +8,9 @@ Futureox Design is a local editor. Reports that matter here are things such as a
 
 **Private vulnerability reporting is not enabled on this repository.** A public issue is the wrong place for a working exploit, a sample that triggers it, or credentials.
 
-Until a maintainer enables private reporting, contact [@luckyzifan](https://github.com/luckyzifan) on GitHub with a short description and the version you ran. Do not attach the exploit or a live file in that first message. You can say which component is involved (`design-kernel`, the Electron host, import, or the local MCP adapter) and whether the issue needs a local file, the desktop shell, or the optional collaboration service.
+Until a maintainer enables private reporting, contact [@luckyzifan](https://github.com/luckyzifan) on GitHub with a short description and the version you ran. Do not attach the exploit or a live file in that first message. You can say which component is involved (`design-kernel`, the Electron host, import, or the local MCP adapter) and whether the issue needs a local file or the desktop shell.
 
-The collaboration service is a different repository: [futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server). Report service issues there, not as if they were editor bugs.
+The standalone Web editor and collaboration service live in a separate repository (`futureox-design-web`), not in this pure-local desktop repository. Report Web or collaboration service issues there, not as if they were desktop client bugs.
 
 There is no bug-bounty program and no security email published for this repository.
 
@@ -20,8 +20,8 @@ Futureox Design 是本地编辑器。这里值得报告的问题包括：构造�
 
 **本仓库没有开启 GitHub 的私下漏洞报告。** 公开 Issue 不适合贴出可用的利用步骤、触发样本或凭证。
 
-在维护者开启私下报告之前，请在 GitHub 上联系 [@luckyzifan](https://github.com/luckyzifan)，用几句话说明版本和现象。第一条消息不要附带利用代码或真实文件。可以说明涉及的部分（`design-kernel`、Electron 宿主、导入或本地 MCP 适配器），以及是否需要本地文件、桌面外壳或可选的协作服务。
+在维护者开启私下报告之前，请在 GitHub 上联系 [@luckyzifan](https://github.com/luckyzifan)，用几句话说明版本和现象。第一条消息不要附带利用代码或真实文件。可以说明涉及的部分（`design-kernel`、Electron 宿主、导入或本地 MCP 适配器），以及是否需要本地文件或桌面外壳。
 
-协作服务在另一个仓库：[futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server)。服务端问题请报到那里。
+独立 Web 编辑器与多人协作服务在单独的 `futureox-design-web` 仓库维护（本仓库仅限纯本地桌面客户端）。Web 或协作服务端问题请报告到对应仓库。
 
 本仓库没有漏洞赏金，也没有公开的安全邮箱。

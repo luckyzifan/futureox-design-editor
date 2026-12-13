@@ -5,7 +5,6 @@ import { RENDERER_DOCUMENTS, isExcludedRendererPath } from './package-source.mjs
 
 export const REQUIRED_RENDERER_ASSETS = Object.freeze([
   ...RENDERER_DOCUMENTS,
-  'manifest.webmanifest',
   'branding/futureox-desgin.svg',
   'branding/favicon.ico',
   'branding/apple-touch-icon.png',

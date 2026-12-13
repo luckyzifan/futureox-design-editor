@@ -267,6 +267,61 @@ export function checkRepoContracts(repoRoot) {
     }
   }
 
+  // 13. Pure-local desktop client boundary: this repository is strictly the
+  // offline-first Electron desktop client. Collaboration (cloud/server sync,
+  // cursor chat, peer camera following) and standalone Web/server code belong
+  // exclusively in the separate `futureox-design-web` repository.
+  const forbiddenCollabOrWebPaths = [
+    'design-studio/crates/design-server',
+    'frontend/design-desktop/src/cloud-collaboration.mjs',
+    'frontend/design-desktop/src/local-cursor-chat.mjs',
+    'frontend/design-client/src/CloudWorkspacePanel.tsx',
+    'frontend/design-client/src/WebWorkspacePanel.tsx',
+    'frontend/design-client/src/DesktopCloudSettings.tsx',
+    'frontend/design-client/src/cloud-workspace.ts',
+    'frontend/design-client/src/web-workspace.ts',
+    'frontend/design-client/src/desktop-cloud.ts',
+    'frontend/design-client/src/workspace-patch.ts',
+    'frontend/design-client/src/CursorChat.tsx',
+    'frontend/design-client/src/cursor-chat.css',
+    'frontend/design-client/public/manifest.webmanifest',
+  ]
+  for (const rel of forbiddenCollabOrWebPaths) {
+    if (existsSync(path.join(root, rel))) {
+      add('pure-local-desktop-only', rel, 'Collaboration and standalone Web/server modules are forbidden in the pure-local desktop repository (move to futureox-design-web)')
+    }
+  }
+  const clientIndexHtml = path.join(root, 'frontend/design-client/index.html')
+  if (existsSync(clientIndexHtml)) {
+    const html = readFileSync(clientIndexHtml, 'utf8')
+    if (/manifest\.webmanifest/i.test(html)) {
+      add('pure-local-desktop-only', 'frontend/design-client/index.html', 'Desktop renderer index.html must not link standalone Web manifest.webmanifest')
+    }
+  }
+  const desktopPreload = path.join(root, 'frontend/design-desktop/src/preload.cjs')
+  if (existsSync(desktopPreload)) {
+    const content = readFileSync(desktopPreload, 'utf8')
+    if (/\b(?:cloud|cursorChat)\s*:\s*Object\.freeze\b|\binvoke\s*\(\s*['"](?:cloud-|live-cursor-chat)/.test(content)) {
+      add('pure-local-desktop-only', 'frontend/design-desktop/src/preload.cjs', 'Desktop preload must not expose cloud collaboration or cursorChat IPC bridges')
+    }
+  }
+  const desktopMain = path.join(root, 'frontend/design-desktop/src/main.mjs')
+  if (existsSync(desktopMain)) {
+    const content = readFileSync(desktopMain, 'utf8')
+    if (/(?:registerMethods\s*\(\s*['"]cloud['"]|register\s*\(\s*['"]live-cursor-chat['"]|from\s+['"]\.\/(?:cloud-collaboration|local-cursor-chat)\.mjs['"])/.test(content)) {
+      add('pure-local-desktop-only', 'frontend/design-desktop/src/main.mjs', 'Desktop main process must not register cloud collaboration or cursor-chat handlers')
+    }
+  }
+  const clientCollabRuntimeRe = /(?:\/api\/design\b|\bexport\s+class\s+Backend\b|\bfrom\s+['"]\.\/(?:cloud-workspace|web-workspace|desktop-cloud|workspace-patch|CloudWorkspacePanel|WebWorkspacePanel|DesktopCloudSettings|CursorChat)['"])/
+  for (const rel of walkFiles(root, 'frontend/design-client/src')) {
+    if (!/\.(?:ts|tsx|js|mjs)$/.test(rel) || rel.includes('.test.')) continue
+    const content = readFileSync(path.join(root, rel), 'utf8')
+    const hit = content.match(clientCollabRuntimeRe)
+    if (hit) {
+      add('pure-local-desktop-only', rel, `Forbidden collaboration or Web-backend reference in pure-local desktop client: ${hit[0]}`)
+    }
+  }
+
   return { ok: violations.length === 0, violations }
 }
 

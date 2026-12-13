@@ -4,7 +4,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import { desktopBridge, type DesktopBridge, type DesktopFile, type DesktopResult } from './desktop'
 import { DesktopSession, workspaceTabSwitchPlan, type DesktopStatus, type LeaveDecision } from './desktop-session'
-import { Backend } from './persistence'
+import * as persistence from './persistence'
 import { registerPendingEdit } from './pending-edits'
 import type { CodecDelta } from './resident-document-encoder'
 // @ts-expect-error The actual host codec is an ESM module.
@@ -639,18 +639,9 @@ describe('browser/desktop separation', () => {
     vi.stubGlobal('window', { coreDesktop: { version: 2 } })
     expect(desktopBridge()).toBeUndefined()
   })
-  test('desktop mode refuses cloud requests before any fetch', async () => {
-    const f = fixture(); vi.stubGlobal('window', { coreDesktop: f.bridge })
-    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
-    await expect(new Backend().list()).rejects.toThrow('桌面离线模式')
-    expect(fetch).not.toHaveBeenCalled()
-  })
-  test('the standalone browser cannot bypass the desktop cloud bridge', async () => {
-    vi.stubGlobal('window', {})
-    const fetch = vi.fn()
-    vi.stubGlobal('fetch', fetch)
-    await expect(new Backend().list()).rejects.toThrow('桌面离线模式')
-    expect(fetch).not.toHaveBeenCalled()
+  test('pure-local desktop client persistence exports zero remote server or cloud classes', () => {
+    expect('Backend' in persistence).toBe(false)
+    expect('BackendError' in persistence).toBe(false)
   })
 })
 

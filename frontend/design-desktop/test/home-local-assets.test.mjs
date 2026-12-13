@@ -27,7 +27,6 @@ async function populateMinimalRenderer(rendererDir, overrides = {}) {
   const defaults = {
     'index.html': '<!doctype html><title>Futureox Design</title>\n',
     'prototype.html': '<!doctype html><title>Preview</title>\n',
-    'manifest.webmanifest': '{"name":"Futureox Design"}\n',
     'branding/futureox-desgin.svg': '<svg viewBox="0 0 512 512"></svg>\n',
     'branding/favicon.ico': Buffer.from([0, 0, 1, 0]),
     'branding/apple-touch-icon.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
@@ -58,7 +57,6 @@ test('copyProductionPublic dereferences worktree symlinks so design-app protocol
   await mkdir(worktreePublic, { recursive: true })
   await symlink(path.join(shared, 'kernel'), path.join(worktreePublic, 'kernel'), 'dir')
   await symlink(path.join(shared, 'fonts'), path.join(worktreePublic, 'fonts'), 'dir')
-  await writeFile(path.join(worktreePublic, 'manifest.webmanifest'), '{"name":"Futureox Design"}\n')
 
   const expectedHash = sha256(wasmBytes)
   await copyProductionPublic(worktreePublic, rendererOut, { expectedWasmSha256: expectedHash })
@@ -90,7 +88,6 @@ test('productionPublicAssets fails closed when requireWasm is enabled and public
   const clientRoot = path.join(root, 'frontend/design-client')
   const publicDir = path.join(clientRoot, 'public')
   await mkdir(publicDir, { recursive: true })
-  await writeFile(path.join(publicDir, 'manifest.webmanifest'), '{}')
 
   const plugin = productionPublicAssets({ expectedWasmSha256: undefined, requireWasm: true })
   plugin.configResolved({ root: clientRoot, publicDir, build: { outDir: 'dist' } })

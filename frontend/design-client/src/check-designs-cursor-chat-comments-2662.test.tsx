@@ -10,13 +10,10 @@ import { interfacePreference } from './interface-preference'
 import { resetFigmaDevMode, setFigmaDevMode } from './figma-dev-mode'
 import { applyDesignCheckFixes, checkDesigns } from './design-ai/check-designs'
 import { CheckDesignsPanel } from './CheckDesignsPanel'
-import { CursorChat, sanitizeCursorChatText } from './CursorChat'
-import { useLocalWindows } from './LocalWindows'
 import { useUtilityTools } from './utility-tools'
 import { CommentDraftComposer } from './ReviewsPanel'
 import { canvasContextItems } from './canvas-menu-model'
 import type { DesktopBridge } from './desktop'
-import type { DesktopSession } from './desktop-session'
 
 const editors: Editor[] = []
 let root: Root | undefined
@@ -197,92 +194,7 @@ describe('#2662 Check Designs regressions', () => {
   })
 })
 
-describe('#2662 Cursor Chat & Comments regressions', () => {
-  test('CursorChat normalizes pasted Tab characters and LocalWindows syncs view immediately on page switch', async () => {
-    expect(sanitizeCursorChatText('hello\tworld')).toBe('hello world')
-    expect(sanitizeCursorChatText('line1\nline2\u0007')).toBe('line1 line2')
-
-    const onText = vi.fn()
-    vi.useFakeTimers()
-    await act(async () => {
-      root!.render(
-        <CursorChat
-          canvas={host!}
-          point={{ x: 100, y: 100 }}
-          label="Cursor chat"
-          placeholder="Say something"
-          onText={onText}
-          onClose={() => {}}
-        />,
-      )
-    })
-    const input = document.body.querySelector<HTMLInputElement>('[data-testid="cursor-chat-input"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'hello\tworld')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(input.value).toBe('hello world')
-    await act(async () => { await vi.advanceTimersByTimeAsync(60) })
-    expect(onText).toHaveBeenCalledWith('hello world')
-    vi.useRealTimers()
-
-    // Page switch immediately flushes observe() and delivers cursor chat without waiting 1-3s.
-    const doc = blank('Page Switch Chat')
-    const page2Id = uid()
-    doc.pages.push({ id: page2Id, name: 'Page 2', children: [], background: '#ffffff' })
-    const editor = makeEditor(doc)
-
-    let hostView: { documentId: string; pageId: string } | undefined
-    const posted: Array<{ text: string; documentId: string; pageId: string }> = []
-    const observe = vi.fn(async (req: { documentId: string; pageId: string }) => {
-      hostView = { documentId: req.documentId, pageId: req.pageId }
-      return { status: 'ok' as const, viewHash: `${req.pageId}`, peers: [], documents: [] }
-    })
-    const post = vi.fn(async (req: { text: string; documentId: string; pageId: string }) => {
-      if (!hostView || hostView.documentId !== req.documentId || hostView.pageId !== req.pageId) {
-        return { status: 'cancelled' as const }
-      }
-      posted.push(req)
-      return { status: 'ok' as const }
-    })
-    ;(window as unknown as { coreDesktop?: DesktopBridge }).coreDesktop = {
-      version: 1,
-      live: { initial: vi.fn(), observe, openWindow: vi.fn() },
-      cursorChat: { post, onMessage: () => () => {} },
-    } as unknown as DesktopBridge
-    const session = {
-      status: { busy: false },
-      save: vi.fn(async () => true),
-      refreshLocalHead: vi.fn(async () => false),
-    } as unknown as DesktopSession
-
-    let capturedPost: ((text: string) => void) | undefined
-    function LiveHarness() {
-      const live = useLocalWindows(editor, session, true)
-      capturedPost = live.postCursorChat
-      return null
-    }
-
-    await act(async () => {
-      root!.render(<LiveHarness />)
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(hostView?.pageId).toBe(doc.pages[0].id)
-
-    // Switch page and immediately post message with a Tab character — zero delay!
-    await act(async () => {
-      editor.switchPage(page2Id)
-      capturedPost?.('after\tswitch')
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(hostView?.pageId).toBe(page2Id)
-    expect(posted).toEqual([{ text: 'after switch', documentId: doc.id, pageId: page2Id }])
-  })
-
+describe('#2662 Comments regressions', () => {
   test('Comments tool respects uncommitted draft protection on canvas click and unhides comments when saving a new pin', async () => {
     interfacePreference.set({ uiMode: 'figma', figmaComments: false })
     const doc = blank('Comments 2662')

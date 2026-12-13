@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cloudBaseUrl, setCloudPresentationLocale } from '../src/cloud-collaboration.mjs'
 import { desktopText } from '../src/native-locale.mjs'
 import { resultError } from '../src/security.mjs'
 import { workspaceRootError } from '../src/workspace-roots.mjs'
@@ -29,11 +28,4 @@ test('workspace switch errors follow the interface locale', () => {
   assert.equal(resultError({ code: 'INVALID_DOCUMENT' }, 'en').message, 'The file is not a supported, valid Futureox Design document.')
   assert.equal(resultError({ code: 'LARGE_DOCUMENT_ERROR', message: 'stopped' }, 'en').message, 'Large document: stopped')
   assert.equal(resultError({ code: 'LARGE_DOCUMENT_ERROR', message: 'stopped' }).message, '大型文档：stopped')
-})
-
-test('cloud errors follow the presentation locale and restore Chinese', () => {
-  setCloudPresentationLocale('en')
-  assert.throws(() => cloudBaseUrl(1), /Enter the collaboration service address/)
-  setCloudPresentationLocale('zh-CN')
-  assert.throws(() => cloudBaseUrl(1), /请输入协作服务地址/)
 })

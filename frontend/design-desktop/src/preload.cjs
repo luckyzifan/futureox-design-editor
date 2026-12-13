@@ -373,26 +373,11 @@ contextBridge.exposeInMainWorld(
       open: value => invoke('source-open', value),
       reveal: value => invoke('source-reveal', value),
     }),
-    cloud: Object.freeze({
-      status: () => invoke('cloud-status'),
-      configure: value => invoke('cloud-configure', value),
-      request: value => invoke('cloud-request', value),
-      cancel: value => invoke('cloud-cancel', value),
-      readCursor: value => invoke('cloud-read-cursor', value),
-      writeCursor: value => invoke('cloud-write-cursor', value),
-    }),
     live: Object.freeze({
       initial:()=>invoke('live-initial'),
       observe:value=>invoke('live-observe',value),
       openWindow:value=>invoke('live-new-window',value),
       claimWrite:value=>invoke('live-claim-write',value),
-    }),
-    cursorChat: Object.freeze({
-      post: value => invoke('live-cursor-chat', value),
-      onMessage: callback => subscribe('design-desktop:cursor-chat', callback, value =>
-        typeof value?.sessionId === 'string' && typeof value.documentId === 'string' &&
-        typeof value.pageId === 'string' && typeof value.text === 'string' && value.text.length <= 104 &&
-        Number.isSafeInteger(value.expiresAt)),
     }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),

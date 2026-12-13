@@ -693,13 +693,9 @@ describe('#2799 Topbar, tabs, inspector & context menu interactions', () => {
             editor={editor}
             session={fakeSession}
             live={{
-              peers: [{ id: 'peer-1', name: 'Window 2', documentId: 'doc-1', pageId: editor.state.page, view: [0, 0, 1], cursor: null, selection: [] }],
+              windowCount: 2,
               error: '',
-              following: null,
-              setFollowing: vi.fn(),
               multiWindowActive: true,
-              cursorChats: new Map(),
-              postCursorChat: undefined,
             }}
           />
         </div>
@@ -829,13 +825,9 @@ describe('#2799 Topbar, tabs, inspector & context menu interactions', () => {
         editor={editor}
         session={fakeSession}
         live={{
-          peers: [{ id: 'peer-1', name: 'Window 2', documentId: 'doc-1', pageId: editor.state.page, view: [0, 0, 1], cursor: null, selection: [] }],
+          windowCount: 2,
           error: '',
-          following: null,
-          setFollowing: vi.fn(),
           multiWindowActive: true,
-          cursorChats: new Map(),
-          postCursorChat: undefined,
         }}
       />,
     )

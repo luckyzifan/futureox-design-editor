@@ -78,8 +78,6 @@ import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
 import { SettingsDialog } from './SettingsDialog'
-import { DesktopCloudSettings } from './DesktopCloudSettings'
-import { cloudResult, desktopCloudWorkspace } from './desktop-cloud'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
 import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -139,8 +137,6 @@ import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { DeferredPanel } from './deferred-panel'
-import { CloudWorkspacePanel } from './CloudWorkspacePanel'
-import { CloudWorkspace, type CloudWorkspaceStatus } from './cloud-workspace'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
@@ -189,7 +185,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopOpenDialogResult, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopOpenDialogResult, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
@@ -1115,40 +1111,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
-  const [showCloudWorkspace, setShowCloudWorkspace] = useState(false)
-  const cloudWorkspaceLabel = locale === 'en' ? 'Server workspace' : '服务器工作区'
-  const [cloudStatusInWorkspace, setCloudStatusInWorkspace] = useState<CloudWorkspaceStatus>({ connected: false })
-  const [cloudStatus, setCloudStatus] = useState<DesktopCloudStatus>()
-  const [cloudWorkspace] = useState(() => desktop?.cloud && desktopSession?.supportsWorkspace && !source ? new CloudWorkspace(status => {
-    setCloudStatusInWorkspace(status)
-    if (status.error && status.documentId === editor.authoredDocument.id) editor.notify(status.error)
-  }) : undefined)
-  const workspaceAvailable = !!cloudWorkspace && !!cloudStatus?.handle
-  const attachDesktopCloud = useCallback((status: DesktopCloudStatus) => {
-    setCloudStatus(status)
-    if (!desktop?.cloud || !desktopSession || !cloudWorkspace) return
-    if (!status.enabled || !status.handle) {
-      cloudWorkspace.disconnect()
-      setShowCloudWorkspace(false)
-      return
-    }
-    const { backend, journal } = desktopCloudWorkspace(desktop.cloud, status.handle, desktopSession)
-    cloudWorkspace.attach(backend, journal)
-  }, [desktop, desktopSession, cloudWorkspace])
-  const configureDesktopCloud = useCallback(async (request: { enabled: boolean; baseUrl?: string; token?: string }) => {
-    if (!desktop?.cloud) throw Error('云端协作不可用')
-    attachDesktopCloud(cloudResult(await desktop.cloud.configure(request)))
-  }, [desktop, attachDesktopCloud])
-  useEffect(() => {
-    if (!desktop?.cloud || !cloudWorkspace) return
-    let current = true
-    void desktop.cloud.status().then(value => {
-      if (current) attachDesktopCloud(cloudResult(value))
-    }).catch(error => { if (current) editor.notify(String(error)) })
-    return () => { current = false }
-  }, [desktop, editor, cloudWorkspace, attachDesktopCloud])
   const [backgroundLocalSave] = useState(() => new BackgroundLocalSave())
-  useEffect(() => () => { backgroundLocalSave.dispose(); cloudWorkspace?.disconnect() }, [backgroundLocalSave, cloudWorkspace])
+  useEffect(() => () => { backgroundLocalSave.dispose() }, [backgroundLocalSave])
   useEffect(() => {
     const open = (event: Event) => {
       if (largeDocument || source) return
@@ -1357,19 +1321,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           .catch(error => recordLocalError('storage', error, 'STORAGE_ERROR'))
       }),
   )
-  useEffect(() => {
-    if (!cloudWorkspace || !desktopSession || !ready || showHome || switching || !workspaceAvailable) return
-    const id = s.doc.id
-    return cloudWorkspace.watch(id, {
-      read: () => editor.authoredDocument.id === id ? desktopSession.cloudSnapshot() : undefined,
-      install: (expected, next, signal, beforeCommit) => desktopSession.installCloudVersion(next, signal, beforeCommit, expected),
-    })
-  }, [cloudWorkspace, workspaceAvailable, ready, showHome, switching, s.doc.id, editor, desktopSession])
-  useEffect(() => {
-    if (!cloudWorkspace || !workspaceAvailable || !desktopSession || desktopStatus.busy) return
-    const document = desktopSession.cloudSnapshot()
-    if (document) cloudWorkspace.localSaved(document)
-  }, [cloudWorkspace, workspaceAvailable, desktopSession, desktopStatus.busy, desktopStatus.revision, s.doc.id])
   const file = useRef<HTMLInputElement>(null)
   const capturePreview = useCallback(async (document: DesignDocument, version: number, pixels: PreviewPixels) => {
     // A property preview may begin while the bitmap/encoding promise is pending.
@@ -1642,15 +1593,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const node = createSpecification(locale, position)
     node.transform[4] -= node.width / 2
     setSpecification({ mode: 'insert', node, session: editor.sessionGeneration, documentId: doc.id, page })
-  }
-  async function syncCurrentDesign() {
-    if (!cloudWorkspace || !desktopSession || !ready || switching || editor.interactionActive ||
-      !editor.settleOwnedPropertyPreview('save') || !commitPendingEdits(editor))
-      throw new Error(locale === 'en' ? 'Finish the current edit before syncing.' : '请先完成当前编辑再同步')
-    const document = editor.authoredDocument
-    if (!desktopSession.cloudSnapshot() && !await desktopSession.save()) throw Error('本机保存尚未完成')
-    if (desktopSession.cloudSnapshot() !== document) throw Error('当前文档已变化或仍有本机修改待保存')
-    await cloudWorkspace.sync(document)
   }
   async function openLocalFiles() {
     if(source){await source.leave();return}
@@ -2952,7 +2894,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onCreateTemplate={(id) => openWebDesign(() => switchDocument(documentFromHomeTemplate(id)))}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         chooseLayout={!!desktop && uiMode === 'figma'}
-        onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           openSettings()
@@ -3156,7 +3097,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </> : <button onClick={() => void openLocalFiles()}>
               <FolderOpen size={15} />{menuText.localFilesTrash}
             </button>}
-            {workspaceAvailable && <button type="button" disabled={!ready || switching} onClick={() => { setMenu(false); setShowCloudWorkspace(true) }}>{cloudWorkspaceLabel}</button>}
             <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
               <span>{menuText.renderQualityShort}</span>
               <button
@@ -3399,16 +3339,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 onClose: () => setSketchPreview(undefined) }} />
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
-      {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}
-        canSync={ready && !showHome && !switching} locale={locale}
-        onDisconnect={() => configureDesktopCloud({ enabled: false })}
-        onOpen={async record => {
-          const opened = await cloudWorkspace.adopt(record, (signal, beforeCommit) =>
-            desktopSession.installCloudVersion(record.document, signal, beforeCommit))
-          if (opened) { setMenu(false); setShowHome(false) }
-          return opened
-        }}
-        onSync={syncCurrentDesign} onOpenSettings={() => { setShowCloudWorkspace(false); setShowSettings(true) }} onClose={() => setShowCloudWorkspace(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
       {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
@@ -3500,7 +3430,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} cursorChats={localWindows.cursorChats} postCursorChat={localWindows.postCursorChat} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             animation={showAnimation ? liveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}
@@ -3612,7 +3542,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setSpecification(null)} /></Suspense>
       </ErrorBoundary>}
       {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
-        cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
           busy={workspaceRootBusy || !ready || desktopStatus.busy} onChoose={original => {
             if (workspaceRootPending.current || !ready || desktopStatus.busy || !commitPendingEdits(editor)) return

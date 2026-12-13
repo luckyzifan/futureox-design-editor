@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Users } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
-import { sanitizeCursorChatText } from './CursorChat'
 import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
-import { desktopBridge, type LocalCursorChat, type LocalPeer, type WorkspaceDocument } from './desktop'
-import { followLabel, localLinkStatus, localWindowTitle, stripInternalErrorPrefix, useProfessionalDialogText } from './professional-dialog-messages'
+import { desktopBridge, type WorkspaceDocument } from './desktop'
+import { localLinkStatus, localWindowTitle, stripInternalErrorPrefix, useProfessionalDialogText } from './professional-dialog-messages'
 
 function cleanCaughtError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
@@ -14,94 +13,12 @@ function cleanCaughtError(error: unknown): string {
 }
 
 export function useLocalWindows(editor: Editor, session: DesktopSession | undefined, ready: boolean) {
-  const [peers, setPeers] = useState<LocalPeer[]>([]),
+  const [windowCount, setWindowCount] = useState(1),
     [error, setError] = useState(''),
-    [following, setFollowing] = useState<string | null>(null),
     [multiWindowActive, setMultiWindowActive] = useState(false)
-  const [cursorChats, setCursorChats] = useState(() => new Map<string, LocalCursorChat>())
-  const chat = desktopBridge()?.cursorChat
-  const syncedViewRef = useRef<{ documentId: string; pageId: string } | null>(null)
-  const syncViewRef = useRef<((force?: boolean) => Promise<void>) | null>(null)
-  const postSeqRef = useRef(0)
-  const postCursorChat = useCallback((rawText: string) => {
-    if (!chat) return
-    const text = sanitizeCursorChatText(rawText)
-    const seq = ++postSeqRef.current
-    const { doc, page } = editor.state
-    const documentId = doc.id
-    const pageId = page
-    const isCurrent = () =>
-      postSeqRef.current === seq && editor.state.doc.id === documentId && editor.state.page === pageId
-    void (async () => {
-      const synced = syncedViewRef.current
-      if (syncViewRef.current && (!synced || synced.documentId !== documentId || synced.pageId !== pageId)) {
-        await syncViewRef.current()
-        if (!isCurrent()) return
-      }
-      const outcome = await chat.post({ text, documentId, pageId })
-      if (outcome?.status === 'cancelled' && syncViewRef.current && isCurrent()) {
-        await syncViewRef.current(true)
-        if (!isCurrent()) return
-        await chat.post({ text, documentId, pageId })
-      }
-    })().catch(() => {})
-  }, [chat, editor])
-  useEffect(() => {
-    setCursorChats(previous => previous.size ? new Map() : previous)
-    if (!ready || !session || !chat) return
-    const timers = new Map<string, ReturnType<typeof setTimeout>>()
-    const remove = (id: string) => {
-      timers.delete(id)
-      setCursorChats(previous => {
-        if (!previous.has(id)) return previous
-        const next = new Map(previous)
-        next.delete(id)
-        return next
-      })
-    }
-    const unsubscribe = chat.onMessage(message => {
-      const remaining = message.expiresAt - Date.now()
-      if (message.documentId !== editor.state.doc.id || message.pageId !== editor.state.page ||
-          remaining <= 0 || remaining > 5000) return
-      const id = message.sessionId
-      clearTimeout(timers.get(id))
-      if (!message.text) { remove(id); return }
-      if (timers.size >= 8 && !timers.has(id)) return
-      timers.set(id, setTimeout(() => remove(id), remaining))
-      setCursorChats(previous => new Map(previous).set(id, message))
-    })
-    return () => {
-      unsubscribe()
-      for (const timer of timers.values()) clearTimeout(timer)
-    }
-  }, [chat, editor, ready, session])
-  const followingRef = useRef(following)
-  followingRef.current = following
-  const multiWindowRef = useRef(multiWindowActive)
-  multiWindowRef.current = multiWindowActive
-  useEffect(() => {
-    const stop = (event: Event) => {
-      if (
-        followingRef.current &&
-        event.target instanceof Element &&
-        event.target.closest('[data-testid="canvas"],.properties-zoom,.figma-view-tools')
-      )
-        setFollowing(null)
-    }
-    document.addEventListener('pointerdown', stop, true)
-    document.addEventListener('wheel', stop, true)
-    return () => {
-      document.removeEventListener('pointerdown', stop, true)
-      document.removeEventListener('wheel', stop, true)
-    }
-  }, [])
   useEffect(() => {
     const bridge = desktopBridge()?.live
-    if (!ready || !session || !bridge) {
-      syncedViewRef.current = null
-      syncViewRef.current = null
-      return
-    }
+    if (!ready || !session || !bridge) return
     let stopped = false,
       timer: ReturnType<typeof setTimeout> | undefined,
       viewHash = '',
@@ -132,43 +49,27 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
           (height / 2 - camera.y) / camera.zoom,
           camera.zoom,
         ]
-        const screen = editor.pointerScreen
-        const p = screen
-          ? { x: (screen.x - camera.x) / camera.zoom, y: (screen.y - camera.y) / camera.zoom }
-          : null
         const result = await bridge.observe({
           documentId: s.doc.id,
           pageId: s.page,
           view,
-          cursor: p ? [p.x, p.y] : null,
-          selection: s.selection,
+          cursor: null,
+          selection: [],
           viewHash,
         })
         if (stopped) return
         if (result.status !== 'ok')
           throw new Error(result.status === 'cancelled' ? '本机联动已取消' : result.message)
-        syncedViewRef.current = { documentId: s.doc.id, pageId: s.page }
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
-        setPeers(result.peers)
+        const peerCount = Array.isArray(result.peers) ? result.peers.length : 0
+        setWindowCount(peerCount + 1)
         if (typeof result.writable === 'boolean') session.noteWorkspaceLease(result.writable)
-        setMultiWindowActive(result.peers.length > 0)
+        setMultiWindowActive(peerCount > 0)
         setError('')
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
-        if (stopped) return
-        const follow = result.peers.find((p) => p.id === followingRef.current)
-        if (follow && !editor.interactionActive && editor.state.doc.pages.some((p) => p.id === follow.pageId))
-          editor.set({
-            page: follow.pageId,
-            view: {
-              x: width / 2 - follow.view[0] * follow.view[2],
-              y: height / 2 - follow.view[1] * follow.view[2],
-              zoom: follow.view[2],
-            },
-          })
-        else if (followingRef.current && !follow) setFollowing(null)
       } catch (e) {
         if (!stopped) {
           setError(cleanCaughtError(e))
@@ -189,8 +90,6 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         rerun = true
         return inFlight.then(() => {
           if (stopped) return
-          const synced = syncedViewRef.current
-          if (!force && synced?.documentId === editor.state.doc.id && synced?.pageId === editor.state.page) return
           return triggerSync(false)
         })
       }
@@ -208,28 +107,24 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       inFlight = run
       return run
     }
-    syncViewRef.current = triggerSync
     const unsubscribeEditor = editor.subscribe(() => {
       const nextDocId = editor.state.doc.id
       const nextPageId = editor.state.page
       if (nextDocId === lastDocId && nextPageId === lastPageId) return
       lastDocId = nextDocId
       lastPageId = nextPageId
-      setCursorChats(previous => previous.size ? new Map() : previous)
       void triggerSync(false)
     })
     void triggerSync(false)
     return () => {
       stopped = true
       unsubscribeEditor()
-      syncViewRef.current = null
-      syncedViewRef.current = null
       clearTimeout(timer)
     }
   }, [editor, session, ready])
-  return { peers, error, following, setFollowing, multiWindowActive: multiWindowActive || peers.length > 0,
-    cursorChats, postCursorChat: ready && session && chat ? postCursorChat : undefined }
+  return { windowCount, error, multiWindowActive: multiWindowActive || windowCount > 1 }
 }
+
 export function LocalWindowControl({
   editor,
   session,
@@ -260,8 +155,6 @@ export function LocalWindowControl({
       setOpen(false)
       trigger.current?.focus({ preventScroll: true })
     }
-    // If hosted inside Sketch's `.workspace-actions` <details>, close the portal
-    // automatically if the parent disclosure closes so it never floats orphaned.
     const parentDetails = trigger.current?.closest('details')
     const onDetailsToggle = () => {
       if (parentDetails && !parentDetails.open) setOpen(false)
@@ -325,12 +218,12 @@ export function LocalWindowControl({
   const rawAlert = error || (live.multiWindowActive ? live.error : '')
   const alertText = rawAlert ? localLinkStatus(rawAlert, locale) : ''
   return (
-    <div className="local-window-control" data-local-peers={live.peers.length}>
+    <div className="local-window-control" data-local-peers={Math.max(0, live.windowCount - 1)}>
       <button
         ref={trigger}
         type="button"
         aria-label={tr('本机窗口')}
-        title={localWindowTitle(live.peers.length + 1, locale)}
+        title={localWindowTitle(live.windowCount, locale)}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={event => {
@@ -352,7 +245,7 @@ export function LocalWindowControl({
           }
         }}
       >
-        <Users size={16} aria-hidden="true"/><span>{live.peers.length + 1}</span>
+        <Users size={16} aria-hidden="true"/><span>{live.windowCount}</span>
       </button>
       {open && createPortal(
         <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')} onKeyDown={onPopoverKeyDown}>
@@ -369,18 +262,6 @@ export function LocalWindowControl({
           >
             {tr('在新窗口打开此设计')}
           </button>
-          {live.peers.map((p) => (
-            <button
-              type="button"
-              className="dialog-btn"
-              style={{ width: '100%', justifyContent: 'space-between' }}
-              key={p.id}
-              aria-pressed={live.following === p.id}
-              onClick={() => live.setFollowing(live.following === p.id ? null : p.id)}
-            >
-              {followLabel(p.name, live.following === p.id, locale)}
-            </button>
-          ))}
           <p className="dialog-status-note" style={{ margin: '2px 0 0' }}>{tr('共用本机文档库。未保存的编辑保留在各自窗口，版本冲突时可保存副本。')}</p>
         </AnchoredMenu>,
         document.body,

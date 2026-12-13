@@ -136,15 +136,15 @@ per-user, and GPU acceptance is not part of CI.
 
 [Using the desktop app (Chinese)](docs/USAGE.zh-CN.md) · [Desktop build and development](frontend/design-desktop/README.md#develop-and-test) · [Local MCP](frontend/design-mcp/README.md)
 
-### Cloud collaboration
+### Pure-local desktop scope (no collaboration or Web backend)
 
-Desktop starts on local SQLite. In **Settings → Saving and scope**, turn on collaboration, enter the service address and workspace token, then open a design from **Server workspace**. The web app and the PostgreSQL service live in [futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server). The hosted site is [futureox.com/desgin](https://futureox.com/desgin/).
+This repository exclusively builds the pure-local offline Electron desktop client backed by local `.fd` files and local SQLite (`design-desktop-backend`). It intentionally omits cloud/server collaboration, cursor chat, peer camera following, standalone Web hosting, and HTTP/PostgreSQL collaboration backends—all Web-version and collaboration capabilities live in the standalone `futureox-design-web` repository and are mechanically blocked here by `scripts/check-repo-contracts.mjs`.
 
 ## Repository
 
 ```text
 frontend/
-├── design-client/                  React renderer and WASM for Electron and the web shell
+├── design-client/                  React renderer and WASM for the local Electron desktop shell
 ├── design-desktop/                 Electron host, native bridges, packaging
 └── design-mcp/                     Local MCP protocol adapter
 design-studio/

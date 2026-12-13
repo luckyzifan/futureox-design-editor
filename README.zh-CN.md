@@ -126,15 +126,15 @@ Windows 上 WebView 就是 Electron 的 Chromium，不需要额外显示库。`b
 
 [桌面使用方式](docs/USAGE.zh-CN.md) · [桌面开发与构建](frontend/design-desktop/README.md#develop-and-test) · [本地 MCP](frontend/design-mcp/README.md)
 
-### 云端协作
+### 纯本地桌面定位（无协作、无 Web 服务端）
 
-桌面默认使用本机 SQLite。在「设置 → 保存与范围」启用云端协作，填写服务地址和工作区令牌，再从「服务器工作区」打开设计。Web 应用和 PostgreSQL 服务在 [futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server) 维护。站点是 [futureox.com/desgin](https://futureox.com/desgin/)。
+本仓库仅构建**纯本地离线的 Electron 桌面客户端**与本机 SQLite 工作区（`design-desktop-backend`），不包含任何云端协作、服务器工作区、光标聊天、同伴视角跟随或 Web 版本前后端代码。独立浏览器 Web 编辑器与 PostgreSQL/HTTP 协作服务端已全部拆分至独立的 `futureox-design-web` 仓库维护，并由 `scripts/check-repo-contracts.mjs`（`pure-local-desktop-only` 规则）做硬性门禁拦截。
 
 ## 仓库结构
 
 ```text
 frontend/
-├── design-client/                  Electron 与网页外壳共用的 React 渲染器和 WASM
+├── design-client/                  本地 Electron 桌面客户端专用的 React 渲染器与 WASM
 ├── design-desktop/                 Electron 宿主、原生桥接与打包
 └── design-mcp/                     本地 MCP 协议适配
 design-studio/

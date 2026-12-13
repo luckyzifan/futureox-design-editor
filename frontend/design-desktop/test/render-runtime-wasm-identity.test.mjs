@@ -81,9 +81,9 @@ test('copy rejects generated/public divergence introduced after identity capture
   await assert.rejects(copyProductionPublic(path.join(root, 'frontend/design-client/public'), path.join(root, 'dist'), copyIdentity(root, value.producerWasmInputSha256)), /WASM/)
 })
 test('copy without an expected identity preserves the explicit unverified path', async t => {
-  const root = await fixture(t, { 'frontend/design-client/public/manifest.webmanifest': '{}' })
+  const root = await fixture(t, { 'frontend/design-client/public/fonts/OFL.txt': 'OFL' })
   await copyProductionPublic(path.join(root, 'frontend/design-client/public'), path.join(root, 'dist'))
-  assert.equal(await readFile(path.join(root, 'dist/manifest.webmanifest'), 'utf8'), '{}')
+  assert.equal(await readFile(path.join(root, 'dist/fonts/OFL.txt'), 'utf8'), 'OFL')
 })
 
 test('post-copy guard checks actual output bytes, not merely the unchanged input', async t => {
@@ -105,7 +105,7 @@ test('production plugin passes captured identity to its real writeBundle copy', 
   await assert.rejects(plugin.writeBundle(), /WASM/)
 })
 test('expected identity rejects missing or invalid public WASM rather than silently disabling checks', async t => {
-  const root = await fixture(t, { 'frontend/design-client/public/manifest.webmanifest': '{}' })
+  const root = await fixture(t, { 'frontend/design-client/public/fonts/OFL.txt': 'OFL' })
   const source = path.join(root, 'frontend/design-client/public')
   await assert.rejects(copyProductionPublic(source, path.join(root, 'dist'), copyIdentity(root)))
   await assert.rejects(copyProductionPublic(source, path.join(root, 'dist'), copyIdentity(root, 'invalid')), /expected public WASM hash/)

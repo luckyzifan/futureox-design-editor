@@ -30,7 +30,6 @@ import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { requestBatchRename } from './batch-rename-session'
 import { usePageNameDialog } from './PageNameDialog'
-import { CloudWorkspacePanel } from './CloudWorkspacePanel'
 import { ReviewsPanel } from './ReviewsPanel'
 import { createSpecification } from './specifications'
 import type { SketchInspection } from './sketch-inspection'
@@ -568,31 +567,7 @@ test('#2810.4 DesktopLeaveDialog, BatchRenameDialog, SketchDistributionDialog CS
   expect(document.body.querySelector('.remote-modal .remote-actions')).toBeTruthy()
   expect(document.body.querySelector('.remote-modal .dialog-actions')).toBeNull()
 
-  // 5) CloudWorkspacePanel uses inert + renders disconnected guidance & settings CTA.
-  const openSettings = vi.fn()
-  const otherEl = document.createElement('div')
-  document.body.append(otherEl)
-  await act(async () => root.render(
-    <CloudWorkspacePanel
-      workspace={{ list: async () => [], open: async () => { throw new Error() }, disconnect: () => {} } as never}
-      status={{ connected: false, phase: 'idle' } as never}
-      documentId="d1"
-      canSync={false}
-      locale="en"
-      onOpen={async () => false}
-      onSync={async () => {}}
-      onOpenSettings={openSettings}
-      onClose={() => {}}
-    />,
-  ))
-  expect(otherEl.hasAttribute('inert')).toBe(true)
-  expect(mount.querySelector('.dialog-body')?.textContent).toContain('Server workspace is not connected')
-  const settingsCta = [...mount.querySelectorAll('button')].find(b => b.textContent === 'Open settings…')!
-  await act(async () => { settingsCta.click() })
-  expect(openSettings).toHaveBeenCalledOnce()
-  otherEl.remove()
-
-  // 6) ReviewsPanel English pending draft notice.
+  // 5) ReviewsPanel English pending draft notice.
   const notifySpy = vi.spyOn(editor, 'notify')
   editor.set({
     tool: 'comments',

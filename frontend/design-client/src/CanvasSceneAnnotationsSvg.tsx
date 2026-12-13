@@ -2,7 +2,6 @@ import React from 'react'
 import type { CanvasCamera } from './canvas-camera'
 import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
-import type { LocalCursorChat, LocalPeer } from './desktop'
 import type { Editor, EditorState } from './engine'
 import type { CanvasSceneSnapshots } from './canvas-scene-snapshots'
 import { apply, matrixString, type scene, worldMatrix } from './geometry'
@@ -61,8 +60,6 @@ export function CanvasSceneAnnotationsSvg({
   utilityOverlay,
   utilityPins,
   cursor,
-  peers,
-  cursorChats,
   widthNode,
   widthHandles,
   onStartWidth,
@@ -107,8 +104,6 @@ export function CanvasSceneAnnotationsSvg({
   utilityOverlay: React.ReactNode
   utilityPins: React.ReactNode
   cursor: Point | null
-  peers: readonly LocalPeer[]
-  cursorChats: ReadonlyMap<string, LocalCursorChat> | undefined
   widthNode: DesignNode | null
   widthHandles: readonly StrokeHandle[]
   onStartWidth: (e: React.PointerEvent, h: StrokeHandle, side: 'left' | 'right') => void
@@ -342,45 +337,6 @@ export function CanvasSceneAnnotationsSvg({
           />
         )}
         {utilityPins}
-        {peers
-          .filter((p) => p.documentId === state.doc.id && p.pageId === state.page && p.selection.length > 0)
-          .flatMap((p) => {
-            const peerEntries = currentScene.selected(p.selection)
-            return peerEntries.map((e) => (
-              <rect
-                key={`${p.id}:${e.id}`}
-                data-peer-selection={e.id}
-                x={e.bounds.x}
-                y={e.bounds.y}
-                width={e.bounds.width}
-                height={e.bounds.height}
-                fill="none"
-                stroke="#a355e8"
-                strokeWidth={1.5 / zoom}
-                pointerEvents="none"
-              />
-            ))
-          })}
-        {peers
-          .filter((p) => p.documentId === state.doc.id && p.pageId === state.page && p.cursor)
-          .map((p) => {
-            const chat = uiMode === 'figma' ? cursorChats?.get(p.id) : undefined
-            return (
-              <g key={p.id} data-peer-id={p.id} pointerEvents="none" transform={`translate(${p.cursor![0]} ${p.cursor![1]}) scale(${1 / zoom})`}>
-                <path d="M0 0 L0 16 L5 11 L10 21 L14 19 L9 9 L16 8 Z" fill="#a355e8" stroke="white" />
-                <text x={16} y={24} fontSize={11} fill="#8b3ccd">
-                  {p.name}
-                </text>
-                {chat?.documentId === state.doc.id && chat.pageId === state.page && chat.expiresAt > Date.now() && (
-                  <foreignObject x={16} y={29} width={242} height={80}>
-                    <div className="canvas-peer-chat" data-testid="peer-cursor-chat">
-                      {chat.text}
-                    </div>
-                  </foreignObject>
-                )}
-              </g>
-            )
-          })}
         {!hidePanChrome &&
           widthNode &&
           widthHandles.map((h) => {

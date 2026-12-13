@@ -14,7 +14,6 @@ import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { createDesignSkillsHost } from './skills-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
-import { createCloudCollaboration, setCloudPresentationLocale } from './cloud-collaboration.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
@@ -103,7 +102,6 @@ import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
-import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.mjs'
 
 // V8 compile cache for the host module graph. Warm launches reuse compiled
 // bytecode instead of re-parsing every host module. Best-effort by design: an
@@ -112,7 +110,6 @@ import { createLocalCursorChat, validCursorChatText } from './local-cursor-chat.
 try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 
 let interfaceLocale = detectSystemLocale(app)
-setCloudPresentationLocale(interfaceLocale)
 let explicitInterfaceLocale = false
 let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
@@ -849,18 +846,6 @@ function registerMethods(prefix, target, specs, exclusiveOperation = false) {
     register(`${prefix}-${suffix}`, noArg ? () => target[method]() : value => target[method](value), exclusiveOperation)
   }
 }
-const cloud = createCloudCollaboration({
-  root: () => app.getPath('userData'),
-  safeStorage,
-  documentLimit: DOCUMENT_BYTE_LIMIT,
-  allowInsecureLoopback: !app.isPackaged && process.env.CORE_ALLOW_INSECURE_CLOUD_LOOPBACK === '1',
-  findLocalMutation: async (id, mutationId) =>
-    (await backend.request('workspace.mutationRevision', { id, mutationId })).revision,
-})
-registerMethods('cloud', cloud, [
-  ['status', 'status', true], 'configure', 'request', 'cancel',
-  ['read-cursor', 'readCursor'], ['write-cursor', 'writeCursor'],
-])
 // Renderer may choose presentation only. register retains current-window sender validation.
 const designAi = createDesignAiHost()
 registerMethods('design-ai', designAi, [['status', 'status', true], 'configure', 'run', 'cancel'])
@@ -925,7 +910,6 @@ register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   explicitInterfaceLocale = true
   interfaceLocale = value
-  setCloudPresentationLocale(value)
   try { await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
   if (window && !window.isDestroyed?.()) {
     window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
@@ -1304,13 +1288,6 @@ register('workspace-root-activate', rootAction(async value => {
   return activateWorkspaceRoot(request.selectionId)
 }), 'workspace-root')
 register('live-initial',()=>({status:'ok',documentId:initialWorkspaceId||null,sessionId:localSessionId}),false)
-const localCursorChat = createLocalCursorChat({
-  sessionId: localSessionId, peerDocumentId: initialWorkspaceId, parent: process,
-  deliver: message => {
-    if (interfaceMode === 'figma' && window && !window.isDestroyed() && rendererReady)
-      window.webContents.send('design-desktop:cursor-chat', message)
-  },
-})
 if (peerWindowId !== undefined && process.connected) {
   process.on('message', value => {
     const lifecycle = parsePeerLifecycleMessage(value)
@@ -1321,12 +1298,9 @@ if (peerWindowId !== undefined && process.connected) {
       if (window && !window.isDestroyed()) window.close()
       else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
       else void shutdown()
-      return
     }
-    localCursorChat.receiveFromParent(value)
   })
 }
-let chatViewRequest = 0
 register('live-claim-write',async value=>{
   const request=record(value,['documentId']);workspaceIdentity(request.documentId)
   const result=await backend.request('workspace.claimWrite',{id:localSessionId,documentId:request.documentId})
@@ -1353,22 +1327,12 @@ register('file-release',async value=>{
 register('live-observe',async value=>{
   const request=record(value,['documentId','pageId','view','cursor','selection','viewHash'])
   if(request.viewHash!==undefined&&(typeof request.viewHash!=='string'||request.viewHash.length>128))throw new Error('Invalid local view version')
-  const viewRequest = ++chatViewRequest
   const result=await backend.request('workspace.observe',{
     control:{messageType:'subscribe',view_name:'workspace',view_hash:typeof request.viewHash==='string'?request.viewHash:''},
     presence:{id:localSessionId,name:desktopText[interfaceLocale].localWindowName(localSessionId.slice(0,4)),documentId:request.documentId,pageId:request.pageId,view:request.view,cursor:request.cursor??null,selection:request.selection},
   })
-  if (viewRequest === chatViewRequest) localCursorChat.setView(request.documentId, request.pageId)
   return {status:'ok',...result}
 },false)
-register('live-cursor-chat', value => {
-  const request = record(value, ['text', 'documentId', 'pageId'])
-  if (!validCursorChatText(request.text)) throw new TypeError('Invalid cursor chat text')
-  if (closePending || quitRequested || interfaceMode !== 'figma' && request.text) return { status: 'cancelled' }
-  // These IDs only reject stale renderers. The relay scopes the recipients
-  // using the document grant recorded when each local window was opened.
-  return localCursorChat.post(request.text, request) ? { status: 'ok' } : { status: 'cancelled' }
-}, false)
 register('live-new-window',async value=>{
   const request=record(value,['id']);workspaceIdentity(request.id)
   // All peer processes are direct children of the main host, so its close gate
@@ -1386,7 +1350,6 @@ register('live-new-window',async value=>{
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
     localChildren.add(child)
-    localCursorChat.attach(child, id, request.id)
     child.once('exit', () => {
       localChildren.delete(child)
       sweepOrphanedLocalWindowProfiles(workspaceRoot)
@@ -2769,7 +2732,6 @@ else {
       } else if (!explicitInterfaceLocale) {
         interfaceLocale = detectSystemLocale(app, interfaceLocale)
       }
-      setCloudPresentationLocale(interfaceLocale)
       await recentDocuments.load()
       let verifiedBackend
       if (peerWindowId === undefined) {

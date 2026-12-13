@@ -34,8 +34,6 @@ import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { AutomationDialog } from './AutomationPanel'
 import { ExportAssetPreviewModal } from './App'
 import { ExportPanel } from './ExportPanel'
-import { Backend } from './persistence'
-import { CloudWorkspacePanel } from './CloudWorkspacePanel'
 import { PluginPanel } from './plugins/PluginPanel'
 import { SketchDataDialog } from './SketchDataDialog'
 import { LibraryPreview } from './SketchLibraryReplacement'
@@ -1002,37 +1000,8 @@ describe('Issue #2803: Modal a11y, focus trap, Esc, & locale / UUID leaks', () =
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  test('#2803.4 Localizes persistence/CloudWorkspacePanel, PluginPanel, SketchDataDialog, and removes UUID title in SketchLibraryReplacement', async () => {
-    // 1) persistence.ts + CloudWorkspacePanel English error message
-    await act(async () => { interfacePreference.set({ locale: 'en' }) })
-    const badCloudBridge = {
-      request: vi.fn(async () => ({ status: 'ok' as const, httpStatus: 200, data: { bad: true } })),
-      cancel: vi.fn(async () => ({ status: 'ok' as const })),
-    }
-    const backend = new Backend({ bridge: badCloudBridge as never, handle: 'h1' })
-    await expect(backend.get('doc-1')).rejects.toThrow('Invalid server document response')
-
-    const mockWorkspace = {
-      list: vi.fn(async () => []),
-      open: vi.fn(),
-      disconnect: vi.fn(),
-    }
-    await renderEl(
-      <CloudWorkspacePanel
-        workspace={mockWorkspace as never}
-        status={{ connected: true, documentId: 'doc-1', phase: 'error', revision: 1, error: '服务器文档响应无效' } as never}
-        documentId="doc-1"
-        canSync={true}
-        locale="en"
-        onOpen={async () => true}
-        onSync={async () => {}}
-        onClose={() => {}}
-      />,
-    )
-    expect(mount!.querySelector('[role="alert"]')?.textContent).toBe('Invalid server document response')
-    expect(mount!.textContent).not.toContain('服务器文档响应无效')
-
-    // 2) PluginPanel Chinese coverage summary has zero English words
+  test('#2803.4 Localizes PluginPanel, SketchDataDialog, and removes UUID title in SketchLibraryReplacement', async () => {
+    // 1) PluginPanel Chinese coverage summary has zero English words
     await act(async () => { interfacePreference.set({ locale: 'zh-CN' }) })
     const { doc } = makeDocWithRect()
     const editor = makeEditor(doc)

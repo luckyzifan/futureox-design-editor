@@ -43,14 +43,12 @@ test('Windows ICO contains genuine multi-size entries and macOS ICNS has valid c
   }
   assert.equal(offset,icns.length); assert.ok(chunks.includes('ic10'))
 })
-test('Web favicon, touch icon, manifest and editor share the original brand', async () => {
+test('Desktop renderer icons and editor share the original brand', async () => {
   const html=await readFile(path.join(client,'index.html'),'utf8')
-  for(const resource of ['branding/futureox-desgin.svg','branding/favicon.ico','branding/apple-touch-icon.png','manifest.webmanifest']) {
+  for(const resource of ['branding/futureox-desgin.svg','branding/favicon.ico','branding/apple-touch-icon.png']) {
     assert.ok(html.includes(`href="/${resource}"`)); await access(path.join(client,'public',resource))
   }
-  const manifest=JSON.parse(await readFile(path.join(client,'public/manifest.webmanifest'),'utf8'))
-  assert.equal(manifest.name,'Futureox Design')
-  for(const item of manifest.icons) await access(path.join(client,'public',item.src))
+  assert.equal(html.includes('manifest.webmanifest'), false)
   const app=await readFile(path.join(client,'src/App.tsx'),'utf8')
   assert.match(app, /className="brand-mark" src=\{webPath\('\/branding\/futureox-desgin\.svg'\)\}/)
   assert.doesNotMatch(app, /className="brand-mark">f</)

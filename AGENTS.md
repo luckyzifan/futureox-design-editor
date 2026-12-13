@@ -2,11 +2,12 @@
 
 Mechanical checks live in `node scripts/check-repo-contracts.mjs` and package test suites. Apply these domain principles when making tradeoffs:
 
-1. **Rendering correctness & exactness first**: Never trade exact export, PNG, readback, HDR, or software-reference output for interactive display optimizations. Keep experimental render flags opt-in with default-off negative controls.
-2. **Host-owned policy, never document- or caller-derived**: Execution policy, GPU budgets, and permission grants come only from trusted host configuration—never inferred from document content or caller request fields.
-3. **Fail closed & atomic**: Prefer explicit structured errors over silent skips, fallbacks, or partial mutations. Narrowing policies never widen access and never accept wildcards.
-4. **Content-free, bounded diagnostics**: Keep local telemetry/diagnostics disabled by default, memory-bounded, and free of document/node identifiers, paths, payloads, or raw error text.
-5. **Honest verification scope**: State exactly what ran; never extrapolate unit or synthetic runs into real-GPU Electron acceptance.
+1. **Pure-local desktop client only (no collaboration or Web backend)**: This repository exclusively builds the pure-local offline Electron desktop client and local SQLite workspace. Never introduce cloud/server workspace sync, real-time collaboration, cursor chat, peer camera following, standalone Web PWA hosting (`manifest.webmanifest`), or Web backend services (`design-server`, `/api/design`) here—all Web and collaboration features belong strictly in the separate `futureox-design-web` repository and are blocked by `pure-local-desktop-only` in `scripts/check-repo-contracts.mjs`.
+2. **Rendering correctness & exactness first**: Never trade exact export, PNG, readback, HDR, or software-reference output for interactive display optimizations. Keep experimental render flags opt-in with default-off negative controls.
+3. **Host-owned policy, never document- or caller-derived**: Execution policy, GPU budgets, and permission grants come only from trusted host configuration—never inferred from document content or caller request fields.
+4. **Fail closed & atomic**: Prefer explicit structured errors over silent skips, fallbacks, or partial mutations. Narrowing policies never widen access and never accept wildcards.
+5. **Content-free, bounded diagnostics**: Keep local telemetry/diagnostics disabled by default, memory-bounded, and free of document/node identifiers, paths, payloads, or raw error text.
+6. **Honest verification scope**: State exactly what ran; never extrapolate unit or synthetic runs into real-GPU Electron acceptance.
 
 ## Verification Commands
 

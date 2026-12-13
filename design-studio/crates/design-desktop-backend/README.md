@@ -4,8 +4,9 @@ This Rust sidecar serves the Electron application over local stdio. It reuses
 `futureox-design-kernel` for document validation. When main passes
 `--workspace-db`, SQLite stores local revisions and their embedded resources.
 A separate catalog database indexes portable design files. The native `.fd`
-format, legacy `.forma` files and recovery have separate routes. The desktop
-host manages optional collaboration. Architecture
+format, legacy `.forma` files and recovery have separate routes. This desktop
+repository is strictly pure-local and offline-first (no cloud collaboration or
+web server backend). Architecture
 
 ## Build and run
 

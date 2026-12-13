@@ -81,20 +81,6 @@ export type WorkspaceSaveDelta = {
   upsertedNodes?: Record<string, import('./model').DesignNode>
   deletedNodes?: string[]
 }
-export type DesktopCloudStatus = { enabled: boolean; baseUrl?: string; handle?: string; remembersToken: boolean }
-export type DesktopCloudCursor = {
-  revision: number
-  pending?: { localRevision: number; requestId: string }
-  applying?: { revision: number; mutationId: string }
-}
-export interface DesktopCloudBridge {
-  status(): Promise<DesktopResult<DesktopCloudStatus>>
-  configure(request: { enabled: boolean; baseUrl?: string; token?: string }): Promise<DesktopResult<DesktopCloudStatus>>
-  request(request: { handle: string; callId: string; method: string; target: string; body?: string }): Promise<DesktopResult<{ httpStatus: number; data: unknown }>>
-  cancel(request: { handle: string; callId: string }): Promise<DesktopResult>
-  readCursor(request: { handle: string; id: string }): Promise<DesktopResult<{ cursor: DesktopCloudCursor | null }>>
-  writeCursor(request: { handle: string; id: string; cursor: DesktopCloudCursor }): Promise<DesktopResult>
-}
 export type WorkspaceRootSelection = { selectionId: string; displayName: string; isDefault: boolean }
 export interface WorkspaceRootBridge {
   status(): Promise<DesktopResult<{ displayName: string; isDefault: boolean; canSwitch: boolean }>>
@@ -185,7 +171,6 @@ export interface LargeDocumentBridge {
   close(request:LargeDocumentRequest):Promise<DesktopResult>
 }
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
-export type LocalCursorChat = { sessionId: string; documentId: string; pageId: string; text: string; expiresAt: number }
 /** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
 export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
 /** design-kernel `GpuMemoryBreakdown` serde camelCase 导出(E6 四桶台账)。 */
@@ -476,10 +461,6 @@ export interface DesktopBridge {
     openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
     claimWrite?(value:{documentId:string}):Promise<DesktopResult<{writable:boolean}>>
   }
-  readonly cursorChat?: {
-    post(value: { text: string; documentId: string; pageId: string }): Promise<DesktopResult>
-    onMessage(listener: (message: LocalCursorChat) => void): () => void
-  }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
@@ -545,7 +526,6 @@ export interface DesktopBridge {
   readonly workspace?: WorkspaceBridge
   /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
   readonly source?: SourceFileBridge
-  readonly cloud?: DesktopCloudBridge
   readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: Omit<DesktopClipboard, 'pngScale' | 'figma' | 'figmaMeta'>): Promise<DesktopResult> }
   readonly version: 1
   readonly pluginUi?: {
