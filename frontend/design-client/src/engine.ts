@@ -2317,7 +2317,13 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  updatePointNetwork(id: string, network: Network, selected: string[], label: string) {
+  updatePointNetwork(
+    id: string,
+    network: Network,
+    selected: string[],
+    label: string,
+    after?: (draft: DesignDocument, node: DesignNode) => void,
+  ) {
     const state = this.state
     if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
         state.doc.nodes[id]?.kind !== 'vector' || state.busy || this.interactionActive ||
@@ -2328,7 +2334,10 @@ export class Editor {
       before: { editingVertex: state.editingVertex, editingVertices: [...(state.editingVertices ?? [])] },
       after: { editingVertex: primary, editingVertices: [...selected] },
     }
-    return this.change(label, doc => { doc.nodes[id].network = network },
+    return this.change(label, doc => {
+      doc.nodes[id].network = network
+      after?.(doc, doc.nodes[id])
+    },
       undefined, [id], 'user', patchCategory({ network }), undefined, false, undefined, pointEdit).status === 'committed'
   }
   update(

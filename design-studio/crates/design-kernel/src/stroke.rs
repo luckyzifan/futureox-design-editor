@@ -9,6 +9,7 @@ pub use profile::{
     WidthPoint, allowance_scale, default_miter_limit, expand, handles, is_default_miter_limit,
     maximum_width, validate, MITER_LIMIT_MAX,
 };
+pub(crate) use profile::expand_clipped_to_fill;
 fn polygon(mut points: Vec<Point>) -> Contour {
     if area(&points) < 0. {
         points.reverse();
@@ -713,7 +714,6 @@ pub(crate) fn expand_network_with_zero_seams(
     }
     let mut used = HashSet::new();
     let mut out = Vec::new();
-    let half_width = stroke.width * if stroke.align == "center" { 0.5 } else { 1. } + dilation;
     for (start, mut h) in starts {
         if used.contains(&h.0) {
             continue;
@@ -740,6 +740,8 @@ pub(crate) fn expand_network_with_zero_seams(
                 break;
             }
         }
+        let half_width =
+            stroke.width * if stroke.align == "center" || !closed { 0.5 } else { 1. } + dilation;
         if walk.iter().min_by_key(|cand| cand.0).is_some_and(|cand| cand.1) {
             walk.reverse();
             for cand in &mut walk {

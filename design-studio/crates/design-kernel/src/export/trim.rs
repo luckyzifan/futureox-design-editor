@@ -63,6 +63,7 @@ pub(super) fn fit(
     engine: &mut crate::Engine,
     mut request: super::RegionRequest,
     fit: Fit,
+    bit_depth: Option<u8>,
 ) -> Result<Vec<u8>, String> {
     let requested = super::region_plan(request.bounds, request.scale)?;
     request.scale = 1.;
@@ -87,7 +88,7 @@ pub(super) fn fit(
     if u64::from(planned.width) * u64::from(planned.height) > fit.remaining_pixels {
         return Err("Export batch exceeds its pixel budget".into());
     }
-    engine.render_region_png(&request)
+    engine.render_region_png_with_depth(&request, bit_depth)
 }
 
 pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {

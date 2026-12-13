@@ -145,3 +145,88 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     if (target === 'section') prunePrototypeReferences(doc, draft, ids)
   }, roots)
 }
+
+/** Convert all unlocked, convertible groups on the current page (including
+ * nested groups inside frames, sections, or outer groups) to frames in one
+ * undoable step. Locked groups are skipped without blocking unlocked ones or
+ * hijacking the selection. */
+export function convertPageGroupsToFrames(editor: Editor): boolean {
+  const { doc, page } = editor.state
+  const { uiMode, locale } = interfacePreference.getSnapshot()
+  if (uiMode !== 'sketch') return false
+  const en = locale === 'en'
+  const parents = editor.parentMap(doc)
+  const pageRoots = doc.pages.find(entry => entry.id === page)?.children ?? []
+  const convertible: string[] = []
+  const flagsById = new Map<string, Record<string, unknown>>()
+  const visit = (id: string) => {
+    const n = doc.nodes[id]
+    if (!n || n.locked || n.component || n.componentSet || n.instance || n.instanceOrigin || n.booleanOperation) return
+    for (const childId of n.children) visit(childId)
+    if (n.kind !== 'group') return
+    const parentNode = doc.nodes[parents.get(id) ?? '']
+    if (!canChangeSketchContainer(doc, n, parentNode, 'frame')) return
+    const flags = readLayerFlags(doc, n)
+    if (!flags || n.layout?.mode === 'grid' ||
+        (hasSketchSmartLayout(doc, n) && readSketchSmartLayoutDirection(doc, n) === 'none')) return
+    flagsById.set(id, flags)
+    convertible.push(id)
+  }
+  for (const id of pageRoots) visit(id)
+  if (!convertible.length) {
+    editor.notify(en ? 'This page has no groups to convert.' : '当前页面没有可转换的编组。')
+    return false
+  }
+  const stacks = convertible.filter(id => {
+    const mode = doc.nodes[id].layout?.mode
+    return mode === 'horizontal' || mode === 'vertical'
+  })
+  let remove: ReturnType<typeof prepareLayoutRemove> | undefined
+  try {
+    if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true }, true)
+  } catch (error) {
+    if (!(error instanceof SelectionCommandError)) throw error
+    editor.notify(error.message)
+    return false
+  }
+  // `convertible` is collected in post-order (innermost groups first) so
+  // rebasing each group's bounds onto the live draft composes cleanly even
+  // when a group is nested inside another group.
+  const result = editor.change('将编组转换为画框', draft => {
+    if (remove) {
+      applyLayoutRemove(draft, remove)
+      for (const id of remove.changedIds) {
+        for (const childId of doc.nodes[id].children) {
+          const sizing = doc.nodes[childId].sizing
+          if (sizing) draft.nodes[childId].sizing = { ...sizing }
+        }
+      }
+    }
+    for (const id of convertible) {
+      const n = draft.nodes[id], source = doc.nodes[id], flags = { ...flagsById.get(id)! }
+      if (n.children.length) {
+        const box = containerContentBounds(draft, id, parents)
+        const rebased = frameCropPatches(draft, id, {
+          transform: multiply(n.transform, translate(box.x, box.y)),
+          width: Math.max(0.01, box.width),
+          height: Math.max(0.01, box.height),
+        })
+        for (const [child, patch] of Object.entries(rebased)) Object.assign(draft.nodes[child], patch)
+      }
+      const code = clippingCode(source, flags)
+      if (automaticName(source, 'group', flags)) n.name = names.frame[en ? 1 : 0]
+      if (source.layout?.mode === 'horizontal' || source.layout?.mode === 'vertical') {
+        captureStackPadding(source, flags)
+        suspendSketchContainerFit(draft, n, source)
+      }
+      flags.clippingBehavior = code
+      delete flags.groupBehavior
+      setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))
+      n.kind = 'frame'
+      n.clip = code !== 2
+      delete n.graphic
+      if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
+    }
+  })
+  return result.status === 'committed'
+}

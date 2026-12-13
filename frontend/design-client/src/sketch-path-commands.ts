@@ -168,6 +168,35 @@ export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode
   return sequential
 }
 
+const AUTOMATIC_SCISSORS_NAMES = new Set([
+  'Rectangle', 'Oval', 'Ellipse', 'Triangle', 'Polygon', 'Star', 'Line', 'Shape', 'Vector', 'Path',
+  '矩形', '椭圆', '圆形', '三角形', '多边形', '星形', '直线', '形状', '矢量', '路径',
+])
+
+function isAutomaticScissorsName(doc: DesignDocument, node: DesignNode): boolean {
+  const raw = readSketchNodeBinding(doc, node, 'sketchLayerFlags')
+  if (raw !== undefined) {
+    try {
+      const flags = JSON.parse(raw) as Record<string, unknown>
+      if (flags && typeof flags === 'object' && flags.nameIsFixed === true) return false
+    } catch { /* ignore malformed metadata */ }
+  }
+  return AUTOMATIC_SCISSORS_NAMES.has(node.name) ||
+    /^(?:Rectangle|Oval|Ellipse|Triangle|Polygon|Star|Line|Shape|Vector|Path)\s+\d+$/i.test(node.name)
+}
+
+function readPointCornerRadii(doc: DesignDocument, node: DesignNode): number[] | undefined {
+  const raw = readSketchNodeBinding(doc, node, 'sketchPointCornerRadii')
+  if (raw === undefined) return undefined
+  try {
+    const values: unknown = JSON.parse(raw)
+    if (Array.isArray(values) && values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+      return values
+    }
+  } catch { /* ignore malformed metadata */ }
+  return undefined
+}
+
 /** Open the contour at an existing edge, keeping the surviving native
  * point order so Sketch can export the result as an editable open path. */
 export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, edgeId: string, name: string): boolean {
@@ -190,9 +219,10 @@ export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, ed
     if (!Array.isArray(values) || !values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return false
     radii = JSON.stringify(network.vertices.map((_, at) => values[(start + at) % network.vertices.length] ?? 0))
   }
+  const shouldRename = isAutomaticScissorsName(doc, node)
   return editor.change('剪除路径段', draft => {
     const target = draft.nodes[node.id]
-    target.name = name
+    if (shouldRename) target.name = name
     target.network = network
     if (radii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', radii)
   }, [node.id]).status === 'committed'
@@ -220,15 +250,30 @@ export function closeSelectionPath(editor: Editor): boolean {
 }
 
 /** Sketch Path/Arrange > Reverse Order: swap each edge direction on a single
- * vector path, or reverse the sibling layer order of 2+ selected siblings. */
+ * vector path (keeping vertices and point corner radii aligned to traversal
+ * order), or reverse the sibling layer order of 2+ selected siblings. */
 export function reverseSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   if (reversiblePath(editor.state.doc, ids)) {
     const before = editor.state.doc
-    editor.update(ids, n => {
+    editor.update(ids, (n, draft) => {
       if (!n.network?.edges.length) return
+      const oldVertices = n.network.vertices
+      const oldIndex = new Map(oldVertices.map((vertex, index) => [vertex.id, index]))
+      const count = oldVertices.length
+      const sequentialClosed = count >= 2 && n.network.edges.length === count &&
+        n.network.edges.every((edge, index) =>
+          edge.from === oldVertices[index].id && edge.to === oldVertices[(index + 1) % count].id)
       n.network.edges = reverseEdges(n.network.edges)
+      n.network.vertices = sequentialClosed
+        ? [oldVertices[0], ...oldVertices.slice(1).reverse()]
+        : [...oldVertices].reverse()
+      const radii = readPointCornerRadii(before, before.nodes[n.id])
+      if (radii !== undefined) {
+        const mapped = n.network.vertices.map(vertex => radii[oldIndex.get(vertex.id) ?? -1] ?? 0)
+        setSketchNodeBinding(draft, n, 'sketchPointCornerRadii', JSON.stringify(mapped))
+      }
     }, '反转路径方向')
     return editor.state.doc !== before
   }
@@ -294,17 +339,25 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
   if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
       editor.state.editingVertices !== editingVertices) return true
+  const deletedIndex = layer.network.vertices.findIndex(v => v.id === vertex)
+  const existingRadii = readPointCornerRadii(doc, layer)
   const healed = deleteAndHealVertex({ ...layer.network, edges: chain.edges }, vertex)
   // The shared editor appends the bridge. Keep its position in the ordered
   // contour so the original path direction and surviving handles are retained.
   const bridge = healed.edges.pop()!
   healed.edges.splice(outgoing - 1, 0, bridge)
-  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点')
+  const nextRadii = existingRadii !== undefined && deletedIndex >= 0
+    ? existingRadii.filter((_, index) => index !== deletedIndex)
+    : undefined
+  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点',
+    nextRadii !== undefined
+      ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+      : undefined)
   return true
 }
 
 /** Split the hit segment at its midpoint while retaining the authored
- * traversal order and the selected fill regions. */
+ * traversal order, point corner radii, and the selected fill regions. */
 export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
   if (layer.kind !== 'vector' || !layer.network || layer.vectorGeometry ||
       editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
@@ -314,6 +367,7 @@ export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, e
   const from = layer.network.edges[edgeIndex].from
   const vertexIndex = layer.network.vertices.findIndex(vertex => vertex.id === from)
   if (vertexIndex < 0) return false
+  const existingRadii = readPointCornerRadii(editor.state.doc, layer)
   const network = structuredClone(layer.network)
   const midpoint = splitEdge(network, edgeId)
   const vertex = network.vertices.pop()!
@@ -324,7 +378,16 @@ export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, e
     network.filledFaces = network.filledFaces.map(face =>
       face.flatMap(id => id === edgeId ? [first.id, second.id] : [id]))
   }
-  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点')
+  let nextRadii: number[] | undefined
+  if (existingRadii !== undefined) {
+    nextRadii = [...existingRadii]
+    while (nextRadii.length < layer.network.vertices.length) nextRadii.push(0)
+    nextRadii.splice(vertexIndex + 1, 0, 0)
+  }
+  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点',
+    nextRadii !== undefined
+      ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+      : undefined)
 }
 
 function plainPathStroke(layer: DesignNode) {
@@ -340,13 +403,12 @@ function plainPathStroke(layer: DesignNode) {
   if (layer.strokes.length !== 1 || !stroke.visible || stroke.width <= 0 || stroke.align !== 'center' ||
       stroke.dash.trim() || stroke.widthProfile?.length ||
       (stroke.startMarker && stroke.startMarker !== 'none') || (stroke.endMarker && stroke.endMarker !== 'none') ||
-      stroke.paint.kind !== 'solid' || !stroke.paint.visible || stroke.paint.opacity !== 1 || stroke.paint.blend !== 'normal')
+      stroke.paint.kind !== 'solid' || !stroke.paint.visible || stroke.paint.blend !== 'normal')
     return
   // Native Sketch paints can carry full-precision RGB in an explicit color space.
-  // Keep the authored value for rendering and for the matching-stroke check.
-  if (!/^#[0-9a-f]{6}(?:ff)?$/i.test(stroke.paint.color)) {
+  if (!/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(stroke.paint.color)) {
     const color = parsePickerColor(stroke.paint.color)
-    if (!color?.editable || (color.alpha ?? 1) !== 1) return
+    if (!color?.editable) return
   }
   return stroke
 }
@@ -395,12 +457,9 @@ function planJoin(editor: Editor) {
   if (first < 0 || second < 0) return
   const bottom = doc.nodes[siblings[Math.min(first, second)]], top = doc.nodes[siblings[Math.max(first, second)]]
   const lowerStroke = plainPathStroke(bottom), upperStroke = plainPathStroke(top)
-  if (!lowerStroke || !upperStroke || top.exportSettings?.length || lowerStroke.width !== upperStroke.width ||
-      lowerStroke.cap !== upperStroke.cap || lowerStroke.join !== upperStroke.join ||
-      (lowerStroke.miterLimit ?? 4) !== (upperStroke.miterLimit ?? 4) || lowerStroke.paint.color.toLowerCase() !== upperStroke.paint.color.toLowerCase())
-    return
-  const [a, b, c, d, x, y] = bottom.transform
-  if (!bottom.transform.slice(0, 4).every((value, index) => value === top.transform[index])) return
+  if (!lowerStroke || !upperStroke || top.exportSettings?.length) return
+  const det = bottom.transform[0] * bottom.transform[3] - bottom.transform[1] * bottom.transform[2]
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) return
   const lowerScaleX = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.width : 1
   const lowerScaleY = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.height : 1
   const upperScaleX = top.bindings?.sketchNormalizedCoordinates === 'true' ? top.width : 1
@@ -418,12 +477,25 @@ function planJoin(editor: Editor) {
   const upperNetwork = scaleNetwork(top.network!, upperScaleX, upperScaleY)
   const lower = directedChain(lowerNetwork), upper = directedChain(upperNetwork)
   if (!lower || !upper || lowerNetwork.vertices.length + upperNetwork.vertices.length > 10000) return
-  const offset = apply(inverse([a, b, c, d, 0, 0]), { x: top.transform[4] - x, y: top.transform[5] - y })
-  const shift = (point: Point): Point => ({ x: point.x + offset.x, y: point.y + offset.y })
+  const topToBottom = multiply(inverse(bottom.transform), top.transform)
+  if (!topToBottom.every(Number.isFinite)) return
+  const shift = (point: Point): Point => apply(topToBottom, point)
   const coincidentMatches = [lower.start, lower.end].flatMap(from =>
-    [upper.start, upper.end].filter(to => closePoint(from, shift(to))).map(to => ({ from, to, coincident: true as const })))
-  if (coincidentMatches.length > 1) return
-  let match: { from: typeof lower.start; to: typeof upper.start; coincident: boolean } | undefined = coincidentMatches[0]
+    [upper.start, upper.end].filter(to => closePoint(from, shift(to), 1e-4)).map(to => ({ from, to, coincident: true as const })))
+  let closedMatch: { atEnd: typeof upper.start; atStart: typeof upper.start } | undefined
+  let match: { from: typeof lower.start; to: typeof upper.start; coincident: boolean } | undefined
+  if (coincidentMatches.length === 2) {
+    const [m0, m1] = coincidentMatches
+    if (m0.from.id === m1.from.id || m0.to.id === m1.to.id) return
+    const atEnd = m0.from.id === lower.end.id ? m0.to : m1.to
+    const atStart = m0.from.id === lower.start.id ? m0.to : m1.to
+    closedMatch = { atEnd, atStart }
+    match = { from: lower.end, to: atEnd, coincident: true }
+  } else if (coincidentMatches.length > 2) {
+    return
+  } else {
+    match = coincidentMatches[0]
+  }
   if (!match) {
     let bestDistance = Infinity
     for (const from of [lower.start, lower.end]) {
@@ -442,10 +514,10 @@ function planJoin(editor: Editor) {
   const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
   const points = [...upperNetwork.vertices, ...handles]
   // Compare both control handles and anchors in the common parent space.
-  if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point))) ||
+  if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point), 1e-4)) ||
       hasPathAttachments(doc, ids))
     return
-  return { parentId, page, bottom, top, lower, upper, lowerNetwork, upperNetwork, shift, match }
+  return { parentId, page, bottom, top, lower, upper, lowerNetwork, upperNetwork, shift, match, closedMatch }
 }
 
 export function canJoinSelectionPaths(editor: Editor): boolean {
@@ -461,37 +533,63 @@ function unusedId(id: string, used: Set<string>) {
 export function joinSelectionPaths(editor: Editor): boolean {
   const plan = planJoin(editor)
   if (!plan) return false
-  const { bottom, top, lower, upper, lowerNetwork, upperNetwork, match, shift, parentId, page } = plan
-  const joinedVertices = [...lowerNetwork.vertices]
-  const vertexIds = new Set(joinedVertices.map(vertex => vertex.id))
+  const { bottom, top, lower, upper, lowerNetwork, upperNetwork, match, closedMatch, shift, parentId, page } = plan
+  const vertexById = new Map<string, { id: string; x: number; y: number }>()
+  for (const vertex of lowerNetwork.vertices) vertexById.set(vertex.id, vertex)
+  const vertexIds = new Set(lowerNetwork.vertices.map(vertex => vertex.id))
   const remapped = new Map<string, string>()
-  if (match.coincident) remapped.set(match.to.id, match.from.id)
+  if (closedMatch) {
+    remapped.set(closedMatch.atEnd.id, lower.end.id)
+    remapped.set(closedMatch.atStart.id, lower.start.id)
+  } else if (match.coincident) {
+    remapped.set(match.to.id, match.from.id)
+  }
   const curveModes = { ...lowerNetwork.curveModes }
   for (const vertex of upperNetwork.vertices) {
-    if (match.coincident && vertex.id === match.to.id) continue
+    if (remapped.has(vertex.id)) continue
     const id = unusedId(vertex.id, vertexIds)
     remapped.set(vertex.id, id)
-    joinedVertices.push({ id, ...shift(vertex) })
+    vertexById.set(id, { id, ...shift(vertex) })
     const mode = upperNetwork.curveModes?.[vertex.id]
     if (mode) curveModes[id] = mode
   }
-  const append = match.from.id === lower.end.id
+  const append = closedMatch ? true : match.from.id === lower.end.id
   const reverse = append ? match.to.id === upper.end.id : match.to.id === upper.start.id
   const edgeIds = new Set(lower.edges.map(edge => edge.id))
   const mapped = (reverse ? reverseEdges(upper.edges) : upper.edges).map(edge => ({
     id: unusedId(edge.id, edgeIds), from: remapped.get(edge.from)!, to: remapped.get(edge.to)!,
     ...(edge.c1 ? { c1: shift(edge.c1) } : {}), ...(edge.c2 ? { c2: shift(edge.c2) } : {}),
   }))
-  const bridge = match.coincident ? [] : [{
+  const bridge = closedMatch || match.coincident ? [] : [{
     id: unusedId(uid(), edgeIds),
     from: append ? lower.end.id : remapped.get(match.to.id)!,
     to: append ? remapped.get(match.to.id)! : lower.start.id,
   }]
+  const edges = append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges]
+  // Build vertices strictly along the directed edge chain so subsequent
+  // Close Path / Scissors / Midpoint operations see an ordered contour.
+  const orderedVertices = edges.map(edge => vertexById.get(edge.from)!)
+  if (!closedMatch) {
+    orderedVertices.push(vertexById.get(edges[edges.length - 1].to)!)
+  }
   const network: Network = {
     ...lowerNetwork,
-    vertices: joinedVertices,
-    edges: append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges],
+    vertices: orderedVertices,
+    edges,
     ...(Object.keys(curveModes).length ? { curveModes } : {}),
+  }
+  // Remap point corner radii if either operand carried them.
+  const lowerRadii = readPointCornerRadii(editor.state.doc, bottom)
+  const upperRadii = readPointCornerRadii(editor.state.doc, top)
+  let joinedRadii: number[] | undefined
+  if (lowerRadii !== undefined || upperRadii !== undefined) {
+    const radiusById = new Map<string, number>()
+    if (lowerRadii) lowerNetwork.vertices.forEach((v, i) => radiusById.set(v.id, lowerRadii[i] ?? 0))
+    if (upperRadii) upperNetwork.vertices.forEach((v, i) => {
+      const targetId = remapped.get(v.id)
+      if (targetId && !radiusById.has(targetId)) radiusById.set(targetId, upperRadii[i] ?? 0)
+    })
+    joinedRadii = orderedVertices.map(v => radiusById.get(v.id) ?? 0)
   }
   // The authored frame must include both sides of the new path. Measure the
   // actual curve in the retained layer's basis and keep its world pose.
@@ -517,6 +615,7 @@ export function joinSelectionPaths(editor: Editor): boolean {
     retained.height = Math.max(0.01, box.height)
     retained.transform = multiply(bottom.transform, translate(box.x, box.y))
     retained.bindings = Object.keys(bindings).length ? bindings : undefined
+    if (joinedRadii !== undefined) setSketchNodeBinding(doc, retained, 'sketchPointCornerRadii', JSON.stringify(joinedRadii))
     const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
     if (metadata && top.id in metadata) delete metadata[top.id]
     siblings.splice(siblings.indexOf(top.id), 1)

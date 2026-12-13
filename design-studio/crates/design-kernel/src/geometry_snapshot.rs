@@ -55,6 +55,7 @@ pub(crate) struct Prepared {
     pub(crate) fill: Arc<Vec<Contour>>,
     pub(crate) fill_program_bounds:Rect,
     pub(crate) strokes: Vec<Arc<Vec<Contour>>>,
+    pub(crate) open_strokes: Vec<Arc<Vec<Contour>>>,
     pub(crate) stroke_program_bounds:Vec<Rect>,
     pub(crate) bounds: Rect,
     pub(crate) halo: i32,
@@ -64,7 +65,7 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn culled(matrix: Transform, fill: Arc<Vec<Contour>>) -> Self {
         Self { support_culled: false, subtree_cullable: false, leaf_guard_bounds: None, fill_bounds: None, matrix, fill,
-            fill_program_bounds: Rect::default(), strokes: Vec::new(), stroke_program_bounds: Vec::new(),
+            fill_program_bounds: Rect::default(), strokes: Vec::new(), open_strokes: Vec::new(), stroke_program_bounds: Vec::new(),
             bounds: Rect::default(), halo: 0, segments: 0 }
     }
 }
@@ -182,6 +183,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                     fill: Arc::new(Vec::new()),
                     fill_program_bounds: Rect::default(),
                     strokes: Vec::new(),
+                    open_strokes: Vec::new(),
                     stroke_program_bounds: Vec::new(),
                     bounds: Rect::default(),
                     halo: 0,
@@ -220,6 +222,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 fill: Arc::clone(&wide.fill),
                 fill_program_bounds: wide.fill_program_bounds,
                 strokes: wide.strokes.clone(),
+                open_strokes: wide.open_strokes.clone(),
                 stroke_program_bounds: wide.stroke_program_bounds.clone(),
                 bounds: Rect::default(),
                 halo: 0,
@@ -258,7 +261,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let culled = leaf_outside.unwrap_or_else(|| support.is_some_and(|(index, camera)| index.culls(id, camera, guard)));
     if culled {
         prepared.insert(id.to_owned(),Prepared{support_culled:true,subtree_cullable:own_cullable,leaf_guard_bounds:None,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
-            fill_program_bounds:Rect::default(),strokes:Vec::new(),stroke_program_bounds:Vec::new(),bounds:Rect::default(),halo:0,segments:0});
+            fill_program_bounds:Rect::default(),strokes:Vec::new(),open_strokes:Vec::new(),stroke_program_bounds:Vec::new(),bounds:Rect::default(),halo:0,segments:0});
         return Ok(Rect::default());
     }
     let scale = matrix.max_scale().max(1e-6);
@@ -278,7 +281,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                         && i64::from(bounds.h) < 536_000_000)
                         .then_some(early_bounds);
                     prepared.insert(id.to_owned(),Prepared{support_culled:false,subtree_cullable:own_cullable,leaf_guard_bounds:cached_sb,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
-                        fill_program_bounds:Rect::default(),strokes:Vec::new(),stroke_program_bounds:Vec::new(),
+                        fill_program_bounds:Rect::default(),strokes:Vec::new(),open_strokes:Vec::new(),stroke_program_bounds:Vec::new(),
                         bounds:Rect::default(),halo:0,segments:0});
                     return Ok(Rect::default());
                 }
@@ -311,7 +314,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                     if wide_culled || bounds.expand(padding.saturating_add(subtree_effect_halo(doc, n, matrix))).intersect(guard).empty() {
                         if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bounds); }
                         prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
-                            fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
+                            fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),open_strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
                         return Ok(Rect::default());
                     }
                 }
@@ -332,7 +335,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         if bound.intersect(guard).empty() {
             if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bound); }
             prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
-                fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
+                fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),open_strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
             return Ok(Rect::default());
         }
     }
@@ -389,6 +392,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 fill: Arc::new(Vec::new()),
                 fill_program_bounds:Rect::default(),
                 strokes: Vec::new(),
+                open_strokes: Vec::new(),
                 stroke_program_bounds:Vec::new(),
                 bounds: Rect::default(),
                 halo: 0,
@@ -455,21 +459,35 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         let fill_program_bounds = bound.expand(1);
         (Arc::new(fill), bound, fill_program_bounds)
     };
-    let (strokes, stroke_program_bounds) = if let Some(wide) = wide_built
+    let (strokes, open_strokes, stroke_program_bounds) = if let Some(wide) = wide_built
         .filter(|wide| wide.strokes.len() == n.strokes.len() && wide.stroke_program_bounds.len() == n.strokes.len())
     {
-        for (outline, &sb) in wide.strokes.iter().zip(&wide.stroke_program_bounds) {
-            if !outline.is_empty() && !sb.empty() {
+        for ((outline, open), &sb) in wide.strokes.iter().zip(
+            wide.open_strokes.iter().map(Some).chain(std::iter::repeat(None)),
+        ).zip(&wide.stroke_program_bounds) {
+            if (!outline.is_empty() || open.is_some_and(|o| !o.is_empty())) && !sb.empty() {
                 bound = bound.union(sb.expand(-1));
             }
         }
-        (wide.strokes.clone(), wide.stroke_program_bounds.clone())
+        (wide.strokes.clone(), wide.open_strokes.clone(), wide.stroke_program_bounds.clone())
     } else {
         let mut strokes = Vec::new();
+        let mut open_strokes: Vec<Arc<Vec<Contour>>> = Vec::new();
         let mut stroke_program_bounds = Vec::new();
+        let has_open_subpath = !fill_path.commands.is_empty()
+            && stroke_path
+                .commands
+                .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                .any(|contour| {
+                    !contour.is_empty()
+                        && !matches!(contour.last(), Some(crate::path::Command::Close))
+                });
         for s in &n.strokes {
             if !crate::individual_stroke::stroke_has_ink(n, s) {
                 strokes.push(Arc::new(Vec::new()));
+                if !open_strokes.is_empty() {
+                    open_strokes.push(Arc::new(Vec::new()));
+                }
                 stroke_program_bounds.push(Rect::default());
                 continue;
             }
@@ -478,8 +496,42 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             } else {
                 0.125 / scale
             };
-            let outline = if let Some(weights) = crate::individual_stroke::weights_for(n, s) {
-                crate::individual_stroke::device_outline(n, s, matrix, scale, compatible, weights)?
+            let (outline, open_outline) = if let Some(weights) = crate::individual_stroke::weights_for(n, s) {
+                (crate::individual_stroke::device_outline(n, s, matrix, scale, compatible, weights)?, Vec::new())
+            } else if n.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
+                let local_lines = stroke_path.flatten(Transform::default(), stroke_tol.min(1.))?;
+                let mut outline = stroke::expand_clipped_to_fill(&local_lines, s, stroke_tol, 0.)?;
+                for c in &mut outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                (outline, Vec::new())
+            } else if has_open_subpath && s.align != "center" {
+                let local_lines = stroke_path.flatten(Transform::default(), stroke_tol.min(1.))?;
+                let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
+                    local_lines.into_iter().partition(|c| c.closed);
+                let mut closed_outline = if closed_lines.is_empty() {
+                    Vec::new()
+                } else {
+                    stroke::expand(&closed_lines, s, stroke_tol, 0.)?
+                };
+                for c in &mut closed_outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                let mut open_outline = if open_lines.is_empty() {
+                    Vec::new()
+                } else {
+                    stroke::expand(&open_lines, s, stroke_tol, 0.)?
+                };
+                for c in &mut open_outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                (closed_outline, open_outline)
             } else {
                 let local = local_strokes.get_with_network(
                     &paths[id], n.network.as_deref(), s, stroke_tol.min(1.), stroke_tol,
@@ -491,17 +543,25 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                         *p = matrix.point(*p);
                     }
                 }
-                outline
+                (outline, Vec::new())
             };
-            crate::drag_profile::add_stroke_points(outline.iter().map(|contour| contour.points.len()).sum());
+            crate::drag_profile::add_stroke_points(
+                outline.iter().chain(open_outline.iter()).map(|contour| contour.points.len()).sum(),
+            );
             let stroke_bounds = Rect::from_points(
-                outline.iter().flat_map(|c| c.points.iter().copied()),
+                outline.iter().chain(open_outline.iter()).flat_map(|c| c.points.iter().copied()),
             );
             bound = bound.union(stroke_bounds);
             stroke_program_bounds.push(stroke_bounds.expand(1));
+            if !open_outline.is_empty() && open_strokes.is_empty() {
+                open_strokes.resize_with(strokes.len(), || Arc::new(Vec::new()));
+            }
+            if !open_strokes.is_empty() {
+                open_strokes.push(Arc::new(open_outline));
+            }
             strokes.push(Arc::new(outline));
         }
-        (strokes, stroke_program_bounds)
+        (strokes, open_strokes, stroke_program_bounds)
     };
     let fill_bounds = wide_built.map_or_else(
         || crate::bounds::path_bounds(fill_path, matrix),
@@ -530,7 +590,13 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     if !bound.empty() {
         bound = bound.expand(halo + 2);
     }
-    for contour in fill.iter().chain(strokes.iter().flat_map(|s|s.iter())) {account_segments(segments,contour.points.len())?;}
+    for contour in fill
+        .iter()
+        .chain(strokes.iter().flat_map(|s| s.iter()))
+        .chain(open_strokes.iter().flat_map(|s| s.iter()))
+    {
+        account_segments(segments, contour.points.len())?;
+    }
     let halo = halo.saturating_add(n.children
             .iter()
             .filter_map(|id| prepared.get(id))
@@ -557,6 +623,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             fill,
             fill_program_bounds,
             strokes,
+            open_strokes,
             stroke_program_bounds,
             bounds: bound,
             halo,

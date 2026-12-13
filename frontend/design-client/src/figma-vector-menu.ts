@@ -68,7 +68,25 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   if (!startEdge || !endEdge || startEdge === endEdge) return false
   const a = network.vertices.find(vertex => vertex.id === first)
   const b = network.vertices.find(vertex => vertex.id === second)
-  if (!a || !b || (a.x === b.x && a.y === b.y)) return false
+  if (!a || !b) return false
+
+  if (Math.hypot(a.x - b.x, a.y - b.y) <= 1e-6) {
+    // Weld coincident open endpoints into one vertex rather than rejecting or
+    // adding a degenerate zero-length bridge edge.
+    const nextCurveModes = network.curveModes ? { ...network.curveModes } : undefined
+    if (nextCurveModes) delete nextCurveModes[second]
+    const merged: Network = {
+      ...network,
+      vertices: network.vertices.filter(vertex => vertex.id !== second),
+      edges: network.edges.map(edge => {
+        if (edge.id !== endEdge.id) return edge
+        return edge.from === second ? { ...edge, from: first } : { ...edge, to: first }
+      }),
+      ...(nextCurveModes && Object.keys(nextCurveModes).length ? { curveModes: nextCurveModes } : { curveModes: undefined }),
+    }
+    if (!merged.curveModes) delete merged.curveModes
+    return editor.updatePointNetwork(node.id, merged, [first], '连接所选路径')
+  }
 
   // Close a directed contour from its last point back to its first point.
   const [from, to] = startEdge.from === first && endEdge.to === second ? [second, first] : [first, second]
@@ -319,59 +337,422 @@ function simplifySamples(samples: readonly SimplifiedSample[], tolerance: number
   return samples.filter((_, index) => keep[index] === 1)
 }
 
-function simplifyCurvedWalks(network: Network, tolerance: number): boolean {
+type FittedCubic = { p0: Point; c1?: Point; c2?: Point; p3: Point; startId?: string; endId?: string }
+
+function vecSub(a: Point, b: Point): Point { return { x: a.x - b.x, y: a.y - b.y } }
+function vecAdd(a: Point, b: Point): Point { return { x: a.x + b.x, y: a.y + b.y } }
+function vecScale(a: Point, s: number): Point { return { x: a.x * s, y: a.y * s } }
+function vecDot(a: Point, b: Point): number { return a.x * b.x + a.y * b.y }
+function vecDist(a: Point, b: Point): number { return Math.hypot(a.x - b.x, a.y - b.y) }
+function vecNorm(a: Point): Point {
+  const l = Math.hypot(a.x, a.y)
+  return l > 1e-12 ? { x: a.x / l, y: a.y / l } : { x: 1, y: 0 }
+}
+
+function evalCubic(p0: Point, c1: Point, c2: Point, p3: Point, t: number): Point {
+  const mt = 1 - t
+  const b0 = mt * mt * mt, b1 = 3 * mt * mt * t, b2 = 3 * mt * t * t, b3 = t * t * t
+  return {
+    x: b0 * p0.x + b1 * c1.x + b2 * c2.x + b3 * p3.x,
+    y: b0 * p0.y + b1 * c1.y + b2 * c2.y + b3 * p3.y,
+  }
+}
+
+function evalCubicDeriv(p0: Point, c1: Point, c2: Point, p3: Point, t: number): Point {
+  const mt = 1 - t
+  const d0 = 3 * mt * mt, d1 = 6 * mt * t, d2 = 3 * t * t
+  return {
+    x: d0 * (c1.x - p0.x) + d1 * (c2.x - c1.x) + d2 * (p3.x - c2.x),
+    y: d0 * (c1.y - p0.y) + d1 * (c2.y - c1.y) + d2 * (p3.y - c2.y),
+  }
+}
+
+function evalCubicDeriv2(p0: Point, c1: Point, c2: Point, p3: Point, t: number): Point {
+  const mt = 1 - t
+  const a0 = 6 * mt, a1 = 6 * t
+  return {
+    x: a0 * (c2.x - 2 * c1.x + p0.x) + a1 * (p3.x - 2 * c2.x + c1.x),
+    y: a0 * (c2.y - 2 * c1.y + p0.y) + a1 * (p3.y - 2 * c2.y + c1.y),
+  }
+}
+
+function chordLengthParam(pts: readonly Point[]): number[] {
+  const u = new Array<number>(pts.length)
+  u[0] = 0
+  for (let i = 1; i < pts.length; i++) u[i] = u[i - 1] + vecDist(pts[i], pts[i - 1])
+  const total = u[pts.length - 1]
+  if (total > 1e-12) {
+    for (let i = 1; i < pts.length; i++) u[i] /= total
+  } else {
+    for (let i = 1; i < pts.length; i++) u[i] = i / Math.max(1, pts.length - 1)
+  }
+  u[pts.length - 1] = 1
+  return u
+}
+
+function generateBezier(pts: readonly Point[], u: readonly number[], tHat1: Point, tHat2: Point): [Point, Point, Point, Point] {
+  const p0 = pts[0], p3 = pts[pts.length - 1]
+  let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0
+  for (let i = 0; i < pts.length; i++) {
+    const t = u[i], mt = 1 - t
+    const b0 = mt * mt * mt, b1 = 3 * mt * mt * t, b2 = 3 * mt * t * t, b3 = t * t * t
+    const a1 = vecScale(tHat1, b1)
+    const a2 = vecScale(tHat2, b2)
+    c00 += vecDot(a1, a1)
+    c01 += vecDot(a1, a2)
+    c11 += vecDot(a2, a2)
+    const tmp: Point = {
+      x: pts[i].x - ((b0 + b1) * p0.x + (b2 + b3) * p3.x),
+      y: pts[i].y - ((b0 + b1) * p0.y + (b2 + b3) * p3.y),
+    }
+    x0 += vecDot(a1, tmp)
+    x1 += vecDot(a2, tmp)
+  }
+  const det = c00 * c11 - c01 * c01
+  const detX0 = x0 * c11 - x1 * c01
+  const detX1 = c00 * x1 - c01 * x0
+  let alpha1 = Math.abs(det) > 1e-12 ? detX0 / det : 0
+  let alpha2 = Math.abs(det) > 1e-12 ? detX1 / det : 0
+  const segLen = vecDist(p0, p3)
+  const eps = 1e-6 * segLen
+  if (!Number.isFinite(alpha1) || !Number.isFinite(alpha2) || alpha1 < eps || alpha2 < eps) {
+    const fallback = segLen / 3
+    alpha1 = fallback
+    alpha2 = fallback
+  }
+  return [p0, vecAdd(p0, vecScale(tHat1, alpha1)), vecAdd(p3, vecScale(tHat2, alpha2)), p3]
+}
+
+function maxCubicError(pts: readonly Point[], bez: readonly [Point, Point, Point, Point], u: readonly number[]) {
+  let maxDist = 0, splitIndex = Math.floor(pts.length / 2)
+  for (let i = 1; i < pts.length - 1; i++) {
+    const q = evalCubic(bez[0], bez[1], bez[2], bez[3], u[i])
+    const dist = vecDist(q, pts[i])
+    if (dist >= maxDist) { maxDist = dist; splitIndex = i }
+  }
+  return { maxDist, splitIndex }
+}
+
+function reparameterize(pts: readonly Point[], u: readonly number[], bez: readonly [Point, Point, Point, Point]): number[] {
+  const next = [...u]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const t = u[i]
+    const q = evalCubic(bez[0], bez[1], bez[2], bez[3], t)
+    const d1 = evalCubicDeriv(bez[0], bez[1], bez[2], bez[3], t)
+    const d2 = evalCubicDeriv2(bez[0], bez[1], bez[2], bez[3], t)
+    const diff = vecSub(q, pts[i])
+    const denom = vecDot(d1, d1) + vecDot(diff, d2)
+    if (Math.abs(denom) > 1e-12) {
+      next[i] = Math.max(0, Math.min(1, t - vecDot(diff, d1) / denom))
+    }
+  }
+  return next
+}
+
+function isEffectivelyStraight(p0: Point, c1: Point, c2: Point, p3: Point): boolean {
+  return segmentDistance(c1, p0, p3) <= 1e-2 && segmentDistance(c2, p0, p3) <= 1e-2
+}
+
+function fitCubicSpan(
+  pts: readonly SimplifiedSample[],
+  tHat1: Point,
+  tHat2: Point,
+  tolerance: number,
+  depth = 0,
+): FittedCubic[] {
+  const n = pts.length
+  if (n < 2) return []
+  const startId = pts[0].id, endId = pts[n - 1].id
+  if (n === 2) {
+    const dist = vecDist(pts[0], pts[1]) / 3
+    const c1 = vecAdd(pts[0], vecScale(tHat1, dist))
+    const c2 = vecAdd(pts[1], vecScale(tHat2, dist))
+    return isEffectivelyStraight(pts[0], c1, c2, pts[1])
+      ? [{ p0: pts[0], p3: pts[1], startId, endId }]
+      : [{ p0: pts[0], c1, c2, p3: pts[1], startId, endId }]
+  }
+  let u = chordLengthParam(pts)
+  let bez = generateBezier(pts, u, tHat1, tHat2)
+  let { maxDist, splitIndex } = maxCubicError(pts, bez, u)
+  if (maxDist <= tolerance) {
+    return isEffectivelyStraight(bez[0], bez[1], bez[2], bez[3])
+      ? [{ p0: bez[0], p3: bez[3], startId, endId }]
+      : [{ p0: bez[0], c1: bez[1], c2: bez[2], p3: bez[3], startId, endId }]
+  }
+  if (maxDist < tolerance * 4) {
+    for (let iter = 0; iter < 4; iter++) {
+      u = reparameterize(pts, u, bez)
+      bez = generateBezier(pts, u, tHat1, tHat2)
+      const err = maxCubicError(pts, bez, u)
+      maxDist = err.maxDist; splitIndex = err.splitIndex
+      if (maxDist <= tolerance) {
+        return isEffectivelyStraight(bez[0], bez[1], bez[2], bez[3])
+          ? [{ p0: bez[0], p3: bez[3], startId, endId }]
+          : [{ p0: bez[0], c1: bez[1], c2: bez[2], p3: bez[3], startId, endId }]
+      }
+    }
+  }
+  if (depth >= 12 || n <= 3) {
+    return isEffectivelyStraight(bez[0], bez[1], bez[2], bez[3])
+      ? [{ p0: bez[0], p3: bez[3], startId, endId }]
+      : [{ p0: bez[0], c1: bez[1], c2: bez[2], p3: bez[3], startId, endId }]
+  }
+  const split = splitIndex <= 0 || splitIndex >= n - 1 ? Math.floor(n / 2) : splitIndex
+  const centerVec = vecSub(pts[split - 1], pts[split + 1])
+  const centerLen = Math.hypot(centerVec.x, centerVec.y)
+  const tHatLeftEnd = centerLen > 1e-12
+    ? vecScale(centerVec, 1 / centerLen)
+    : vecNorm(vecSub(pts[split - 1], pts[split]))
+  const tHatRightStart = vecScale(tHatLeftEnd, -1)
+  return [
+    ...fitCubicSpan(pts.slice(0, split + 1), tHat1, tHatLeftEnd, tolerance, depth + 1),
+    ...fitCubicSpan(pts.slice(split), tHatRightStart, tHat2, tolerance, depth + 1),
+  ]
+}
+
+function edgeTangents(points: ReadonlyMap<string, Point>, edge: Edge, reverse: boolean): { start: Point; end: Point } {
+  const p0 = points.get(reverse ? edge.to : edge.from)!
+  const p3 = points.get(reverse ? edge.from : edge.to)!
+  const c1 = reverse ? edge.c2 : edge.c1
+  const c2 = reverse ? edge.c1 : edge.c2
+  const outVec = c1 && vecDist(c1, p0) > 1e-9 ? vecSub(c1, p0)
+    : c2 && vecDist(c2, p0) > 1e-9 ? vecSub(c2, p0) : vecSub(p3, p0)
+  const inVec = c2 && vecDist(p3, c2) > 1e-9 ? vecSub(p3, c2)
+    : c1 && vecDist(p3, c1) > 1e-9 ? vecSub(p3, c1) : vecSub(p3, p0)
+  return { start: vecNorm(outVec), end: vecNorm(inVec) }
+}
+
+function cleanStaleCurveModes(network: Network) {
+  if (!network.curveModes) return
+  const curvedVertices = new Set<string>()
+  for (const edge of network.edges) {
+    if (edge.c1) curvedVertices.add(edge.from)
+    if (edge.c2) curvedVertices.add(edge.to)
+  }
+  const existing = new Set(network.vertices.map(v => v.id))
+  for (const id of Object.keys(network.curveModes)) {
+    if (!existing.has(id) || !curvedVertices.has(id)) delete network.curveModes[id]
+  }
+  if (!Object.keys(network.curveModes).length) delete network.curveModes
+}
+
+function simplifyWalks(network: Network, tolerance: number): boolean {
   if ([...degree(network).values()].some(value => value > 2)) return false
   const points = vertexIndex(network)
   const edges = new Map(network.edges.map(edge => [edge.id, edge]))
   const removedVertices = new Set<string>()
   const addedVertices: Network['vertices'] = []
-  const sampleTolerance = Math.min(0.25, tolerance / 2)
-  const maxSamples = 4096
+  const sampleTolerance = Math.min(0.25, Math.max(0.05, tolerance / 4))
+  const maxSamples = 8192
   let totalSamples = 0
   let changed = false
+
   for (const walk of strokeWalks(network)) {
-    if (!walk.edges.some(({ edge }) => edge.c1 || edge.c2)) continue
-    const samples: SimplifiedSample[] = []
-    for (const { edge, reverse } of walk.edges) {
-      const edgeSamples = edgePoints(network, edge, reverse, sampleTolerance, points)
-      if (edgeSamples.length < 2) return false
-      totalSamples += edgeSamples.length
-      if (totalSamples > maxSamples) return false
-      for (let at = samples.length ? 1 : 0; at < edgeSamples.length; at++) {
-        const id = at === 0 ? (reverse ? edge.to : edge.from)
-          : at === edgeSamples.length - 1 ? (reverse ? edge.from : edge.to) : undefined
-        samples.push({ ...edgeSamples[at], id })
+    const hasCurve = walk.edges.some(({ edge }) => edge.c1 || edge.c2)
+    if (!hasCurve) {
+      // Pure straight walk: Ramer–Douglas–Peucker over original vertices.
+      const samples: SimplifiedSample[] = []
+      for (let i = 0; i < walk.edges.length; i++) {
+        const { edge, reverse } = walk.edges[i]
+        const startId = reverse ? edge.to : edge.from
+        const endId = reverse ? edge.from : edge.to
+        const pStart = points.get(startId)!
+        if (i === 0) samples.push({ x: pStart.x, y: pStart.y, id: startId })
+        const pEnd = points.get(endId)!
+        samples.push({ x: pEnd.x, y: pEnd.y, id: endId })
+      }
+      const simplified = simplifySamples(samples, tolerance)
+      const vertices = walk.closed ? simplified.slice(0, -1) : simplified
+      const count = walk.closed ? vertices.length : vertices.length - 1
+      if (vertices.length < (walk.closed ? 3 : 2) || count >= walk.edges.length) continue
+      for (const { edge } of walk.edges) {
+        edges.delete(edge.id)
+        removedVertices.add(edge.from)
+        removedVertices.add(edge.to)
+      }
+      const ids = vertices.map(point => {
+        if (point.id) { removedVertices.delete(point.id); return point.id }
+        const id = uid()
+        addedVertices.push({ id, x: point.x, y: point.y })
+        return id
+      })
+      for (let index = 0; index < count; index++) {
+        const id = walk.edges[index].edge.id
+        edges.set(id, { id, from: ids[index], to: ids[(index + 1) % ids.length] })
+      }
+      changed = true
+      continue
+    }
+
+    // Curve-preserving simplification: detect C0 corners, split into spans,
+    // simplify straight spans with RDP and smooth curved spans with Schneider
+    // least-squares cubic Bezier fitting.
+    const edgeCount = walk.edges.length
+    const tangents = walk.edges.map(({ edge, reverse }) => edgeTangents(points, edge, reverse))
+    const cornerAt = new Array<boolean>(edgeCount).fill(false)
+    for (let i = 0; i < edgeCount; i++) {
+      if (!walk.closed && i === 0) { cornerAt[0] = true; continue }
+      const prevIdx = (i + edgeCount - 1) % edgeCount
+      const prevCurved = !!(walk.edges[prevIdx].edge.c1 || walk.edges[prevIdx].edge.c2)
+      const nextCurved = !!(walk.edges[i].edge.c1 || walk.edges[i].edge.c2)
+      const dot = vecDot(tangents[prevIdx].end, tangents[i].start)
+      if (dot < 0.906 || prevCurved !== nextCurved) cornerAt[i] = true
+    }
+
+    const cornerIndices: number[] = []
+    for (let i = 0; i < edgeCount; i++) if (cornerAt[i]) cornerIndices.push(i)
+
+    const fittedSegments: FittedCubic[] = []
+    let aborted = false
+
+    const sampleRange = (startEdge: number, len: number): SimplifiedSample[] | null => {
+      const out: SimplifiedSample[] = []
+      for (let k = 0; k < len; k++) {
+        const { edge, reverse } = walk.edges[(startEdge + k) % edgeCount]
+        const edgeSamples = edgePoints(network, edge, reverse, sampleTolerance, points)
+        if (edgeSamples.length < 2) return null
+        totalSamples += edgeSamples.length
+        if (totalSamples > maxSamples) return null
+        const fromId = reverse ? edge.to : edge.from
+        const toId = reverse ? edge.from : edge.to
+        for (let at = out.length ? 1 : 0; at < edgeSamples.length; at++) {
+          const id = at === 0 ? fromId : at === edgeSamples.length - 1 ? toId : undefined
+          out.push({ ...edgeSamples[at], id })
+        }
+      }
+      return out
+    }
+
+    if (walk.closed && cornerIndices.length === 0) {
+      // Closed smooth contour (e.g., ellipse/circle): split evenly into 3 C1
+      // arcs so closed loops always keep >= 3 anchors and smooth cubic handles.
+      if (edgeCount <= 3) continue
+      const ring = sampleRange(0, edgeCount)
+      if (!ring || ring.length < 6) continue
+      const closedPts = ring.slice(0, -1)
+      const arcLen = chordLengthParam(ring)
+      const cuts = [0]
+      for (const frac of [1 / 3, 2 / 3]) {
+        let idx = arcLen.findIndex(v => v >= frac)
+        if (idx <= cuts[cuts.length - 1]) idx = cuts[cuts.length - 1] + 1
+        if (idx < closedPts.length - 1) cuts.push(idx)
+      }
+      if (cuts.length < 3) continue
+      const ringTangent = (index: number) => {
+        const prev = closedPts[(index + closedPts.length - 1) % closedPts.length]
+        const next = closedPts[(index + 1) % closedPts.length]
+        return vecNorm(vecSub(next, prev))
+      }
+      for (let s = 0; s < cuts.length; s++) {
+        const a = cuts[s]
+        const b = cuts[(s + 1) % cuts.length]
+        const spanPts = a < b
+          ? closedPts.slice(a, b + 1)
+          : [...closedPts.slice(a), ...closedPts.slice(0, b + 1)]
+        const t1 = ringTangent(a)
+        const t2 = vecScale(ringTangent(b), -1)
+        fittedSegments.push(...fitCubicSpan(spanPts, t1, t2, tolerance))
+      }
+    } else {
+      const spans: { start: number; len: number }[] = []
+      if (walk.closed) {
+        for (let c = 0; c < cornerIndices.length; c++) {
+          const start = cornerIndices[c]
+          const next = cornerIndices[(c + 1) % cornerIndices.length]
+          const len = next > start ? next - start : edgeCount - start + next
+          spans.push({ start, len })
+        }
+      } else {
+        for (let c = 0; c < cornerIndices.length; c++) {
+          const start = cornerIndices[c]
+          const end = c + 1 < cornerIndices.length ? cornerIndices[c + 1] : edgeCount
+          spans.push({ start, len: end - start })
+        }
+      }
+      for (const span of spans) {
+        let spanHasCurve = false
+        for (let k = 0; k < span.len; k++) {
+          const e = walk.edges[(span.start + k) % edgeCount].edge
+          if (e.c1 || e.c2) { spanHasCurve = true; break }
+        }
+        if (!spanHasCurve) {
+          const straightPts: SimplifiedSample[] = []
+          for (let k = 0; k < span.len; k++) {
+            const { edge, reverse } = walk.edges[(span.start + k) % edgeCount]
+            const fromId = reverse ? edge.to : edge.from
+            const toId = reverse ? edge.from : edge.to
+            if (k === 0) {
+              const p = points.get(fromId)!
+              straightPts.push({ x: p.x, y: p.y, id: fromId })
+            }
+            const q = points.get(toId)!
+            straightPts.push({ x: q.x, y: q.y, id: toId })
+          }
+          const reduced = simplifySamples(straightPts, tolerance)
+          for (let i = 0; i < reduced.length - 1; i++) {
+            fittedSegments.push({
+              p0: reduced[i], p3: reduced[i + 1],
+              startId: reduced[i].id, endId: reduced[i + 1].id,
+            })
+          }
+        } else {
+          const samples = sampleRange(span.start, span.len)
+          if (!samples) { aborted = true; break }
+          const t1 = tangents[span.start % edgeCount].start
+          const lastIdx = (span.start + span.len - 1) % edgeCount
+          const t2 = vecScale(tangents[lastIdx].end, -1)
+          fittedSegments.push(...fitCubicSpan(samples, t1, t2, tolerance))
+        }
       }
     }
-    const simplified = simplifySamples(samples, tolerance - sampleTolerance)
-    const vertices = walk.closed ? simplified.slice(0, -1) : simplified
-    const count = walk.closed ? vertices.length : vertices.length - 1
-    if (vertices.length < (walk.closed ? 3 : 2) || count > walk.edges.length) continue
+
+    if (aborted) continue
+    const minEdges = walk.closed ? 3 : 1
+    if (fittedSegments.length < minEdges || fittedSegments.length >= edgeCount) continue
+
     for (const { edge } of walk.edges) {
       edges.delete(edge.id)
       removedVertices.add(edge.from)
       removedVertices.add(edge.to)
     }
-    const ids = vertices.map(point => {
-      if (point.id) {
-        removedVertices.delete(point.id)
-        return point.id
+
+    const vertexIds: string[] = []
+    const getOrAdd = (point: Point, existingId?: string) => {
+      if (existingId) {
+        removedVertices.delete(existingId)
+        return existingId
       }
       const id = uid()
       addedVertices.push({ id, x: point.x, y: point.y })
       return id
-    })
-    for (let index = 0; index < count; index++) {
-      const id = walk.edges[index].edge.id
-      edges.set(id, { id, from: ids[index], to: ids[(index + 1) % ids.length] })
+    }
+    for (let i = 0; i < fittedSegments.length; i++) {
+      vertexIds.push(getOrAdd(fittedSegments[i].p0, fittedSegments[i].startId))
+    }
+    if (!walk.closed) {
+      const last = fittedSegments[fittedSegments.length - 1]
+      vertexIds.push(getOrAdd(last.p3, last.endId))
+    }
+    for (let i = 0; i < fittedSegments.length; i++) {
+      const seg = fittedSegments[i]
+      const id = walk.edges[i].edge.id
+      const from = vertexIds[i]
+      const to = walk.closed ? vertexIds[(i + 1) % vertexIds.length] : vertexIds[i + 1]
+      edges.set(id, {
+        id,
+        from,
+        to,
+        ...(seg.c1 ? { c1: seg.c1 } : {}),
+        ...(seg.c2 ? { c2: seg.c2 } : {}),
+      })
     }
     changed = true
   }
+
   if (!changed) return false
   network.vertices = [...network.vertices.filter(vertex => !removedVertices.has(vertex.id)), ...addedVertices]
   network.edges = [...edges.values()]
-  for (const id of removedVertices) delete network.curveModes?.[id]
-  if (network.curveModes && !Object.keys(network.curveModes).length) delete network.curveModes
+  cleanStaleCurveModes(network)
   return true
 }
 
@@ -379,7 +760,13 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
   if (network.filledFaces?.length) return false
   const limit = Math.max(0, Math.min(100, tolerance))
   if (limit <= 0) return false
-  if (network.edges.some(edge => edge.c1 || edge.c2)) return simplifyCurvedWalks(network, limit)
+  if (network.edges.some(edge => edge.c1 || edge.c2)) {
+    const simplified = simplifyWalks(network, limit)
+    if (simplified) return true
+    // Fall through to simplify degree-2 straight vertices in junction networks
+    // (where simplifyWalks returns false due to degree > 2).
+    if (![...degree(network).values()].some(value => value > 2)) return false
+  }
   const points = new Map(network.vertices.map((vertex, order) => [vertex.id, { vertex, order }]))
   const edges = new Map<string, Edge>()
   const adjacency = new Map<string, Edge[]>()
@@ -427,8 +814,20 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
   if (!removed) return false
   network.vertices = network.vertices.filter(vertex => points.has(vertex.id))
   network.edges = [...edges.values()]
-  if (network.curveModes && !Object.keys(network.curveModes).length) delete network.curveModes
+  cleanStaleCurveModes(network)
   return true
+}
+
+function clearPrimitiveShapeProperties(node: DesignNode) {
+  node.kind = 'vector'
+  node.radii = [0, 0, 0, 0]
+  node.smoothing = 0
+  delete node.arc
+  delete node.cornerRadius
+  delete node.cornerStyle
+  delete node.cornerStyles
+  delete node.autoCorners
+  delete node.pathOffset
 }
 
 export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {
@@ -437,7 +836,11 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
     if (!amount || source.vectorBrush || source.dynamicStroke) return
     const network = structuredClone(editableNetwork(source))
     if (!simplifyNetwork(network, amount)) return
-    return { ...source, kind: 'vector', network, vectorGeometry: undefined, arc: undefined, cornerRadius: undefined }
+    const next = structuredClone(source)
+    clearPrimitiveShapeProperties(next)
+    next.network = network
+    delete next.vectorGeometry
+    return next
   }
   if (!amount) return source.pathOffset === undefined ? undefined : { ...source, pathOffset: undefined }
   if (!target.offsetJoins) {
@@ -446,13 +849,14 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
     return { ...source, pathOffset: amount }
   }
   const { bounds, geometry } = kernelPrepareVectorOffset(source, amount, join === 'square')
-  return {
-    ...source,
-    kind: 'vector', network: undefined, vectorGeometry: geometry, pathOffset: undefined,
-    arc: undefined, cornerRadius: undefined, radii: [0, 0, 0, 0], smoothing: 0,
-    width: bounds.width, height: bounds.height,
-    transform: multiply(source.transform, translate(bounds.x, bounds.y)),
-  }
+  const next = structuredClone(source)
+  clearPrimitiveShapeProperties(next)
+  delete next.network
+  next.vectorGeometry = geometry
+  next.width = bounds.width
+  next.height = bounds.height
+  next.transform = multiply(source.transform, translate(bounds.x, bounds.y))
+  return next
 }
 
 export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number, join: FigmaOffsetJoin = 'round') {

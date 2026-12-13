@@ -262,9 +262,9 @@ impl Engine {
             return Err("PNG color depth must be 8 or 16".into());
         }
         let bytes = if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
-            trim::fit(self, request.region, fit)?
+            trim::fit(self, request.region, fit, request.bit_depth)?
         } else {
-            let bytes = self.render_region_png(&request.region)?;
+            let bytes = self.render_region_png_with_depth(&request.region, request.bit_depth)?;
             if request.trim_transparent_pixels {
                 trim::transparent_edges(bytes)?
             } else {
@@ -277,6 +277,14 @@ impl Engine {
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
     pub fn render_region_png(&mut self, request: &RegionRequest) -> Result<Vec<u8>, String> {
+        self.render_region_png_with_depth(request, None)
+    }
+
+    pub(crate) fn render_region_png_with_depth(
+        &mut self,
+        request: &RegionRequest,
+        bit_depth: Option<u8>,
+    ) -> Result<Vec<u8>, String> {
         let plan = region_plan(request.bounds, request.scale)?;
         let mut value = serde_json::json!({
             "pageId": request.page_id, "width": plan.width, "height": plan.height,
@@ -285,6 +293,7 @@ impl Engine {
         if let Some(profile) = request.raster_profile {
             value["rasterProfile"] = serde_json::to_value(profile).map_err(|e| e.to_string())?;
         } else if self.color_settings().is_none()
+            && bit_depth != Some(16)
             && request.scale <= 64.
             && plan.width <= 8192
             && plan.height <= 8192
@@ -492,7 +501,11 @@ impl Engine {
                     };
                     let frame = Rect::new(0, 0, options.width * density, options.height * density);
                     self.with_png_region(reduced, frame, |engine| {
-                        render_tiles(engine, &options, tile_width, rows, coherent, space)
+                        if bit_depth == Some(16) {
+                            render_tiles_16(engine, &options, tile_width, rows, coherent, space)
+                        } else {
+                            render_tiles(engine, &options, tile_width, rows, coherent, space)
+                        }
                     })
                 }
                 Err(error) => Err(error),
@@ -1645,10 +1658,27 @@ fn begin_tagged_png<'a>(
     space: crate::color::ColorSpace,
     compact_backdrop: bool,
 ) -> Result<png::Writer<&'a mut Vec<u8>>, String> {
+    begin_tagged_png_with_depth(
+        output,
+        width,
+        height,
+        space,
+        compact_backdrop,
+        png::BitDepth::Eight,
+    )
+}
+fn begin_tagged_png_with_depth<'a>(
+    output: &'a mut Vec<u8>,
+    width: u32,
+    height: u32,
+    space: crate::color::ColorSpace,
+    compact_backdrop: bool,
+    bit_depth: png::BitDepth,
+) -> Result<png::Writer<&'a mut Vec<u8>>, String> {
     use crate::color::ColorSpace;
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Rgba;
-    info.bit_depth = png::BitDepth::Eight;
+    info.bit_depth = bit_depth;
     // The png encoder drops an ICC profile when `info.srgb` is set. Write the
     // sRGB chunk after the header so the profile is kept as well. Display P3
     // omits that chunk; cICP plus the P3 profile are the tag.
@@ -2021,6 +2051,127 @@ fn render_tiles(
     writer.finish().map_err(|e| e.to_string())?;
     engine.stats = stats;
     Ok(output)
+}
+
+fn render_tiles_16(
+    engine: &mut Engine,
+    options: &RenderOptions,
+    tile_width: u32,
+    rows: u32,
+    coherent: bool,
+    space: crate::color::ColorSpace,
+) -> Result<Vec<u8>, String> {
+    validate_size(options.width, options.height)?;
+    let mut padding = backdrop_demand::BackdropDemand::new(engine, options)?;
+    let tile_width = if padding.is_some() && options.width > 4096 {
+        2048
+    } else {
+        tile_width
+    };
+    let mut output = Vec::new();
+    let mut writer = begin_tagged_png_with_depth(
+        &mut output,
+        options.width,
+        options.height,
+        space,
+        false,
+        png::BitDepth::Sixteen,
+    )?;
+    let mut stats = Stats::default();
+    {
+        let mut stream = writer
+            .stream_writer_with_size(64 * 1024)
+            .map_err(|e| e.to_string())?;
+        for y in (0..options.height).step_by(rows as usize) {
+            let h = rows.min(options.height - y);
+            let mut band = vec![0u8; options.width as usize * h as usize * 8];
+            for x in (0..options.width).step_by(tile_width as usize) {
+                let w = tile_width.min(options.width - x);
+                write_export_tile_16(
+                    engine,
+                    options,
+                    coherent,
+                    Rect::new(x as i32, y as i32, w, h),
+                    y,
+                    space,
+                    &mut band,
+                    &mut stats,
+                    &mut padding,
+                )?;
+            }
+            stream.write_all(&band).map_err(|e| e.to_string())?;
+        }
+        stream.finish().map_err(|e| e.to_string())?;
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    engine.stats = stats;
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_export_tile_16(
+    engine: &mut Engine,
+    options: &RenderOptions,
+    coherent: bool,
+    tile: Rect,
+    band_y: u32,
+    space: crate::color::ColorSpace,
+    band: &mut [u8],
+    stats: &mut Stats,
+    padding: &mut Option<backdrop_demand::BackdropDemand>,
+) -> Result<(), String> {
+    crate::render_cancellation::checkpoint()?;
+    let result = match padding.as_mut() {
+        Some(plan) => plan.padding(engine, options, tile).and_then(|halo| {
+            engine.export_tile_rgba16_with_padding(options, coherent, tile, halo, space)
+        }),
+        None => backdrop_padding(engine, options, tile).and_then(|halo| {
+            engine.export_tile_rgba16_with_padding(
+                options,
+                coherent,
+                tile,
+                ExportPadding::Extra(halo),
+                space,
+            )
+        }),
+    };
+    stats.accumulate(engine.stats());
+    if stats.allocated_layer_pixels > 2_000_000_000 {
+        return Err("PNG export compositing work budget exceeded".into());
+    }
+    match result {
+        Ok(pixels) => {
+            for (row, source) in pixels.chunks_exact(tile.w as usize * 8).enumerate() {
+                let offset = ((tile.y as usize - band_y as usize + row) * options.width as usize
+                    + tile.x as usize)
+                    * 8;
+                band[offset..offset + source.len()].copy_from_slice(source);
+            }
+        }
+        Err(error) if error == "Compositing memory budget exceeded" && tile.w.max(tile.h) > 32 => {
+            let [a, b] = if tile.w >= tile.h {
+                let w = tile.w / 2;
+                [
+                    Rect::new(tile.x, tile.y, w, tile.h),
+                    Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h),
+                ]
+            } else {
+                let h = tile.h / 2;
+                [
+                    Rect::new(tile.x, tile.y, tile.w, h),
+                    Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h),
+                ]
+            };
+            write_export_tile_16(
+                engine, options, coherent, a, band_y, space, band, stats, padding,
+            )?;
+            write_export_tile_16(
+                engine, options, coherent, b, band_y, space, band, stats, padding,
+            )?;
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 fn write_export_tile(
@@ -3626,5 +3777,60 @@ mod png_depth {
         let mut restored = [0; 4];
         narrow.next_frame(&mut restored).unwrap();
         assert_eq!(restored, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn unmanaged_16bit_png_renders_true_float_precision_not_257_multiples_2660() {
+        let doc = serde_json::json!({
+            "schemaVersion": 19,
+            "id": "grad16",
+            "name": "grad16",
+            "pages": [{"id": "p", "name": "Page", "background": "#000000", "children": ["r"]}],
+            "nodes": {
+                "r": {
+                    "id": "r", "kind": "rectangle", "width": 256, "height": 8,
+                    "fills": [{
+                        "kind": "linear", "color": "#000000", "angle": 90.0,
+                        "stops": [
+                            {"offset": 0.0, "color": "#000000"},
+                            {"offset": 1.0, "color": "#040404"}
+                        ]
+                    }]
+                }
+            }
+        });
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let req16 = serde_json::json!({
+            "pageId": "p",
+            "bounds": {"x": 0, "y": 0, "width": 256, "height": 8},
+            "scale": 1.0,
+            "bitDepth": 16
+        });
+        let png16 = engine.render_region_png_json(&req16.to_string()).unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&png16));
+        decoder.set_transformations(png::Transformations::IDENTITY);
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(frame.buffer_size());
+        let non_257_red = buf
+            .chunks_exact(8)
+            .map(|px| u16::from_be_bytes([px[0], px[1]]))
+            .filter(|&v| v > 0 && v < 65535 && v % 257 != 0)
+            .count();
+        assert!(
+            non_257_red > 100,
+            "16-bit unmanaged PNG must have genuine >8-bit gradient codes, got only {non_257_red} non-257 samples"
+        );
+        // 8-bit default still outputs 8-bit PNG.
+        let req8 = serde_json::json!({
+            "pageId": "p",
+            "bounds": {"x": 0, "y": 0, "width": 256, "height": 8},
+            "scale": 1.0
+        });
+        let png8 = engine.render_region_png_json(&req8.to_string()).unwrap();
+        assert_eq!(png8[24], 8);
     }
 }

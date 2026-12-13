@@ -2404,11 +2404,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, peers
           if (!e.repeat) {
             const offset = sketchGradientStopOffset(currentStop.stops, target.index, e.key)
             if (offset !== undefined && offset !== currentStop.stops[target.index].offset) {
+              let nextIndex = target.index
               editor.updateProperties([target.nodeId], node => {
-                const stop = node.fills.find(fill => fill.id === target.paintId)?.stops[target.index]
-                if (stop) stop.offset = offset
+                const fill = node.fills.find(fill => fill.id === target.paintId)
+                const stop = fill?.stops[target.index]
+                if (fill && stop) {
+                  stop.offset = offset
+                  fill.stops.sort((a, b) => a.offset - b.offset)
+                  nextIndex = Math.max(0, fill.stops.indexOf(stop))
+                }
               }, '调整渐变色标')
-              setGradientKeyboardTarget({ ...target, revision: editor.state.version })
+              setGradientKeyboardTarget({ ...target, index: nextIndex, revision: editor.state.version })
             }
           }
           return

@@ -6604,6 +6604,81 @@ impl Engine {
             }
         }
     }
+    pub(crate) fn export_tile_rgba16_with_padding(
+        &mut self,
+        options: &RenderOptions,
+        coherent: bool,
+        tile: Rect,
+        padding: ExportPadding,
+        space: crate::color::ColorSpace,
+    ) -> Result<Vec<u8>, String> {
+        let Rect { x, y, w, h } = tile;
+        let density = if options.raster_profile.is_export() {
+            2u32
+        } else {
+            1u32
+        };
+        let (source, viewport, scaled_padding) = if density == 2 {
+            let source = self.export_source(options, w, h)?;
+            let viewport = Rect::new(x * 2, y * 2, w * 2, h * 2);
+            let scaled_padding = match padding {
+                ExportPadding::Extra(halo) => ExportPadding::Extra(halo * 2),
+                ExportPadding::Required(rect) => ExportPadding::Required(rect),
+            };
+            (source, viewport, scaled_padding)
+        } else {
+            let mut cropped = options.clone();
+            cropped.width = w;
+            cropped.height = h;
+            (cropped, tile, padding)
+        };
+        let surfaces = self.render_surfaces_budget_plan(
+            &source,
+            coherent,
+            viewport,
+            scaled_padding,
+            Budget::new(COMPOSITING_BYTES),
+            None,
+            false,
+        )?;
+        let divisor = f64::from(surfaces.len() as u32 * density * density);
+        let mut out = Vec::with_capacity(w as usize * h as usize * 8);
+        for ty in y..y + h as i32 {
+            for tx in x..x + w as i32 {
+                let sx = tx * density as i32;
+                let sy = ty * density as i32;
+                let mut sum = [0.0_f64; 4];
+                for surface in &surfaces {
+                    for yy in 0..density as i32 {
+                        for xx in 0..density as i32 {
+                            let p = surface.at(sx + xx, sy + yy);
+                            for c in 0..4 {
+                                sum[c] += f64::from(p.0[c]);
+                            }
+                        }
+                    }
+                }
+                let a = (sum[3] / divisor).clamp(0., 1.);
+                let mut rgb = if a > 0. {
+                    [
+                        (sum[0] / divisor / a).clamp(0., 1.),
+                        (sum[1] / divisor / a).clamp(0., 1.),
+                        (sum[2] / divisor / a).clamp(0., 1.),
+                    ]
+                } else {
+                    [0., 0., 0.]
+                };
+                if space == crate::color::ColorSpace::DisplayP3 {
+                    rgb = crate::color::encoded_srgb_to_display_p3(rgb);
+                }
+                for channel in [rgb[0], rgb[1], rgb[2], a] {
+                    let code = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+                    out.extend_from_slice(&code.to_be_bytes());
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 struct AccountedMask {
     mask: Mask,
@@ -8278,29 +8353,47 @@ impl Painter<'_> {
                 .enumerate()
                 .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
             {
-                let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some();
-                let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
-                for sample in 0..4 {
-                    self.sample = Some(sample);
-                    self.paint(
-                        n,
-                        &stroke.paint,
-                        m,
-                        &masks.plane(sample),
-                        &mut targets[sample],
-                        pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
-                        |x, y| {
-                            if pre_aligned {
-                                1.
-                            } else {
-                                match stroke.align.as_str() {
-                                    "inside" => fill.at(sample, x, y),
-                                    "outside" => 1. - fill.at(sample, x, y),
-                                    _ => 1.,
+                let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some()
+                    || prepared.fill.is_empty();
+                if !prepared.strokes[i].is_empty() {
+                    let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
+                    for sample in 0..4 {
+                        self.sample = Some(sample);
+                        self.paint(
+                            n,
+                            &stroke.paint,
+                            m,
+                            &masks.plane(sample),
+                            &mut targets[sample],
+                            pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
+                            |x, y| {
+                                if pre_aligned {
+                                    1.
+                                } else {
+                                    match stroke.align.as_str() {
+                                        "inside" => fill.at(sample, x, y),
+                                        "outside" => 1. - fill.at(sample, x, y),
+                                        _ => 1.,
+                                    }
                                 }
-                            }
-                        },
-                    )?;
+                            },
+                        )?;
+                    }
+                }
+                if let Some(open) = prepared.open_strokes.get(i).filter(|o| !o.is_empty()) {
+                    let masks = self.rasterize_bundle(open, r, false)?;
+                    for sample in 0..4 {
+                        self.sample = Some(sample);
+                        self.paint(
+                            n,
+                            &stroke.paint,
+                            m,
+                            &masks.plane(sample),
+                            &mut targets[sample],
+                            true,
+                            |_, _| 1.,
+                        )?;
+                    }
                 }
             }
             self.sample = None;
@@ -8845,29 +8938,47 @@ impl Painter<'_> {
             .enumerate()
             .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
-            let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some();
-            let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
-            for sample in 0..4 {
-                self.sample = Some(sample);
-                self.paint(
-                    n,
-                    &stroke.paint,
-                    m,
-                    &masks.plane(sample),
-                    &mut layers[sample],
-                    pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
-                    |x, y| {
-                        if pre_aligned {
-                            1.
-                        } else {
-                            match stroke.align.as_str() {
-                                "inside" => fill.at(sample, x, y),
-                                "outside" => 1. - fill.at(sample, x, y),
-                                _ => 1.,
+            let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some()
+                || prepared.fill.is_empty();
+            if !prepared.strokes[i].is_empty() {
+                let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
+                for sample in 0..4 {
+                    self.sample = Some(sample);
+                    self.paint(
+                        n,
+                        &stroke.paint,
+                        m,
+                        &masks.plane(sample),
+                        &mut layers[sample],
+                        pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
+                        |x, y| {
+                            if pre_aligned {
+                                1.
+                            } else {
+                                match stroke.align.as_str() {
+                                    "inside" => fill.at(sample, x, y),
+                                    "outside" => 1. - fill.at(sample, x, y),
+                                    _ => 1.,
+                                }
                             }
-                        }
-                    },
-                )?;
+                        },
+                    )?;
+                }
+            }
+            if let Some(open) = prepared.open_strokes.get(i).filter(|o| !o.is_empty()) {
+                let masks = self.rasterize_bundle(open, r, false)?;
+                for sample in 0..4 {
+                    self.sample = Some(sample);
+                    self.paint(
+                        n,
+                        &stroke.paint,
+                        m,
+                        &masks.plane(sample),
+                        &mut layers[sample],
+                        true,
+                        |_, _| 1.,
+                    )?;
+                }
             }
         }
         self.sample = None;
@@ -11344,38 +11455,59 @@ impl Painter<'_> {
             }
         }
         for (i, s) in n.strokes.iter().enumerate() {
-            let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some();
+            let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some()
+                || prepared.fill.is_empty();
             if !crate::individual_stroke::stroke_has_ink(n, s) {
                 continue;
             }
-            let mask = self.rasterize(&prepared.strokes[i], r, false)?;
-            let paint_basis = if band.is_some() {
-                crate::raster::clipped_rect(&prepared.strokes[i], basis)?
-            } else if bounded {
-                basis.intersect(prepared.stroke_program_bounds[i])
-            } else {
-                layer.rect.intersect(mask.rect)
-            };
-            self.paint_region(
-                n,
-                &s.paint,
-                m,
-                &mask,
-                &mut layer,
-                paint_basis,
-                pre_aligned || !matches!(s.align.as_str(), "inside" | "outside"),
-                |x, y| {
-                    if pre_aligned {
-                        1.
-                    } else {
-                        match s.align.as_str() {
-                            "inside" => fill.at(x, y),
-                            "outside" => 1. - fill.at(x, y),
-                            _ => 1.,
+            if !prepared.strokes[i].is_empty() {
+                let mask = self.rasterize(&prepared.strokes[i], r, false)?;
+                let paint_basis = if band.is_some() {
+                    crate::raster::clipped_rect(&prepared.strokes[i], basis)?
+                } else if bounded {
+                    basis.intersect(prepared.stroke_program_bounds[i])
+                } else {
+                    layer.rect.intersect(mask.rect)
+                };
+                self.paint_region(
+                    n,
+                    &s.paint,
+                    m,
+                    &mask,
+                    &mut layer,
+                    paint_basis,
+                    pre_aligned || !matches!(s.align.as_str(), "inside" | "outside"),
+                    |x, y| {
+                        if pre_aligned {
+                            1.
+                        } else {
+                            match s.align.as_str() {
+                                "inside" => fill.at(x, y),
+                                "outside" => 1. - fill.at(x, y),
+                                _ => 1.,
+                            }
                         }
-                    }
-                },
-            )?;
+                    },
+                )?;
+            }
+            if let Some(open) = prepared.open_strokes.get(i).filter(|o| !o.is_empty()) {
+                let mask = self.rasterize(open, r, false)?;
+                let paint_basis = if bounded {
+                    basis.intersect(prepared.stroke_program_bounds[i])
+                } else {
+                    layer.rect.intersect(mask.rect)
+                };
+                self.paint_region(
+                    n,
+                    &s.paint,
+                    m,
+                    &mask,
+                    &mut layer,
+                    paint_basis,
+                    true,
+                    |_, _| 1.,
+                )?;
+            }
         }
         if let Some(tint) = n.tint_paint() {
             let pixel =

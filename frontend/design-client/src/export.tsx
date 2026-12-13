@@ -680,6 +680,7 @@ export type ExportSession = {
     scale?: number,
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
+    quality?: number,
   ) => Promise<ExportImageAsset>
   exportPdfVector: (
     pageId: string,
@@ -694,6 +695,7 @@ export type ExportSession = {
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
     pngDepth?: 8 | 16,
+    quality?: number,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
 }
@@ -789,6 +791,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     pageRegion,
     figmaTarget,
     pngDepth,
+    quality,
   ) => {
     if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
@@ -871,6 +874,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,
           ...(format === 'png' ? {} : { exportFormat: format }),
+          ...(format === 'jpeg' && typeof quality === 'number' && quality < 100
+            ? { exportQuality: Math.max(1, Math.min(100, Math.round(quality))) }
+            : {}),
         },
         true,
         'cpu',
@@ -965,6 +971,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     scale = format === 'png' ? 2 : 1,
     colorOutput,
     target = { kind: 'page' },
+    quality,
   ) => {
     if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
@@ -974,7 +981,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       return runPdfVector(pageId, target)
     }
     if (format !== 'svg')
-      return (await runRasterBatch(pageId, [scale], target, colorOutput, format))[0]
+      return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, undefined, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
     const { authored } = await ensurePrepared()
@@ -1030,10 +1037,11 @@ export async function exportImage(
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,
   target: ExportTarget = { kind: 'page' },
+  quality?: number,
 ): Promise<ExportImageAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportImage(pageId, format, scale, colorOutput, target)
+    return await session.exportImage(pageId, format, scale, colorOutput, target, quality)
   } finally {
     session.dispose()
   }
@@ -1057,10 +1065,11 @@ export async function exportRasterBatch(
   pageRegion?: Bounds,
   figmaTarget?: FigmaPngTarget,
   pngDepth?: 8 | 16,
+  quality?: number,
 ) {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget, pngDepth)
+    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget, pngDepth, quality)
   } finally {
     session.dispose()
   }

@@ -426,8 +426,40 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
             ]);
             continue;
         }
-        let local = node.paths()?.1.flatten(Transform::default(), 0.005)?;
-        for contour in crate::stroke::expand(&local, stroke, 0.005, 0.)? {
+        let (fill_path, stroke_path) = node.paths()?;
+        let local = stroke_path.flatten(Transform::default(), 0.005)?;
+        let expanded = if stroke.align == "center" || fill_path.commands.is_empty() {
+            crate::stroke::expand(&local, stroke, 0.005, 0.)?
+        } else {
+            let (closed_local, open_local): (Vec<_>, Vec<_>) =
+                local.into_iter().partition(|c| c.closed);
+            let mut combined = Vec::new();
+            if !closed_local.is_empty() {
+                let closed_out = crate::stroke::expand(&closed_local, stroke, 0.005, 0.)?;
+                if !closed_out.is_empty() {
+                    let unioned = crate::boolean::boolean(
+                        &closed_out.into_iter().map(|c| vec![c]).collect::<Vec<_>>(),
+                        Operation::Union,
+                    )?;
+                    let fill_flat = fill_path.flatten(Transform::default(), 0.005)?;
+                    let clipped = crate::boolean::boolean_with_rules(
+                        &[unioned, fill_flat],
+                        if stroke.align == "inside" {
+                            Operation::Intersect
+                        } else {
+                            Operation::Subtract
+                        },
+                        &[false, node.fill_even_odd()],
+                    )?;
+                    combined.extend(clipped);
+                }
+            }
+            if !open_local.is_empty() {
+                combined.extend(crate::stroke::expand(&open_local, stroke, 0.005, 0.)?);
+            }
+            combined
+        };
+        for contour in expanded {
             if outline.commands.len().saturating_add(contour.points.len()).saturating_add(1) > crate::vector_geometry::MAX_COMMANDS {
                 return Err("Boolean stroke command budget exceeded".into());
             }
@@ -639,7 +671,14 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
             if open_strokes.is_empty() && inputs.len() > 1 && identical_operands(&inputs) {
                 match op {
                     Operation::Union | Operation::Intersect => inputs.truncate(1),
-                    Operation::Subtract | Operation::Exclude => inputs.clear(),
+                    Operation::Subtract => inputs.clear(),
+                    Operation::Exclude => {
+                        if inputs.len() % 2 == 0 {
+                            inputs.clear();
+                        } else {
+                            inputs.truncate(1);
+                        }
+                    }
                     Operation::CompoundNonzero | Operation::CompoundEvenodd => {}
                 }
             }
@@ -910,4 +949,54 @@ mod memo_tests {
         assert_eq!(doc, before);
     }
 
+    #[test]
+    fn exclude_odd_identical_overlapping_shapes_preserves_area_2684() {
+        for count in [1usize, 2, 3, 4] {
+            let child_ids: Vec<String> = (0..count).map(|i| format!("c{i}")).collect();
+            let mut nodes = serde_json::Map::new();
+            nodes.insert(
+                "bool".into(),
+                serde_json::json!({
+                    "id": "bool", "kind": "vector", "width": 100, "height": 100,
+                    "booleanOperation": "exclude", "children": child_ids,
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                }),
+            );
+            for id in &child_ids {
+                nodes.insert(
+                    id.clone(),
+                    serde_json::json!({
+                        "id": id, "kind": "rectangle", "width": 100, "height": 100,
+                        "transform": [1, 0, 0, 1, 0, 0],
+                        "fills": [{"kind": "solid", "color": "#ff0000"}]
+                    }),
+                );
+            }
+            let mut doc: Document = serde_json::from_value(serde_json::json!({
+                "schemaVersion": 19, "id": "excl", "name": "excl",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["bool"]}],
+                "nodes": nodes
+            }))
+            .unwrap();
+            resolve_cached(&mut doc, false).unwrap();
+            let (fill, _) = doc.nodes["bool"].paths().unwrap();
+            let area: f64 = fill
+                .flatten(Transform::default(), 0.05)
+                .unwrap()
+                .iter()
+                .map(|c| crate::path::area(&c.points).abs())
+                .sum();
+            if count % 2 == 1 {
+                assert!(
+                    (area - 10_000.).abs() < 1.0,
+                    "odd count={count} identical exclude must preserve shape (area={area})"
+                );
+            } else {
+                assert!(
+                    area < 1e-3,
+                    "even count={count} identical exclude must cancel (area={area})"
+                );
+            }
+        }
+    }
 }

@@ -589,40 +589,83 @@ fn expand_node_stroke(
         .max(1.);
     let tol = (0.005 / scale).clamp(1e-4, 0.005);
     let stroke_flat = stroke_path.flatten(Transform::default(), tol)?;
-    let outlines = stroke::expand(&stroke_flat, s, tol, 0.)?;
-    if outlines.is_empty() {
-        return Ok(Vec::new());
+    if fill_path.commands.is_empty() || s.align == "center" {
+        let outlines = stroke::expand(&stroke_flat, s, tol, 0.)?;
+        if outlines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unioned = boolean::boolean(
+            &outlines.into_iter().map(|c| vec![c]).collect::<Vec<_>>(),
+            boolean::Operation::Union,
+        )?;
+        let mut outline_path = Path::default();
+        for contour in unioned {
+            if contour.points.len() >= 3 {
+                outline_path
+                    .commands
+                    .extend(Path::polygon(&contour.points, true).commands);
+            }
+        }
+        if outline_path.commands.is_empty() {
+            return Ok(Vec::new());
+        }
+        return curve_boolean::curves(&outline_path, node.transform);
     }
-    let unioned = boolean::boolean(
-        &outlines.into_iter().map(|c| vec![c]).collect::<Vec<_>>(),
-        boolean::Operation::Union,
-    )?;
-    let mut outline_path = Path::default();
-    for contour in unioned {
-        if contour.points.len() >= 3 {
-            outline_path
-                .commands
-                .extend(Path::polygon(&contour.points, true).commands);
+    let (closed_flat, open_flat): (Vec<_>, Vec<_>) =
+        stroke_flat.into_iter().partition(|c| c.closed);
+    let mut combined = Vec::new();
+    if !closed_flat.is_empty() {
+        let outlines = stroke::expand(&closed_flat, s, tol, 0.)?;
+        if !outlines.is_empty() {
+            let unioned = boolean::boolean(
+                &outlines.into_iter().map(|c| vec![c]).collect::<Vec<_>>(),
+                boolean::Operation::Union,
+            )?;
+            let mut closed_path = Path::default();
+            for contour in unioned {
+                if contour.points.len() >= 3 {
+                    closed_path
+                        .commands
+                        .extend(Path::polygon(&contour.points, true).commands);
+                }
+            }
+            if !closed_path.commands.is_empty() {
+                let clipped = curve_boolean::combine(
+                    &[
+                        (closed_path, node.transform, false),
+                        (fill_path.clone(), node.transform, node.fill_even_odd()),
+                    ],
+                    if s.align == "inside" {
+                        boolean::Operation::Intersect
+                    } else {
+                        boolean::Operation::Subtract
+                    },
+                )?;
+                combined.extend(curve_boolean::curves(&clipped.paths()?.0, Transform::default())?);
+            }
         }
     }
-    if outline_path.commands.is_empty() {
-        return Ok(Vec::new());
+    if !open_flat.is_empty() {
+        let outlines = stroke::expand(&open_flat, s, tol, 0.)?;
+        if !outlines.is_empty() {
+            let unioned = boolean::boolean(
+                &outlines.into_iter().map(|c| vec![c]).collect::<Vec<_>>(),
+                boolean::Operation::Union,
+            )?;
+            let mut open_path = Path::default();
+            for contour in unioned {
+                if contour.points.len() >= 3 {
+                    open_path
+                        .commands
+                        .extend(Path::polygon(&contour.points, true).commands);
+                }
+            }
+            if !open_path.commands.is_empty() {
+                combined.extend(curve_boolean::curves(&open_path, node.transform)?);
+            }
+        }
     }
-    if !fill_path.commands.is_empty() && s.align != "center" {
-        let clipped = curve_boolean::combine(
-            &[
-                (outline_path, node.transform, false),
-                (fill_path.clone(), node.transform, node.fill_even_odd()),
-            ],
-            if s.align == "inside" {
-                boolean::Operation::Intersect
-            } else {
-                boolean::Operation::Subtract
-            },
-        )?;
-        return curve_boolean::curves(&clipped.paths()?.0, Transform::default());
-    }
-    curve_boolean::curves(&outline_path, node.transform)
+    Ok(combined)
 }
 
 fn line_seg(a: Coord2, b: Coord2) -> (Coord2, Coord2, Coord2) {
@@ -1460,7 +1503,11 @@ mod tests {
         let (regions, warnings, _) = partition_detailed(&[stroked]).unwrap();
         assert_eq!(regions.len(), 2);
         assert!(warnings.iter().any(|w| w.contains("可见描边")));
-        assert!(regions.iter().any(|r| r.style_source.is_some_and(|s| s.stroke.is_none())));
+        assert!(
+            regions.iter().any(|r| r.style_source.is_some_and(|s| s.stroke.is_none())),
+            "regions={:?}",
+            regions.iter().map(|r| (&r.id, &r.sources, r.style_source, r.bounds)).collect::<Vec<_>>()
+        );
         assert!(regions.iter().any(|r| r.style_source.is_some_and(|s| s.stroke == Some(0))));
     }
 

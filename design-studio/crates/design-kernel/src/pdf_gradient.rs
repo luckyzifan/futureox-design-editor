@@ -70,12 +70,9 @@ pub(super) fn function(
     let ramp = Ramp::new(paint, settings)?.ok_or("Missing Sketch interpolation")?;
     let polar = paint.color_interpolation == Some(GradientInterpolation::Oklch);
     let p3 = settings.is_some_and(|s| s.uses_encoded_p3());
-    let stops = paint
-        .stops
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.offset, i))
-        .collect();
+    let mut offsets: Vec<f64> = paint.stops.iter().map(|s| s.offset).collect();
+    offsets.sort_by(f64::total_cmp);
+    let stops = offsets.into_iter().enumerate().map(|(i, o)| (o, i)).collect();
     let mut convert = String::new();
     if polar {
         // L C angle -> L a b. PDF sine/cosine take degrees.

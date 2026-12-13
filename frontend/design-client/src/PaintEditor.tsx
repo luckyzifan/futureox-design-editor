@@ -368,8 +368,12 @@ export function PaintEditor({
                 if (event.repeat) return
                 const offset = sketchGradientStopOffset(p.stops, index, event.key)
                 if (offset !== undefined && offset !== stop.offset) {
-                  setStopAt(index)
-                  onChange({ ...p, stops: p.stops.map((value, at) => at === index ? { ...value, offset } : value) })
+                  const moved = { ...stop, offset }
+                  const stops = p.stops
+                    .map((value, at) => at === index ? moved : value)
+                    .sort((a, b) => a.offset - b.offset)
+                  setStopAt(Math.max(0, stops.indexOf(moved)))
+                  onChange({ ...p, stops })
                 }
               }} />)}
           </div>
@@ -390,14 +394,14 @@ export function PaintEditor({
                 value={s.offset * 100}
                 min={0}
                 max={100}
-                onChange={(v) =>
-                  onChange({
-                    ...p,
-                    stops: p.stops
-                      .map((s, k) => (k === i ? { ...s, offset: v / 100 } : s))
-                      .sort((a, b) => a.offset - b.offset),
-                  })
-                }
+                onChange={(v) => {
+                  const moved = { ...s, offset: v / 100 }
+                  const stops = p.stops
+                    .map((entry, k) => (k === i ? moved : entry))
+                    .sort((a, b) => a.offset - b.offset)
+                  setStopAt(Math.max(0, stops.indexOf(moved)))
+                  onChange({ ...p, stops })
+                }}
               />
               <button
                 title={tr("删除色标")}

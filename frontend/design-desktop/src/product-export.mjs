@@ -20,6 +20,7 @@ const PRODUCT_TYPES = new Map([
   ['pdf', { extension: '.pdf', filename: 'design.pdf', limit: PDF_EXPORT_BYTE_LIMIT }],
 ])
 const MAX_ZIP_ENTRIES = 503
+export const MAX_ASSET_ZIP_ENTRIES = 2001
 const ZIP_LOCAL = 0x04034b50
 const ZIP_CENTRAL = 0x02014b50
 const ZIP_EOCD = 0x06054b50
@@ -141,9 +142,9 @@ function assertAssetBundle(files) {
   try { manifest = JSON.parse(text(manifestBytes)) }
   catch { reject('bundle') }
   if (manifest?.kind !== 'futureox-all-assets' || manifest.version !== 1 ||
-      !Array.isArray(manifest.items) || manifest.items.length > MAX_ZIP_ENTRIES - 1) reject('bundle')
+      !Array.isArray(manifest.items) || manifest.items.length > MAX_ASSET_ZIP_ENTRIES - 1) reject('bundle')
   const names = new Set()
-  const directories = new Map()
+  const directories = new Set()
   for (const item of manifest.items) {
     if (!item || typeof item.path !== 'string') reject('bundle')
     if (item.status !== 'delivered') continue
@@ -154,9 +155,7 @@ function assertAssetBundle(files) {
     let prefix = ''
     for (const part of parts.slice(0, -1)) {
       prefix = prefix ? `${prefix}/${part}` : part
-      const key = prefix.toLowerCase()
-      if (directories.has(key) && directories.get(key) !== prefix) reject('entries')
-      directories.set(key, prefix)
+      directories.add(prefix.toLowerCase())
     }
     const extension = Object.hasOwn(ASSET_EXPORT_EXTENSIONS, item.format) ? ASSET_EXPORT_EXTENSIONS[item.format] : null
     const data = files.get(item.path)
@@ -164,7 +163,7 @@ function assertAssetBundle(files) {
         createHash('sha256').update(data).digest('hex') !== item.sha256) reject('bundle')
     names.add(name)
   }
-  if (!names.size || names.size !== files.size - 1 || [...directories.keys()].some(name => names.has(name))) reject('entries')
+  if (!names.size || names.size !== files.size - 1 || [...directories].some(name => names.has(name))) reject('entries')
 }
 function productLimit(kind) {
   const product = PRODUCT_TYPES.get(kind)
@@ -172,12 +171,12 @@ function productLimit(kind) {
   return product.limit
 }
 
-function validateZip(bytes, limit, validateBundle, minEntries) {
+function validateZip(bytes, limit, validateBundle, minEntries, maxEntries = MAX_ZIP_ENTRIES) {
   if (bytes.length < 22 || bytes.readUInt32LE(bytes.length - 22) !== ZIP_EOCD) reject('eocd')
   const eocd = bytes.length - 22
   if (bytes.readUInt16LE(eocd + 4) !== 0 || bytes.readUInt16LE(eocd + 6) !== 0) reject('disk')
   const count = bytes.readUInt16LE(eocd + 8)
-  if (count !== bytes.readUInt16LE(eocd + 10) || count < minEntries || count > MAX_ZIP_ENTRIES) reject('entries')
+  if (count !== bytes.readUInt16LE(eocd + 10) || count < minEntries || count > maxEntries) reject('entries')
   const directorySize = bytes.readUInt32LE(eocd + 12)
   const directoryOffset = bytes.readUInt32LE(eocd + 16)
   if (bytes.readUInt16LE(eocd + 20) !== 0 || directoryOffset >= eocd || directoryOffset + directorySize !== eocd) reject('layout')
@@ -271,13 +270,13 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
         bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')
     return bytes
   }
-  if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length)
-  else validateZip(bytes, bounded, assertAssetBundle, 2)
+  if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length, MAX_ZIP_ENTRIES)
+  else validateZip(bytes, bounded, assertAssetBundle, 2, MAX_ASSET_ZIP_ENTRIES)
   return bytes
 }
 
 export function readAssetExportFolder(value) {
-  return validateZip(coerceExportBytes(value, ASSET_ZIP_BYTE_LIMIT), ASSET_ZIP_BYTE_LIMIT, assertAssetBundle, 2)
+  return validateZip(coerceExportBytes(value, ASSET_ZIP_BYTE_LIMIT), ASSET_ZIP_BYTE_LIMIT, assertAssetBundle, 2, MAX_ASSET_ZIP_ENTRIES)
 }
 
 function validPdfName(filename) {

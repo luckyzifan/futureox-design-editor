@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  ALL_ASSETS_FILE_LIMIT_REASON,
   ALL_ASSETS_PATH_REASON,
   planAllAssets,
   type AllAssetScope,
@@ -31,6 +32,7 @@ const messageEnglish: Record<string, string> = {
   '广色域 / HDR 或负值分量需要先明确选择输出编码；图层预设不会静默裁成 8 位': 'Wide-gamut, HDR, or negative channels need an output encoding first. Layer presets are not silently clipped to 8-bit.',
   '导出结果为空': 'The export was empty.',
   '图层不存在': 'The layer is missing.',
+  [ALL_ASSETS_FILE_LIMIT_REASON]: 'The batch exceeds the 2000-file limit. Split the batch.',
   [ALL_ASSETS_PATH_REASON]: 'The export path is invalid or exceeds 200 characters.',
 }
 

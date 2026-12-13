@@ -613,7 +613,7 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
             .iter()
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
-            write_stroke(pdf, settings, node, s, &stroke, layer_opacity)?;
+            write_stroke(pdf, settings, node, s, &fill, evenodd, &stroke, layer_opacity)?;
         }
     }
     Ok(())
@@ -668,17 +668,14 @@ fn write_text_operators(
     let portable = fonts.portable_text();
     let fonts = &portable;
     let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
-    if layout
-        .glyphs
-        .iter()
-        .any(|g| g.path_transform.is_some() || fonts.glyph_needs_outline_for_pdf(g))
-    {
+    let all_glyphs = || layout.glyphs.iter().chain(layout.list_marker_glyphs.iter());
+    if all_glyphs().any(|g| g.path_transform.is_some() || fonts.glyph_needs_outline_for_pdf(g)) {
         return Ok(false);
     }
     // Glyph ids and per-instance advances grouped per font resource.
     let mut tables: BTreeMap<&str, BTreeMap<u16, u32>> = BTreeMap::new();
     let mut upems: BTreeMap<&str, u16> = BTreeMap::new();
-    for glyph in &layout.glyphs {
+    for glyph in all_glyphs() {
         let bytes = fonts.bytes(&glyph.font_id)?;
         let upem = *upems.entry(glyph.font_id.as_str()).or_insert_with(|| {
             ttf_parser::Face::parse(bytes, 0)
@@ -719,7 +716,7 @@ fn write_text_operators(
             num(f64::from(rgb[2]))?
         );
         pdf.content.push_str("BT\n");
-        for glyph in &layout.glyphs {
+        for glyph in all_glyphs() {
             let Some(name) = names.get(glyph.font_id.as_str()) else {
                 continue;
             };
@@ -881,14 +878,87 @@ fn solid(
     Ok(())
 }
 
+fn split_closed_and_open(path: &Path) -> (Path, Path) {
+    let mut closed = Path::default();
+    let mut open = Path::default();
+    for contour in path
+        .commands
+        .chunk_by(|_, next| !matches!(next, Command::Move(_)))
+    {
+        if contour.is_empty() {
+            continue;
+        }
+        if matches!(contour.last(), Some(Command::Close)) {
+            closed.commands.extend(contour.iter().cloned());
+        } else {
+            open.commands.extend(contour.iter().cloned());
+        }
+    }
+    (closed, open)
+}
+
+fn write_native_center_stroke(
+    pdf: &mut Pdf,
+    settings: Option<ColorSettings>,
+    node: &Node,
+    s: &Stroke,
+    rgb: [f32; 3],
+    path: &Path,
+    layer_opacity: f64,
+) -> Result<(), String> {
+    let alpha = coverage_alpha(settings, layer_opacity, &s.paint)?;
+    let gs = pdf.gstate(alpha, effective_blend(node, &s.paint))?;
+    emit_gs(&mut pdf.content, &gs);
+    let _ = write!(
+        pdf.content,
+        "{} {} {} RG\n{} w\n",
+        num(f64::from(rgb[0]))?,
+        num(f64::from(rgb[1]))?,
+        num(f64::from(rgb[2]))?,
+        num(s.width)?
+    );
+    let cap = match s.cap.as_str() {
+        "butt" => "0 J\n",
+        "round" => "1 J\n",
+        _ => "2 J\n",
+    };
+    let join = match s.join.as_str() {
+        "miter" => "0 j\n",
+        "round" => "1 j\n",
+        _ => "2 j\n",
+    };
+    pdf.content.push_str(cap);
+    pdf.content.push_str(join);
+    // ISO 32000 default miter limit is 10; always emit explicit M when authored
+    // miter_limit differs from 10 (including editor default 4).
+    if s.join == "miter" && (s.miter_limit - 10.).abs() > 1e-6 {
+        pdf.content
+            .push_str(&format!("{} M\n", num(s.miter_limit)?));
+    }
+    if let Some((values, phase)) = dash(s)? {
+        let pattern = values
+            .iter()
+            .map(|v| num(*v))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(" ");
+        let _ = writeln!(pdf.content, "[{pattern}] {} d", num(phase)?);
+    }
+    write_path(&mut pdf.content, path)?;
+    pdf.content.push_str("S\n");
+    Ok(())
+}
+
 /// Center-aligned solid strokes stay true vector strokes; everything else
-/// (alignment, width profiles, markers, gradient/image paint) exports the
-/// kernel's own expanded outline geometry as a fill.
+/// (alignment, width profiles, markers, center-dashes, gradient/image paint)
+/// exports the kernel's own expanded outline geometry as a clipped fill.
+#[allow(clippy::too_many_arguments)]
 fn write_stroke(
     pdf: &mut Pdf,
     settings: Option<ColorSettings>,
     node: &Node,
     s: &Stroke,
+    fill: &Path,
+    evenodd: bool,
     path: &Path,
     layer_opacity: f64,
 ) -> Result<(), String> {
@@ -905,62 +975,145 @@ fn write_stroke(
     } else {
         gradient_solid(settings, &s.paint)?
     };
-    if s.align == "center"
-        && s.width_profile.is_empty()
+    let has_dash = dash(s)?.is_some();
+    let can_native_center = s.width_profile.is_empty()
         && crate::stroke::Marker::is_none(&s.start_marker)
         && crate::stroke::Marker::is_none(&s.end_marker)
-        && let Some(rgb) = solid
-    {
-        let alpha = coverage_alpha(settings, layer_opacity, &s.paint)?;
-        let gs = pdf.gstate(alpha, effective_blend(node, &s.paint))?;
-        emit_gs(&mut pdf.content, &gs);
-        let _ = write!(
-            pdf.content,
-            "{} {} {} RG\n{} w\n",
-            num(f64::from(rgb[0]))?,
-            num(f64::from(rgb[1]))?,
-            num(f64::from(rgb[2]))?,
-            num(s.width)?
-        );
-        let cap = match s.cap.as_str() {
-            "butt" => "0 J\n",
-            "round" => "1 J\n",
-            _ => "2 J\n",
-        };
-        let join = match s.join.as_str() {
-            "miter" => "0 j\n",
-            "round" => "1 j\n",
-            _ => "2 j\n",
-        };
-        pdf.content.push_str(cap);
-        pdf.content.push_str(join);
-        // PDF's implicit miter limit is 10. Emit the authored limit only when
-        // it is not the editor default, so existing files keep their bytes.
-        if s.join == "miter" && s.miter_limit != 4. {
-            pdf.content
-                .push_str(&format!("{} M\n", num(s.miter_limit)?));
+        && !(s.center_dashes && has_dash)
+        && solid.is_some();
+    if s.align == "center" {
+        if let Some(rgb) = solid.filter(|_| can_native_center) {
+            return write_native_center_stroke(pdf, settings, node, s, rgb, path, layer_opacity);
         }
-        if let Some((values, phase)) = dash(s)? {
-            let pattern = values
-                .iter()
-                .map(|v| num(*v))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(" ");
-            let _ = writeln!(pdf.content, "[{pattern}] {} d", num(phase)?);
+        let lines = path.flatten(Transform::default(), 0.01)?;
+        let outlines = crate::stroke::expand(&lines, s, 0.01, 0.)?;
+        if outlines.is_empty() {
+            return Ok(());
         }
-        write_path(&mut pdf.content, path)?;
-        pdf.content.push_str("S\n");
-        return Ok(());
+        return write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+            write_contours(ops, &outlines)
+        });
     }
-    let lines = path.flatten(Transform::default(), 0.01)?;
-    let outlines = crate::stroke::expand(&lines, s, 0.01, 0.)?;
-    if outlines.is_empty() {
-        return Ok(());
+    // Inside/outside alignment applies only to closed contours clipped against
+    // the node's fill region (or explicit separate vectorGeometry strokes whose
+    // fill is non-empty); open subpaths otherwise stroke centered at 1x width.
+    let (closed_path, open_path) = if node.clips_separate_stroke_to_fill() && !fill.commands.is_empty() {
+        (path.clone(), Path::default())
+    } else {
+        split_closed_and_open(path)
+    };
+    if !closed_path.commands.is_empty() {
+        let closed_lines = closed_path.flatten(Transform::default(), 0.01)?;
+        let outlines = if node.clips_separate_stroke_to_fill() {
+            crate::stroke::expand_clipped_to_fill(&closed_lines, s, 0.01, 0.)?
+        } else {
+            crate::stroke::expand(&closed_lines, s, 0.01, 0.)?
+        };
+        if !outlines.is_empty() {
+            if s.align == "inside" {
+                if !fill.commands.is_empty() {
+                    pdf.content.push_str("q\n");
+                    write_path(&mut pdf.content, fill)?;
+                    pdf.content
+                        .push_str(if evenodd { "W* n\n" } else { "W n\n" });
+                    write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+                        write_contours(ops, &outlines)
+                    })?;
+                    pdf.content.push_str("Q\n");
+                }
+            } else if fill.commands.is_empty() {
+                write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+                    write_contours(ops, &outlines)
+                })?;
+            } else {
+                let simple_primitive = matches!(
+                    node.kind.as_str(),
+                    "rectangle" | "ellipse" | "frame" | "section"
+                ) && node.network.is_none()
+                    && node.vector_geometry.is_none()
+                    && node.boolean_operation.is_none()
+                    && node.path_offset == 0.
+                    && node.derived_path.is_none();
+                let normalized_fill = if !evenodd && !simple_primitive {
+                    let flat = fill.flatten(Transform::default(), 0.01)?;
+                    Some(crate::boolean::boolean_with_rules(
+                        &[flat],
+                        crate::boolean::Operation::Union,
+                        &[false],
+                    )?)
+                } else {
+                    None
+                };
+                if normalized_fill.as_ref().is_some_and(Vec::is_empty) {
+                    write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+                        write_contours(ops, &outlines)
+                    })?;
+                } else {
+                    let mut min_x = f64::INFINITY;
+                    let mut min_y = f64::INFINITY;
+                    let mut max_x = f64::NEG_INFINITY;
+                    let mut max_y = f64::NEG_INFINITY;
+                    for c in &outlines {
+                        for p in &c.points {
+                            min_x = min_x.min(p.x);
+                            min_y = min_y.min(p.y);
+                            max_x = max_x.max(p.x);
+                            max_y = max_y.max(p.y);
+                        }
+                    }
+                    if let Some(ref nf) = normalized_fill {
+                        for c in nf {
+                            for p in &c.points {
+                                min_x = min_x.min(p.x);
+                                min_y = min_y.min(p.y);
+                                max_x = max_x.max(p.x);
+                                max_y = max_y.max(p.y);
+                            }
+                        }
+                    } else if let Some(b) = crate::bounds::path_bounds(fill, Transform::default()) {
+                        min_x = min_x.min(b.x);
+                        min_y = min_y.min(b.y);
+                        max_x = max_x.max(b.x + b.width);
+                        max_y = max_y.max(b.y + b.height);
+                    }
+                    let pad = 10.;
+                    pdf.content.push_str("q\n");
+                    let _ = writeln!(
+                        pdf.content,
+                        "{} {} {} {} re",
+                        num(min_x - pad)?,
+                        num(min_y - pad)?,
+                        num((max_x - min_x) + pad * 2.)?,
+                        num((max_y - min_y) + pad * 2.)?
+                    );
+                    if let Some(ref nf) = normalized_fill {
+                        write_contours(&mut pdf.content, nf)?;
+                    } else {
+                        write_path(&mut pdf.content, fill)?;
+                    }
+                    pdf.content.push_str("W* n\n");
+                    write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+                        write_contours(ops, &outlines)
+                    })?;
+                    pdf.content.push_str("Q\n");
+                }
+            }
+        }
     }
-    // Expanded stroke outlines carry positive winding, so they fill nonzero.
-    write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
-        write_contours(ops, &outlines)
-    })
+    if !open_path.commands.is_empty() {
+        if let Some(rgb) = solid.filter(|_| can_native_center) {
+            write_native_center_stroke(pdf, settings, node, s, rgb, &open_path, layer_opacity)?;
+        } else {
+            let open_lines = open_path.flatten(Transform::default(), 0.01)?;
+            let outlines = crate::stroke::expand(&open_lines, s, 0.01, 0.)?;
+            if !outlines.is_empty() {
+                write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+                    write_contours(ops, &outlines)
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Kernel dash strings are validated comma/space lists at document admission;
@@ -2595,5 +2748,199 @@ mod tests {
         assert!((red.height - 100.0).abs() < 1e-3, "height={}", red.height);
         assert!(red.transform.0[4].abs() < 1e-3, "tx={}", red.transform.0[4]);
         assert!(red.transform.0[5].abs() < 1e-3, "ty={}", red.transform.0[5]);
+    }
+
+    #[test]
+    fn pdf_vector_clips_inside_outside_strokes_emits_miter_and_center_dashes_2684() {
+        let export_node = |node: serde_json::Value| -> Vec<u8> {
+            let doc = serde_json::json!({
+                "schemaVersion": 33,
+                "id": "pdf-strokes",
+                "name": "pdf-strokes",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["n"]}],
+                "nodes": { "n": node }
+            });
+            let mut engine = Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let options: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p", "width": 200, "height": 200, "transparent": true,
+                "view": {"x": 0., "y": 0., "zoom": 1.}
+            }))
+            .unwrap();
+            engine.export_pdf_vector(&options).unwrap()
+        };
+        // 1. Inside stroke on closed rectangle must clip to fill with W n.
+        let inside_pdf = export_node(json!({
+            "id": "n", "kind": "rectangle", "width": 100, "height": 80,
+            "fills": [],
+            "strokes": [{
+                "visible": true, "width": 20, "align": "inside",
+                "cap": "butt", "join": "miter", "miterLimit": 4,
+                "paint": {"kind": "solid", "color": "#ff0000"}
+            }]
+        }));
+        assert_xref_offsets(&inside_pdf);
+        let inside_stream = content_stream(&inside_pdf);
+        assert!(
+            inside_stream.contains("W n\n") || inside_stream.contains("W* n\n"),
+            "inside stroke must clip to fill: {inside_stream}"
+        );
+        assert!(!inside_stream.contains("40 w\n"), "inside stroke must not emit unclipped 2x stroke");
+
+        // 2. Outside stroke on closed rectangle must clip to inverted fill with W* n.
+        let outside_pdf = export_node(json!({
+            "id": "n", "kind": "rectangle", "width": 100, "height": 80,
+            "fills": [],
+            "strokes": [{
+                "visible": true, "width": 20, "align": "outside",
+                "cap": "butt", "join": "miter", "miterLimit": 4,
+                "paint": {"kind": "solid", "color": "#00ff00"}
+            }]
+        }));
+        assert_xref_offsets(&outside_pdf);
+        let outside_stream = content_stream(&outside_pdf);
+        assert!(outside_stream.contains("W* n\n"), "outside stroke must clip outside fill: {outside_stream}");
+        assert!(!outside_stream.contains("40 w\n"), "outside stroke must not emit unclipped 2x stroke");
+
+        // 3. Center stroke with miterLimit=4 must emit explicit `4 M` (PDF default is 10).
+        let miter_pdf = export_node(json!({
+            "id": "n", "kind": "rectangle", "width": 100, "height": 80,
+            "fills": [],
+            "strokes": [{
+                "visible": true, "width": 8, "align": "center",
+                "cap": "butt", "join": "miter", "miterLimit": 4,
+                "paint": {"kind": "solid", "color": "#0000ff"}
+            }]
+        }));
+        assert_xref_offsets(&miter_pdf);
+        let miter_stream = content_stream(&miter_pdf);
+        assert!(miter_stream.contains("4 M\n"), "expected explicit `4 M`: {miter_stream}");
+
+        // 4. centerDashes must expand dashes rather than emitting raw PDF `d` operator.
+        let dash_pdf = export_node(json!({
+            "id": "n", "kind": "rectangle", "width": 100, "height": 80,
+            "fills": [],
+            "strokes": [{
+                "visible": true, "width": 6, "align": "center",
+                "cap": "butt", "join": "miter", "dash": "12, 6", "centerDashes": true,
+                "paint": {"kind": "solid", "color": "#111111"}
+            }]
+        }));
+        assert_xref_offsets(&dash_pdf);
+        let dash_stream = content_stream(&dash_pdf);
+        assert!(!dash_stream.contains(" d\n"), "centerDashes must not use raw PDF dash: {dash_stream}");
+        assert!(dash_stream.contains("f\n"), "centerDashes must emit expanded dash fills: {dash_stream}");
+
+        // 5. Open path with inside/outside stroke must emit unclipped 1x width (never clipped away or 2x).
+        for align in ["inside", "outside"] {
+            let open_pdf = export_node(json!({
+                "id": "n", "kind": "line", "width": 100, "height": 1,
+                "transform": [1, 0, 0, 1, 10, 40],
+                "strokes": [{
+                    "visible": true, "width": 10, "align": align,
+                    "cap": "butt", "join": "miter",
+                    "paint": {"kind": "solid", "color": "#ff0000"}
+                }]
+            }));
+            assert_xref_offsets(&open_pdf);
+            let open_stream = content_stream(&open_pdf);
+            assert!(open_stream.contains("10 w\n"), "open path {align} must emit 1x width: {open_stream}");
+            assert!(!open_stream.contains("20 w\n"), "open path {align} must not double width: {open_stream}");
+            assert!(
+                !open_stream.contains("W n\n") && !open_stream.contains("W* n\n"),
+                "open path {align} must not clip to empty fill: {open_stream}"
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_vector_preserves_bullet_and_numbered_list_markers_2660() {
+        let export_v33 = |node: serde_json::Value| -> Vec<u8> {
+            let mut engine = Engine::new();
+            engine.load_font(&kernel_font_bytes()).unwrap();
+            let doc = json!({
+                "schemaVersion": 33,
+                "id": "list-pdf",
+                "name": "list-pdf",
+                "pages": [{"id": "p", "name": "page", "children": ["t"], "background": "#ffffff"}],
+                "nodes": {"t": node}
+            });
+            engine.load_document(&doc.to_string()).unwrap();
+            let options: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p", "width": 500, "height": 120, "transparent": true,
+                "view": {"x": 0., "y": 0., "zoom": 1.}
+            }))
+            .unwrap();
+            engine.export_pdf_vector(&options).unwrap()
+        };
+
+        let plain = export_v33(text_node("Alpha\nBeta", json!({})));
+        let plain_tj = content_stream(&plain).matches("> Tj").count();
+        assert_eq!(plain_tj, 9, "plain Alpha+Beta has 9 body glyphs");
+
+        let bullet = export_v33(text_node(
+            "Alpha\nBeta",
+            json!({ "textStyle": { "list": "bullet" } }),
+        ));
+        assert_xref_offsets(&bullet);
+        let bullet_stream = content_stream(&bullet);
+        let bullet_tj = bullet_stream.matches("> Tj").count();
+        assert!(
+            bullet_tj >= plain_tj + 2,
+            "bullet list must emit marker glyphs (got {bullet_tj} <= {plain_tj}): {bullet_stream}"
+        );
+
+        let ordered = export_v33(text_node(
+            "Alpha\nBeta",
+            json!({ "textStyle": { "list": "ordered" } }),
+        ));
+        assert_xref_offsets(&ordered);
+        let ordered_stream = content_stream(&ordered);
+        let ordered_tj = ordered_stream.matches("> Tj").count();
+        assert!(
+            ordered_tj >= plain_tj + 4,
+            "ordered list must emit `1.` and `2.` marker glyphs (got {ordered_tj}): {ordered_stream}"
+        );
+    }
+
+    #[test]
+    fn pdf_vector_handles_unsorted_gradient_stops_without_error_2684() {
+        let mut engine = Engine::new();
+        for interpolation in ["srgb", "oklab", "oklch"] {
+            let doc = json!({
+                "schemaVersion": 33,
+                "id": "unsorted-grad",
+                "name": "unsorted-grad",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["r"]}],
+                "nodes": {
+                    "r": {
+                        "id": "r", "kind": "rectangle", "width": 120, "height": 80,
+                        "fills": [{
+                            "kind": "linear", "color": "#000000", "angle": 90.0,
+                            "interpolation": interpolation,
+                            "stops": [
+                                {"offset": 0.85, "color": "color(srgb 1 0 0 / 0.8)"},
+                                {"offset": 0.15, "color": "color(srgb 0 0 1 / 0.4)"},
+                                {"offset": 0.5, "color": "color(srgb 0 1 0 / 0.6)"}
+                            ]
+                        }]
+                    }
+                }
+            });
+            engine.load_document(&doc.to_string()).unwrap();
+            let options: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p", "width": 120, "height": 80, "transparent": true,
+                "view": {"x": 0., "y": 0., "zoom": 1.}
+            }))
+            .unwrap();
+            let pdf = engine
+                .export_pdf_vector(&options)
+                .unwrap_or_else(|e| panic!("unsorted stops failed for {interpolation}: {e}"));
+            assert_xref_offsets(&pdf);
+            assert!(
+                String::from_utf8_lossy(&pdf).contains("/Shading"),
+                "expected shading object for {interpolation}"
+            );
+        }
     }
 }

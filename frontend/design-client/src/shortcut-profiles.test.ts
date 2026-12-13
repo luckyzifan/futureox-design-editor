@@ -692,7 +692,8 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('\u0010', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('p', { code: 'KeyP', metaKey: true }), mac)?.command).not.toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true, metaKey: true }), mac)).toBeNull()
-  expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('outline-stroke')
+  expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), mac)?.command).toBe('outline-stroke')
+  expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('close-path')
   expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), mac)?.command).toBe('edit-selection')
   const figma = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true } as const
   expect(resolveShortcut(key('PageDown', { code: 'PageDown' }), figma)?.command).toBe('next-page')

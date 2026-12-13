@@ -1832,6 +1832,15 @@ fn contour_meets_itself(path: &Path) -> bool {
 }
 
 impl Node {
+    /// True when the node carries explicit Figma-style independent fill and
+    /// stroke paths where an `inside`/`outside` stroke still clips against the
+    /// non-empty fill outline (even if the separate stroke centerline is open).
+    pub(crate) fn clips_separate_stroke_to_fill(&self) -> bool {
+        self.vector_geometry
+            .as_ref()
+            .is_some_and(|g| !g.fill.is_empty() && g.stroke.is_some())
+    }
+
     pub fn paths(&self) -> Result<(Path, Path), String> {
         if let Some(brush) = &self.vector_brush {
             let guide = self
@@ -1872,6 +1881,15 @@ impl Node {
             let (fill, line) = source.base_paths()?;
             let contours = fill.flatten(Transform::default(), 0.005)?;
             let lines = line.flatten(Transform::default(), 0.005)?;
+            if contours.is_empty() {
+                let open = crate::vector_offset_edit::offset_open_contours(
+                    &lines,
+                    self.path_offset,
+                    false,
+                    0.005,
+                )?;
+                return Ok((Path::default(), open));
+            }
             let outline = crate::stroke::outline(
                 &lines,
                 self.path_offset.abs() * 2.,
@@ -1879,26 +1897,15 @@ impl Node {
                 "round",
                 0.005,
             )?;
-            let offset = if contours.is_empty() {
-                if self.path_offset < 0. {
-                    return Err("Open paths require a positive offset".into());
-                }
-                crate::boolean::boolean_with_rules(
-                    &[outline],
-                    crate::boolean::Operation::Union,
-                    &[false],
-                )?
-            } else {
-                crate::boolean::boolean_with_rules(
-                    &[contours, outline],
-                    if self.path_offset > 0. {
-                        crate::boolean::Operation::Union
-                    } else {
-                        crate::boolean::Operation::Subtract
-                    },
-                    &[self.fill_even_odd(), false],
-                )?
-            };
+            let offset = crate::boolean::boolean_with_rules(
+                &[contours, outline],
+                if self.path_offset > 0. {
+                    crate::boolean::Operation::Union
+                } else {
+                    crate::boolean::Operation::Subtract
+                },
+                &[self.fill_even_odd(), false],
+            )?;
             let mut path = Path::default();
             for contour in offset {
                 path.commands
@@ -2142,6 +2149,9 @@ impl Document {
                         )))
             {
                 return Err("Invalid path offset".into());
+            }
+            if n.path_offset != 0. && n.dynamic_stroke.is_none() {
+                n.paths()?;
             }
             if n.layout_grid.is_some() || !n.layout_grids.is_empty() {
                 if self.schema_version < 12 || n.kind != "frame" {

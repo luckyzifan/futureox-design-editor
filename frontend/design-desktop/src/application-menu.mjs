@@ -282,7 +282,7 @@ export function buildSketchMenus({
         ] },
       ] },
       { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
-      { label: 'Convert to Outlines', accelerator: sketchPathAction === 'close' ? undefined : 'CmdOrCtrl+Alt+O',
+      { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
         registerAccelerator: false, click: () => sendCommand('outline-stroke') },
       { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
       { type: 'separator' },

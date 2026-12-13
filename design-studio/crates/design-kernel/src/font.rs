@@ -1100,6 +1100,8 @@ pub struct TextLayout {
     #[serde(skip)]
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) list_markers: Vec<ListMarker>,
+    #[serde(skip)]
+    pub(crate) list_marker_glyphs: Vec<Glyph>,
 }
 
 /// Inline-axis wrapping budget for a node: height for vertical writing,
@@ -6079,6 +6081,7 @@ impl Fonts {
             first_baseline,
             measurement,
             list_markers,
+            list_marker_glyphs,
         })
     }
 

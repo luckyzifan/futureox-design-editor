@@ -86,7 +86,15 @@ test('nested asset archives and native folders preserve distinct paths and exist
     assert.equal(reason(() => readAssetExportFolder(bundle([name]))), 'name')
   }
   assert.equal(reason(() => readAssetExportFolder(bundle(['icons.png', 'ICONS.PNG/arrow.png']))), 'entries')
-  assert.equal(reason(() => readAssetExportFolder(bundle(['Icons/a.png', 'icons/b.png']))), 'entries')
+  assert.equal(reason(() => readAssetExportFolder(bundle(['Icons/a.png', 'icons/A.png']))), 'entries')
+  // Different filenames under case-variant folders do not collide (#2660).
+  const mixedCaseDirs = bundle(['Icons/home.png', 'icons/settings.png'])
+  assert.deepEqual(validateProductExport('assets-zip', mixedCaseDirs), mixedCaseDirs)
+  // 503 asset files (+ manifest.json = 504 entries) succeed within the synchronized 2000-asset cap (#2660).
+  const batch503 = bundle(Array.from({ length: 503 }, (_, index) => `icons/item-${index}.png`))
+  assert.deepEqual(validateProductExport('assets-zip', batch503), batch503)
+  const batch2001 = bundle(Array.from({ length: 2001 }, (_, index) => `icons/item-${index}.png`))
+  assert.equal(reason(() => validateProductExport('assets-zip', batch2001)), 'entries')
   const root = await mkdtemp(path.join(tmpdir(), 'product-asset-folder-'))
   try {
     const sibling = path.join(root, 'sentinel.txt')

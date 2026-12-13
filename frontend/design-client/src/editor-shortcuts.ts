@@ -27,8 +27,8 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
       && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
     return { command: 'sketch-move-up', combo: binding.combo }
-  if (binding?.command === 'outline-stroke' && context.uiMode === 'sketch' && context.platform === 'mac' &&
-      sketchPathAction(editor) === 'close') return { ...binding, command: 'close-path' }
+  if (binding?.command === 'close-path' && context.uiMode === 'sketch' &&
+      sketchPathAction(editor) !== 'close') return null
   return binding
 }
 

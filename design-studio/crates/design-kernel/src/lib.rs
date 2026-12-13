@@ -200,7 +200,6 @@ pub mod texture_replay;
 pub mod tile_level;
 pub use futureox_design_geometry::tile_stack;
 pub mod tiled_renderer;
-#[cfg(any(target_arch = "wasm32", test))]
 mod vector_offset_edit;
 pub mod vector_tools;
 pub use futureox_design_geometry::zoom_in_preview;
@@ -326,11 +325,35 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
             }
             continue;
         }
-        let outline = stroke::expand(&lines, s, 0.02, tolerance)?;
-        if path::winding(point, &outline) != 0
-            && (s.align == "center" || if s.align == "inside" { inside } else { !inside })
-        {
-            return Ok(true);
+        if node.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
+            if if s.align == "inside" { inside } else { !inside } {
+                let outline = stroke::expand_clipped_to_fill(&lines, s, 0.02, tolerance)?;
+                if path::winding(point, &outline) != 0 {
+                    return Ok(true);
+                }
+            }
+            continue;
+        }
+        if s.align == "center" || fill.is_empty() {
+            let outline = stroke::expand(&lines, s, 0.02, tolerance)?;
+            if path::winding(point, &outline) != 0 {
+                return Ok(true);
+            }
+            continue;
+        }
+        let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
+            lines.iter().cloned().partition(|c| c.closed);
+        if !open_lines.is_empty() {
+            let open_outline = stroke::expand(&open_lines, s, 0.02, tolerance)?;
+            if path::winding(point, &open_outline) != 0 {
+                return Ok(true);
+            }
+        }
+        if !closed_lines.is_empty() && if s.align == "inside" { inside } else { !inside } {
+            let closed_outline = stroke::expand(&closed_lines, s, 0.02, tolerance)?;
+            if path::winding(point, &closed_outline) != 0 {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -392,25 +415,63 @@ pub fn hit_test_device(
             }
             continue;
         }
-        if stroke.align != "center"
-            && (if stroke.align == "inside" {
-                !inside
-            } else {
-                inside
-            })
-        {
+        if node.clips_separate_stroke_to_fill() && !fill.is_empty() && stroke.align != "center" {
+            if if stroke.align == "inside" { inside } else { !inside } {
+                let mut outline = stroke::expand_clipped_to_fill(&lines, stroke, local_error, 0.)?;
+                for contour in &mut outline {
+                    for p in &mut contour.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                if path::winding(point, &outline) != 0
+                    || (tolerance > 0. && near_contours(point, &outline, tolerance))
+                {
+                    return Ok(true);
+                }
+            }
             continue;
         }
-        let mut outline = stroke::expand(&lines, stroke, local_error, 0.)?;
-        for contour in &mut outline {
-            for p in &mut contour.points {
-                *p = matrix.point(*p);
+        if stroke.align == "center" || fill.is_empty() {
+            let mut outline = stroke::expand(&lines, stroke, local_error, 0.)?;
+            for contour in &mut outline {
+                for p in &mut contour.points {
+                    *p = matrix.point(*p);
+                }
+            }
+            if path::winding(point, &outline) != 0
+                || (tolerance > 0. && near_contours(point, &outline, tolerance))
+            {
+                return Ok(true);
+            }
+            continue;
+        }
+        let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
+            lines.iter().cloned().partition(|c| c.closed);
+        if !open_lines.is_empty() {
+            let mut open_outline = stroke::expand(&open_lines, stroke, local_error, 0.)?;
+            for contour in &mut open_outline {
+                for p in &mut contour.points {
+                    *p = matrix.point(*p);
+                }
+            }
+            if path::winding(point, &open_outline) != 0
+                || (tolerance > 0. && near_contours(point, &open_outline, tolerance))
+            {
+                return Ok(true);
             }
         }
-        if path::winding(point, &outline) != 0
-            || (tolerance > 0. && near_contours(point, &outline, tolerance))
-        {
-            return Ok(true);
+        if !closed_lines.is_empty() && if stroke.align == "inside" { inside } else { !inside } {
+            let mut closed_outline = stroke::expand(&closed_lines, stroke, local_error, 0.)?;
+            for contour in &mut closed_outline {
+                for p in &mut contour.points {
+                    *p = matrix.point(*p);
+                }
+            }
+            if path::winding(point, &closed_outline) != 0
+                || (tolerance > 0. && near_contours(point, &closed_outline, tolerance))
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -463,25 +524,66 @@ pub fn geometry(json: &str) -> Result<String, String> {
                 let mut result =
                     if let Some(band) = individual_stroke::expand_node_stroke(n, s, 0.01, 0.)? {
                         boolean::boolean_with_rules(&[band], boolean::Operation::Union, &[false])?
-                    } else {
-                        let outlines = stroke::expand(&paths, s, 0.01, 0.)?;
-                        // Each primitive has positive winding: normalize their union before classifying holes.
-                        let mut result = boolean::boolean(
+                    } else if n.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
+                        let outlines = stroke::expand_clipped_to_fill(&paths, s, 0.01, 0.)?;
+                        let unioned = boolean::boolean(
                             &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
                             boolean::Operation::Union,
                         )?;
-                        if !fill.is_empty() && s.align != "center" {
-                            result = boolean::boolean_with_rules(
-                                &[result, fill.clone()],
+                        boolean::boolean_with_rules(
+                            &[unioned, fill.clone()],
+                            if s.align == "inside" {
+                                boolean::Operation::Intersect
+                            } else {
+                                boolean::Operation::Subtract
+                            },
+                            &[false, n.fill_even_odd()],
+                        )?
+                    } else if s.align == "center" || fill.is_empty() {
+                        let outlines = stroke::expand(&paths, s, 0.01, 0.)?;
+                        // Each primitive has positive winding: normalize their union before classifying holes.
+                        boolean::boolean(
+                            &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
+                            boolean::Operation::Union,
+                        )?
+                    } else {
+                        let (closed_paths, open_paths): (Vec<_>, Vec<_>) =
+                            paths.iter().cloned().partition(|c| c.closed);
+                        let closed_result = if closed_paths.is_empty() {
+                            Vec::new()
+                        } else {
+                            let outlines = stroke::expand(&closed_paths, s, 0.01, 0.)?;
+                            let unioned = boolean::boolean(
+                                &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
+                                boolean::Operation::Union,
+                            )?;
+                            boolean::boolean_with_rules(
+                                &[unioned, fill.clone()],
                                 if s.align == "inside" {
                                     boolean::Operation::Intersect
                                 } else {
                                     boolean::Operation::Subtract
                                 },
                                 &[false, n.fill_even_odd()],
-                            )?;
+                            )?
+                        };
+                        let open_result = if open_paths.is_empty() {
+                            Vec::new()
+                        } else {
+                            let outlines = stroke::expand(&open_paths, s, 0.01, 0.)?;
+                            boolean::boolean(
+                                &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
+                                boolean::Operation::Union,
+                            )?
+                        };
+                        match (closed_result.is_empty(), open_result.is_empty()) {
+                            (true, _) => open_result,
+                            (_, true) => closed_result,
+                            (false, false) => boolean::boolean(
+                                &[closed_result, open_result],
+                                boolean::Operation::Union,
+                            )?,
                         }
-                        result
                     };
                 for c in &mut result {
                     for p in &mut c.points {
@@ -4165,5 +4267,89 @@ mod portable_wasm {
     #[wasm_bindgen]
     pub fn forma_decode_json(bytes: &[u8]) -> Result<String, JsValue> {
         binfmt::decode_authored_json(bytes).map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+#[cfg(test)]
+mod open_path_stroke_regression_2684 {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn open_path_inside_and_outside_stroke_renders_hits_and_outlines_at_1x() {
+        for align in ["inside", "outside", "center"] {
+            let node_json = json!({
+                "id": "l", "kind": "vector",
+                "transform": [1, 0, 0, 1, 20, 50],
+                "width": 100, "height": 10,
+                "network": {
+                    "fillRule": "nonzero",
+                    "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 100, "y": 0}],
+                    "edges": [{"id": "e", "from": "a", "to": "b"}]
+                },
+                "strokes": [{
+                    "visible": true, "width": 10, "align": align,
+                    "cap": "butt", "join": "miter",
+                    "paint": {"kind": "solid", "color": "#ff0000"}
+                }]
+            });
+            let doc = json!({
+                "schemaVersion": 19,
+                "id": "open-align",
+                "name": "open-align",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["l"]}],
+                "nodes": { "l": node_json }
+            });
+            let node: scene::Node = serde_json::from_value(node_json.clone()).unwrap();
+
+            // 1. Hit testing must find the line at 1x stroke width for inside, outside, and center.
+            assert!(hit_test(&node, math::Point::new(50., 0.), 0.).unwrap(), "{align} hit_test center");
+            assert!(hit_test(&node, math::Point::new(50., 4.), 0.).unwrap(), "{align} hit_test 1x edge");
+            assert!(!hit_test(&node, math::Point::new(50., 8.), 0.).unwrap(), "{align} must not hit at 2x");
+            assert!(
+                hit_test_device(&node, math::Point::new(70., 50.), math::Transform([1., 0., 0., 1., 20., 50.]), 0.).unwrap(),
+                "{align} hit_test_device"
+            );
+            assert!(
+                !hit_test_device(&node, math::Point::new(70., 40.), math::Transform([1., 0., 0., 1., 20., 50.]), 0.).unwrap(),
+                "{align} hit_test_device must not hit at 2x"
+            );
+
+            // 2. Software render must paint 10px centered stroke (y=46..54 red, y=42 & 58 transparent).
+            let mut engine = Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let opts = engine
+                .parse_options(json!({
+                    "pageId": "p", "width": 140, "height": 100,
+                    "view": {"x": 0, "y": 0, "zoom": 1},
+                    "transparent": true, "grid": false
+                }))
+                .unwrap();
+            let pixels = engine.render(&opts).unwrap();
+            let px = |x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 140 + x) * 4;
+                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+            };
+            assert_eq!(px(70, 50), [255, 0, 0, 255], "{align} center pixel must be red");
+            assert_eq!(px(70, 46), [255, 0, 0, 255], "{align} upper 1x pixel must be red");
+            assert_eq!(px(70, 54), [255, 0, 0, 255], "{align} lower 1x pixel must be red");
+            assert_eq!(px(70, 42)[3], 0, "{align} y=42 must be transparent (not 2x)");
+            assert_eq!(px(70, 58)[3], 0, "{align} y=58 must be transparent (not 2x)");
+
+            // 3. Outline geometry must produce non-empty 10px-tall outline.
+            let outlined_json = geometry(
+                &json!({ "operation": "outline", "nodes": [node_json] }).to_string(),
+            )
+            .unwrap();
+            let outlined: Vec<Vec<Vec<math::Point>>> = serde_json::from_str(&outlined_json).unwrap();
+            let pts: Vec<math::Point> = outlined.into_iter().flatten().flatten().collect();
+            assert!(!pts.is_empty(), "{align} outline must not be empty");
+            let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let min_y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            assert!(((max_x - min_x) - 100.).abs() < 0.5, "{align} outline width={}", max_x - min_x);
+            assert!(((max_y - min_y) - 10.).abs() < 0.5, "{align} outline height={}", max_y - min_y);
+        }
     }
 }
