@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
@@ -37,11 +37,17 @@ function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: Design
   )
 }
 
-export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpenLibraries?: () => void }) {
+export function AssetsPanel({ editor, onOpenLibraries, focusLibrariesRequest = 0 }: { editor: Editor; onOpenLibraries?: () => void; focusLibrariesRequest?: number }) {
   const { tr } = usePropertyText()
   const { locale } = useInterfacePreferences()
   const [search, setSearch] = useState('')
   const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
+  const librariesButton = useRef<HTMLButtonElement>(null)
+  // Option+3 selects the Libraries panel in Figma. The assets view is the
+  // local library surface, so focus its entry instead of opening the modal.
+  useEffect(() => {
+    if (focusLibrariesRequest > 0) librariesButton.current?.focus({ preventScroll: true })
+  }, [focusLibrariesRequest])
   const [menu, setMenu] = useState<{
     id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
@@ -155,7 +161,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         <input aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')} value={search}
           onChange={event => setSearch(event.currentTarget.value)} />
       </div>
-      {onOpenLibraries && <button type="button" className="assets-library-entry" onClick={onOpenLibraries}>
+      {onOpenLibraries && <button type="button" ref={librariesButton} className="assets-library-entry" onClick={onOpenLibraries}>
         <LibraryBig size={15} aria-hidden="true" />{locale === 'en' ? 'Libraries' : '资源库'}
       </button>}
       <button

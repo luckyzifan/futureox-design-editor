@@ -219,10 +219,11 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight, pageLink, onCopyPageLink }: {
+export function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, focusLibrariesRequest = 0, checkHighlight, pageLink, onCopyPageLink }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
   showPages?: boolean; showDocumentTitle?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
   railNavigation?: boolean; expandPages?: boolean; onOpenLibraries?: () => void
+  focusLibrariesRequest?: number
   checkHighlight?: ReadonlySet<string>
   pageLink?: PageLinkResolver
   onCopyPageLink?: (id: string) => void | Promise<void>
@@ -1202,7 +1203,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>}
       <div id={`${tabId}-assets-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'assets'}
         aria-label={railNavigation ? text.componentAssetsLabel : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-assets-tab`}>
-        {tab === 'assets' && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} />}
+        {tab === 'assets' && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} focusLibrariesRequest={focusLibrariesRequest} />}
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
         aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
