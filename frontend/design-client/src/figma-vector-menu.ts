@@ -5,7 +5,7 @@ import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { splitVectorPaths } from './vector-split-paths'
 import { kernelPrepareVectorOffset } from './kernel/picking'
-import { editableNetwork } from './editable-network'
+import { editableNetwork, editablePointNetwork } from './editable-network'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
@@ -168,22 +168,40 @@ export function smoothJoinSelection(editor: Editor): boolean {
   return editor.state.doc !== before
 }
 
+function editableVectorEntry(editor: Editor): { node: DesignNode; network: Network } | undefined {
+  if (interfacePreference.getSnapshot().uiMode !== 'figma') return
+  const { doc, busy } = editor.state
+  if (busy || editor.interactionActive || lockedSelectionIds(editor).length) return
+  const ids = editor.topSelection()
+  if (ids.length !== 1) return
+  const node = doc.nodes[ids[0]]
+  if (!node || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
+  if (node.kind === 'vector') return node.network ? { node, network: node.network } : undefined
+  try {
+    const network = editablePointNetwork(node, false)
+    return network.vertices.length ? { node, network } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function canDeleteAndHealSelection(editor: Editor): boolean {
   if (editor.state.tool !== 'vector') return false
-  const node = vectorNode(editor)
-  if (!node?.network) return false
-  return selectedVertices(editor).some(id => node.network!.vertices.some(vertex => vertex.id === id))
+  const entry = editableVectorEntry(editor)
+  if (!entry) return false
+  return selectedVertices(editor).some(id => entry.network.vertices.some(vertex => vertex.id === id))
 }
 
 export function deleteAndHealSelection(editor: Editor): boolean {
   if (editor.state.tool !== 'vector') return false
-  const node = vectorNode(editor)
-  if (!node?.network) return false
-  const ids = selectedVertices(editor).filter(id => node.network!.vertices.some(vertex => vertex.id === id))
+  const entry = editableVectorEntry(editor)
+  if (!entry) return false
+  const { node, network: sourceNetwork } = entry
+  const ids = selectedVertices(editor).filter(id => sourceNetwork.vertices.some(vertex => vertex.id === id))
   if (!ids.length) return false
   // pen-geometry works on a plain graph; an Immer draft Proxy cannot be
   // structured-cloned. Compute the healed graph first, then assign it once.
-  let network = structuredClone(node.network)
+  let network = structuredClone(sourceNetwork)
   const removed = new Set(ids), reselect = new Set<string>()
   for (const id of ids) {
     if (!network.vertices.some(vertex => vertex.id === id)) continue

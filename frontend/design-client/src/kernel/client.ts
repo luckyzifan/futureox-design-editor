@@ -1286,7 +1286,7 @@ export class KernelClient {
           deriveFrom = interaction ? this.authoredPreparation.receiptFor(document) : undefined
           if(interaction&&!deriveFrom){
             const source=interactionDocumentSource(document) ?? poseOrigin(document)
-            if(source && Object.keys(source.transforms).length<=16){
+            if(source && Object.keys(source.transforms).length<=64){
               deriveFrom=this.authoredPreparation.receiptFor(source.document)
               if(deriveFrom)derivedTransforms=source.transforms
             }

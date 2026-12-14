@@ -7,7 +7,7 @@ import { boundedPatchWire, supportsExactTransformPatch } from './authored-patch-
 export function interactionPatchTransforms(before: DesignDocument, patch: DocumentPatch,
   selection: readonly string[]): Record<string, Matrix> | null {
   const ids = Object.keys(patch.nodes)
-  if (!ids.length || ids.length > 16 || Object.keys(patch.fields).length ||
+  if (!ids.length || ids.length > 64 || Object.keys(patch.fields).length ||
       ids.some(id => !selection.includes(id))) return null
   const transforms: Record<string, Matrix> = {}
   for (const id of ids) {

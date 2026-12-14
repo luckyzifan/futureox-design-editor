@@ -9,7 +9,7 @@ const finitePosition = (value: number) => Number.isFinite(value) && Math.abs(val
  * recompiled node. Native recompilation replaces moving-node source identities;
  * retaining their initial two coordinates avoids retaining the entire scene. */
 export function capturePoseOrigins(scene: GpuScene, ids: readonly string[]): ReadonlyMap<string, ResidentPoseOrigin> | undefined {
-  if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) return
+  if (!ids.length || ids.length > 64 || new Set(ids).size !== ids.length) return
   const origins = new Map<string, ResidentPoseOrigin>()
   for (const id of ids) {
     const node = scene.nodes[id], matrix = node?.matrix
