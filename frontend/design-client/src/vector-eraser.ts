@@ -725,7 +725,10 @@ function eraseOne(
   let source: Network
   try { source = editableNetwork(node) } catch { return 'unchanged' }
   const matrix = worldMatrix(doc, id)
-  const filled = node.fills.some(paint => paint.visible)
+  // A vector brush owns its painted body. Its guide network is the editable
+  // stroke even when the brush fill is visible, so route it through the stroke
+  // cut instead of subtracting the guide contour from its own fill.
+  const filled = !node.vectorBrush && node.fills.some(paint => paint.visible)
   const progress: EraseProgress = { removed: [] }
   const ink = inkHalfWidth(node)
   const worldInk = ink * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
@@ -815,7 +818,9 @@ function remapProfile<T extends { position: number }>(
       if (value.position > 2e-6 && value.position < 1 - 2e-6) {
         // Both sides of a cut meet at one normalized position. Keep both
         // boundary values so each surviving piece keeps its own width/tilt.
-        last.position = value.position - 1e-6
+        // Two microseconds of separation also survives floating-point
+        // rounding: admission requires adjacent positions to differ by >= 1e-6.
+        last.position = value.position - 2e-6
         out.push(value)
       } else {
         out[out.length - 1] = value
