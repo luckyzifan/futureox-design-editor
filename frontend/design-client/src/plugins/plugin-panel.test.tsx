@@ -392,14 +392,16 @@ test('a plugin that finishes itself with closePlugin restores the panel load ent
     await act(async () => {
       run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await vi.waitFor(() => {
-        const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement
-        if (!sample || sample.disabled) throw new Error('load entries still disabled')
+        expect(Object.values(current.state.doc.nodes).some(node => node.name === 'QA closed cleanly')).toBe(true)
+        expect(storageCalls).toHaveLength(3)
       })
     })
     expect(Object.values(current.state.doc.nodes).some(node => node.name === 'QA closed cleanly')).toBe(true)
     expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
     const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement
     expect(stop.disabled).toBe(true)
+    const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement
+    expect(sample?.disabled).toBe(false)
     expect(document.body.textContent).toContain('QA done')
     expect(storageCalls).toEqual([
       { source: { folderGrant: grant } },

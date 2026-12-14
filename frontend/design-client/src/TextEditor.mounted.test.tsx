@@ -179,7 +179,10 @@ test('toolbar click preserves text selection and keyboard/input focus stays in e
     const event = new MouseEvent(kind, { bubbles: true, cancelable: true })
     await act(async () => { button.dispatchEvent(event) }); expect(event.defaultPrevented).toBe(true)
   }
-  await act(async () => button.click())
+  await act(async () => {
+    button.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    button.click()
+  })
   expect(document.activeElement).toBe(area); expect([area.selectionStart, area.selectionEnd]).toEqual([1, 5]); expect(close).not.toHaveBeenCalled()
   expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 5, underline: true })]))
   await act(async () => toolbar().querySelector<HTMLInputElement>('input[type=url]')!.focus()); expect(close).not.toHaveBeenCalled()
