@@ -145,6 +145,7 @@ import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, k
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
+import { FreehandWetInkOverlay } from './FreehandWetInkOverlay'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -1086,6 +1087,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const pencilFrame = useRef<number | null>(null)
   const pencilFitTick = useRef(0)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
+  const [heldFreehand, setHeldFreehand] = useState<{ node: DesignNode; session: number; page: string } | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<{ node: DesignNode; document: DesignDocument; session: number; page: string } | null>(null)
   const sketchSizes = useRef<Partial<Record<'frame' | 'graphic' | 'section', { width: number; height: number }>>>({})
@@ -1136,7 +1138,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return seed
   }
-  const drawingPreview = pencilPreview || shapePreview
+  // Active freehand strokes paint through FreehandWetInkOverlay instead of
+  // cloning the full document into renderedDocument on every rAF (#3079).
+  const drawingPreview = shapePreview
+  useLayoutEffect(() => {
+    if (!heldFreehand) return
+    if (heldFreehand.session !== editor.sessionGeneration ||
+        heldFreehand.page !== state.page ||
+        !retainHeldCreation(!!state.doc.nodes[heldFreehand.node.id], presentationScopeMatches && presented?.document === state.doc)) {
+      setHeldFreehand(null)
+    }
+  }, [heldFreehand, editor.sessionGeneration, state.page, state.doc, presentationScopeMatches, presented?.document])
+  const freehandWetInk = pencilPreview || (heldFreehand && state.doc.nodes[heldFreehand.node.id] ? heldFreehand.node : null)
   useLayoutEffect(() => {
     if (!heldCreation) return
     // Forget the ghost synchronously once its committed pixels are on screen
@@ -4613,7 +4626,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || (drag.current?.kind === 'rotate' && !gpuMove.current?.isActive()) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -5184,7 +5197,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
-    if (!d.cropFrame && d.kind === 'move' && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
+    if (!d.cropFrame && (d.kind === 'move' || d.kind === 'rotate') && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
     else clearFallbackMove()
     restoreGpuOverlays()
     if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
@@ -5283,6 +5296,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       try {
         draft.input.append(['nativeEvent' in e ? e.nativeEvent : e], draft.map, true, e.shiftKey)
         const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
+        if (n.opacity > 0) setHeldFreehand({ node: n, session: editor.sessionGeneration, page: editor.state.page })
         cancelPencil(false)
         if (n.opacity > 0) editor.addFreehand(n)
         if (draft.actionToken) actionTrace.finish(draft.actionToken, editor.state.version !== draft.actionRevision ? ActionOutcome.committed : ActionOutcome.unchanged, ActionReason.none)
@@ -7021,6 +7035,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 stroke={uiMode === 'sketch' ? '#0d99ff' : undefined} strokeWidth={uiMode === 'sketch' ? 1 / zoom : undefined} />
               : <rect width={creationGhost.width} height={creationGhost.height} rx={creationGhost.radii?.[0] || 0} fill={creationVisiblePaint(creationGhost)} stroke="#0d99ff" strokeWidth={1 / zoom} />}
           </g>
+        </g>}
+        {freehandWetInk && <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
+          <FreehandWetInkOverlay node={freehandWetInk} />
         </g>}
       </svg>
       {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>

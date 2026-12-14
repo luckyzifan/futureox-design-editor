@@ -1478,8 +1478,26 @@ function hitNodeJson(n: DesignNode): string {
   let json = cache.get(n)
   if (!json) {
     const paint = (p: DesignNode['fills'][number]) => ({ ...p, image: undefined, stops: [] })
+    // Interactive pointer hit-testing on a vectorBrush stroke uses the guide
+    // curve with the authored brush width instead of re-tessellating the full
+    // stretch/scatter outline on every pointermove (#3079, #3080).
+    const fastBrushHit = !!n.vectorBrush && !!n.network && !n.vectorGeometry
+    const brushWidth = fastBrushHit ? Math.max(1, n.vectorBrush!.width || n.strokes[0]?.width || 1) : 0
+    const brushStroke = fastBrushHit
+      ? [{
+          id: n.strokes[0]?.id ?? 'brush-hit',
+          paint: paint(n.fills[0] ?? n.strokes[0]?.paint ?? { id: 'brush-hit-paint', kind: 'solid', color: '#000000', opacity: 1, visible: true, angle: 90, stops: [], fit: 'cover', blend: 'normal' }),
+          width: brushWidth,
+          align: 'center' as const,
+          cap: 'round' as const,
+          join: 'round' as const,
+          dash: '',
+          visible: true,
+        }]
+      : n.strokes.map((s) => ({ ...s, paint: paint(s.paint) }))
     json = JSON.stringify({
       ...n,
+      ...(fastBrushHit ? { vectorBrush: undefined } : {}),
       component: undefined,
       componentSet: undefined,
       componentKey: undefined,
@@ -1491,8 +1509,8 @@ function hitNodeJson(n: DesignNode): string {
       children: [],
       effects: [],
       text: '',
-      fills: n.fills.map(paint),
-      strokes: n.strokes.map((s) => ({ ...s, paint: paint(s.paint) })),
+      fills: fastBrushHit ? [] : n.fills.map(paint),
+      strokes: brushStroke,
     })
     cache.set(n, json)
   }
@@ -1744,6 +1762,9 @@ export function kernelTextInkBounds(
   }
 }
 
+const MAX_GEOMETRY_BOUNDS_LRU = 256
+const geometryBoundsLru = new Map<string, Bounds | null>()
+
 export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0]): Bounds | null {
   if (!ready) return null
   // Translation commutes with exact path extrema. Reusing the linear part
@@ -1757,8 +1778,21 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   if (n.textPath && layoutEngine) return positioned(textGeometryBounds(layoutEngine, n, basis, key))
   const cached = boundsCache.get(n)
   if (cached?.key === key) return positioned(cached.value)
-  const value = JSON.parse(geometry_bounds_json(geometryInput(n), JSON.stringify(basis))) as Bounds | null
+  const geomJson = geometryInput(n)
+  const lruKey = `${key}\0${geomJson}`
+  if (geometryBoundsLru.has(lruKey)) {
+    const value = geometryBoundsLru.get(lruKey)!
+    geometryBoundsLru.delete(lruKey)
+    geometryBoundsLru.set(lruKey, value)
+    boundsCache.set(n, { key, value })
+    return positioned(value)
+  }
+  const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
   boundsCache.set(n, { key, value })
+  geometryBoundsLru.set(lruKey, value)
+  if (geometryBoundsLru.size > MAX_GEOMETRY_BOUNDS_LRU) {
+    geometryBoundsLru.delete(geometryBoundsLru.keys().next().value!)
+  }
   return positioned(value)
 }
 
