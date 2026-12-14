@@ -630,7 +630,7 @@ impl Preparation {
                 if let Some(document) = document {
                     engine.load_source_document(document)?;
                 } else {
-                    *engine = engine.cold_source_shell(access.settings())?;
+                    *engine = engine.cold_source_shell(access.settings(), access.encoded_srgb())?;
                 }
                 engine.invalidate_frame_scene_request();
                 engine.frame_scene.limit_retention(None);

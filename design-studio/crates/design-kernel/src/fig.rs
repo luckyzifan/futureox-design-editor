@@ -366,6 +366,7 @@ impl FigImporter {
                                         crate::scene::validate_embedded_image_bytes(
                                             bytes,
                                             self.display_p3,
+                                            false,
                                         )
                                         .map_err(Error::Unsupported)?;
                                     }

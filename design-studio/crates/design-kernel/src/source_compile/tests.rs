@@ -1413,7 +1413,9 @@ fn mapped_lazy_source_snapshot_retains_sketch_source_fonts_in_render_metadata() 
     let mut actual = Engine::new();
     actual.load_font(&default_font).unwrap();
     actual.install_local_fonts(&host_payload).unwrap();
-    actual = actual.cold_source_shell(header.color_management).unwrap();
+    actual = actual
+        .cold_source_shell(header.color_management, header.declared_encoded_srgb())
+        .unwrap();
     actual.bind_frame_scene_scope("lazy-font-demand").unwrap();
 
     let mut oracle = Engine::new();
