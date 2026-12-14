@@ -1,12 +1,21 @@
-import { expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const moduleIdentity = vi.hoisted(() => vi.fn())
 vi.mock('./module', () => ({ kernelModuleResourceIdentity: moduleIdentity }))
 
 // The persistent cache module must degrade silently when storage or the wasm
 // asset is unavailable: keys turn undefined instead of keying unsafely.
-vi.stubGlobal('indexedDB', undefined)
-vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('no asset host'))))
+// Install the stubs and the absent build identity before every case: the
+// positive case installs a bundled digest, and shuffled order must not carry
+// that digest into the absent-digest case.
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', undefined)
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('no asset host'))))
+  moduleIdentity.mockReturnValue(undefined)
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 test('imageCacheKey returns undefined when the kernel build digest is unavailable', async () => {
   const { imageCacheKey } = await import('./image-mip-cache')

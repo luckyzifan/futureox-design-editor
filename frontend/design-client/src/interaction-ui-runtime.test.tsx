@@ -41,6 +41,10 @@ beforeEach(() => {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  // interfacePreference is module-level state shared by every case in this file.
+  // The Sketch IME case switches it to sketch mode; each fresh fixture starts in
+  // Figma mode so selection-only cases never inherit a text editor.
+  interfacePreference.set({ uiMode: 'figma' })
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
