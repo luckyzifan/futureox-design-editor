@@ -580,9 +580,11 @@ contextBridge.exposeInMainWorld(
         (value) =>
           !!value &&
           typeof value === 'object' &&
+          Object.keys(value).every(key => key === 'documentId' || key === 'nodeId' || key === 'pageId') &&
           typeof value.documentId === 'string' &&
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.documentId) &&
-          (value.nodeId === undefined || (typeof value.nodeId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.nodeId))),
+          (value.nodeId === undefined || (typeof value.nodeId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.nodeId))) &&
+          (value.pageId === undefined || (typeof value.pageId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.pageId))),
       ),
     onSketchDownload: callback => subscribe('design-desktop:sketch-download', callback, value =>
       !!value && Object.keys(value).length === 2 && typeof value.url === 'string' &&

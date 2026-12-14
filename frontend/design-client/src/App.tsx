@@ -1,4 +1,5 @@
 import { webPath } from './web-path'
+import { pageDivider } from './fig-document'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus } from './import-input-policy'
 import { DraftInput } from './DraftInput'
@@ -973,19 +974,29 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
   const [desktopPrompt, setDesktopPrompt] = useState<{
-    reason: LeaveReason; resolve: (decision: LeaveDecision) => void
+    reason: LeaveReason; targetName?: string; resolve: (decision: LeaveDecision) => void
   } | null>(null)
-  const [desktopSession] = useState(() => desktop && !source ? new DesktopSession(
-    desktop, editor,
-    (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({ reason, resolve })),
-    next => {
-      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !next.busy && !next.error &&
-          next.operation === 'idle') {
-        startTransition(() => setDesktopStatus(next))
-      } else setDesktopStatus(next)
-    },
-    beginDesktopOpening,
-  ) : undefined)
+  const desktopSessionRef = useRef<DesktopSession | undefined>(undefined)
+  const [desktopSession] = useState(() => {
+    if (!desktop || source) return undefined
+    const session = new DesktopSession(
+      desktop, editor,
+      (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({
+        reason,
+        targetName: desktopSessionRef.current?.pendingLeaveDocumentName,
+        resolve,
+      })),
+      next => {
+        if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !next.busy && !next.error &&
+            next.operation === 'idle') {
+          startTransition(() => setDesktopStatus(next))
+        } else setDesktopStatus(next)
+      },
+      beginDesktopOpening,
+    )
+    desktopSessionRef.current = session
+    return session
+  })
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   // Successful operation notices clear themselves; error/blocked messages stay
   // until the user acts. Re-keying by version also replays the Sketch toast
@@ -2322,7 +2333,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
         })
     })
-    const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId }) => {
+    const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId, pageId }) => {
       if (largeDocument || source) return
       void (async () => {
         const currentLocale = interfacePreference.getSnapshot().locale
@@ -2340,15 +2351,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         } else if (showHome) {
           resumeEditor()
         }
+        if (pageId && editor.state.doc.pages.some(page => page.id === pageId && !pageDivider(page))) {
+          if (editor.state.page !== pageId) editor.switchPage(pageId)
+        }
         if (nodeId && editor.state.doc.nodes[nodeId]) {
           const parents = editor.parentMap()
           let root = nodeId
           while (parents.get(root) && editor.state.doc.nodes[parents.get(root)!]) root = parents.get(root)!
           const targetPage = parents.get(root)
           if (targetPage && editor.state.doc.pages.some(page => page.id === targetPage) && editor.state.page !== targetPage) {
-            editor.set({ page: targetPage })
+            editor.switchPage(targetPage)
           }
           await dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+        } else if (nodeId && !pageId && editor.state.doc.pages.some(page => page.id === nodeId && !pageDivider(page))) {
+          if (editor.state.page !== nodeId) editor.switchPage(nodeId)
         }
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
@@ -3324,9 +3340,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onClick={() => { setMenu(false); saveCurrentDesign() }}>
               {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
             </button>
-            {uiMode === 'sketch' && desktopSession?.supportsWorkspace && !source && <button type="button"
+            {desktopSession?.supportsWorkspace && !source && <button type="button"
               disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
-              {menuText.duplicateDocument} <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>
+              {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
+            </button>}
+            {desktopSession && desktopStatus.sourceName && !source && <button type="button"
+              disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>
+              {menuText.revertToSaved}
             </button>}
             <button
               disabled={!ready || desktopStatus.busy}
@@ -3341,8 +3361,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             >
               <Plus size={15} />
               {source ? menuText.exportFull : menuText.exportCopy}
-              {uiMode === 'sketch' && desktopSession?.supportsWorkspace && !source &&
-                <kbd>{formatShortcutCombo('Mod+Alt+Shift+S', shortcutContext.platform)}</kbd>}
+              {desktopSession?.supportsWorkspace && !source &&
+                <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
             </button>
             <button
               onClick={() => {
@@ -3464,7 +3484,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           } else await importDesignFile(f, importMode.current)
         }}
       />
-      {desktopPrompt && <DesktopLeaveDialog name={s.doc.name} reason={desktopPrompt.reason} onDecision={(decision) => {
+      {desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} onDecision={(decision) => {
         desktopPrompt.resolve(decision)
         setDesktopPrompt(null)
       }} />}
@@ -3627,6 +3647,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             railNavigation={uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar}
             expandPages={uiMode === 'figma' && !sourceBrowsing}
             showDocumentTitle={!figmaNameInSidebar}
+            pageLink={desktopSession?.supportsWorkspace && !source && !largeDocument
+              ? page => (!pageDivider(page) &&
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.doc.id) &&
+                  /^[A-Za-z0-9._:-]{1,128}$/.test(page.id)
+                  ? `futureox-design://${s.doc.id}?page-id=${encodeURIComponent(page.id)}`
+                  : undefined)
+              : undefined}
+            onCopyPageLink={desktopSession?.supportsWorkspace && !source && !largeDocument
+              ? async () => { await desktopSession.ensureCurrentWorkspacePersisted() }
+              : undefined}
             onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>

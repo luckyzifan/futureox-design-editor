@@ -578,8 +578,10 @@ function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePa
   // only a path/hash, so a wide bound is cheap; the active handle is never
   // evicted.
   if (grants.size >= 256) {
-    const unused = [...grants.keys()].find((key) => key !== activeHandle)
-    if (unused) releaseGrant(unused)
+    const unused =
+      [...grants.keys()].find((key) => key !== activeHandle && !grants.get(key)?.accepted) ??
+      [...grants.keys()].find((key) => key !== activeHandle)
+    if (unused) void releaseGrant(unused)
   }
   grants.set(handle, {
     path: filePath, hash, directoryHandle, pendingPath, sourcePath,
@@ -604,6 +606,7 @@ async function releaseFileLock(handle) {
 }
 async function releaseGrant(handle) {
   await releaseFileLock(handle)
+  if (activeHandle === handle) activeHandle = undefined
   grants.delete(handle)
 }
 function publishFileAccess(handle, access) {
@@ -767,7 +770,7 @@ function flushPendingDeepLinks() {
 function enqueueDeepLink(rawUrl) {
   const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : rawUrl
   if (!link) return false
-  if (pendingDeepLinks.some(item => item.documentId === link.documentId && item.nodeId === link.nodeId)) return true
+  if (pendingDeepLinks.some(item => item.documentId === link.documentId && item.pageId === link.pageId && item.nodeId === link.nodeId)) return true
   if (pendingDeepLinks.length >= 16) return false
   pendingDeepLinks.push(link)
   if (hostReady && !quitRequested && !shutdownComplete) {
@@ -1395,11 +1398,20 @@ register('file-reload',async value=>{
   if(target.readOnly)throw Object.assign(new Error('No accepted source file'),{code:'SOURCE_UNAVAILABLE'})
   const opened=await backend.request('open',{path:target.path,...(target.directoryHandle?{directoryId:(await directoryGrants.lookup(target.directoryHandle)).directoryId}:{})})
   Object.assign(target,{hash:opened.hash,readonly:!!opened.readonly,immutable:!!opened.immutable,externalLock:!!opened.externalLock,changeNotified:false})
+  if (target.accepted) {
+    activeHandle = params.handle
+    syncRepresentedFilename(window, target.path, process.platform)
+  }
   return {status:'ok',handle:params.handle,displayName:path.basename(opened.path),documentJson:publishedDocumentJson(opened),...portableAccess(opened)}
 })
 register('file-release',async value=>{
-  const params=record(value,['handle'])
+  const params=record(value,['handle','forget'])
+  if (params.forget !== undefined && typeof params.forget !== 'boolean') throw new Error('Invalid release option')
   const target=await lookup(params.handle,true)
+  if (params.forget) {
+    await releaseGrant(params.handle)
+    return {status:'ok'}
+  }
   const held=fileWatches.get(params.handle)
   if(held){clearTimeout(held.timer);clearInterval(held.interval);held.watcher?.close();fileWatches.delete(params.handle)}
   await backend.request('file.release',{path:target.path})
@@ -2099,7 +2111,9 @@ register('source-save', async (value) => {
     : await requestDocumentWrite('save', params, { ...location, expectedHash: target.hash })
   target.hash = saved.hash
   target.changeNotified = false
+  activeHandle = params.handle
   noteRecent(saved.path)
+  syncRepresentedFilename(window, saved.path, process.platform)
   return {
     status: 'ok',
     displayName: path.basename(target.path),
@@ -2875,11 +2889,13 @@ async function buildWindow() {
     clearEditorMenuState()
     pendingCommands.length = 0
     activeHandle = undefined
-    grants.clear(); recoveryGrants.clear(); recoveredSources.clear()
+    const openGrantHandles = [...grants.keys()]
+    recoveryGrants.clear(); recoveredSources.clear()
     recoveryId = randomUUID()
     detachMemoryWindow()
     detachMemoryWindow = () => {}
     windowCleanup = Promise.all([
+      Promise.all(openGrantHandles.map(handle => releaseGrant(handle))),
       directoryGrants.clear(),
       closeNativeRender(),
       closeNativePreparation(),

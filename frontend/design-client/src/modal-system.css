@@ -839,6 +839,19 @@ fieldset.dialog-card > legend + * {
   color: #ffffff;
 }
 
+.remote-modal :is(button.danger, button[data-destructive="true"]) {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+  font-weight: 550;
+}
+
+.remote-modal :is(button.danger, button[data-destructive="true"]):hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
 .remote-modal label.sketch-check-row {
   display: flex;
   align-items: center;

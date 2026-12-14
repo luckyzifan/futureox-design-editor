@@ -17,6 +17,13 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "合并所选区域": "Merge selected regions",
   "删除所选区域": "Delete selected regions",
   "取消": "Cancel",
+  "恢复到上次保存？": "Revert to Saved?",
+  "恢复": "Revert",
+  "保存当前设计的修改？": "Save changes to this design?",
+  "不保存": "Don’t Save",
+  "保存": "Save",
+  "另存为": "Save As",
+  "从磁盘重新载入": "Reload from disk",
   "应用": "Apply",
   "完成": "Done",
   "请先结束当前编辑再应用形状构建": "Finish the current edit before applying shape builder.",
@@ -386,6 +393,11 @@ export function bindingHeading(count: number, name: string, locale: InterfaceLoc
   return locale === 'en' ? `${who} · Local modes and bindings` : `${who} · 局部模式与绑定`
 }
 export function leaveBody(name: string, reason: string, locale: InterfaceLocale) {
+  if (reason === 'revert') {
+    return locale === 'en'
+      ? `Your unsaved changes to “${name}” will be discarded and the last saved version on disk will be restored.`
+      : `将放弃对「${name}」尚未保存的修改，并恢复到磁盘上上次保存的版本。`
+  }
   return locale === 'en'
     ? `“${name}” has changes that are not saved to a file. You can save before ${reason === 'close' ? 'closing the window' : reason === 'tab' ? 'closing this document' : 'leaving this design'}.`
     : `「${name}」有未保存到文件的修改。${reason === 'close' ? '关闭窗口' : reason === 'tab' ? '关闭此文档' : '离开当前设计'}前可以先保存。`

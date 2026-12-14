@@ -11,7 +11,7 @@ import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
 import { displayedLayerChildren } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
-import { PageList } from './PageList'
+import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
@@ -219,11 +219,13 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export const Layers = memo(function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight }: {
+export const Layers = memo(function Layers({ editor, section, onSection, showPages=true, showDocumentTitle=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, expandPages = railNavigation, onOpenLibraries, checkHighlight, pageLink, onCopyPageLink }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void | boolean
   showPages?: boolean; showDocumentTitle?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
   railNavigation?: boolean; expandPages?: boolean; onOpenLibraries?: () => void
   checkHighlight?: ReadonlySet<string>
+  pageLink?: PageLinkResolver
+  onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -359,7 +361,28 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     }
     if (!awaitPointerUp) scheduleClear()
   }
+  const lastPointerPos = useRef<{ clientX: number; clientY: number } | null>(null)
+  const autoScrollTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
+  const lastHandledMoveEvent = useRef<Event | null>(null)
+  const stopAutoScroll = () => {
+    if (autoScrollTimer.current !== undefined) {
+      clearInterval(autoScrollTimer.current)
+      autoScrollTimer.current = undefined
+    }
+  }
+  const cancelSweep = () => {
+    const active = sweep.current
+    sweep.current = null
+    setSweepView(null)
+    stopAutoScroll()
+    if (active) {
+      try {
+        if (list.current?.hasPointerCapture?.(active.pointer)) list.current.releasePointerCapture?.(active.pointer)
+      } catch {}
+    }
+  }
   const cancelPointerDrag = (keepRange = false) => {
+    stopAutoScroll()
     const active = pointerDrag.current, payload = dragged.current
     pointerDrag.current = null; dragged.current = null; setDrop(null); setDragRow(null)
     setLayerDropPage(undefined)
@@ -374,31 +397,16 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
   }
   const cancelPointerDragRef = useRef(cancelPointerDrag)
   cancelPointerDragRef.current = cancelPointerDrag
+  const cancelSweepRef = useRef(cancelSweep)
+  cancelSweepRef.current = cancelSweep
   const handleLostLayerCapture = (event: React.PointerEvent) => {
-    if (sweep.current) { sweep.current = null; setSweepView(null) }
+    if (sweep.current && sweep.current.pointer === event.pointerId) cancelSweep()
     const active = pointerDrag.current
     if (active?.target === event.target && active.pointer === event.pointerId &&
         !active.target.hasPointerCapture?.(active.pointer)) cancelPointerDrag()
   }
-  useEffect(() => () => { clearTrailingClickSuppression() }, [])
-  useEffect(() => {
-    const cancel = () => cancelPointerDragRef.current()
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && pointerDrag.current) { event.preventDefault(); event.stopImmediatePropagation(); cancel() } }
-    const releaseUncaptured = (event: PointerEvent) => {
-      const active = pointerDrag.current
-      if (active && event.pointerId === active.pointer && !active.moved) cancelPointerDragRef.current(true)
-    }
-    window.addEventListener('blur', cancel)
-    window.addEventListener('keydown', key, true)
-    window.addEventListener('pointerup', releaseUncaptured)
-    window.addEventListener('pointercancel', releaseUncaptured)
-    return () => {
-      window.removeEventListener('blur', cancel)
-      window.removeEventListener('keydown', key, true)
-      window.removeEventListener('pointerup', releaseUncaptured)
-      window.removeEventListener('pointercancel', releaseUncaptured)
-    }
-  }, [])
+  useEffect(() => () => { stopAutoScroll(); clearTrailingClickSuppression() }, [])
+  // Window pointer/blur/escape listeners are owned alongside sweep & drag handlers below.
   const rowExpandedNow = (target: string) => {
     const node = editor.state.doc.nodes[target]
     if (!node) return false
@@ -432,18 +440,80 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     }
     return { target: null as string | null, position: 'below' as LayerDropPosition }
   }
-  const updateLayerPointer = (event: React.PointerEvent, allowScroll: boolean) => {
+  const syncDragDropAtPoint = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
     const active = pointerDrag.current, payload = dragged.current
-    if (!active || !payload || event.pointerId !== active.pointer) return
+    if (!active || !payload || active.range) return
+    const { target, position } = resolvePointerRowDrop(host, bounds, clientX, clientY)
+    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
+    setDrop(active.plan ? { id: target, position } : null)
+  }
+  const computeAutoScrollDelta = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
+    if (host.scrollHeight <= host.clientHeight) return 0
+    if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) return 0
+    const edgeZone = 24
+    if (clientY < bounds.top + edgeZone && host.scrollTop > 0) {
+      const ratio = Math.min(1, Math.max(0.25, (bounds.top + edgeZone - clientY) / edgeZone))
+      return -Math.max(4, Math.round(18 * ratio))
+    }
+    if (clientY > bounds.bottom - edgeZone && host.scrollTop + host.clientHeight < host.scrollHeight) {
+      const ratio = Math.min(1, Math.max(0.25, (clientY - (bounds.bottom - edgeZone)) / edgeZone))
+      return Math.max(4, Math.round(18 * ratio))
+    }
+    return 0
+  }
+  const ensureDragAutoScroll = () => {
+    if (autoScrollTimer.current !== undefined) return
+    autoScrollTimer.current = setInterval(() => {
+      const active = pointerDrag.current, payload = dragged.current, pos = lastPointerPos.current, host = list.current
+      if (!active || !payload || !active.moved || active.range || !pos || !host) {
+        stopAutoScroll()
+        return
+      }
+      if (payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) {
+        cancelPointerDragRef.current()
+        return
+      }
+      const bounds = host.getBoundingClientRect()
+      const delta = computeAutoScrollDelta(host, bounds, pos.clientX, pos.clientY)
+      if (!delta) {
+        stopAutoScroll()
+        return
+      }
+      const maxScroll = Math.max(0, host.scrollHeight - host.clientHeight)
+      const nextTop = Math.max(0, Math.min(maxScroll, host.scrollTop + delta))
+      if (nextTop === host.scrollTop) {
+        stopAutoScroll()
+        return
+      }
+      host.scrollTop = nextTop
+      setScroll(nextTop)
+      syncDragDropAtPoint(host, host.getBoundingClientRect(), pos.clientX, pos.clientY)
+    }, 16)
+  }
+  const updateLayerPointerAt = (
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    allowScroll: boolean,
+    preventDefault?: () => void,
+    rawEvent?: Event,
+  ) => {
+    if (rawEvent && lastHandledMoveEvent.current === rawEvent) return
+    const active = pointerDrag.current, payload = dragged.current
+    if (!active || !payload || pointerId !== active.pointer) return
+    if (rawEvent) lastHandledMoveEvent.current = rawEvent
+    lastPointerPos.current = { clientX, clientY }
     if (payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) { cancelPointerDrag(); return }
-    if (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 4) return
+    if (!active.moved && Math.hypot(clientX - active.x, clientY - active.y) < 4) return
     // Capture a drag on the persistent list so virtualization cannot end it.
     // Plain clicks must keep their original row as the event target.
     if (!active.moved && allowScroll) {
-      try { active.target.setPointerCapture?.(event.pointerId) } catch {}
+      const captureHost = list.current ?? active.target
+      active.target = captureHost
+      try { captureHost.setPointerCapture?.(pointerId) } catch {}
     }
-    event.preventDefault()
-    const underPointer = document.elementFromPoint?.(event.clientX, event.clientY)
+    preventDefault?.()
+    const underPointer = document.elementFromPoint?.(clientX, clientY)
     if (active.range) {
       if (uiMode !== 'sketch' || editor.state.version !== payload.revision) { cancelPointerDrag(); return }
       active.moved = true
@@ -452,11 +522,12 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
       let id = target && host?.contains(target) ? target.dataset.layerId : undefined
       // Pointer capture can leave the pointer over the virtual list spacer
       // while a row remounts. Resolve only an in-bounds row in this same list.
-      if (!id && host && innerList.current && (!underPointer || host.contains(underPointer))) {
+      if (!id && host && (!underPointer || host.contains(underPointer))) {
         const bounds = host.getBoundingClientRect()
-        if (event.clientX >= bounds.left && event.clientX < bounds.right &&
-            event.clientY >= bounds.top && event.clientY < bounds.bottom) {
-          const index = Math.floor((event.clientY - innerList.current.getBoundingClientRect().top) / rowHeight)
+        if (clientX >= bounds.left && clientX < bounds.right &&
+            clientY >= bounds.top && clientY < bounds.bottom) {
+          const contentTop = innerList.current ? innerList.current.getBoundingClientRect().top : bounds.top - host.scrollTop
+          const index = Math.floor((clientY - contentTop) / rowHeight)
           id = rowsRef.current[index]?.id
         }
       }
@@ -475,6 +546,7 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     const pageRow = underPointer?.closest<HTMLElement>('[data-layer-drop-page]')
     active.targetPage = undefined
     if (pageRow && panel.current?.contains(pageRow)) {
+      stopAutoScroll()
       const target = pageRow.dataset.layerDropPage
       active.plan = undefined
       if (target && target !== payload.page && payload.pageSelection && payload.revision === editor.state.version &&
@@ -485,23 +557,38 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
       return
     }
     setLayerDropPage(undefined)
-    const host = list.current!, bounds = host.getBoundingClientRect()
-    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) {
-      active.plan = undefined; setDrop(null); return
+    const host = list.current
+    if (!host) { stopAutoScroll(); return }
+    let bounds = host.getBoundingClientRect()
+    if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) {
+      stopAutoScroll(); active.plan = undefined; setDrop(null); return
     }
-    if (allowScroll && wasMoved && host.scrollHeight > host.clientHeight) {
-      if (event.clientY < bounds.top + 20 && host.scrollTop > 0) host.scrollTop -= 12
-      else if (event.clientY > bounds.bottom - 20 && host.scrollTop + host.clientHeight < host.scrollHeight) host.scrollTop += 12
+    if (allowScroll) {
+      const delta = computeAutoScrollDelta(host, bounds, clientX, clientY)
+      if (delta !== 0) {
+        if (wasMoved) {
+          const maxScroll = Math.max(0, host.scrollHeight - host.clientHeight)
+          const nextTop = Math.max(0, Math.min(maxScroll, host.scrollTop + delta))
+          if (nextTop !== host.scrollTop) {
+            host.scrollTop = nextTop
+            setScroll(nextTop)
+            bounds = host.getBoundingClientRect()
+          }
+        }
+        ensureDragAutoScroll()
+      } else {
+        stopAutoScroll()
+      }
     }
-    const { target, position } = resolvePointerRowDrop(host, bounds, event.clientX, event.clientY)
-    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
-    setDrop(active.plan ? { id: target, position } : null)
+    syncDragDropAtPoint(host, bounds, clientX, clientY)
   }
-  const moveLayerPointer = (event: React.PointerEvent<HTMLElement>) => updateLayerPointer(event, true)
-  const endLayerPointer = (event: React.PointerEvent<HTMLElement>) => {
+  const moveLayerPointer = (event: React.PointerEvent<HTMLElement>) =>
+    updateLayerPointerAt(event.pointerId, event.clientX, event.clientY, true, () => event.preventDefault(), event.nativeEvent)
+  const endLayerPointerAt = (pointerId: number, clientX: number, clientY: number) => {
     const active = pointerDrag.current, payload = dragged.current
-    if (!active || !payload || event.pointerId !== active.pointer) return
-    updateLayerPointer(event, false)
+    if (!active || !payload || pointerId !== active.pointer) return
+    stopAutoScroll()
+    updateLayerPointerAt(pointerId, clientX, clientY, false)
     if (pointerDrag.current !== active) return
     const plan = active.plan
     if (active.moved) {
@@ -515,9 +602,10 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     }
     cancelPointerDrag(true)
   }
+  const endLayerPointer = (event: React.PointerEvent<HTMLElement>) => endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
   useEffect(() => () => editor.hoverLayer(null, 'layers'), [editor, tab, editor.sessionGeneration, s.page])
   useEffect(() => {
-    cancelPointerDrag(); setRenaming(null); selectionAnchor.current = null; setFocused(null)
+    cancelSweep(); cancelPointerDrag(); setRenaming(null); selectionAnchor.current = null; setFocused(null)
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
     // look like data loss. Ordinary edits/camera changes keep the query.
@@ -761,9 +849,17 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
       setRenaming(null)
     }
   }, [renaming, renamingRendered])
-  // Keyboard ownership follows the rendered virtual slice. If the focused
-  // row scrolled away, the first visible row must still expose tabindex=0.
-  const focusedInView = !!focused && rows.slice(start, end).some(row => row.id === focused)
+  // Keyboard ownership follows the visible virtual viewport. If the focused
+  // row scrolled out of view, the first visible row in the viewport exposes tabindex=0.
+  const firstVisibleIndex = rows.length > 0
+    ? Math.min(Math.max(start, Math.floor(scroll / rowHeight)), Math.max(start, end - 1))
+    : -1
+  const lastVisibleIndex = rows.length > 0
+    ? Math.min(Math.max(firstVisibleIndex, Math.ceil((scroll + Math.max(rowHeight, height)) / rowHeight) - 1), Math.max(start, end - 1))
+    : -1
+  const focusedIndex = focused ? rows.findIndex(row => row.id === focused) : -1
+  const focusedVisible = focusedIndex >= firstVisibleIndex && focusedIndex <= lastVisibleIndex
+  const tabbableRowId = focusedVisible ? focused : (firstVisibleIndex >= 0 ? rows[firstVisibleIndex]?.id ?? null : null)
   function choose(id: string, range = false, toggle = false, focus = false) {
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, page = editor.state.page
     if (session !== renderSession || documentId !== s.doc.id || page !== s.page) return
@@ -876,6 +972,18 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
   function keepToggleActivationOnButton(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
   }
+  function resolveSweepRowAt(clientX: number, clientY: number): string | undefined {
+    const host = list.current
+    const hit = document.elementFromPoint?.(clientX, clientY)?.closest<HTMLElement>('[data-layer-id]')
+    if (hit && (!host || host.contains(hit))) return hit.dataset.layerId
+    if (!host || rowHeight <= 0 || rowsRef.current.length === 0) return undefined
+    const bounds = host.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) return undefined
+    if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) return undefined
+    const contentTop = innerList.current ? innerList.current.getBoundingClientRect().top : bounds.top - host.scrollTop
+    const idx = Math.floor((clientY - contentTop) / rowHeight)
+    return idx >= 0 && idx < rowsRef.current.length ? rowsRef.current[idx]?.id : undefined
+  }
   function beginSweep(event: React.PointerEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
     event.preventDefault()
@@ -885,15 +993,22 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     if (kind === 'locked' && !node.locked && hasLockedAncestor(editor.state.doc, id, editor.parentMap())) return
     const value = kind === 'locked' ? !node.locked : !node.visible
     const next = { pointer: event.pointerId, kind, value, ids: [id], session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, revision: editor.state.version }
+    lastPointerPos.current = { clientX: event.clientX, clientY: event.clientY }
     sweep.current = next
     setSweepView(next)
-    ;(list.current ?? event.currentTarget).setPointerCapture?.(event.pointerId)
+    try { list.current?.setPointerCapture?.(event.pointerId) } catch {}
   }
-  function moveSweep(event: React.PointerEvent<HTMLElement>) {
+  function moveSweepAt(pointerId: number, clientX: number, clientY: number, rawEvent?: Event) {
+    if (rawEvent && lastHandledMoveEvent.current === rawEvent) return
     const active = sweep.current
-    if (!active || event.pointerId !== active.pointer) return
-    const row = document.elementFromPoint?.(event.clientX, event.clientY)?.closest<HTMLElement>('[data-layer-id]')
-    const id = row?.dataset.layerId
+    if (!active || pointerId !== active.pointer) return
+    if (rawEvent) lastHandledMoveEvent.current = rawEvent
+    lastPointerPos.current = { clientX, clientY }
+    if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version) {
+      cancelSweep()
+      return
+    }
+    const id = resolveSweepRowAt(clientX, clientY)
     if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value, active.ids)) return
     const nextIds = active.kind === 'locked' && active.value
       ? [...active.ids.filter(existing => !hasAncestorIn(existing, new Set([id]), editor.parentMap())), id]
@@ -902,15 +1017,14 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
     sweep.current = next
     setSweepView(next)
   }
-  function endSweep(event: React.PointerEvent<HTMLElement>) {
+  function endSweepAt(pointerId: number, clientX: number, clientY: number) {
     const active = sweep.current
-    if (!active || event.pointerId !== active.pointer) return
-    sweep.current = null
-    setSweepView(null)
+    if (!active || pointerId !== active.pointer) return
+    cancelSweep()
     // A release outside the list is not an authoritative batch toggle.
     const bounds = list.current?.getBoundingClientRect()
-    if (bounds && bounds.width > 0 && bounds.height > 0 && (event.clientX < bounds.left || event.clientX > bounds.right ||
-        event.clientY < bounds.top || event.clientY > bounds.bottom)) return
+    if (bounds && bounds.width > 0 && bounds.height > 0 && (clientX < bounds.left || clientX > bounds.right ||
+        clientY < bounds.top || clientY > bounds.bottom)) return
     if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version || !commitPendingEdits(editor)) return
     const label = active.ids.length > 1
       ? (active.kind === 'locked' ? '批量切换锁定' : '批量切换可见性')
@@ -924,6 +1038,48 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
       }
     })
   }
+  const windowPointerMoveRef = useRef((event: PointerEvent) => {
+    if (sweep.current) moveSweepAt(event.pointerId, event.clientX, event.clientY, event)
+    else if (pointerDrag.current) updateLayerPointerAt(event.pointerId, event.clientX, event.clientY, true, () => event.preventDefault(), event)
+  })
+  windowPointerMoveRef.current = (event: PointerEvent) => {
+    if (sweep.current) moveSweepAt(event.pointerId, event.clientX, event.clientY, event)
+    else if (pointerDrag.current) updateLayerPointerAt(event.pointerId, event.clientX, event.clientY, true, () => event.preventDefault(), event)
+  }
+  const windowPointerUpRef = useRef((event: PointerEvent) => {
+    if (sweep.current) endSweepAt(event.pointerId, event.clientX, event.clientY)
+    else if (pointerDrag.current) endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
+  })
+  windowPointerUpRef.current = (event: PointerEvent) => {
+    if (sweep.current) endSweepAt(event.pointerId, event.clientX, event.clientY)
+    else if (pointerDrag.current) endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
+  }
+  useEffect(() => {
+    const cancel = () => { cancelSweepRef.current(); cancelPointerDragRef.current() }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && (pointerDrag.current || sweep.current)) {
+        event.preventDefault(); event.stopImmediatePropagation(); cancel()
+      }
+    }
+    const onMove = (event: PointerEvent) => windowPointerMoveRef.current(event)
+    const onUp = (event: PointerEvent) => windowPointerUpRef.current(event)
+    const onCancel = (event: PointerEvent) => {
+      if (sweep.current?.pointer === event.pointerId) cancelSweepRef.current()
+      if (pointerDrag.current?.pointer === event.pointerId) cancelPointerDragRef.current()
+    }
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    return () => {
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+    }
+  }, [])
   function collapseAllLayers() {
     const next = new Map<string, boolean>()
     for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
@@ -985,7 +1141,7 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
       {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {pageNameDialog}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
-        hidden={uiMode === 'figma' && tab === 'assets'} defaultExpanded={expandPages} />}
+        hidden={uiMode === 'figma' && tab === 'assets'} defaultExpanded={expandPages} pageLink={pageLink} onCopyPageLink={onCopyPageLink} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
         <button type="button" ref={searchToggle} aria-label={text.searchLayers}
@@ -1088,7 +1244,13 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
             }
           }
           setScroll(nextScroll)
-          if (s.hover && s.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
+          if ((s.hover || editor.state.hover) && editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
+          if (sweep.current && lastPointerPos.current) {
+            moveSweepAt(sweep.current.pointer, lastPointerPos.current.clientX, lastPointerPos.current.clientY)
+          }
+          if (pointerDrag.current?.moved && !pointerDrag.current.range && lastPointerPos.current && list.current) {
+            syncDragDropAtPoint(list.current, list.current.getBoundingClientRect(), lastPointerPos.current.clientX, lastPointerPos.current.clientY)
+          }
         }}
         onClick={(event) => {
           if (suppressClick.current || event.defaultPrevented) return
@@ -1098,9 +1260,9 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
           selectionAnchor.current = null
           editor.clearSelection()
         }}
-        onPointerMove={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) moveSweep(event); else moveLayerPointer(event) }}
-        onPointerUp={event => { if ((event.target as Element).closest('[role="treeitem"]')) return; if (sweep.current) endSweep(event); else endLayerPointer(event) }}
-        onPointerCancel={() => { sweep.current = null; setSweepView(null); cancelPointerDrag() }}
+        onPointerMove={event => { if (sweep.current) moveSweepAt(event.pointerId, event.clientX, event.clientY, event.nativeEvent); else moveLayerPointer(event) }}
+        onPointerUp={event => { if (sweep.current) endSweepAt(event.pointerId, event.clientX, event.clientY); else endLayerPointer(event) }}
+        onPointerCancel={() => { cancelSweep(); cancelPointerDrag() }}
         onPointerLeave={() => { if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }}
         onLostPointerCapture={handleLostLayerCapture}
         onDragOver={(event) => {
@@ -1142,7 +1304,7 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
               <div
                 key={id}
                 role="treeitem"
-                tabIndex={focused === id || (!focusedInView && offset === 0) ? 0 : -1}
+                tabIndex={tabbableRowId === id ? 0 : -1}
                 aria-label={n.name}
                 aria-selected={selected}
                 aria-level={depth + 1}
@@ -1238,13 +1400,10 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
                   const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
                     (event.target as Element).closest('.layer-name:not(.layer-rename)')
                   const capture = list.current ?? event.currentTarget
+                  lastPointerPos.current = { clientX: event.clientX, clientY: event.clientY }
                   pointerDrag.current = { pointer: event.pointerId, target: capture, x: event.clientX, y: event.clientY, id, moved: false,
                     ...(fromName ? {range:{initial:[...editor.state.selection],rows:rows.map(row=>row.id)}} : {}) }
                 }}
-                onPointerMove={moveLayerPointer}
-                onPointerUp={endLayerPointer}
-                onPointerCancel={() => cancelPointerDrag()}
-                onLostPointerCapture={handleLostLayerCapture}
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
@@ -1303,10 +1462,11 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
                   tabIndex={-1}
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (!n.children.length || !!layerQuery.trim() || activeTypeFilters) return
                     setLayerExpanded(id, !expanded, e.altKey)
                   }}
                 >
-                  {n.children.length ? (
+                  {n.children.length && !activeTypeFilters ? (
                     !expanded && !layerQuery.trim() ? (
                       <ChevronRight size={11} />
                     ) : (
@@ -1358,9 +1518,6 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
                   onClick={(event) => activateLayerToggle(event, id, 'locked')}
                   onKeyDown={keepToggleActivationOnButton}
                   onPointerDown={(event) => beginSweep(event, id, 'locked')}
-                  onPointerMove={moveSweep}
-                  onPointerUp={endSweep}
-                  onPointerCancel={() => { sweep.current = null; setSweepView(null) }}
                 >
                   {shownLocked ? <Lock size={11} /> : <Unlock size={11} />}
                 </button>
@@ -1375,9 +1532,6 @@ export const Layers = memo(function Layers({ editor, section, onSection, showPag
                   onClick={(event) => activateLayerToggle(event, id, 'visible')}
                   onKeyDown={keepToggleActivationOnButton}
                   onPointerDown={(event) => beginSweep(event, id, 'visible')}
-                  onPointerMove={moveSweep}
-                  onPointerUp={endSweep}
-                  onPointerCancel={() => { sweep.current = null; setSweepView(null) }}
                 >
                   {ownVisible ? <Eye size={12} /> : <EyeOff size={12} />}
                 </button>
