@@ -14,6 +14,8 @@ const APPLICATION_ID: i64 = 0x46585053;
 const STORAGE_BYTES: usize = 5 * 1024 * 1024;
 const STORAGE_KEYS: i64 = 10_000;
 const DATABASE_BYTES: i64 = 256 * 1024 * 1024;
+const WAL_BUSY_BUDGET: Duration = Duration::from_secs(2);
+const WAL_BUSY_RETRY: Duration = Duration::from_millis(20);
 
 fn invalid(message: &str) -> BackendError {
     BackendError::new("PLUGIN_STORAGE_INVALID", message)
@@ -23,6 +25,10 @@ fn limit() -> BackendError {
     BackendError::new("PLUGIN_STORAGE_LIMIT", "Plugin storage quota exceeded")
 }
 
+fn busy() -> BackendError {
+    BackendError::new("PLUGIN_STORAGE_BUSY", "Plugin storage is busy")
+}
+
 fn database(error: sqlx::Error) -> BackendError {
     let code = error.as_database_error().and_then(|error| error.code());
     match code
@@ -30,7 +36,7 @@ fn database(error: sqlx::Error) -> BackendError {
         .and_then(|code| code.parse::<i32>().ok())
         .map(|code| code & 255)
     {
-        Some(5 | 6) => BackendError::new("PLUGIN_STORAGE_BUSY", "Plugin storage is busy"),
+        Some(5 | 6) => busy(),
         Some(13) => limit(),
         _ => BackendError::new("PLUGIN_STORAGE_FAILED", "Plugin storage is unavailable"),
     }
@@ -203,6 +209,38 @@ async fn configure_connection(
     Ok(())
 }
 
+async fn enable_wal(pool: &SqlitePool, budget: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        // Switching from DELETE to WAL needs an exclusive lock. SQLite can
+        // return BUSY immediately here while another process is still opening
+        // the same file, even with a connection-level busy timeout.
+        let mode = tokio::time::timeout_at(
+            deadline,
+            sqlx::query_scalar::<_, String>("PRAGMA journal_mode=WAL").fetch_one(pool),
+        )
+        .await
+        .map_err(|_| busy())?;
+        match mode {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(_) => {
+                return Err(BackendError::new(
+                    "PLUGIN_STORAGE_JOURNAL_UNAVAILABLE",
+                    "This location cannot provide the write-ahead journal plugin storage requires. Use a local disk.",
+                ));
+            }
+            Err(error) => {
+                let error = database(error);
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if error.code != "PLUGIN_STORAGE_BUSY" || remaining.is_zero() {
+                    return Err(error);
+                }
+                tokio::time::sleep(WAL_BUSY_RETRY.min(remaining)).await;
+            }
+        }
+    }
+}
+
 impl PluginStorage {
     pub async fn open(path: &Path) -> Result<Self> {
         let path_owned = path.to_owned();
@@ -261,16 +299,9 @@ impl PluginStorage {
                 .map_err(database)?;
         }
         tx.commit().await.map_err(database)?;
-        let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
-            .fetch_one(&pool)
-            .await
-            .map_err(database)?;
-        if !journal.eq_ignore_ascii_case("wal") {
+        if let Err(error) = enable_wal(&pool, WAL_BUSY_BUDGET).await {
             pool.close().await;
-            return Err(BackendError::new(
-                "PLUGIN_STORAGE_JOURNAL_UNAVAILABLE",
-                "This location cannot provide the write-ahead journal plugin storage requires. Use a local disk.",
-            ));
+            return Err(error);
         }
         Ok(Self { pool })
     }
@@ -351,7 +382,78 @@ impl PluginStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::Connection;
     use std::fs;
+
+    #[tokio::test]
+    async fn wal_activation_retries_transient_locks_and_remains_required() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("futureox-plugin-storage-wal-{}", crate::unique_id()));
+        fs::create_dir(&dir).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.join("prefs.sqlite3"))
+            .create_if_missing(true)
+            .busy_timeout(Duration::ZERO);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE value (value TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO value VALUES ('retained')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut reader = SqliteConnection::connect_with(&options).await.unwrap();
+        let mut held = reader.begin().await.unwrap();
+        let value: String = sqlx::query_scalar("SELECT value FROM value")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        assert_eq!(value, "retained");
+
+        let immediate_error = sqlx::query_scalar::<_, String>("PRAGMA journal_mode=WAL")
+            .fetch_one(&pool)
+            .await
+            .expect_err("the old one-shot WAL switch must observe the lock");
+        assert_eq!(database(immediate_error).code, "PLUGIN_STORAGE_BUSY");
+
+        let busy_error = enable_wal(&pool, Duration::from_millis(60)).await.unwrap_err();
+        assert_eq!(busy_error.code, "PLUGIN_STORAGE_BUSY");
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "delete");
+
+        let (activated, released) = tokio::join!(
+            enable_wal(&pool, WAL_BUSY_BUDGET),
+            async {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                held.commit().await
+            }
+        );
+        released.unwrap();
+        activated.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let value: String = sqlx::query_scalar("SELECT value FROM value")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(value, "retained");
+        pool.close().await;
+        reader.close().await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn enforces_max_page_count_readback_and_quick_check_on_open() {
