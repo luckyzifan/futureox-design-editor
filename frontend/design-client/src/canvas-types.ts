@@ -68,6 +68,9 @@ export type Drag = {
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
   kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  /** Sketch rotates on drag but a stationary press in the hot zone selects the
+   * layer behind. The release path uses this flag after the drag threshold. */
+  rotateTapSelect?: boolean
   restoreToolAfterZoom?: Tool
   start: Point
   screen: Point

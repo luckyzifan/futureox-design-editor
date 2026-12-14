@@ -281,6 +281,31 @@ test.each([
   expect(editor.state.doc).toEqual(before)
 })
 
+test('Sketch rotation hot-zone clicks and Cmd-drags hand the gesture to the layer behind (#3005)', async () => {
+  const a = node('rectangle', 100, 100, 120, 80)
+  const b = node('rectangle', 150, 130, 120, 80)
+  await mountScene([a, b], { rasterProfile: 'analytic', uiMode: 'sketch' })
+  await act(async () => editor.select([b.id]))
+  const handle = mount.querySelector<HTMLElement>('[data-testid="rotate-corner-0"]')!
+  const start = { x: Number(handle.dataset.anchorX), y: Number(handle.dataset.anchorY) }
+
+  // A stationary press selects the layer behind instead of keeping B.
+  await act(async () => pointer('pointerdown', start.x, start.y, handle))
+  await act(async () => pointer('pointerup', start.x, start.y))
+  expect(editor.state.selection).toEqual([a.id])
+
+  // Cmd (Ctrl off macOS) ignores rotation and moves the layer behind.
+  await act(async () => editor.select([b.id]))
+  const cmdHandle = mount.querySelector<HTMLElement>('[data-testid="rotate-corner-0"]')!
+  const cmdStart = { x: Number(cmdHandle.dataset.anchorX), y: Number(cmdHandle.dataset.anchorY) }
+  await act(async () => pointer('pointerdown', cmdStart.x, cmdStart.y, cmdHandle, { metaKey: true }))
+  await act(async () => pointer('pointermove', cmdStart.x + 40, cmdStart.y + 40, host(), { metaKey: true }))
+  await act(async () => pointer('pointerup', cmdStart.x + 40, cmdStart.y + 40, host(), { metaKey: true }))
+  expect(editor.state.selection).toEqual([a.id])
+  expect(editor.state.doc.nodes[a.id].transform).toEqual([1, 0, 0, 1, 140, 140])
+  expect(editor.state.doc.nodes[b.id].transform).toEqual([1, 0, 0, 1, 150, 130])
+})
+
 test.each(['ellipse', 'text', 'vector', 'group', 'rounded-effects'] as const)(
   'widened composited rotation admits %s layer with 0 per-sample kernel redraws, smooth multi-frame tracking, exact settle, and clean Esc/Undo',
   async kind => {

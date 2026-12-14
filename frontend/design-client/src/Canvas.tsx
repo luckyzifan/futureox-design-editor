@@ -3688,6 +3688,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       setCropRect(null)
       return
     }
+    // Sketch: Cmd/Ctrl in the rotation hot zone ignores rotation and moves the
+    // layer behind. The hit test starts outside the current selection, so the
+    // normal move path adopts that layer and its own matrix.
+    let pointerSelection: readonly string[] = s.selection
+    if (uiMode === 'sketch' && kind === 'rotate' && (shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey)) {
+      const behind = displayedHit(p, false)
+      if (behind && !s.selection.includes(behind)) {
+        editor.select([behind])
+        pointerSelection = editor.state.selection
+        kind = 'move'
+      }
+    }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
       ids = editor.topSelection()
     const moveFromAnywhere = !kind && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
@@ -3881,8 +3893,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         marqueeIgnoreId: kind === 'marquee' && s.tool !== 'marquee' ? displayedHit(p, true) : containerMarquee ? containerMarqueeHit : null,
         marqueeFrameScope,
       } : {}),
-      originSelection: [...s.selection],
+      originSelection: [...pointerSelection],
       clickSelection, moved: false,
+      ...(dragKind === 'rotate' && uiMode === 'sketch' ? { rotateTapSelect: true } : {}),
       alignmentReferenceClick,
       frameTitleHitId,
       lastScreen: screen,
@@ -5390,6 +5403,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // that representational difference as an empty history entry.
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.none)
+    } else if (d.kind === 'rotate' && d.rotateTapSelect && !dragThresholdPassed(d.screen, release, false)) {
+      // A click, not a drag, in Sketch's rotation hot zone selects the layer
+      // behind instead of keeping the rotated selection.
+      editor.cancel()
+      const behind = displayedHit(screenToWorld(d.view, release), false)
+      if (behind && !d.ids.includes(behind)) editor.select([behind])
+      finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
     } else if (d.kind === 'move' && !d.moved) {
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
