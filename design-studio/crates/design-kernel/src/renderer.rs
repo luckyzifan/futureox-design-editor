@@ -1349,6 +1349,8 @@ impl Engine {
         if self.image_mips() != mips {
             self.pose_prefix = None;
             self.clear_settled_cuts();
+            self.exact_viewports.clear();
+            self.pan_tiles.clear();
         }
         self.images.set_mip_enabled(mips);
     }
@@ -4631,8 +4633,9 @@ impl Engine {
                     return Ok(bytes);
                 }
                 Err(error)
-                    if error == crate::export::BACKDROP_PADDING_BUDGET_ERROR
-                        || display_pressure(&error) =>
+                    if self.integer_bucket_residency(options)
+                        && (error == crate::export::BACKDROP_PADDING_BUDGET_ERROR
+                            || display_pressure(&error)) =>
                 {
                     crate::render_cancellation::checkpoint()?;
                 }
@@ -4966,20 +4969,13 @@ impl Engine {
         });
     }
     /// Analytic cameras that can keep an exact viewport, including a fractional
-    /// phase. Checkerboards stay on their own sampling. A screen-anchored grid
-    /// is cached but never translated. The phase itself may be fractional;
-    /// only the delta between two retained cameras has to be a whole device pixel.
+    /// phase or off-bucket zoom. Checkerboards stay on their own sampling. A
+    /// screen-anchored grid is cached but never translated. The phase itself
+    /// may be fractional; only the delta between two retained cameras has to
+    /// be a whole device pixel.
     fn analytic_exact_display(&self, options: &RenderOptions) -> bool {
-        if options.raster_profile != crate::fidelity::RasterProfile::Analytic
-            || !options.view.x.is_finite()
-            || !options.view.y.is_finite()
-        {
-            return false;
-        }
-        let mut phase = options.clone();
-        phase.view.x = 0.;
-        phase.view.y = 0.;
-        self.integer_bucket_residency(&phase)
+        options.raster_profile == crate::fidelity::RasterProfile::Analytic
+            && self.exact_viewport_residency(options)
     }
     fn pan_repaint_halo(&self, zoom: f64) -> Option<i32> {
         self.pan_edge_halo(zoom, true)
@@ -5235,7 +5231,7 @@ impl Engine {
         crate::render_cancellation::checkpoint()?;
         Ok(Some(shifted))
     }
-    fn integer_bucket_residency(&self, options: &RenderOptions) -> bool {
+    fn exact_viewport_residency(&self, options: &RenderOptions) -> bool {
         // File-backed image rows share an in-flight read budget. Keep their
         // exact viewport path until tile workers can share that admission.
         #[cfg(not(target_arch = "wasm32"))]
@@ -5258,14 +5254,11 @@ impl Engine {
         ) {
             return false;
         }
-        // `fract` of an integer is signed zero, which compares equal to 0.
-        if options.view.x.fract() != 0.
-            || options.view.y.fract() != 0.
+        if !options.view.x.is_finite()
+            || !options.view.y.is_finite()
             || !options.view.zoom.is_finite()
+            || options.view.zoom <= 0.
         {
-            return false;
-        }
-        if options.view.zoom != crate::tile_stack::exact_bucket_scale(options.view.zoom) {
             return false;
         }
         options.width > 0
@@ -5273,6 +5266,13 @@ impl Engine {
             && options.width <= 8192
             && options.height <= 8192
             && u64::from(options.width) * u64::from(options.height) <= 8_388_608
+    }
+    fn integer_bucket_residency(&self, options: &RenderOptions) -> bool {
+        self.exact_viewport_residency(options)
+            // `fract` of an integer is signed zero, which compares equal to 0.
+            && options.view.x.fract() == 0.
+            && options.view.y.fract() == 0.
+            && options.view.zoom == crate::tile_stack::exact_bucket_scale(options.view.zoom)
     }
     /// Full-viewport render that does not read or write tile residency.
     /// Pixel oracles use this so a retained display cannot confirm itself.
@@ -7064,7 +7064,7 @@ impl Engine {
             // the samples this camera certifies. An off-bucket zoom used to
             // stop after the exact frame, so the new mip never received tiles
             // and the previous level was not recorded.
-            let rgba = if damage.is_some() {
+            let (rgba, exact_viewport_reused) = if damage.is_some() {
                 // An edit can change bytes inside the overlap. Do not shift a
                 // frame whose retained pixels predate that damage.
                 crate::render_cancellation::checkpoint()?;
@@ -7074,37 +7074,42 @@ impl Engine {
                     .retain(|frame| frame.key.page != options.page_id);
                 self.pan_tiles
                     .retain(|tile| tile.key.page != options.page_id);
-                bytes
+                (bytes, false)
             } else if self.analytic_exact_display(options) {
-                // Backdrop and fractional cameras stay on the certified
-                // viewport. An integer device pan reuses the overlap and
-                // repaints the exposed band, including backdrop support.
+                // Backdrop, off-bucket and fractional cameras stay on the
+                // certified viewport. An integer device pan reuses the overlap
+                // and repaints the exposed band, including backdrop support.
                 crate::render_cancellation::checkpoint()?;
                 if let Some(bytes) = self
                     .recall_exact_viewport(options)
                     .or_else(|| self.recall_pan_tile(options).map(|(bytes, _)| bytes))
                 {
                     crate::render_cancellation::checkpoint()?;
-                    bytes
+                    self.stats = Stats::default();
+                    (bytes, true)
                 } else if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
                     crate::render_cancellation::checkpoint()?;
                     self.store_exact_viewport(options, &bytes, backdrop_viewport)?;
-                    bytes
+                    (bytes, false)
                 } else {
                     let bytes = self.render_unretained(options)?;
                     crate::render_cancellation::checkpoint()?;
                     self.remember_exact_viewport(options, &bytes)?;
-                    bytes
+                    (bytes, false)
                 }
             } else {
-                self.render_unretained(options)?
+                (self.render_unretained(options)?, false)
             };
             let (status, previous_level, telemetry) = if off_bucket && !backdrop_viewport {
                 self.publish_settled_bucket(options, &instruction, damage)?
             } else {
                 let renderer = self.tiled_renderer();
                 (
-                    UpdateStatus::Completed,
+                    if exact_viewport_reused {
+                        UpdateStatus::NoChange
+                    } else {
+                        UpdateStatus::Completed
+                    },
                     renderer.and_then(|renderer| renderer.previous_level()),
                     renderer
                         .map(|renderer| renderer.telemetry().report_statistics())
@@ -7119,6 +7124,7 @@ impl Engine {
                 telemetry,
                 visible_tiles: 0,
                 exact_viewport: true,
+                exact_viewport_reused,
                 rgba,
             });
         }
@@ -7155,6 +7161,7 @@ impl Engine {
             telemetry,
             visible_tiles,
             exact_viewport: false,
+            exact_viewport_reused: false,
             rgba,
         })
     }

@@ -417,3 +417,146 @@ fn integer_pan_across_a_background_blur_matches_the_unretained_frame() {
         assert_eq!(assembled.rgba, expected, "tiled camera {x}");
     }
 }
+
+#[test]
+fn off_bucket_analytic_tiled_frame_caches_and_invalidates_on_edit() {
+    use crate::tiled_renderer::UpdateStatus;
+
+    let mut engine = viewport_engine();
+    let options = RenderOptions {
+        view: View { x: -4., y: -3., zoom: 1.25 },
+        ..analytic(0., 160, 112)
+    };
+    assert!(!engine.integer_bucket_residency(&options), "1.25x stays off-bucket");
+    assert!(engine.analytic_exact_display(&options), "1.25x analytic admits exact viewport residency");
+    assert!(!engine.exact_viewport_residency(&RenderOptions {
+        view: View { x: 0., y: 0., zoom: 0. },
+        ..options.clone()
+    }));
+    assert!(!engine.exact_viewport_residency(&RenderOptions {
+        view: View { x: 0., y: 0., zoom: -1.25 },
+        ..options.clone()
+    }));
+
+    let expected = engine.render_unretained(&options).unwrap();
+    let first = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(first.exact_viewport);
+    assert!(!first.exact_viewport_reused, "first frame must rasterise");
+    assert_eq!(first.visible_tiles, 0);
+    assert_eq!(first.rgba, expected);
+    assert_eq!(engine.recall_exact_viewport(&options).as_ref(), Some(&expected));
+
+    let second = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(second.exact_viewport);
+    assert!(second.exact_viewport_reused, "stationary 1.25x repeat must reuse cached exact viewport");
+    assert_eq!(second.status, UpdateStatus::NoChange);
+    assert_eq!(engine.stats().allocated_layer_pixels, 0);
+    assert_eq!(second.rgba, expected);
+
+    // A document edit invalidates the cached exact viewport and re-rasterises once.
+    let original = (*engine.source_doc.as_ref().unwrap().0).clone();
+    let mut edited = original.clone();
+    edited.nodes.get_mut("r").unwrap().fills[0].color = "#cc4422".into();
+    let patch = crate::editing::DocumentPatch::between(&original, &edited).unwrap();
+    engine.apply_document_patch(&patch).unwrap();
+    assert!(engine.recall_exact_viewport(&options).is_none());
+
+    let expected_edited = engine.render_unretained(&options).unwrap();
+    assert_ne!(expected_edited, expected);
+    let after_edit = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(after_edit.exact_viewport);
+    assert!(!after_edit.exact_viewport_reused, "edited document must re-rasterise");
+    assert_eq!(after_edit.rgba, expected_edited);
+
+    let repeat_after_edit = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(repeat_after_edit.exact_viewport);
+    assert!(repeat_after_edit.exact_viewport_reused, "post-edit stationary repeat must reuse cache");
+    assert_eq!(repeat_after_edit.status, UpdateStatus::NoChange);
+    assert_eq!(repeat_after_edit.rgba, expected_edited);
+}
+
+#[test]
+fn integer_device_pan_at_off_bucket_zoom_matches_unretained() {
+    let document = json!({
+        "schemaVersion": 1, "id": "pan-125", "name": "pan-125",
+        "pages": [{"id": "p", "name": "p", "background": "#f4f1ea", "children": ["a", "b", "c", "lens"]}],
+        "nodes": {
+            "a": {"id": "a", "kind": "rectangle", "transform": [1, 0, 0, 1, -4., 6.],
+                "width": 28., "height": 18.,
+                "fills": [{"kind": "solid", "color": "#d4532b"}],
+                "effects": [{"kind": "shadow", "radius": 6, "x": 4, "y": 3, "color": "#172033", "opacity": 0.45}]},
+            "b": {"id": "b", "kind": "ellipse", "transform": [1, 0, 0, 1, 30., 8.],
+                "width": 22., "height": 16.,
+                "fills": [{"kind": "solid", "color": "#2f6fdd", "opacity": 0.7}],
+                "strokes": [{"width": 2, "align": "center", "paint": {"kind": "solid", "color": "#102040"}}]},
+            "c": {"id": "c", "kind": "rectangle", "transform": [1, 0, 0, 1, 48., 20.],
+                "width": 40., "height": 30., "fills": [{"kind": "solid", "color": "#f2c14e"}]},
+            "lens": {"id": "lens", "kind": "rectangle", "transform": [1, 0, 0, 1, 18., 14.],
+                "width": 38., "height": 26.,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+                "effects": [{"kind": "background-blur", "radius": 5, "color": "#000000"}]}
+        }
+    })
+    .to_string();
+    let mut live = Engine::new();
+    let mut tiled = Engine::new();
+    let mut oracle = Engine::new();
+    live.load_document(&document).unwrap();
+    tiled.load_document(&document).unwrap();
+    oracle.load_document(&document).unwrap();
+
+    let camera = |x: f64, y: f64| RenderOptions {
+        view: View { x, y, zoom: 1.25 },
+        ..analytic(0., 128, 88)
+    };
+    let sequence = [
+        (10., 4., false),
+        (18., 4., false),
+        (18., 10., false),
+        (10., 4., true),
+        (10.25, 4.75, false),
+        (14.25, 4.75, false),
+        (14.25, 4.75, true),
+    ];
+    for (x, y, expect_reused) in sequence {
+        let options = camera(x, y);
+        let expected = oracle.render_unretained(&options).unwrap();
+        let actual = live.render(&options).unwrap();
+        assert_eq!(actual, expected, "render at 1.25x camera {x},{y}");
+        let assembled = tiled.render_tiled_frame(&options, None).unwrap();
+        assert!(assembled.exact_viewport, "1.25x camera {x},{y}");
+        assert_eq!(
+            assembled.exact_viewport_reused, expect_reused,
+            "1.25x camera {x},{y} reuse flag"
+        );
+        assert_eq!(assembled.rgba, expected, "tiled at 1.25x camera {x},{y}");
+    }
+
+    // Also verify off-bucket integer pan without backdrop blur (takes publish_settled_bucket).
+    let plain_doc = json!({
+        "schemaVersion": 1, "id": "pan-125-plain", "name": "pan-125-plain",
+        "pages": [{"id": "p", "name": "p", "background": "#f4f1ea", "children": ["a", "b"]}],
+        "nodes": {
+            "a": {"id": "a", "kind": "rectangle", "transform": [1, 0, 0, 1, 4., 6.],
+                "width": 36., "height": 22.,
+                "fills": [{"kind": "solid", "color": "#d4532b"}],
+                "effects": [{"kind": "shadow", "radius": 5, "x": 3, "y": 2, "color": "#172033", "opacity": 0.45}]},
+            "b": {"id": "b", "kind": "ellipse", "transform": [1, 0, 0, 1, 34., 10.],
+                "width": 28., "height": 20.,
+                "fills": [{"kind": "solid", "color": "#2f6fdd", "opacity": 0.7}]}
+        }
+    })
+    .to_string();
+    let mut plain_tiled = Engine::new();
+    let mut plain_oracle = Engine::new();
+    plain_tiled.load_document(&plain_doc).unwrap();
+    plain_oracle.load_document(&plain_doc).unwrap();
+    for (x, y, expect_reused) in [(0., 0., false), (-12., 0., false), (-12., 0., true), (0., 0., true)] {
+        let options = camera(x, y);
+        let expected = plain_oracle.render_unretained(&options).unwrap();
+        let assembled = plain_tiled.render_tiled_frame(&options, None).unwrap();
+        assert!(assembled.exact_viewport, "plain 1.25x camera {x},{y}");
+        assert_eq!(assembled.exact_viewport_reused, expect_reused, "plain 1.25x camera {x},{y}");
+        assert_eq!(assembled.rgba, expected, "plain 1.25x camera {x},{y}");
+    }
+}
