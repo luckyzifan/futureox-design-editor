@@ -44,11 +44,11 @@ test('a nested ordinary layer duplicates in place above its source with the Sket
   expect(allParents(editor.state.doc).get(copyId)).toBe(frame.id)
   expect(editor.state.doc.nodes[frame.id].children).toEqual([panel.id, copyId, editor.state.doc.nodes[frame.id].children[2]])
 
-  // Sketch clears the duplicated selection when that copy is undone; redo
-  // selects the restored copy again.
+  // Undo restores the source layer's selection, exactly like ordinary undo;
+  // redo selects the restored copy again.
   editor.undo()
   expect(editor.state.doc).toEqual(before)
-  expect(editor.state.selection).toEqual([])
+  expect(editor.state.selection).toEqual([panel.id])
   editor.redo()
   expect(editor.state.selection).toEqual([copyId])
   expect(editor.state.doc.nodes[copyId].name).toBe('Panel备份')
@@ -108,7 +108,7 @@ test('duplicate behind keeps the in-place nested copy and its native name', () =
   expect(editor.state.doc.nodes[copyId].transform).toEqual(editor.state.doc.nodes[panel.id].transform)
   expect(editor.state.doc.nodes[frame.id].children.indexOf(copyId)).toBe(editor.state.doc.nodes[frame.id].children.indexOf(panel.id) - 1)
   editor.undo()
-  expect(editor.state.selection).toEqual([])
+  expect(editor.state.selection).toEqual([panel.id])
   expect(editor.state.doc.nodes[copyId]).toBeUndefined()
   editor.redo()
   expect(editor.state.selection).toEqual([copyId])

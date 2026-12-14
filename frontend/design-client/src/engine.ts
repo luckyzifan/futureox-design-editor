@@ -7,7 +7,7 @@ import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, sketchNestedOrdinary, topLevelOrdinary, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -4431,8 +4431,6 @@ export class Editor {
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
           renameCopies: !sketch || duplicatePreference.renameDuplicates })
       const parents = this.parentMap(base)
-      const clearUndoSelection = sketch && (!behindSource ||
-        plan.content.roots.every(id => sketchNestedOrdinary(base, id, parents) || topLevelOrdinary(base, id, { parents, pageId: plan.pageId })))
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
       const label = omitInteractions ? '复制但不含交互' : behindSource ? '在原图层后面创建副本' : '创建副本'
@@ -4453,7 +4451,7 @@ export class Editor {
           for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
         }
         reference = created.reference
-      }, selected, undefined, 'user', 'other', undefined, false, clearUndoSelection ? [] : undefined)
+      }, selected, undefined, 'user', 'other', undefined, false)
       this.rememberDuplication(result, selected, reference)
       return result
     } catch (error) {
