@@ -422,7 +422,21 @@ impl SketchMotion {
         } else {
             (target - variance - 1. / 12.) / (4. * stride * stride)
         };
-        push(stride, 1. - 2. * side - 2. * side * side, side, false);
+        // Sketch's last motion stage is not renormalized to unit mass. Native
+        // Sketch 2025.1.3 (203472) exports of a solid interior read 247..255
+        // over device sigma 0.5..12, at both scales and every angle, while the
+        // gaussian and zoom paths stay at 255. The deficit is a function of the
+        // terminal stage's share `t` of the variance budget and follows
+        // `t * (1 - t) / 8` of a level for 180 of the 181 sampled device
+        // sigmas. A least-squares fit of the three terminal weights puts all of
+        // it on the centre weight; the near and far taps stay within 8-bit
+        // measurement noise of the unit mass cascade, so the shape, strides and
+        // clip are unchanged. The one open sample is the single-stage boundary
+        // (device sigma 1, where `t` folds from 1 back to 0): it reads 255 here
+        // against 253 natively.
+        let share = ((target - variance) / (stride * stride)).clamp(0., 1.);
+        let mass = 1. - share * (1. - share) / 8.;
+        push(stride, mass - 2. * side - 2. * side * side, side, false);
         Ok(Self { passes })
     }
 
@@ -578,23 +592,34 @@ mod tests {
     }
 
     #[test]
-    fn sketch_motion_final_pass_weights_sum_to_one_and_keep_opaque_interior() {
-        for radius in [0.6, 0.735, 2.0, 3.0] {
+    fn sketch_motion_terminal_stage_keeps_the_measured_native_mass_deficit() {
+        // Native Sketch 2025.1.3 (203472) interiors of a solid box: device
+        // sigma 0.5 reads 249, sigma 2 and 3 read 249, sigma 5 and 10 read
+        // 253. The terminal stage is the only one that loses mass, and a stage
+        // that consumes its whole variance budget folds back to unit mass, so
+        // the deficit cannot be replaced by a constant gain.
+        for (radius, native) in [(0.5, 249), (2., 249), (3., 249), (5., 253), (10., 253)] {
             let motion = SketchMotion::new(radius, 0., Transform::default()).unwrap();
             let last = motion.passes.last().expect("at least one pass");
-            let sum = last.weights[0] + 2. * last.weights[1] + 2. * last.weights[2];
-            assert!(
-                (sum - 1.0).abs() < 1e-5,
-                "SketchMotion(radius={radius}) weight sum={sum} weights={:?}",
+            let mass = last.weights[0] + 2. * last.weights[1] + 2. * last.weights[2];
+            assert_eq!(
+                (mass * 255.).round_ties_even() as u8,
+                native,
+                "SketchMotion(radius={radius}) terminal mass {mass} weights={:?}",
                 last.weights
             );
-            let mut input = Surface::new(Rect::new(0, 0, 64, 16)).unwrap();
+            let mut input = Surface::new(Rect::new(0, 0, 256, 32)).unwrap();
             input.pixels.fill(Pixel([1., 1., 1., 1.]));
             let out = motion.apply(&input, input.rect).unwrap();
-            let center = out.at(32, 8);
+            let centre = out.at(128, 16);
+            assert_eq!(
+                (centre.0[3] * 255.).round_ties_even() as u8,
+                native,
+                "SketchMotion(radius={radius}) eroded opaque interior: {centre:?}"
+            );
             assert!(
-                (center.0[3] - 1.0).abs() < 1e-4 && (center.0[0] - 1.0).abs() < 1e-4,
-                "SketchMotion(radius={radius}) eroded opaque interior: {center:?}"
+                (centre.0[0] - centre.0[3]).abs() < 1e-6,
+                "premultiplied white keeps rgb equal to alpha: {centre:?}"
             );
         }
     }
