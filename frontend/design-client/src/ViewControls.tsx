@@ -8,6 +8,7 @@ import { interfacePreference, useInterfacePreferences, useInterfaceText } from '
 import { guidesLockedPreference, resetRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import type { Editor } from './engine'
 import { zoomAt, zoomStep, MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from './canvas-camera'
+import { animateCanvasCamera } from './canvas-camera-animation'
 import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { Check, ChevronRight } from 'lucide-react'
@@ -159,9 +160,16 @@ export function ViewControls({
     // Parked wheel cameras must land before button math: otherwise the next
     // rAF commit rolls the button's zoom back to the pre-click camera.
     const view = editor.flushPendingView()
-    editor.setViewFromCommand(zoomAt(view, value, { x: size.width / 2, y: size.height / 2 }))
+    const target = zoomAt(view, value, { x: size.width / 2, y: size.height / 2 })
+    if (sketch && preferences.sketchAnimateZoom && !preferences.reducedMotion && animateCanvasCamera(editor, target)) return
+    editor.setViewFromCommand(target)
   }
-  const stepZoom = (direction: 1 | -1) => zoom(zoomStep(editor.effectiveView().zoom, direction, uiMode))
+  const stepZoom = (direction: 1 | -1) => {
+    // Sketch zoom steps share the zoom-in/out command semantics so Animate
+    // Zoom, Zoom In On Selection and Zoom Back apply from the toolbar too.
+    if (sketch) { void dispatchEditorCommand(editor, direction === 1 ? 'zoom-in' : 'zoom-out'); return }
+    zoom(zoomStep(editor.effectiveView().zoom, direction, uiMode))
+  }
   const preview = (value: 0 | 1 | 2) =>
     editor.set({ pixelPreview: value, ...(value ? { lastPixelPreview: value } : {}) })
   const zoomSteps = compact && <div className="zoom-steps">

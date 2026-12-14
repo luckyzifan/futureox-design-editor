@@ -49,11 +49,11 @@ export class WheelCameraGesture {
   private run?:WheelRun
   private readonly previous:WheelRun[]=[]
   reset(){this.run=undefined;this.previous.length=0}
-  update(view:CanvasCamera,event:Wheel,size:CanvasSize,anchor:Point,scrollWheelZoom=false,pinch=false){
+  update(view:CanvasCamera,event:Wheel,size:CanvasSize,anchor:Point,scrollWheelZoom=false,pinch=false,invertZoom=false){
     const zoom=!!(event.ctrlKey||event.metaKey)||(scrollWheelZoom&&!event.shiftKey)
-    const rate=zoom?(pinch ? .01 : .003):0
+    const rate=zoom?(pinch ? .01 : .003)*(invertZoom&&!pinch?-1:1):0
     const delta=wheelDeltaPixels(zoom?{deltaX:event.deltaX,deltaY:event.deltaY,deltaMode:event.deltaMode,shiftKey:false}:event,size)
-    if(!Number.isFinite(delta.x)||!Number.isFinite(delta.y)){this.reset();return wheelCamera(view,event,size,anchor,scrollWheelZoom,pinch)}
+    if(!Number.isFinite(delta.x)||!Number.isFinite(delta.y)){this.reset();return wheelCamera(view,event,size,anchor,scrollWheelZoom,pinch,invertZoom)}
     let run=this.run
     if(run&&(run.last.x!==view.x||run.last.y!==view.y||run.last.zoom!==view.zoom||
       run.size.width!==size.width||run.size.height!==size.height)){
