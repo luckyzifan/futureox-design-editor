@@ -24,7 +24,11 @@ function assertDimensions(width: number, height: number) {
  * Rejects unsupported containers (SVG/AVIF/fake RIFF), >12 MiB encoded data URIs,
  * corrupt/truncated headers, oversized dimensions, BigTIFF/multi-page TIFF, and
  * 16-bit/float bitmaps in unmanaged sRGB documents BEFORE publishing to the document. */
-export function validateFigImageBytes(bytes: Uint8Array, colorManaged: boolean): ValidatedFigImage {
+export function validateFigImageBytes(
+  bytes: Uint8Array,
+  colorManaged: boolean,
+  maxEncodedBytes = MAX_FIG_IMAGE_URI_BYTES,
+): ValidatedFigImage {
   if (!bytes || bytes.length < 12) {
     throw new Error('FIG 嵌入图片数据损坏或截断')
   }
@@ -160,7 +164,7 @@ export function validateFigImageBytes(bytes: Uint8Array, colorManaged: boolean):
 
   assertDimensions(width, height)
   const encodedLen = 5 + mime.length + 8 + Math.ceil(bytes.length / 3) * 4
-  if (encodedLen > MAX_FIG_IMAGE_URI_BYTES) {
+  if (encodedLen > maxEncodedBytes) {
     throw new Error('Image exceeds 12 MB encoded limit')
   }
   return { mime, width, height }

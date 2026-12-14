@@ -3512,20 +3512,47 @@ impl Document {
     }
 }
 
+pub(crate) const MAX_FIG_EMBEDDED_IMAGE_URI_BYTES: usize = 12 * 1024 * 1024;
+
+/// Host-owned encoded data-URI ceiling for document-validated and decoded PNG
+/// fills. Sketch archives admit raw image entries up to `sketch::archive::max_entry_bytes()`
+/// (host `memory_budget / 8`) and `image_rows` streams PNG rows without a whole
+/// float allocation, while `.fig` import retains `MAX_FIG_EMBEDDED_IMAGE_URI_BYTES`.
+pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
+    if uri.starts_with("data:image/png;base64,") {
+        let entry =
+            usize::try_from(crate::sketch::archive::max_entry_bytes()).unwrap_or(usize::MAX);
+        "data:image/png;base64,"
+            .len()
+            .saturating_add(entry.saturating_div(3).saturating_add(1).saturating_mul(4))
+            .clamp(MAX_FIG_EMBEDDED_IMAGE_URI_BYTES, 128 * 1024 * 1024)
+    } else {
+        MAX_FIG_EMBEDDED_IMAGE_URI_BYTES
+    }
+}
+
 /// Strict embedded raster byte validation used at `.fig` import boundaries and
 /// by `Document::validate` for non-stub payloads. Inspects headers only (no full
-/// pixel decode), rejecting unsupported formats, oversized (>12 MiB encoded)
+/// pixel decode), rejecting unsupported formats, oversized encoded
 /// images, corrupt/truncated headers, oversized dimensions (>8192 or >16M px),
 /// and 16-bit/float bitmaps in unmanaged sRGB documents before rendering.
 pub(crate) fn validate_embedded_image_bytes(
     bytes: &[u8],
     color_managed: bool,
 ) -> Result<&'static str, String> {
+    validate_embedded_image_bytes_with_limit(bytes, color_managed, MAX_FIG_EMBEDDED_IMAGE_URI_BYTES)
+}
+
+pub(crate) fn validate_embedded_image_bytes_with_limit(
+    bytes: &[u8],
+    color_managed: bool,
+    max_encoded_bytes: usize,
+) -> Result<&'static str, String> {
     use image::ImageDecoder;
     let mime = crate::interop::try_sniff_image_mime(bytes)
         .ok_or_else(|| "Unsupported image URI".to_string())?;
     let encoded_len = "data:".len() + mime.len() + ";base64,".len() + bytes.len().div_ceil(3) * 4;
-    if encoded_len > 12 * 1024 * 1024 {
+    if encoded_len > max_encoded_bytes {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     let container = crate::raster_import::inspect_container(bytes)?;
@@ -3570,7 +3597,8 @@ fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), Str
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
-    if uri.len() > 12 * 1024 * 1024 {
+    let max_encoded_bytes = embedded_image_uri_limit(uri);
+    if uri.len() > max_encoded_bytes {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
@@ -3587,7 +3615,7 @@ fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), Str
         return Ok(());
     }
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
-    validate_embedded_image_bytes(&bytes, color_managed)?;
+    validate_embedded_image_bytes_with_limit(&bytes, color_managed, max_encoded_bytes)?;
     Ok(())
 }
 

@@ -276,7 +276,7 @@ fn decode(
     settings: Option<crate::color::ColorSettings>,
     resident: usize,
 ) -> Result<(Surface, usize), String> {
-    if data.len() > 12 * 1024 * 1024 {
+    if data.len() > crate::scene::embedded_image_uri_limit(data) {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     let kind = crate::raster_import::declared_kind(data).ok_or("Unsupported image URI")?;
@@ -316,7 +316,12 @@ fn decode_bytes(
             if settings.is_some() {
                 let [rgb, alpha] = crate::image_rows::srgb8_channels();
                 for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
-                    *out = Pixel::rgba(rgb[p[0] as usize], rgb[p[1] as usize], rgb[p[2] as usize], alpha[p[3] as usize]);
+                    *out = Pixel::rgba(
+                        rgb[p[0] as usize],
+                        rgb[p[1] as usize],
+                        rgb[p[2] as usize],
+                        alpha[p[3] as usize],
+                    );
                 }
             } else {
                 for (out, p) in surface.pixels.iter_mut().zip(bytes.pixels()) {
@@ -345,7 +350,11 @@ fn decode_bytes(
                 storage.pixel(p.0)
             } else {
                 let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-                if settings.is_none() { pixel.rgba8_quantized() } else { pixel }
+                if settings.is_none() {
+                    pixel.rgba8_quantized()
+                } else {
+                    pixel
+                }
             };
         }
         return Ok((surface, size));

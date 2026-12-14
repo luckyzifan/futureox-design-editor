@@ -1,6 +1,6 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import {sourceBitmap} from './source-bitmap'
-import { assertDocumentStructure } from './document-capacity'
+import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
 import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
@@ -1300,9 +1300,14 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   // Imported palettes repeat across fills, stops and strokes. Only immutable
   // color strings share a positive result, within this document's color mode.
   const managed = !!d.colorManagement, knownColors = new Set<string>(), knownImages = new Set<string>()
+  const maxEmbeddedPngUriBytes = Math.max(
+    MAX_FIG_IMAGE_URI_BYTES,
+    Math.min(128 * 1024 * 1024, 23 + Math.ceil(Math.max(4 * 1024 * 1024, documentCapacity().documentBytes) / 3) * 4),
+  )
   const validEmbeddedRaster = (uri: string): boolean => {
     if (knownImages.has(uri)) return true
-    if (!isEmbeddedRasterUri(uri) || uri.length > MAX_FIG_IMAGE_URI_BYTES) return false
+    const maxUriBytes = uri.startsWith('data:image/png;base64,') ? maxEmbeddedPngUriBytes : MAX_FIG_IMAGE_URI_BYTES
+    if (!isEmbeddedRasterUri(uri) || uri.length > maxUriBytes) return false
     const comma = uri.indexOf(',')
     if (comma < 0) return false
     const declaredMime = uri.slice(5, comma - 7)
@@ -1322,7 +1327,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       }
-      const checked = validateFigImageBytes(bytes, managed)
+      const checked = validateFigImageBytes(bytes, managed, maxUriBytes)
       if (checked.mime !== declaredMime) return false
     } catch {
       return false

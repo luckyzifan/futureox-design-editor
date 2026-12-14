@@ -154,6 +154,7 @@ async function readEditorState(page) {
         zoom: Number((view.zoom ?? 1).toFixed(4)),
       } : null,
       saveStatus: document.querySelector('.save-status')?.textContent?.trim() ?? '',
+      message: editor.state.message ?? '',
       uiMode: document.querySelector('.editor-shell')?.getAttribute('data-ui-mode') ?? null,
       kernelErrors: [...document.querySelectorAll('.kernel-status.error')].map(el => el.textContent?.trim() || ''),
     }
@@ -489,6 +490,9 @@ try {
   const sqliteBytes = statSync(sqliteFile).size
   assert.ok(sqliteBytes > 0)
 
+  await canvasLocator.focus()
+  await page.keyboard.press(`${modKey}+s`)
+  await expect.poll(async () => (await readEditorState(page))?.message ?? '', { timeout: 15_000 }).toContain('已保存到本机文档库')
   await closeElectron(app)
   app = undefined
   page = undefined
@@ -608,6 +612,10 @@ try {
   const beforeReimportId = (await readEditorState(page)).id
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(figOut)
   await expect.poll(async () => {
+    const leaveSaveBtn = page.getByRole('alertdialog').getByRole('button', { name: /^(保存|Save)$/i }).first()
+    if (await leaveSaveBtn.isVisible().catch(() => false)) {
+      await leaveSaveBtn.click().catch(() => {})
+    }
     const st = await readEditorState(page)
     return Boolean(st && st.id !== beforeReimportId && st.nodeCount >= 1)
   }, { timeout: 30_000 }).toBe(true)

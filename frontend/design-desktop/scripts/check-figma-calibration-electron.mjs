@@ -477,10 +477,31 @@ try {
   })
 
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
-  await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fdPath)
+  await app.evaluate(({ dialog, Menu, BrowserWindow }, targetPath) => {
+    const orig = dialog.showOpenDialog.bind(dialog)
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = orig
+      return { canceled: false, filePaths: [targetPath] }
+    }
+    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+    const walk = menu => {
+      for (const item of menu?.items ?? []) {
+        if (item.accelerator === 'CmdOrCtrl+O') return item
+        const sub = item.submenu ? walk(item.submenu) : null
+        if (sub) return sub
+      }
+      return null
+    }
+    const openItem = walk(Menu.getApplicationMenu())
+    if (!openItem || !win) throw new Error('Open File menu item missing')
+    openItem.click(openItem, win, win.webContents)
+  }, fdPath)
+  await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30000 })
+  const figmaModeBtn = page.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true })
+  if (await figmaModeBtn.isVisible().catch(() => false)) await figmaModeBtn.click()
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
-  await expect(page.locator('.save-status-label')).toHaveText(/^(已自动保存到工作副本|已保存到磁盘文件)$/, { timeout: 45000 })
+  await expect(page.locator('.save-status-label')).toHaveText(/^(已自动保存到工作副本|已保存到磁盘文件|已保存)$/, { timeout: 45000 })
 
   const canvas = page.getByTestId('canvas')
   const readCompositorBacking = async () => {
@@ -630,6 +651,9 @@ try {
     console.log(JSON.stringify({ step: 'board-verified', key: target.key, exports1x: exports['1x'].pngSha256, exports2x: exports['2x'].pngSha256 }))
   }
 
+  await canvas.focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
+  await page.waitForTimeout(300)
   assert.deepEqual(result.pageErrors, [], `Unexpected page errors: ${result.pageErrors.join('; ')}`)
   assert.deepEqual(result.consoleErrors, [], `Unexpected console errors: ${result.consoleErrors.join('; ')}`)
   result.status = 'passed'

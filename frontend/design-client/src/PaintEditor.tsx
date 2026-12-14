@@ -157,16 +157,18 @@ export function PaintEditor({
   const setStopAt = (next: number | ((prev: number) => number)) => {
     setStopAtState(prev => {
       const value = typeof next === 'function' ? next(prev) : next
-      if (gradientCanvasEdit()?.paintId === latestPaint.current.id) selectGradientCanvasStop(value)
+      const active = gradientCanvasEdit()
+      if (active && latestPaint.current.id && active.paintId === latestPaint.current.id) selectGradientCanvasStop(value)
       return value
     })
   }
+  const stopsLength = p.stops?.length ?? 0
   useEffect(() => {
-    if (canvasGradient?.paintId === p.id && canvasGradient.selectedStop !== undefined &&
-        canvasGradient.selectedStop >= 0 && canvasGradient.selectedStop < p.stops.length) {
+    if (canvasGradient && p.id && canvasGradient.paintId === p.id && canvasGradient.selectedStop !== undefined &&
+        canvasGradient.selectedStop >= 0 && canvasGradient.selectedStop < stopsLength) {
       setStopAtState(canvasGradient.selectedStop)
     }
-  }, [canvasGradient?.paintId, canvasGradient?.selectedStop, p.id, p.stops.length])
+  }, [canvasGradient, p.id, stopsLength])
   const ownerNode = nodeId && editor ? editor.state.doc.nodes[nodeId] : undefined
   const nodeSize = ownerNode ? { width: ownerNode.width, height: ownerNode.height } : undefined
   const [videoError, setVideoError] = useState('')
@@ -174,7 +176,7 @@ export function PaintEditor({
   const [imageError, setImageError] = useState('')
   latestPaint.current = p
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
-  useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
+  useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, stopsLength - 1))) }, [stopsLength])
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
   const gradientTrigger = useRef<HTMLButtonElement>(null)

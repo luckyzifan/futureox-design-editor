@@ -1067,6 +1067,26 @@ describe('#2781 Direct canvas popovers P0/P1', () => {
     // Transform handles are restored in Figma mode
     expect(mount.querySelector('[data-testid="resize-0"]')).toBeTruthy()
   })
+
+  test('Inspector PaintEditor never crashes when selecting a node whose solid paint omits id/stops while gradientCanvasEdit is null', async () => {
+    endGradientCanvasEdit()
+    expect(gradientCanvasEdit()).toBeNull()
+    const doc = blank('IdlessPaint')
+    const frame = node('frame', 0, 0, 128, 128)
+    const idlessSolid = { kind: 'solid', visible: true, color: '#ffffff', opacity: 1, blend: 'normal', angle: 0, stops: [] } as unknown as Paint
+    delete (idlessSolid as { id?: string }).id
+    frame.fills = [idlessSolid]
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    editor.load(doc)
+    editor.select([frame.id])
+
+    await act(async () => {
+      root.render(<Inspector editor={editor} />)
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
+    expect(mount.querySelector('.node-export-panel')).toBeTruthy()
+  })
 })
 
 // ============================================================================

@@ -1164,14 +1164,16 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   const [stopAt, setStopAtState] = useState(0)
   const setStopAt = (index: number) => {
     setStopAtState(index)
-    if (gradientCanvasEdit()?.paintId === paintRef.current.id) selectGradientCanvasStop(index)
+    const active = gradientCanvasEdit()
+    if (active && paintRef.current.id && active.paintId === paintRef.current.id) selectGradientCanvasStop(index)
   }
+  const stopsLength = source.stops?.length ?? 0
   useEffect(() => {
-    if (canvasEdit?.paintId === source.id && canvasEdit.selectedStop !== undefined &&
-        canvasEdit.selectedStop >= 0 && canvasEdit.selectedStop < source.stops.length) {
+    if (canvasEdit && source.id && canvasEdit.paintId === source.id && canvasEdit.selectedStop !== undefined &&
+        canvasEdit.selectedStop >= 0 && canvasEdit.selectedStop < stopsLength) {
       setStopAtState(canvasEdit.selectedStop)
     }
-  }, [canvasEdit?.paintId, canvasEdit?.selectedStop, source.id, source.stops.length])
+  }, [canvasEdit, source.id, stopsLength])
   const [angleDraft, setAngleDraft] = useState<string | null>(null)
   const angleInput = useRef<HTMLInputElement>(null)
   useEffect(() => {

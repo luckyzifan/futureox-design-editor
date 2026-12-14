@@ -30,8 +30,12 @@ macro_rules! deflated_lut {
             static DECOMPRESSED: OnceLock<Box<[u8]>> = OnceLock::new();
             DECOMPRESSED
                 .get_or_init(|| {
-                    const COMPRESSED: &[u8] =
-                        include_bytes!(concat!(env!("OUT_DIR"), "/texture_noise/", $file, ".deflate"));
+                    const COMPRESSED: &[u8] = include_bytes!(concat!(
+                        env!("OUT_DIR"),
+                        "/texture_noise/",
+                        $file,
+                        ".deflate"
+                    ));
                     miniz_oxide::inflate::decompress_to_vec(COMPRESSED)
                         .expect(concat!("decompress texture_noise/", $file))
                         .into_boxed_slice()
@@ -44,8 +48,16 @@ macro_rules! deflated_lut {
 deflated_lut!(sinc_bytes, "sine-q19.bin", 0);
 deflated_lut!(q22_residual_bytes, "q22-complete-residual-3bit.bin", 1);
 deflated_lut!(gradient_low_residual_bytes, "gradient-low-q25-3bit.bin", 2);
-deflated_lut!(coordinate_low_residual_bytes, "coordinate-low-q22-3bit.bin", 3);
-deflated_lut!(coordinate_composed_residual_bytes, "coordinate-composed-q22-3bit.bin", 4);
+deflated_lut!(
+    coordinate_low_residual_bytes,
+    "coordinate-low-q22-3bit.bin",
+    3
+);
+deflated_lut!(
+    coordinate_composed_residual_bytes,
+    "coordinate-composed-q22-3bit.bin",
+    4
+);
 deflated_lut!(positive_exp_m2_bytes, "positive-exponent--2-3bit.bin", 5);
 deflated_lut!(positive_exp_m1_bytes, "positive-exponent--1-3bit.bin", 6);
 deflated_lut!(positive_exp_0_bytes, "positive-exponent-0-3bit.bin", 7);
@@ -506,7 +518,83 @@ pub fn gradient(point: [f32; 2], channel: usize, octave: usize) -> Result<Sample
     let offset = gradient_impl(point, channel, octave, &mut quality)?;
     Ok(Sample { offset, quality })
 }
+
+#[derive(Clone, Copy)]
+struct CachedLatticeGradient {
+    x_bits: u32,
+    y_bits: u32,
+    grad: [f32; 2],
+    grid_samples: u8,
+    residual_samples: u8,
+    valid: bool,
+}
+
+impl CachedLatticeGradient {
+    const EMPTY: Self = Self {
+        x_bits: 0,
+        y_bits: 0,
+        grad: [0.0; 2],
+        grid_samples: 0,
+        residual_samples: 0,
+        valid: false,
+    };
+}
+
+const LATTICE_CACHE_SLOTS: usize = 1024;
+type LatticeCachePlane = [CachedLatticeGradient; LATTICE_CACHE_SLOTS];
+type LatticeCacheTable = [[LatticeCachePlane; 3]; 2];
+
+thread_local! {
+    static LATTICE_GRADIENT_CACHE: std::cell::RefCell<LatticeCacheTable> = const {
+        std::cell::RefCell::new([[[CachedLatticeGradient::EMPTY; LATTICE_CACHE_SLOTS]; 3]; 2])
+    };
+}
+
+#[inline]
+fn cached_gradient_impl(
+    plane: &mut LatticeCachePlane,
+    point: [f32; 2],
+    channel: usize,
+    octave: usize,
+    quality: &mut Quality,
+) -> Result<[f32; 2], Error> {
+    let x_bits = point[0].to_bits();
+    let y_bits = point[1].to_bits();
+    let hash = (x_bits.wrapping_mul(0x9e37_79b1) ^ y_bits.wrapping_mul(0x85eb_ca77).rotate_left(13))
+        as usize;
+    let slot_index = (hash ^ (hash >> 16)) & (LATTICE_CACHE_SLOTS - 1);
+    let entry = plane[slot_index];
+    if entry.valid && entry.x_bits == x_bits && entry.y_bits == y_bits {
+        quality.sine_grid_samples += u32::from(entry.grid_samples);
+        quality.sine_residual_samples += u32::from(entry.residual_samples);
+        quality.normalizations += 1;
+        return Ok(entry.grad);
+    }
+    let mut delta = Quality::default();
+    let grad = gradient_impl(point, channel, octave, &mut delta)?;
+    quality.sine_grid_samples += delta.sine_grid_samples;
+    quality.sine_residual_samples += delta.sine_residual_samples;
+    quality.sine_interpolated_samples += delta.sine_interpolated_samples;
+    quality.normalizations += delta.normalizations;
+    if delta.sine_grid_samples <= u32::from(u8::MAX)
+        && delta.sine_residual_samples <= u32::from(u8::MAX)
+        && delta.sine_interpolated_samples == 0
+        && delta.normalizations == 1
+    {
+        plane[slot_index] = CachedLatticeGradient {
+            x_bits,
+            y_bits,
+            grad,
+            grid_samples: delta.sine_grid_samples as u8,
+            residual_samples: delta.sine_residual_samples as u8,
+            valid: true,
+        };
+    }
+    Ok(grad)
+}
+
 fn perlin(
+    plane: &mut LatticeCachePlane,
     point: [f32; 2],
     channel: usize,
     octave: usize,
@@ -522,7 +610,8 @@ fn perlin(
         .iter()
         .enumerate()
     {
-        let g = gradient_impl(
+        let g = cached_gradient_impl(
+            plane,
             [base[0] + corner[0], base[1] + corner[1]],
             channel,
             octave,
@@ -596,16 +685,26 @@ pub fn displacement_with_reciprocal(
         checked(q[1] * frequency[1], "noise y")?,
     ];
     let mut offset = [0.0_f32; 2];
-    for (channel, value) in offset.iter_mut().enumerate() {
-        let mut position = point;
-        let mut amplitude = 1.0;
-        let mut sum = 0.0;
-        for octave in 0..3 {
-            sum += perlin(position, channel, octave, &mut quality)? * amplitude;
-            position = position.map(|v| v * 2.0);
-            amplitude *= 0.5;
+    LATTICE_GRADIENT_CACHE.with(|cache| -> Result<(), Error> {
+        let mut cache = cache.borrow_mut();
+        for (channel, value) in offset.iter_mut().enumerate() {
+            let mut position = point;
+            let mut amplitude = 1.0;
+            let mut sum = 0.0;
+            for octave in 0..3 {
+                sum += perlin(
+                    &mut cache[channel][octave],
+                    position,
+                    channel,
+                    octave,
+                    &mut quality,
+                )? * amplitude;
+                position = position.map(|v| v * 2.0);
+                amplitude *= 0.5;
+            }
+            *value = checked(sum * radius, "displacement")?;
         }
-        *value = checked(sum * radius, "displacement")?;
-    }
+        Ok(())
+    })?;
     Ok(Sample { offset, quality })
 }

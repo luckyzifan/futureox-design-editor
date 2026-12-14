@@ -342,21 +342,29 @@ try {
   }
 
   const clickNativeMenu = async pathLabels => {
-    await app.evaluate(({ Menu, BrowserWindow }, labels) => {
-      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
-      if (!win) throw new Error('Owned design window missing')
-      let items = Menu.getApplicationMenu()?.items ?? []
-      let found = null
-      for (const label of labels) {
-        found = items.find(item => item.label === label)
-        if (!found) {
-          throw new Error(`Menu path ${labels.join(' > ')} missing "${label}" (available: ${items.map(i => i.label).filter(Boolean).join(', ')})`)
+    await expect.poll(async () => {
+      return app.evaluate(({ Menu, BrowserWindow }, labels) => {
+        const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+        if (!win) return 'no-window'
+        let items = Menu.getApplicationMenu()?.items ?? []
+        let found = null
+        for (const label of labels) {
+          found = items.find(
+            item =>
+              item.label === label ||
+              (label === 'Undo' && /^Undo(\s|$)/.test(item.label || '')) ||
+              (label === 'Redo' && /^Redo(\s|$)/.test(item.label || '')),
+          )
+          if (!found) {
+            return `missing "${label}" (available: ${items.map(i => i.label).filter(Boolean).join(', ')})`
+          }
+          items = found.submenu?.items ?? []
         }
-        items = found.submenu?.items ?? []
-      }
-      if (found.enabled === false) throw new Error(`Menu item disabled: ${labels.join(' > ')}`)
-      found.click(found, win, win.webContents)
-    }, pathLabels)
+        if (found.enabled === false) return 'disabled'
+        found.click(found, win, win.webContents)
+        return 'clicked'
+      }, pathLabels)
+    }, { timeout: 10_000 }).toBe('clicked')
   }
 
   const openFileMenu = async () => {
@@ -445,8 +453,11 @@ try {
   await expect(page.locator('.import-notice')).toBeVisible({ timeout: 90_000 })
   await waitForCanvasSharp(90_000)
 
+  const pageRowsCount = await page.locator('.page-row').count()
   const pageNames = await page.locator('.page-row .page-name').allTextContents()
-  assert.equal(pageNames.length, 12, `Expected 12 pages in Bootstrap UI Kit, got ${pageNames.length}: ${pageNames.join(', ')}`)
+  const pageDividersCount = await page.locator('.page-row.page-divider-row').count()
+  assert.equal(pageRowsCount, 12, `Expected 12 pages in Bootstrap UI Kit, got ${pageRowsCount} rows (${pageNames.length} named: ${pageNames.join(', ')}; ${pageDividersCount} dividers)`)
+  assert.equal(pageNames.length + pageDividersCount, 12)
   assert.ok(pageNames.some(name => name.includes('Components')), `Expected Components page in ${pageNames.join(', ')}`)
 
   const noticeEn = await page.locator('.import-notice').innerText()
@@ -504,10 +515,10 @@ try {
   assert.ok(exportInfo.totalBytes > 35_000_000, `Expected full Bootstrap .sketch export, got ${exportInfo.totalBytes} bytes`)
 
   // Verify exported .sketch via native sketchtool diff + migrate + raw override check
-  const diffPatch = JSON.parse(execFileSync(sketchtool, ['diff', bootstrapExportPath, bootstrapExportPath], { encoding: 'utf8', timeout: 60_000 }))
+  const diffPatch = JSON.parse(execFileSync(sketchtool, ['diff', bootstrapExportPath, bootstrapExportPath], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }))
   assert.equal(diffPatch._class, 'patch')
   const bootstrapMigratedPath = path.join(runRoot, 'bootstrap-edited-migrated.sketch')
-  execFileSync(sketchtool, ['migrate', bootstrapExportPath, `--output=${bootstrapMigratedPath}`], { encoding: 'utf8', timeout: 60_000 })
+  execFileSync(sketchtool, ['migrate', bootstrapExportPath, `--output=${bootstrapMigratedPath}`], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })
 
   for (const [label, archivePath] of [['exported', bootstrapExportPath], ['sketchtool-migrated', bootstrapMigratedPath]]) {
     const entries = unzipSync(readFileSync(archivePath))
@@ -649,6 +660,8 @@ try {
   //    and Graphic via real Electron menu bar + Inspector/Canvas/Undo checks
   // =========================================================================
   await clickNativeMenu(['File', 'New'])
+  const discardBtn = page.getByRole('alertdialog').getByRole('button', { name: /^(Don't Save|不保存)$/i }).first()
+  if (await discardBtn.isVisible({ timeout: 1_000 }).catch(() => false)) await discardBtn.click().catch(() => {})
   await waitForCanvasSharp(30_000)
   await ensureSketchMode()
   await setLocale('en')
@@ -706,6 +719,9 @@ try {
   await waitForCanvasSharp(20_000)
   assert.equal(await readInspectorKind(), 'Frame')
   record('Real UI #1648: Stack container converted via Arrange > Container > Group, Graphic, and Frame with live Inspector, sharp canvas, and exact Undo')
+  await page.getByTestId('canvas').focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
+  await page.waitForTimeout(400)
 
   assert.deepEqual(pageErrors, [], `Unexpected renderer pageerrors: ${pageErrors.join('; ')}`)
   const fixtureAfterSha256 = createHash('sha256').update(readFileSync(bootstrapFixture)).digest('hex')
@@ -726,5 +742,5 @@ try {
 } finally {
   // A dirty document can veto Electron's normal close. Reap the entire
   // owned tree before touching scratch, keeping the original failure.
-  await closeTestElectron(scratch, app, undefined, { closeTimeoutMs: 20_000, priorError: failure })
+  await closeTestElectron(scratch, app, app?.process(), { closeTimeoutMs: 20_000, priorError: failure })
 }

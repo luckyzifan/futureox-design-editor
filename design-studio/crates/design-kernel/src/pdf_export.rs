@@ -2383,7 +2383,7 @@ fn unique_stops(
 }
 
 fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
-    if uri.len() > 12 * 1024 * 1024 {
+    if uri.len() > crate::scene::embedded_image_uri_limit(uri) {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     if !crate::raster_import::has_embedded_image_prefix(uri) {
