@@ -104,6 +104,8 @@ export const sketchDefaultStyle = {
     // Image/video paint payloads and oversized effect stacks stay out of the
     // host preference; a default style is a bounded appearance recipe.
     if (serialized.length > MAX_DEFAULT_STYLE_BYTES) return false
+    // A successful capture supersedes persisted state, even when storage is unavailable.
+    loaded = true
     snapshot = next
     try { storage()?.setItem(SKETCH_DEFAULT_STYLE_KEY, serialized) } catch { /* session-only */ }
     changed()
