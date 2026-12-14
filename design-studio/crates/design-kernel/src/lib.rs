@@ -47,6 +47,7 @@ pub use futureox_design_geometry::zoom_refine_schedule;
 pub mod export;
 pub mod export_formats;
 mod gradient_color;
+mod heic_decode;
 #[cfg(feature = "heic-export")]
 pub mod heic_export;
 pub mod noise_fill;

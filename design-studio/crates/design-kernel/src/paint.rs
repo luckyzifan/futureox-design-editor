@@ -302,7 +302,7 @@ fn decode_bytes(
         return Ok((surface, size));
     }
     if container.heic {
-        let heic = crate::heic_export::decode_ipcm(&bytes)?;
+        let heic = crate::heic_decode::decode_ipcm(&bytes)?;
         admit_image_pixels(heic.width, heic.height, settings, resident)?;
         let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
             .ok_or("HEIC decoded dimensions mismatch")?;

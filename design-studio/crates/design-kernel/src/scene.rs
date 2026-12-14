@@ -583,7 +583,10 @@ pub struct Stop {
     pub color: String,
 }
 impl Paint {
-    pub(crate) fn validate_video_fill(&self, version: u32) -> Result<(), String> {
+    pub(crate) fn validate_media_fill(&self, version: u32) -> Result<(), String> {
+        #[cfg(not(feature = "heic-decode"))]
+        crate::heic_decode::require_decoder_for_uri(self.image.as_deref())?;
+
         let Some(video) = self.video.as_deref() else {
             return Ok(());
         };
@@ -2671,7 +2674,7 @@ impl Document {
                 return Err("Boolean groups require 1–64 operands".into());
             }
             for paint in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
-                paint.validate_video_fill(self.schema_version)?;
+                paint.validate_media_fill(self.schema_version)?;
                 if !paint.opacity.is_finite()
                     || !(0. ..=1.).contains(&paint.opacity)
                     || !paint.angle.is_finite()
@@ -3515,13 +3518,13 @@ impl Document {
 pub(crate) const MAX_FIG_EMBEDDED_IMAGE_URI_BYTES: usize = 12 * 1024 * 1024;
 
 /// Host-owned encoded data-URI ceiling for document-validated and decoded PNG
-/// fills. Sketch archives admit raw image entries up to `sketch::archive::max_entry_bytes()`
+/// fills. Sketch archives admit raw image entries up to the shared archive limit
 /// (host `memory_budget / 8`) and `image_rows` streams PNG rows without a whole
 /// float allocation, while `.fig` import retains `MAX_FIG_EMBEDDED_IMAGE_URI_BYTES`.
 pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
     if uri.starts_with("data:image/png;base64,") {
-        let entry =
-            usize::try_from(crate::sketch::archive::max_entry_bytes()).unwrap_or(usize::MAX);
+        let entry = usize::try_from(futureox_design_formats::sketch::archive::max_entry_bytes())
+            .unwrap_or(usize::MAX);
         "data:image/png;base64,"
             .len()
             .saturating_add(entry.saturating_div(3).saturating_add(1).saturating_mul(4))
@@ -3549,6 +3552,10 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     max_encoded_bytes: usize,
 ) -> Result<&'static str, String> {
     use image::ImageDecoder;
+    #[cfg(not(feature = "heic-decode"))]
+    if crate::raster_import::detected_kind(bytes) == Some(crate::raster_import::RasterKind::Heic) {
+        return Err(crate::heic_decode::DISABLED.into());
+    }
     let mime = crate::interop::try_sniff_image_mime(bytes)
         .ok_or_else(|| "Unsupported image URI".to_string())?;
     let encoded_len = "data:".len() + mime.len() + ";base64,".len() + bytes.len().div_ceil(3) * 4;
@@ -3816,19 +3823,19 @@ mod storage_layout_tests {
         // Valid MP4 header + valid canonical base64 body
         assert!(
             make_paint("data:video/mp4;base64,AAAAGGZ0eXBpc29tAAAA")
-                .validate_video_fill(34)
+                .validate_media_fill(34)
                 .is_ok()
         );
         // Valid 12-char header followed by corrupt base64 characters must fail closed
         assert!(
             make_paint("data:video/mp4;base64,AAAAGGZ0eXBp!!!!")
-                .validate_video_fill(34)
+                .validate_media_fill(34)
                 .is_err()
         );
         // Non-canonical trailing padding bits before '==' must fail closed
         assert!(
             make_paint("data:video/mp4;base64,AAAAGGZ0eXBpAB==")
-                .validate_video_fill(34)
+                .validate_media_fill(34)
                 .is_err()
         );
     }

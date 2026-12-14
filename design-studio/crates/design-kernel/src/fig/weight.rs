@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub(crate) const KEY: &str = "sourceWeightAxes";
+pub(crate) use crate::text_model::SOURCE_WEIGHT_AXES_BINDING as KEY;
 type Span = (usize, usize, String, bool);
 
 #[derive(Default, Serialize, Deserialize)]

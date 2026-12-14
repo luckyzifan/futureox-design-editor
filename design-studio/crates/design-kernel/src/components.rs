@@ -420,6 +420,19 @@ fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
             {
                 return Err("Invalid individual stroke weights override".into());
             }
+            #[cfg(not(feature = "heic-decode"))]
+            if matches!(field.as_str(), "fills" | "strokes")
+                && let Some(paints) = value.as_array()
+            {
+                for value in paints {
+                    let paint = if field == "strokes" {
+                        &value["paint"]
+                    } else {
+                        value
+                    };
+                    crate::heic_decode::require_decoder_for_uri(paint["image"].as_str())?;
+                }
+            }
         }
     }
     let props = &d.nodes[&i.component_id]

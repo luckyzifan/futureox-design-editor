@@ -2534,7 +2534,7 @@ fn jpeg_icc(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
 fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let container = crate::raster_import::inspect_container(bytes)?;
     if container.heic {
-        let heic = crate::heic_export::decode_ipcm(bytes)?;
+        let heic = crate::heic_decode::decode_ipcm(bytes)?;
         let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
             .ok_or("HEIC decoded dimensions mismatch")?;
         if heic.icc.is_none() {
