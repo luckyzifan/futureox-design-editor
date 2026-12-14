@@ -23,15 +23,37 @@ export function sourceFace(doc: DesignDocument, id: string) {
   return typeof name === 'string' && name !== 'default' && name.length <= 128 && !/\p{Cc}/u.test(name) ? name : undefined
 }
 
-/** Color, size, and Sketch include flags are style-level options. Never leak them into TextStyle. */
+/** Color, size, and Sketch include flags are style-level options. Never leak
+ * them into TextStyle, and never clobber layer-owned box sizing/wrapping. */
 export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: string, shared: Typography) {
   // Unwrap the draft before destructuring it. A plain rest object can
   // still contain nested proxies for fallbacks, features and variations.
-  const { color, fontSize, includeColor, includeAlignment, ...typography } = cloneValue(shared)
+  const {
+    color,
+    fontSize,
+    includeColor,
+    includeAlignment,
+    wrap: _wrap,
+    wrapStyle: _wrapStyle,
+    truncation: _truncation,
+    maxLines: _maxLines,
+    lineBoxBaseline: _lineBoxBaseline,
+    writingMode: _writingMode,
+    direction: _direction,
+    ...typography
+  } = cloneValue(shared)
   const applyColor = includeColor !== false
   const applyAlignment = includeAlignment !== false
-  if (!applyAlignment) delete typography.align
-  n.textStyle = { ...defaultTextStyle(), ...cloneValue(n.textStyle), ...typography }
+  const existing = cloneValue(n.textStyle)
+  if (!applyAlignment) {
+    delete typography.align
+    delete typography.verticalAlign
+  } else if ((typography.verticalAlign === undefined || typography.verticalAlign === 'top') && existing?.verticalAlign) {
+    typography.verticalAlign = existing.verticalAlign
+  }
+  const merged: TextStyle = { ...defaultTextStyle(), ...existing, ...typography }
+  if (shared.lineHeightPixels === undefined) delete merged.lineHeightPixels
+  n.textStyle = merged
   if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) n.fontSize = fontSize
   if (applyColor && color && validColor(color, true)) {
     n.fills = [paint(color)]

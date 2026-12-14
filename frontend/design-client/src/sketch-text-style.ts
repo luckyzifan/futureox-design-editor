@@ -15,6 +15,7 @@ import {
   type LayerStyle,
 } from './sketch-layer-style'
 import { assetLink, unlinkAsset } from './sketch-library-links'
+import { inheritSketchTypography } from './sketch-library-resources'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
 import { pageOfNode } from './canvas-navigation'
@@ -40,10 +41,20 @@ export function isSketchSharedStyleCommand(command: string): command is SketchSh
 }
 
 export function captureTextStyle(node: DesignNode, name: string, existing?: Typography): LayerStyle {
-  const base = { ...defaultTextStyle(), ...cloneValue(node.textStyle) }
+  const {
+    wrap: _wrap,
+    wrapStyle: _wrapStyle,
+    truncation: _truncation,
+    maxLines: _maxLines,
+    lineBoxBaseline: _lineBoxBaseline,
+    writingMode: _writingMode,
+    direction: _direction,
+    ...typography
+  } = { ...defaultTextStyle(), ...cloneValue(node.textStyle) }
   const solid = node.fills.find(f => f.kind === 'solid' && f.visible) ?? node.fills[0]
   const value: Typography = {
-    ...base,
+    ...typography,
+    wrap: false,
     fontSize: node.fontSize,
     ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
     ...(existing?.includeColor === false ? { includeColor: false } : {}),
@@ -138,14 +149,15 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     const source = draft.nodes[node.id]
     const current = draft.designSystem?.styles[targetId]
     if (!source || source.kind !== 'text' || current?.kind !== 'text') return
-    const next = captureTextStyle(source, current.name, current.value as Typography)
+    const previousValue = cloneValue(current.value) as Typography
+    const next = captureTextStyle(source, current.name, previousValue)
     Object.assign(current, next)
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     source.styleRefs = { ...source.styleRefs, textStyle: targetId }
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
       if (candidate.id === source.id) continue
-      applyAssetTextStyle(draft, candidate, targetId, next.value as Typography)
+      inheritSketchTypography(candidate, previousValue, next.value as Typography)
     }
   })
   return res.status === 'committed' || res.status === 'unchanged'

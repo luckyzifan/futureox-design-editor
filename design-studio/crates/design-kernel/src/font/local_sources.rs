@@ -70,7 +70,11 @@ impl Index {
                     found.push(font.path.clone());
                 }
             }
-            found.sort();
+            found.sort_by(|left, right| {
+                name_candidate_rank(left)
+                    .cmp(&name_candidate_rank(right))
+                    .then(left.cmp(right))
+            });
             found.dedup();
             found.truncate(MAX_CANDIDATES_PER_NAME);
             output.extend(found.into_iter().map(|path| (name.clone(), path)));
@@ -131,15 +135,42 @@ impl Index {
     }
 }
 
-/// Regular-looking stems stay inside the candidate cap when many files share
-/// a family key. Rank still rejects a file whose name table does not match.
+/// Upright Regular and upright Bold stems stay inside the candidate cap when
+/// multi-file families (such as Segoe UI's 12 weight/italic files) share one
+/// family key. Rank still rejects any file whose name table does not match.
 fn name_candidate_rank(path: &Path) -> u8 {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(compact_name)
         .unwrap_or_default();
-    u8::from(!(stem.contains("regular") || stem.contains("book") || stem.contains("normal")))
+    let slanted = stem.contains("italic")
+        || stem.contains("oblique")
+        || stem.ends_with("bi")
+        || stem.ends_with("li")
+        || stem.ends_with('z')
+        || (stem.ends_with('i') && !stem.ends_with("ui"));
+    if slanted {
+        return 3;
+    }
+    let intermediate_or_heavy = stem.contains("light")
+        || stem.contains("thin")
+        || stem.contains("medium")
+        || stem.contains("semi")
+        || stem.contains("demi")
+        || stem.contains("black")
+        || stem.contains("heavy")
+        || stem.ends_with("sl")
+        || stem.ends_with("sb")
+        || stem.ends_with("bl")
+        || (stem.ends_with('l') && !stem.ends_with("arial") && !stem.ends_with("symbol"));
+    if intermediate_or_heavy {
+        return 2;
+    }
+    if stem.contains("bold") || stem.ends_with("bd") || stem.ends_with('b') {
+        return 1;
+    }
+    0
 }
 
 /// Fixed per-platform standard font roots (without Windows custom registry
@@ -203,11 +234,10 @@ pub fn standard_system_font_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         roots.push(windows_font_directory());
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = PathBuf::from(local);
-            if local.is_absolute() {
-                roots.push(local.join("Microsoft").join("Windows").join("Fonts"));
-            }
+        if let Some(user_fonts) = windows_user_font_directory()
+            && !roots.iter().any(|existing| existing == &user_fonts)
+        {
+            roots.push(user_fonts);
         }
     }
     roots
@@ -216,10 +246,82 @@ pub fn standard_system_font_roots() -> Vec<PathBuf> {
 /// `%WINDIR%\Fonts`: the directory Windows registry font values are relative to.
 pub fn windows_font_directory() -> PathBuf {
     std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
         .map(PathBuf::from)
-        .filter(|windir| windir.is_absolute())
+        .filter(|windir| is_rooted_font_path(&windir.to_string_lossy()))
         .map(|windir| windir.join("Fonts"))
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"))
+}
+
+/// `%LOCALAPPDATA%\Microsoft\Windows\Fonts`: Windows 10/11 per-user font
+/// directory for non-elevated font installations (`HKCU` registry entries).
+pub fn windows_user_font_directory() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        if is_rooted_font_path(&local.to_string_lossy()) {
+            return Some(local.join("Microsoft").join("Windows").join("Fonts"));
+        }
+    }
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    is_rooted_font_path(&profile.to_string_lossy()).then(|| {
+        profile
+            .join("AppData")
+            .join("Local")
+            .join("Microsoft")
+            .join("Windows")
+            .join("Fonts")
+    })
+}
+
+/// Expand leading `%WINDIR%`, `%SystemRoot%`, `%LOCALAPPDATA%`, or
+/// `%USERPROFILE%` placeholders in a Windows font registry value using trusted
+/// host environment directories. Rejects unexpanded `%...%` placeholders so
+/// malformed registry strings fail closed instead of resolving relative to
+/// `%WINDIR%\Fonts`.
+pub fn expand_windows_font_env(
+    value: &str,
+    windir: Option<&Path>,
+    local_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = if let Some(after_open) = trimmed.strip_prefix('%') {
+        let close = after_open.find('%')?;
+        let var_name = &after_open[..close];
+        let rest = after_open[close + 1..].trim_start_matches(['\\', '/']);
+        let base = if var_name.eq_ignore_ascii_case("WINDIR")
+            || var_name.eq_ignore_ascii_case("SystemRoot")
+        {
+            windir?
+        } else if var_name.eq_ignore_ascii_case("LOCALAPPDATA") {
+            local_app_data?
+        } else if var_name.eq_ignore_ascii_case("USERPROFILE") {
+            user_profile?
+        } else {
+            return None;
+        };
+        let base_str = base.to_string_lossy();
+        let base_trimmed = base_str.trim_end_matches(['\\', '/']);
+        if !is_rooted_font_path(base_trimmed) {
+            return None;
+        }
+        if rest.is_empty() {
+            base_trimmed.to_owned()
+        } else {
+            let sep = if base_trimmed.contains('/') && !base_trimmed.contains('\\') {
+                '/'
+            } else {
+                '\\'
+            };
+            format!("{base_trimmed}{sep}{rest}")
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    (!expanded.contains('%')).then_some(expanded)
 }
 
 /// Fixed per-platform font roots. The kernel never accepts a caller-supplied
@@ -246,9 +348,9 @@ pub(super) fn system_roots() -> Vec<PathBuf> {
 /// Fonts registry keys whose values name installed font files. Values are
 /// usually bare file names relative to the Windows font directory, but
 /// installers may record absolute paths or UNC shares.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const REGISTRY_FONTS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const MAX_REGISTRY_VALUES: usize = 4096;
 #[cfg(any(target_os = "windows", test))]
 const MAX_REGISTRY_VALUE_CHARS: usize = 512;
@@ -286,8 +388,26 @@ fn registry_directories(
     limit: usize,
     is_dir: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
+    registry_directories_with_env(values, base, None, None, None, limit, is_dir)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn registry_directories_with_env(
+    values: &[String],
+    base: &Path,
+    windir: Option<&Path>,
+    local_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+    limit: usize,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let base_text = base.to_string_lossy();
     let base_text = base_text.trim_end_matches(['\\', '/']);
+    let inferred_windir = windir.map(Path::to_path_buf).or_else(|| {
+        base_text
+            .rfind(['\\', '/'])
+            .map(|sep| PathBuf::from(&base_text[..sep]))
+    });
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for value in values {
@@ -298,10 +418,18 @@ fn registry_directories(
         {
             continue;
         }
-        let path_text = if registry_path_is_rooted(value) {
-            value.to_owned()
+        let Some(expanded) = expand_windows_font_env(
+            value,
+            inferred_windir.as_deref(),
+            local_app_data,
+            user_profile,
+        ) else {
+            continue;
+        };
+        let path_text = if registry_path_is_rooted(&expanded) {
+            expanded
         } else {
-            format!("{base_text}\\{}", value.trim_start_matches(['\\', '/']))
+            format!("{base_text}\\{}", expanded.trim_start_matches(['\\', '/']))
         };
         let path_text = path_text.trim_end_matches(['\\', '/']);
         // Directories are never font files; a value without a font extension
@@ -309,12 +437,18 @@ fn registry_directories(
         if !is_font_file(Path::new(path_text)) {
             continue;
         }
-        let Some(separator) = path_text.rfind(['\\', '/']) else { continue };
+        let Some(separator) = path_text.rfind(['\\', '/']) else {
+            continue;
+        };
         let parent_text = &path_text[..separator];
         // A bare drive ("C:") or UNC server root ("\\server") is not a font
         // folder.
         let unc_root = parent_text.starts_with("\\\\")
-            && parent_text.chars().filter(|c| matches!(c, '\\' | '/')).count() < 3;
+            && parent_text
+                .chars()
+                .filter(|c| matches!(c, '\\' | '/'))
+                .count()
+                < 3;
         if parent_text.is_empty()
             || parent_text.len() == 2 && parent_text.ends_with(':')
             || unc_root
@@ -345,17 +479,34 @@ fn registry_font_directories(base: &Path) -> Vec<PathBuf> {
     use winreg::{HKCU, HKLM};
     let mut values = Vec::new();
     for root in [HKLM, HKCU] {
-        let Ok(key) = root.open_subkey(REGISTRY_FONTS_KEY) else { continue };
+        let Ok(key) = root.open_subkey(REGISTRY_FONTS_KEY) else {
+            continue;
+        };
         for value in key.enum_values().take(MAX_REGISTRY_VALUES) {
             let Ok((_, data)) = value else { continue };
             if data.bytes.len() > 2 * (MAX_REGISTRY_VALUE_CHARS + 1) {
                 continue;
             }
-            let Ok(text) = String::from_reg_value(&data) else { continue };
+            let Ok(text) = String::from_reg_value(&data) else {
+                continue;
+            };
             values.push(text);
         }
     }
-    registry_directories(&values, base, MAX_REGISTRY_DIRS, |path| path.is_dir())
+    let windir = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    registry_directories_with_env(
+        &values,
+        base,
+        windir.as_deref(),
+        local_app_data.as_deref(),
+        user_profile.as_deref(),
+        MAX_REGISTRY_DIRS,
+        |path| path.is_dir(),
+    )
 }
 
 fn is_font_file(path: &Path) -> bool {
@@ -567,7 +718,11 @@ mod tests {
         .iter()
         .map(|value| value.to_string())
         .collect();
-        let exists = existing_dirs(&[r"C:\Windows\Fonts", r"C:\Custom\Fonts", r"\\server\share\fonts"]);
+        let exists = existing_dirs(&[
+            r"C:\Windows\Fonts",
+            r"C:\Custom\Fonts",
+            r"\\server\share\fonts",
+        ]);
         assert_eq!(
             registry_directories(&values, base, MAX_REGISTRY_DIRS, exists),
             vec![
@@ -598,11 +753,18 @@ mod tests {
         ]);
         assert_eq!(
             registry_directories(&values, base, MAX_REGISTRY_DIRS, &exists),
-            vec![PathBuf::from(r"C:\Windows\Fonts"), PathBuf::from(r"C:\First"), PathBuf::from(r"C:\Second")],
+            vec![
+                PathBuf::from(r"C:\Windows\Fonts"),
+                PathBuf::from(r"C:\First"),
+                PathBuf::from(r"C:\Second")
+            ],
         );
         assert_eq!(
             registry_directories(&values, base, 2, exists),
-            vec![PathBuf::from(r"C:\Windows\Fonts"), PathBuf::from(r"C:\First")],
+            vec![
+                PathBuf::from(r"C:\Windows\Fonts"),
+                PathBuf::from(r"C:\First")
+            ],
         );
     }
 
@@ -624,5 +786,77 @@ mod tests {
         assert!(registry_path_is_rooted(r"\\server\share\a.ttf"));
         assert!(!registry_path_is_rooted("segoeui.ttf"));
         assert!(!registry_path_is_rooted(r"fonts\a.ttf"));
+    }
+
+    #[test]
+    fn registry_directories_expand_windows_env_placeholders_and_fail_closed() {
+        let base = Path::new(r"C:\Windows\Fonts");
+        let windir = Path::new(r"C:\Windows");
+        let local_app_data = Path::new(r"C:\Users\Alice\AppData\Local");
+        let user_profile = Path::new(r"C:\Users\Alice");
+        let values: Vec<String> = [
+            r"%LOCALAPPDATA%\Microsoft\Windows\Fonts\UserEmoji.ttf",
+            r"%SystemRoot%\Fonts\segoeui.ttf",
+            r"%userprofile%\CustomFonts\Brand.otf",
+            r"%UNKNOWN_ENV%\Fonts\Bad.ttf",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let exists = existing_dirs(&[
+            r"C:\Users\Alice\AppData\Local\Microsoft\Windows\Fonts",
+            r"C:\Windows\Fonts",
+            r"C:\Users\Alice\CustomFonts",
+        ]);
+        assert_eq!(
+            registry_directories_with_env(
+                &values,
+                base,
+                Some(windir),
+                Some(local_app_data),
+                Some(user_profile),
+                MAX_REGISTRY_DIRS,
+                exists,
+            ),
+            vec![
+                PathBuf::from(r"C:\Users\Alice\AppData\Local\Microsoft\Windows\Fonts"),
+                PathBuf::from(r"C:\Windows\Fonts"),
+                PathBuf::from(r"C:\Users\Alice\CustomFonts"),
+            ],
+        );
+    }
+
+    #[test]
+    fn name_candidate_rank_prioritizes_upright_regular_and_bold_within_cap() {
+        assert_eq!(name_candidate_rank(Path::new("segoeui.ttf")), 0);
+        assert_eq!(name_candidate_rank(Path::new("SegoeUI-Regular.ttf")), 0);
+        assert_eq!(name_candidate_rank(Path::new("segoeuib.ttf")), 1);
+        assert_eq!(name_candidate_rank(Path::new("SegoeUI-Bold.ttf")), 1);
+        assert_eq!(name_candidate_rank(Path::new("malgunbd.ttf")), 1);
+        assert_eq!(name_candidate_rank(Path::new("segoeuil.ttf")), 2);
+        assert_eq!(name_candidate_rank(Path::new("seguisb.ttf")), 2);
+        assert_eq!(name_candidate_rank(Path::new("segoeuii.ttf")), 3);
+        assert_eq!(name_candidate_rank(Path::new("segoeuiz.ttf")), 3);
+
+        // Across a 12-file family like Segoe UI, sorting by rank keeps upright
+        // Regular and upright Bold inside MAX_CANDIDATES_PER_NAME (8).
+        let mut stems = vec![
+            "segoeui.ttf",
+            "segoeuib.ttf",
+            "segoeuii.ttf",
+            "segoeuil.ttf",
+            "segoeuisl.ttf",
+            "segoeuiz.ttf",
+            "seguibl.ttf",
+            "seguibli.ttf",
+            "seguili.ttf",
+            "seguisb.ttf",
+            "seguisbi.ttf",
+            "seguisli.ttf",
+        ];
+        stems.sort_by_key(|file| (name_candidate_rank(Path::new(file)), *file));
+        stems.truncate(MAX_CANDIDATES_PER_NAME);
+        assert!(stems.contains(&"segoeui.ttf"));
+        assert!(stems.contains(&"segoeuib.ttf"));
     }
 }

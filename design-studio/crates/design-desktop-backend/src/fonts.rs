@@ -487,10 +487,16 @@ pub(crate) trait RegistryReader: Send + Sync {
 }
 
 /// Host-owned registry source: the font directory relative names resolve
-/// against plus the reader itself.
+/// against (plus optional per-user font directory and trusted host env roots
+/// for `%WINDIR%` / `%SystemRoot%` / `%LOCALAPPDATA%` / `%USERPROFILE%`) and
+/// the reader itself.
 #[cfg(any(target_os = "windows", test))]
 struct RegistrySource {
     base: PathBuf,
+    user_base: Option<PathBuf>,
+    windir: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    user_profile: Option<PathBuf>,
     reader: Box<dyn RegistryReader>,
 }
 
@@ -539,8 +545,17 @@ impl RegistryReader for WindowsRegistryReader {
 /// Platform gate: only Windows has a host font registry to merge.
 #[cfg(target_os = "windows")]
 fn system_registry_source() -> Option<RegistrySource> {
+    let windir = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     Some(RegistrySource {
         base: windows_font_directory(),
+        user_base: futureox_design_kernel::font::windows_user_font_directory(),
+        windir,
+        local_app_data,
+        user_profile,
         reader: Box::new(WindowsRegistryReader),
     })
 }
@@ -570,15 +585,42 @@ fn rooted_font_path(value: &str) -> bool {
 /// unsupported extensions and malformed data (DirectWrite-only labels such as
 /// Office cloud families resolve to a missing path later instead).
 #[cfg(any(target_os = "windows", test))]
-fn resolve_registry_font(base: &Path, value: &str) -> Option<(PathBuf, String)> {
+fn resolve_registry_font_with_env(
+    base: &Path,
+    user_base: Option<&Path>,
+    windir: Option<&Path>,
+    local_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+    value: &str,
+) -> Option<(PathBuf, String)> {
     let value = value.trim();
-    if value.is_empty() || value.len() > REGISTRY_PATH_LIMIT || value.chars().any(char::is_control) {
+    if value.is_empty() || value.len() > REGISTRY_PATH_LIMIT || value.chars().any(char::is_control)
+    {
         return None;
     }
-    let path = if rooted_font_path(value) {
-        PathBuf::from(value)
+    let inferred_windir = windir.or_else(|| base.parent());
+    let expanded = futureox_design_kernel::font::expand_windows_font_env(
+        value,
+        inferred_windir,
+        local_app_data,
+        user_profile,
+    )?;
+    let path = if rooted_font_path(&expanded) {
+        PathBuf::from(&expanded)
     } else {
-        base.join(value)
+        let primary = base.join(&expanded);
+        if primary.is_file() {
+            primary
+        } else if let Some(user_dir) = user_base {
+            let user_candidate = user_dir.join(&expanded);
+            if user_candidate.is_file() {
+                user_candidate
+            } else {
+                primary
+            }
+        } else {
+            primary
+        }
     };
     let extension = path
         .extension()
@@ -631,7 +673,7 @@ impl FontCatalog {
         catalog.cache = Some(FontCache::new(cache_path));
         catalog
     }
-/// Full enumeration used by tests and non-desktop callers.
+    /// Full enumeration used by tests and non-desktop callers.
     pub fn list(&self) -> Result<FontList> {
         self.scan_page(true, None, None, &AtomicBool::new(false))
     }
@@ -979,7 +1021,8 @@ impl ScanSession {
         if merge.index >= merge.values.len() {
             return false;
         }
-        if self.entries >= catalog.limits.entries || self.output.fonts.len() >= catalog.limits.fonts {
+        if self.entries >= catalog.limits.entries || self.output.fonts.len() >= catalog.limits.fonts
+        {
             self.output.truncated = true;
             merge.index = merge.values.len();
             return false;
@@ -987,8 +1030,14 @@ impl ScanSession {
         self.entries += 1;
         let value = merge.values[merge.index].clone();
         merge.index += 1;
-        let base = source.base.clone();
-        let Some((candidate, extension)) = resolve_registry_font(&base, &value) else {
+        let Some((candidate, extension)) = resolve_registry_font_with_env(
+            &source.base,
+            source.user_base.as_deref(),
+            source.windir.as_deref(),
+            source.local_app_data.as_deref(),
+            source.user_profile.as_deref(),
+            &value,
+        ) else {
             self.output.skipped_invalid += 1;
             return true;
         };
@@ -1216,7 +1265,9 @@ impl ScanSession {
             // not claim the observed set is the whole cache. Also rewrite when
             // previously cached files disappeared from disk even if all
             // remaining files were cache hits.
-            if !self.output.truncated && (self.cache_dirty || cache.differs_from(&self.cache_entries)) {
+            if !self.output.truncated
+                && (self.cache_dirty || cache.differs_from(&self.cache_entries))
+            {
                 cache.store(&self.cache_entries);
             }
         }
@@ -1518,10 +1569,11 @@ mod tests {
         assert_eq!(listed.fonts.len(), 1);
         let font = &listed.fonts[0];
         assert!(font.variable, "{font:?}");
-        assert!(font
-            .axes
-            .iter()
-            .any(|axis| axis.tag == "wght" && axis.min <= 200. && axis.max >= 700.));
+        assert!(
+            font.axes
+                .iter()
+                .any(|axis| axis.tag == "wght" && axis.min <= 200. && axis.max >= 700.)
+        );
         assert!((1..=1000).contains(&font.weight));
     }
     struct SyntheticRegistry(RegistryFonts);
@@ -1544,6 +1596,10 @@ mod tests {
             roots: Some(roots),
             registry: Some(RegistrySource {
                 base: base.to_path_buf(),
+                user_base: None,
+                windir: None,
+                local_app_data: None,
+                user_profile: None,
                 reader: Box::new(SyntheticRegistry(read)),
             }),
             grants: Mutex::new(HashMap::new()),
@@ -1748,10 +1804,16 @@ mod tests {
     #[test]
     fn linux_roots_cover_usr_share_and_dejavu_styles() {
         let roots = system_roots().expect("linux font roots");
-        assert!(roots.iter().any(|path| path == Path::new("/usr/share/fonts")));
-        assert!(roots
-            .iter()
-            .any(|path| path == Path::new("/usr/local/share/fonts")));
+        assert!(
+            roots
+                .iter()
+                .any(|path| path == Path::new("/usr/share/fonts"))
+        );
+        assert!(
+            roots
+                .iter()
+                .any(|path| path == Path::new("/usr/local/share/fonts"))
+        );
         let dejavu = Path::new("/usr/share/fonts/truetype/dejavu");
         if !dejavu.join("DejaVuSans.ttf").is_file() {
             return;
@@ -1810,10 +1872,7 @@ mod tests {
         assert_eq!(second.fonts[0].family, first.fonts[0].family);
         // The identity is still the original SHA-256; a read detects tampering.
         assert_eq!(
-            second_catalog
-                .read(&second.fonts[0].id)
-                .unwrap_err()
-                .code,
+            second_catalog.read(&second.fonts[0].id).unwrap_err().code,
             "FONT_CHANGED"
         );
         // A changed timestamp invalidates the entry and the garbage is rejected.
@@ -1992,7 +2051,9 @@ mod tests {
             bytes: 1,
             time: std::time::Duration::ZERO,
         };
-        let page1 = catalog.scan_page(false, None, Some(budget), &cancel).unwrap();
+        let page1 = catalog
+            .scan_page(false, None, Some(budget), &cancel)
+            .unwrap();
         assert!(!page1.complete);
         let active_id = page1.scan_id.clone().expect("active scan id");
 
@@ -2011,5 +2072,54 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(page.fonts, expected.fonts);
+    }
+
+    #[test]
+    fn registry_values_expand_windows_env_and_resolve_relative_hkcu_user_fonts() {
+        let f = Fixture::new();
+        let source = f.font();
+        let system_base = f.0.join("windows_fonts");
+        let local_app_data = f.0.join("local_app_data");
+        let user_fonts = local_app_data
+            .join("Microsoft")
+            .join("Windows")
+            .join("Fonts");
+        let user_profile = f.0.join("profile");
+        let external = user_profile.join("BrandFonts");
+        fs::create_dir_all(&system_base).unwrap();
+        fs::create_dir_all(&user_fonts).unwrap();
+        fs::create_dir_all(&external).unwrap();
+
+        fs::copy(&source, user_fonts.join("hkcu_relative.ttf")).unwrap();
+        fs::copy(&source, user_fonts.join("hkcu_env.ttf")).unwrap();
+        fs::copy(&source, external.join("brand.ttf")).unwrap();
+
+        let catalog = FontCatalog {
+            roots: Some(Vec::new()),
+            registry: Some(RegistrySource {
+                base: system_base,
+                user_base: Some(user_fonts),
+                windir: Some(f.0.join("windows")),
+                local_app_data: Some(local_app_data),
+                user_profile: Some(user_profile),
+                reader: Box::new(SyntheticRegistry(registry_values(&[
+                    "hkcu_relative.ttf",
+                    "%LOCALAPPDATA%/Microsoft/Windows/Fonts/hkcu_env.ttf",
+                    "%userprofile%/BrandFonts/brand.ttf",
+                    "%UNKNOWN_ENV%/BrandFonts/brand.ttf",
+                ]))),
+            }),
+            grants: Mutex::new(HashMap::new()),
+            limits: LIMITS,
+            cache: None,
+            scans: Mutex::new(None),
+        };
+
+        let listed = catalog.list().unwrap();
+        assert_eq!(listed.fonts.len(), 3, "{listed:?}");
+        assert_eq!(
+            listed.skipped_invalid, 1,
+            "unknown env placeholder must fail closed"
+        );
     }
 }

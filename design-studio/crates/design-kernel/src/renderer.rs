@@ -4138,13 +4138,21 @@ impl Engine {
             _ => None,
         };
         let sketch_masks = self.has_sketch_masks();
+        let any_colr = self.fonts.has_any_colr_face();
         if let Some(doc) = &mut self.doc {
-            if !doc.nodes.values().any(|n| {
-                n.auto_corners
-                    || n.layout.is_some()
-                    || n.sizing.is_some()
-                    || n.constraints.is_some()
-            }) && !crate::repeat::has_repeats(doc)
+            let colr_candidates = any_colr
+                && doc
+                    .nodes
+                    .values()
+                    .any(|n| n.kind == "text" && !n.text.is_ascii());
+            if !colr_candidates
+                && !doc.nodes.values().any(|n| {
+                    n.auto_corners
+                        || n.layout.is_some()
+                        || n.sizing.is_some()
+                        || n.constraints.is_some()
+                })
+                && !crate::repeat::has_repeats(doc)
                 && !crate::vector_brush::has_layered_brushes(doc)
                 && !crate::components::has_components(doc)
                 && !crate::spatial::has_spatial(doc)
@@ -4181,15 +4189,13 @@ impl Engine {
                 .and_then(|()| crate::repeat::resolve(doc))
                 .and_then(|()| crate::vector_brush::resolve_layers(doc))
                 .and_then(|()| {
-                    self.text_base = doc
-                        .nodes
-                        .values()
-                        .any(|n| {
+                    let pre_rich = (colr_candidates
+                        || doc.nodes.values().any(|n| {
                             n.text_runs
                                 .iter()
                                 .any(|r| r.color.is_some() || r.underline || r.strikethrough)
-                        })
-                        .then(|| doc.clone());
+                        }))
+                    .then(|| doc.clone());
                     if sketch_masks {
                         crate::sketch_masks::resolve(doc, &self.fonts)?;
                     }
@@ -4203,9 +4209,10 @@ impl Engine {
                             .values()
                             .filter(|n| {
                                 n.kind == "text"
-                                    && n.text_runs.iter().any(|r| {
-                                        r.color.is_some() || r.underline || r.strikethrough
-                                    })
+                                    && ((any_colr && !n.text.is_ascii())
+                                        || n.text_runs.iter().any(|r| {
+                                            r.color.is_some() || r.underline || r.strikethrough
+                                        }))
                                     && old_pre_rich.nodes.get(&n.id) == Some(*n)
                                     && old_resolved.nodes.get(&n.id).is_some_and(|exp| {
                                         exp.derived_text_paint
@@ -4234,6 +4241,11 @@ impl Engine {
                         }
                     }
                     crate::font::expand_rich_text(doc, &self.fonts)?;
+                    self.text_base = if doc.nodes.values().any(|n| n.derived_text_paint) {
+                        pre_rich
+                    } else {
+                        None
+                    };
                     crate::spatial::resolve_with_fonts(doc, &self.fonts)
                 })
             {

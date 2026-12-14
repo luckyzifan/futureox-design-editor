@@ -19,15 +19,15 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 mod pretty_wrap;
 pub mod sfnt;
-pub use sfnt::face_name_value;
-#[cfg(not(target_arch = "wasm32"))]
-use sfnt::checked_face_name;
+pub(crate) use crate::text_model::validate_node_with_color;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
-pub(crate) use crate::text_model::validate_node_with_color;
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
+#[cfg(not(target_arch = "wasm32"))]
+use sfnt::checked_face_name;
+pub use sfnt::face_name_value;
 
 /// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
 pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
@@ -131,6 +131,8 @@ struct FontData {
     is_variable: bool,
     /// True when the face's PostScript name starts with `"PingFangSC-"`.
     is_pingfang_sc: bool,
+    /// True when the face exposes both OpenType `COLR` and `CPAL` tables.
+    has_colr: bool,
 }
 impl FontData {
     fn new(
@@ -139,10 +141,14 @@ impl FontData {
         index: u32,
         source_b64: Option<Arc<str>>,
     ) -> Self {
-        let (is_variable, is_pingfang_sc) = ttf_parser::Face::parse(&bytes, index)
+        let (is_variable, is_pingfang_sc, has_colr) = ttf_parser::Face::parse(&bytes, index)
             .ok()
-            .map_or((false, false), |face| {
-                (face.is_variable(), is_pingfang_sc(&face))
+            .map_or((false, false, false), |face| {
+                (
+                    face.is_variable(),
+                    is_pingfang_sc(&face),
+                    face.tables().colr.is_some(),
+                )
             });
         Self {
             bytes,
@@ -151,6 +157,7 @@ impl FontData {
             source_b64,
             is_variable,
             is_pingfang_sc,
+            has_colr,
         }
     }
 }
@@ -204,20 +211,29 @@ impl LocalFonts {
     }
 
     fn register_platform_family_face(&mut self, id: &str) {
-        let Some(data) = self.faces.get(id) else { return };
+        let Some(data) = self.faces.get(id) else {
+            return;
+        };
         let key = ttf_parser::Face::parse(&data.bytes, data.index)
             .ok()
             .and_then(|face| {
                 face_name_value(
                     &face,
-                    &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                    &[
+                        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                        ttf_parser::name_id::FAMILY,
+                    ],
                 )
             })
             .map(|name| compact_font_name(&name))
             .filter(|key| !key.is_empty())
             .unwrap_or_else(|| id.to_owned());
         let weight = self.face_weight(id).unwrap_or(400);
-        match self.platform_families.iter_mut().find(|family| family.key == key) {
+        match self
+            .platform_families
+            .iter_mut()
+            .find(|family| family.key == key)
+        {
             Some(family) => {
                 if !family.faces.iter().any(|(_, face)| face == id) {
                     family.faces.push((weight, id.to_owned()));
@@ -600,7 +616,10 @@ struct PlatformFallbackSpec {
 #[cfg(not(target_arch = "wasm32"))]
 mod local_sources;
 #[cfg(not(target_arch = "wasm32"))]
-pub use local_sources::{is_rooted_font_path, standard_system_font_roots, windows_font_directory};
+pub use local_sources::{
+    expand_windows_font_env, is_rooted_font_path, standard_system_font_roots,
+    windows_font_directory, windows_user_font_directory,
+};
 #[cfg(target_os = "macos")]
 mod macos_outlines;
 
@@ -651,10 +670,10 @@ fn source_choice_preferred(
 /// for the host's script-ordered family list. Kept separate from
 /// [`MAX_HOST_FONTS`] so Windows fallback coverage never consumes the
 /// document-scoped host font allowance.
-const MAX_PLATFORM_FONTS: usize = 32;
+const MAX_PLATFORM_FONTS: usize = 40;
 /// Trusted host family limit for one platform fallback spec.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_PLATFORM_FAMILIES: usize = 16;
+const MAX_PLATFORM_FAMILIES: usize = 24;
 /// Budget for host platform fallback faces, counted once per unique font
 /// file (TTC siblings and shared payload entries reuse the resident bytes).
 /// Windows script coverage installs up to two faces for ~15 families; the
@@ -939,6 +958,7 @@ pub struct Fonts {
     default_is_variable: bool,
     default_is_noto_sans_sc: bool,
     default_is_pingfang_sc: bool,
+    default_has_colr: bool,
     outlines: Arc<RwLock<crate::font_glyph_cache::Cache>>,
     text_paths: Arc<RwLock<crate::text_path_cache::Cache>>,
     rich_text_spans: Arc<RwLock<RichTextSpanCache>>,
@@ -977,6 +997,7 @@ impl Default for Fonts {
             default_is_variable: false,
             default_is_noto_sans_sc: false,
             default_is_pingfang_sc: false,
+            default_has_colr: false,
             outlines: Default::default(),
             text_paths: Default::default(),
             rich_text_spans: Default::default(),
@@ -1075,6 +1096,10 @@ pub struct Glyph {
     /// same face so geometry matches the shaped advances exactly.
     #[serde(skip)]
     vars: Vec<futureox_design_text::Variation>,
+    /// True for non-printing control / default-ignorable / tab glyphs that
+    /// advance the caret (or sit at zero width) without painting `.notdef`.
+    #[serde(skip)]
+    skip_ink: bool,
 }
 
 impl Glyph {
@@ -1179,11 +1204,9 @@ fn split_synthetic_small_caps(
         let (chunk, is_synth) = if want_synth {
             let upper = grapheme.to_uppercase();
             let covered = !upper.is_empty()
-                && upper.chars().all(|u| {
-                    u.is_control()
-                        || matches!(u, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
-                        || face.glyph_index(u).is_some()
-                });
+                && upper
+                    .chars()
+                    .all(|u| is_ignorable_or_control(u) || face.glyph_index(u).is_some());
             if covered {
                 (upper, true)
             } else {
@@ -1227,7 +1250,10 @@ fn synthetic_small_caps(
     }
     // A different glyph means the shaper found smcp/c2sc (or a contextual
     // substitution); leave the font's native small caps untouched.
-    if face.glyph_index(character).is_some_and(|glyph| glyph.0 == glyph_id) {
+    if face
+        .glyph_index(character)
+        .is_some_and(|glyph| glyph.0 == glyph_id)
+    {
         let upper = if character.is_lowercase() {
             let mut chars = character.to_uppercase();
             let value = chars.next()?;
@@ -1270,39 +1296,76 @@ pub struct Caret {
 /// Materialize styled outlines only in the renderer's derived document. The
 /// authored text, ranges and UTF-16 identities remain in source_doc/history.
 pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Result<(), String> {
-    let ids: Vec<_> = doc
+    let any_colr = fonts.has_any_colr_face();
+    let ids: Vec<(String, bool)> = doc
         .nodes
         .values()
-        .filter(|n| {
-            n.kind == "text"
-                && (matches!(n.motion_sample.as_deref(), Some(crate::animation::MotionNodeSample::Text(_)))
-                    || n.text_runs.iter().any(|r| r.color.is_some() || r.underline || r.strikethrough))
+        .filter_map(|n| {
+            if n.kind != "text" {
+                return None;
+            }
+            let explicit_rich = matches!(
+                n.motion_sample.as_deref(),
+                Some(crate::animation::MotionNodeSample::Text(_))
+            ) || n
+                .text_runs
+                .iter()
+                .any(|r| r.color.is_some() || r.underline || r.strikethrough);
+            if explicit_rich {
+                return Some((n.id.clone(), true));
+            }
+            if any_colr && !n.text.is_ascii() {
+                return Some((n.id.clone(), false));
+            }
+            None
         })
-        .map(|n| n.id.clone())
         .collect();
-    for id in ids {
+    for (id, explicit_rich) in ids {
         let original = doc.nodes[&id].clone();
-        if let Some(crate::animation::MotionNodeSample::Text(sample)) = original.motion_sample.as_deref() {
-            let layout = fonts.node_outline_layout(&original, node_wrap_limit(&original), OutlineOutput::MotionSpans)?;
+        if let Some(crate::animation::MotionNodeSample::Text(sample)) =
+            original.motion_sample.as_deref()
+        {
+            let layout = fonts.node_outline_layout(
+                &original,
+                node_wrap_limit(&original),
+                OutlineOutput::MotionSpans,
+            )?;
             let placements = sample.group_placements(&original.text, &layout.lines);
             let mut groups: Vec<(Option<String>, Path, [f64; 3])> = Vec::new();
             for span in layout.spans {
-                let placement = crate::animation_text::placement(&placements, span.motion_cluster.unwrap_or(0));
+                let placement =
+                    crate::animation_text::placement(&placements, span.motion_cluster.unwrap_or(0));
                 if span.outline.commands.is_empty() || placement[0] == 0. {
                     continue;
                 }
-                if let Some(last) = groups.last_mut().filter(|last| last.0 == span.color && last.2 == placement) {
+                if let Some(last) = groups
+                    .last_mut()
+                    .filter(|last| last.0 == span.color && last.2 == placement)
+                {
                     last.1.commands.extend(span.outline.commands);
                 } else {
                     groups.push((span.color, span.outline, placement));
                 }
             }
-            materialize_text_spans(doc, &original, groups.into_iter().map(|(color, path, placement)|
-                (color, Arc::new(path), placement)))?;
+            materialize_text_spans(
+                doc,
+                &original,
+                groups
+                    .into_iter()
+                    .map(|(color, path, placement)| (color, Arc::new(path), placement)),
+            )?;
         } else {
             let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
-            materialize_text_spans(doc, &original, cached_spans.iter().map(|(color, outline)|
-                (color.clone(), Arc::clone(outline), [1., 0., 0.])))?;
+            if !explicit_rich && !cached_spans.iter().any(|(color, _)| color.is_some()) {
+                continue;
+            }
+            materialize_text_spans(
+                doc,
+                &original,
+                cached_spans
+                    .iter()
+                    .map(|(color, outline)| (color.clone(), Arc::clone(outline), [1., 0., 0.])),
+            )?;
         }
     }
     Ok(())
@@ -1313,85 +1376,85 @@ fn materialize_text_spans(
     original: &crate::scene::Node,
     spans: impl Iterator<Item = (Option<String>, Arc<Path>, [f64; 3])>,
 ) -> Result<(), String> {
-        let id = &original.id;
-        let mut children = Vec::new();
-        for (i, (color, outline, [opacity, dx, dy])) in spans.enumerate() {
-            if outline.commands.is_empty() {
-                continue;
-            }
-            let mut n = original.clone();
-            n.id = format!("{id}:text-span:{i}");
-            n.kind = "vector".into();
-            n.text_path = None;
-            n.motion_sample = None;
-            n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
-            n.children.clear();
-            n.effects.clear();
-            n.opacity = opacity;
-            n.blend = "normal".into();
-            n.mask = false;
-            n.clip = false;
-            n.component = None;
-            n.instance = None;
-            n.instance_origin = None;
-            n.component_key = None;
-            n.bindings.clear();
-            n.style_refs.clear();
-            n.layout = None;
-            n.sizing = None;
-            n.constraints = None;
-            n.text.clear();
-            n.text_runs.clear();
-            n.derived_path = Some(outline);
-            n.network = Some(
-                (crate::scene::Network {
-                    vertices: vec![],
-                    edges: vec![],
-                    filled_faces: None,
-                    curve_modes: None,
-                    fill_rule: "nonzero".into(),
-                })
-                .into(),
-            );
-            if let Some(color) = color {
-                n.fills = vec![crate::scene::Paint {
-                    id: String::new(),
-                    kind: "solid".into(),
-                    color,
-                    opacity: 1.,
-                    visible: true,
-                    angle: 0.,
-                    stops: vec![],
-                    image: None,
-                    video: None,
-                    video_settings: None,
-                    fit: "cover".into(),
-                    blend: "normal".into(),
-                    adjust: None,
-                    tile: None,
-                    color_interpolation: None,
-                    mesh: None,
-                    transform: None,
-                }];
-            }
-            // Derived spans share the session's aggregate resource allowance;
-            // a legacy 40k business threshold must not reject an admitted scene.
-            // Per-text glyph/outline guards above remain independently bounded.
-            crate::capacity::check_document_counts(
-                doc.nodes
-                    .len()
-                    .saturating_add(usize::from(!doc.nodes.contains_key(&n.id))),
-                doc.pages.len(),
-            )?;
-            children.push(n.id.clone());
-            doc.nodes.insert(n.id.clone(), n);
+    let id = &original.id;
+    let mut children = Vec::new();
+    for (i, (color, outline, [opacity, dx, dy])) in spans.enumerate() {
+        if outline.commands.is_empty() {
+            continue;
         }
-        let n = doc.nodes.get_mut(id).unwrap();
-        n.kind = "group".into();
-        n.derived_text_paint = true;
-        n.fills.clear();
-        n.strokes.clear();
-        n.children = children;
+        let mut n = original.clone();
+        n.id = format!("{id}:text-span:{i}");
+        n.kind = "vector".into();
+        n.text_path = None;
+        n.motion_sample = None;
+        n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
+        n.children.clear();
+        n.effects.clear();
+        n.opacity = opacity;
+        n.blend = "normal".into();
+        n.mask = false;
+        n.clip = false;
+        n.component = None;
+        n.instance = None;
+        n.instance_origin = None;
+        n.component_key = None;
+        n.bindings.clear();
+        n.style_refs.clear();
+        n.layout = None;
+        n.sizing = None;
+        n.constraints = None;
+        n.text.clear();
+        n.text_runs.clear();
+        n.derived_path = Some(outline);
+        n.network = Some(
+            (crate::scene::Network {
+                vertices: vec![],
+                edges: vec![],
+                filled_faces: None,
+                curve_modes: None,
+                fill_rule: "nonzero".into(),
+            })
+            .into(),
+        );
+        if let Some(color) = color {
+            n.fills = vec![crate::scene::Paint {
+                id: String::new(),
+                kind: "solid".into(),
+                color,
+                opacity: 1.,
+                visible: true,
+                angle: 0.,
+                stops: vec![],
+                image: None,
+                video: None,
+                video_settings: None,
+                fit: "cover".into(),
+                blend: "normal".into(),
+                adjust: None,
+                tile: None,
+                color_interpolation: None,
+                mesh: None,
+                transform: None,
+            }];
+        }
+        // Derived spans share the session's aggregate resource allowance;
+        // a legacy 40k business threshold must not reject an admitted scene.
+        // Per-text glyph/outline guards above remain independently bounded.
+        crate::capacity::check_document_counts(
+            doc.nodes
+                .len()
+                .saturating_add(usize::from(!doc.nodes.contains_key(&n.id))),
+            doc.pages.len(),
+        )?;
+        children.push(n.id.clone());
+        doc.nodes.insert(n.id.clone(), n);
+    }
+    let n = doc.nodes.get_mut(id).unwrap();
+    n.kind = "group".into();
+    n.derived_text_paint = true;
+    n.fills.clear();
+    n.strokes.clear();
+    n.children = children;
     Ok(())
 }
 fn run_covering(runs: &[TextRun], cluster: usize) -> Option<&TextRun> {
@@ -1536,8 +1599,8 @@ fn balanced_wrap_width(
 /// Underline top offset and thickness for a Figma line box, in pixels below
 mod sketch_metrics;
 use sketch_metrics::*;
-mod host_font_catalog;
 mod caret_and_truncation;
+mod host_font_catalog;
 fn cluster_line_height(runs: &[TextRun], cluster: usize, size: f64, style: &TextStyle) -> f64 {
     run_covering(runs, cluster)
         .and_then(|run| run.line_height)
@@ -1714,7 +1777,8 @@ impl Fonts {
                 + key.face.axes.capacity() * 12
                 + key.language.as_ref().map_or(0, |l| l.as_str().len()))
             + value.infos.capacity() * std::mem::size_of::<futureox_design_text::GlyphInfo>()
-            + value.positions.capacity() * std::mem::size_of::<futureox_design_text::GlyphPosition>();
+            + value.positions.capacity()
+                * std::mem::size_of::<futureox_design_text::GlyphPosition>();
         let mut cache = self
             .shaped_runs
             .write()
@@ -1887,26 +1951,40 @@ impl Fonts {
     /// Per-pixel smear for fake bold on static faces (see the outline loop).
     /// Zero when the face already exposes a `wght` axis or the weight does
     /// not ask for bold at all.
+    pub(crate) fn has_any_colr_face(&self) -> bool {
+        self.default_has_colr
+            || self.named.values().any(|f| f.has_colr)
+            || self.local.faces.values().any(|f| f.has_colr)
+    }
+    /// Per-pixel smear for fake bold on static faces or clamped-range variable
+    /// faces (see the outline loop). Zero when the matched face already meets
+    /// the requested weight class (native Bold face or full-range `wght` axis)
+    /// or when the requested weight does not ask for bold. Emboldens Light,
+    /// Semilight, Regular, and Medium faces proportionally when no native Bold
+    /// face exists, keeping the exact `0.016 * size` delta for `400 -> 700`.
     fn synthetic_bold_delta(
         &self,
         has_weight_axis: bool,
-        face_weight: f32,
+        effective_face_weight: f32,
         weight: f32,
         size: f64,
     ) -> f64 {
         if weight <= 550. || !(weight.is_finite() && size.is_finite() && size > 0.) {
             return 0.;
         }
-        if has_weight_axis {
+        if has_weight_axis && !(effective_face_weight >= 1. && effective_face_weight + 50. < weight)
+        {
             return 0.;
         }
-        // A static face that already is this weight class is the source
-        // outline. Smearing it would no longer be those glyphs. A lighter
-        // static face keeps the existing fake-bold amount.
-        if face_weight >= 1. && face_weight + 50. >= weight {
+        if effective_face_weight >= 1. && effective_face_weight + 50. >= weight {
             return 0.;
         }
-        size * f64::from((weight - 500.).clamp(0., 500.)) / 500. * 0.04
+        let base = if effective_face_weight >= 1. {
+            effective_face_weight.clamp(100., 550.)
+        } else {
+            400.
+        };
+        size * f64::from((weight - base).clamp(0., 600.)) / 300. * 0.016
     }
     pub fn glyph_cache_stats(&self) -> serde_json::Value {
         match self.outlines.read() {
@@ -1965,19 +2043,25 @@ impl Fonts {
         let has_var_slant = face.is_variable()
             && axes.iter().any(|v| {
                 let tag = v.tag.to_be_bytes();
-                ((&tag == b"slnt" && v.value.abs() > 1e-4)
-                    || (&tag == b"ital" && v.value > 1e-4))
+                ((&tag == b"slnt" && v.value.abs() > 1e-4) || (&tag == b"ital" && v.value > 1e-4))
                     && var_axes.iter().any(|axis| axis.tag == v.tag)
             });
+        let wght_axis = var_axes
+            .iter()
+            .find(|axis| axis.tag == futureox_design_text::Tag::new(b"wght"));
+        let outline_weight = match wght_axis {
+            Some(axis) => weight.clamp(axis.min_value, axis.max_value),
+            None => f32::from(face.weight_number()),
+        };
         let mut outline = Outline {
             units_per_em: i32::from(face.units_per_em()),
-            weight_axis: face.has_axis(*b"wght"),
-            us_weight: face.weight_number(),
+            weight_axis: wght_axis.is_some(),
+            effective_weight: outline_weight,
             italic_face: face.is_slanted() || has_var_slant,
             ..Outline::default()
         };
         #[cfg(target_os = "macos")]
-        if matches!(font_id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
+        let used_macos_local = if matches!(font_id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
             let (commands, advance) = macos_outlines::outline(
                 font_id == SKETCH_UI_DISPLAY_ID,
                 glyph,
@@ -1986,11 +2070,39 @@ impl Fonts {
             .ok_or_else(|| "Local CoreText outline unavailable".to_string())?;
             outline.commands = commands;
             outline.local_advance = Some(advance);
+            true
         } else {
-            face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
-        }
+            false
+        };
         #[cfg(not(target_os = "macos"))]
-        face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
+        let used_macos_local = false;
+
+        if !used_macos_local {
+            if let Some(layers) = face.colr_v0_layers(futureox_design_text::GlyphId16(glyph)) {
+                for layer in layers {
+                    let css_color = match layer.rgba {
+                        None => None,
+                        Some([_, _, _, 0]) => continue,
+                        Some([r, g, b, 255]) => Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                        Some([r, g, b, a]) => Some(format!(
+                            "color(srgb {:.6} {:.6} {:.6} / {:.6})",
+                            f64::from(r) / 255.,
+                            f64::from(g) / 255.,
+                            f64::from(b) / 255.,
+                            f64::from(a) / 255.,
+                        )),
+                    };
+                    let mut layer_sink = Outline::default();
+                    face.outline_glyph(layer.glyph_id, &mut layer_sink);
+                    if !layer_sink.commands.is_empty() {
+                        outline.commands.extend_from_slice(&layer_sink.commands);
+                        outline.colr_layers.push((css_color, layer_sink.commands));
+                    }
+                }
+            } else {
+                face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
+            }
+        }
         Ok(self
             .outlines
             .write()
@@ -2046,7 +2158,9 @@ impl Fonts {
         let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
             return true;
         };
-        if face.tables().cff2.is_some() {
+        if face.tables().cff2.is_some()
+            || (face.tables().colr.is_some() && face.is_color_glyph(ttf_parser::GlyphId(glyph.id)))
+        {
             return true;
         }
         if !glyph.vars.is_empty() {
@@ -2433,37 +2547,38 @@ impl Fonts {
             Err(_) => serde_json::json!({"error":"Text path cache poisoned"}),
         }
     }
-    /// Cluster admission for one shaping face. Control and joiner code points
-    /// never need a glyph. A COLR/CPAL color glyph is not admitted: this
-    /// pipeline composites outlines only, so the outline-less base glyph of a
-    /// colored emoji would paint nothing. Bitmap-only emoji (sbix/CBDT) and
-    /// SVG-only glyphs have the same problem and are rejected by the outline
-    /// probe below. The cluster then falls through to a monochrome sibling
-    /// family (e.g. Segoe UI Symbol) and finally to the embedded default's
-    /// `.notdef` box instead of a silent blank. COLRv0 layer compositing
-    /// remains a tracked gap.
+    /// Cluster admission for one shaping face. Control and default-ignorable
+    /// code points never require a painted glyph. OpenType `COLRv0` layered
+    /// color glyphs are admitted when at least one visible layer carries vector
+    /// contours; `COLRv1`-only PaintGraph glyphs, bitmap-only emoji
+    /// (`sbix`/`CBDT`/`EBDT`/`bdat`), SVG-only glyphs, and 0-contour placeholder
+    /// `glyf` entries in `COLR` faces are rejected so the cluster falls through
+    /// to a monochrome sibling family and finally to `.notdef` instead of
+    /// painting a silent blank box.
     fn face_covers_char(face: &futureox_design_text::ShapingFace, c: char) -> bool {
-        if c.is_control() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') {
+        if is_ignorable_or_control(c) {
             return true;
         }
         let Some(glyph) = face.glyph_index(c) else {
             return false;
         };
+        if face.colr_v0_layers(glyph).is_some() {
+            return true;
+        }
         if face.is_color_glyph(glyph) {
             return false;
         }
         if c.is_whitespace() {
             return true;
         }
-        // Only color-capable faces need an outline probe. Probing every glyph
-        // in an ordinary text face would add a shaping-time cost for no gain.
-        if !face.has_bitmap_or_svg_tables() {
+        // Only color/bitmap/SVG-capable faces carry 0-contour placeholder glyf
+        // entries. Probing every glyph in an ordinary text face would add a
+        // shaping-time cost for no gain.
+        if !face.has_color_or_non_outline_tables() {
             return true;
         }
-        // A mapped glyph can still be bitmap/SVG-only. Admitting it would make
-        // the whole cluster paint nothing and shadow a later outline fallback.
         let mut outline = crate::font_glyph_cache::Outline::default();
-        face.outline_glyph(glyph, &mut outline).is_some()
+        face.outline_glyph(glyph, &mut outline).is_some() && !outline.commands.is_empty()
     }
     #[allow(clippy::too_many_arguments)]
     fn shape(
@@ -2565,7 +2680,11 @@ impl Fonts {
                 // first, then its remaining faces, so a real Bold face serves
                 // bold runs instead of smearing the Regular outline.
                 if self.local_source_fonts {
-                    for family in &self.local.platform_families {
+                    fn push_family_faces<'a>(
+                        family: &'a PlatformFamily,
+                        weight: f32,
+                        chain: &mut Vec<&'a str>,
+                    ) {
                         let mut nearest = 0usize;
                         let mut nearest_distance = f32::INFINITY;
                         for (index, (member_weight, _)) in family.faces.iter().enumerate() {
@@ -2575,14 +2694,38 @@ impl Fonts {
                                 nearest = index;
                             }
                         }
-                        if let Some((_, id)) = family.faces.get(nearest) {
+                        if let Some((_, id)) = family.faces.get(nearest)
+                            && !chain.contains(&id.as_str())
+                        {
                             chain.push(id.as_str());
                         }
                         for (index, (_, id)) in family.faces.iter().enumerate() {
-                            if index != nearest {
+                            if index != nearest && !chain.contains(&id.as_str()) {
                                 chain.push(id.as_str());
                             }
                         }
+                    }
+                    match cluster_platform_script_preference(cluster) {
+                        PlatformScriptPreference::Ordered(keys) => {
+                            for &pref in keys {
+                                if let Some(family) =
+                                    self.local.platform_families.iter().find(|f| f.key == pref)
+                                {
+                                    push_family_faces(family, weight, &mut chain);
+                                }
+                            }
+                        }
+                        PlatformScriptPreference::CjkHan => {
+                            for family in &self.local.platform_families {
+                                if is_cjk_han_platform_family(&family.key) {
+                                    push_family_faces(family, weight, &mut chain);
+                                }
+                            }
+                        }
+                        PlatformScriptPreference::None => {}
+                    }
+                    for family in &self.local.platform_families {
+                        push_family_faces(family, weight, &mut chain);
                     }
                 }
                 if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
@@ -2603,7 +2746,10 @@ impl Fonts {
                     else {
                         continue;
                     };
-                    if cluster.chars().all(|c| Self::face_covers_char(face.borrow_face(), c)) {
+                    if cluster
+                        .chars()
+                        .all(|c| Self::face_covers_char(face.borrow_face(), c))
+                    {
                         chosen = Some(id);
                         break;
                     }
@@ -2675,32 +2821,30 @@ impl Fonts {
                     }
                     merged_run_features = Some(combined);
                 }
-                let features: &[futureox_design_text::Feature] =
-                    if let Some(ref custom) = merged_run_features {
-                        custom
-                    } else {
-                        match case {
-                            TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
+                let features: &[futureox_design_text::Feature] = if let Some(ref custom) =
+                    merged_run_features
+                {
+                    custom
+                } else {
+                    match case {
+                        TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
+                            let mut features = features.clone();
+                            features.push(futureox_design_text::Feature::from_str("smcp").unwrap());
+                            features
+                        }),
+                        TextCase::SmallCapsForced => {
+                            forced_caps_features.get_or_insert_with(|| {
                                 let mut features = features.clone();
                                 features
                                     .push(futureox_design_text::Feature::from_str("smcp").unwrap());
                                 features
-                            }),
-                            TextCase::SmallCapsForced => {
-                                forced_caps_features.get_or_insert_with(|| {
-                                    let mut features = features.clone();
-                                    features.push(
-                                        futureox_design_text::Feature::from_str("smcp").unwrap(),
-                                    );
-                                    features.push(
-                                        futureox_design_text::Feature::from_str("c2sc").unwrap(),
-                                    );
-                                    features
-                                })
-                            }
-                            _ => &features,
+                                    .push(futureox_design_text::Feature::from_str("c2sc").unwrap());
+                                features
+                            })
                         }
-                    };
+                        _ => &features,
+                    }
+                };
                 let is_system_fallback =
                     self.local.sketch_system_fallbacks.iter().any(|fb| fb == id);
                 let mut resolved_variations: Option<Vec<futureox_design_text::Variation>> = None;
@@ -2784,10 +2928,30 @@ impl Fonts {
                     for (index, (glyph, p)) in
                         shaped.infos.iter().zip(&shaped.positions).enumerate()
                     {
+                        let first_in_cluster =
+                            index == 0 || shaped.infos[index - 1].cluster != glyph.cluster;
                         let last_in_cluster = shaped
                             .infos
                             .get(index + 1)
                             .is_none_or(|next| next.cluster != glyph.cluster);
+                        let hr_start = (glyph.cluster as usize).min(seg_slice.len());
+                        let hr_end = shaped
+                            .infos
+                            .iter()
+                            .filter_map(|info| {
+                                let c = info.cluster as usize;
+                                (c > hr_start).then_some(c)
+                            })
+                            .min()
+                            .unwrap_or(seg_slice.len())
+                            .min(seg_slice.len());
+                        let hr_slice = &seg_slice[hr_start..hr_end];
+                        let is_tab_cluster = hr_slice == "\t";
+                        let is_invisible_ignorable = !is_tab_cluster
+                            && !hr_slice.is_empty()
+                            && hr_slice
+                                .chars()
+                                .all(|c| (c.is_control() && c != '\t') || is_default_ignorable(c));
                         let local_byte = match seg_map {
                             Some(map) => {
                                 map[(glyph.cluster as usize).min(map.len().saturating_sub(1))]
@@ -2797,16 +2961,40 @@ impl Fonts {
                         let byte = start + local_byte;
                         let cluster = utf16[base + byte];
                         let advance = f64::from(p.x_advance).abs();
-                        let mut raw_advance = if figma_advances {
+                        let mut raw_advance = if is_invisible_ignorable {
+                            0.
+                        } else if is_tab_cluster {
+                            if !first_in_cluster {
+                                0.
+                            } else {
+                                let bf = face.borrow_face();
+                                let space_units = bf
+                                    .glyph_index(' ')
+                                    .filter(|g| g.0 != 0)
+                                    .and_then(|g| bf.glyph_hor_advance(g));
+                                let tab_units = bf
+                                    .glyph_index('\t')
+                                    .filter(|g| g.0 != 0)
+                                    .and_then(|g| bf.glyph_hor_advance(g))
+                                    .filter(|&tu| space_units.is_none_or(|su| tu > su));
+                                let units = match (tab_units, space_units) {
+                                    (Some(tu), _) => f64::from(tu),
+                                    (None, Some(su)) => 4. * f64::from(su),
+                                    (None, None) => em,
+                                };
+                                if figma_advances {
+                                    figma_grid(units) * (size / 1024.)
+                                } else {
+                                    units * scale
+                                }
+                            }
+                        } else if figma_advances {
                             // Figma's Latin variable-font layout rounds the nominal
                             // advance and the positioning adjustment individually.
                             let grid_advance = if split_figma_advance
-                                && let Some(nominal) = face
-                                    .borrow_face()
-                                    .glyph_hor_advance(futureox_design_text::GlyphId16(
-                                        glyph.glyph_id as u16,
-                                    ))
-                            {
+                                && let Some(nominal) = face.borrow_face().glyph_hor_advance(
+                                    futureox_design_text::GlyphId16(glyph.glyph_id as u16),
+                                ) {
                                 let nominal = f64::from(nominal);
                                 figma_grid(nominal) + figma_grid(advance - nominal)
                             } else {
@@ -2879,13 +3067,14 @@ impl Fonts {
                                         == Some(futureox_design_text::GlyphId16(
                                             glyph.glyph_id as u16,
                                         ))
-                                    && let Some((target, width, height, left)) = sketch_latin_metrics(
-                                        character,
-                                        size,
-                                        weight,
-                                        face.borrow_face(),
-                                        futureox_design_text::GlyphId16(glyph.glyph_id as u16),
-                                    )
+                                    && let Some((target, width, height, left)) =
+                                        sketch_latin_metrics(
+                                            character,
+                                            size,
+                                            weight,
+                                            face.borrow_face(),
+                                            futureox_design_text::GlyphId16(glyph.glyph_id as u16),
+                                        )
                                 {
                                     // Keep any pair positioning from the shaper. Only
                                     // replace the advance of the unpositioned glyph.
@@ -2943,7 +3132,11 @@ impl Fonts {
                                 advance *= small;
                             }
                         }
-                        let tracking = if last_in_cluster {
+                        if is_invisible_ignorable {
+                            raw_advance = 0.;
+                            advance = 0.;
+                        }
+                        let tracking = if last_in_cluster && !is_invisible_ignorable {
                             cluster_tracking(runs, cluster, style)
                         } else {
                             0.
@@ -2967,6 +3160,7 @@ impl Fonts {
                             ink_offset,
                             wrap_advance: raw_advance,
                             vars: active_variations.to_vec(),
+                            skip_ink: is_tab_cluster || is_invisible_ignorable,
                         });
                     }
                 }
@@ -3125,7 +3319,9 @@ impl Fonts {
             line.end = display.ends[line.end];
         }
         for span in &mut result.spans {
-            if let Some(cluster) = &mut span.motion_cluster { *cluster = display.starts[*cluster]; }
+            if let Some(cluster) = &mut span.motion_cluster {
+                *cluster = display.starts[*cluster];
+            }
         }
         Ok(result)
     }
@@ -3264,7 +3460,12 @@ impl Fonts {
                 for deeper in ordinals.iter_mut().skip(level + 1) {
                     *deeper = 0;
                 }
-                let marker = if kind == "bullet" {
+                let soft_list_continuation = paragraph.start >= '\u{2028}'.len_utf8()
+                    && text[..paragraph.start].ends_with('\u{2028}')
+                    && prepared.last().is_some_and(Option::is_some);
+                let marker = if soft_list_continuation {
+                    String::new()
+                } else if kind == "bullet" {
                     ordinals = [0; 5];
                     LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
                 } else {
@@ -3281,6 +3482,9 @@ impl Fonts {
                 let Some((level, marker)) = item else {
                     continue;
                 };
+                if marker.is_empty() {
+                    continue;
+                }
                 texts[index] = marker.clone();
                 let first = utf16[paragraph.start];
                 let mut utf16_marker = vec![0; marker.len() + 1];
@@ -3936,7 +4140,9 @@ impl Fonts {
                 } else {
                     0.
                 };
-                if let (true, Some(item)) = (range.start == paragraph.start, list_item) {
+                if let (true, Some(item)) = (range.start == paragraph.start, list_item)
+                    && !item.text.is_empty()
+                {
                     // LTR markers sit in the left gutter; RTL markers sit in the right gutter.
                     let marker_x = if is_rtl {
                         width
@@ -4117,10 +4323,10 @@ impl Fonts {
                     return Err("Text layout work budget exceeded".into());
                 }
             }
-            let figma_soft_break = attributes.is_none()
-                && uses_figma_line_metrics(style)
-                && text[paragraph.end..].starts_with('\u{2028}');
-            if paragraph.end < text.len() && !figma_soft_break {
+            let soft_line_break = text[paragraph.end..].starts_with('\u{2028}')
+                && (uses_figma_line_metrics(style)
+                    || (attributes.is_none() && !sketch_quartz_advances(style)));
+            if paragraph.end < text.len() && !soft_line_break {
                 if limit.is_some() && style.writing_mode == "vertical" {
                     // Vertical block flow runs horizontally: paragraph gaps
                     // open between columns.
@@ -4187,10 +4393,14 @@ impl Fonts {
             let color = run.and_then(|r| r.color.clone());
             let link = run.and_then(|r| r.link.clone());
             let mut outline = Path::default();
-            let outline_key =
-                self.outline_key_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)?;
-            let glyph_outline =
-                if let Some(hit) = outline_guard.as_ref().and_then(|g| g.get(&outline_key)) {
+            let mut colr_layer_paths: Vec<(Option<String>, Path)> = Vec::new();
+            let mut italic_face = false;
+            if !glyph.skip_ink {
+                let outline_key =
+                    self.outline_key_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)?;
+                let glyph_outline = if let Some(hit) =
+                    outline_guard.as_ref().and_then(|g| g.get(&outline_key))
+                {
                     hit
                 } else {
                     drop(outline_guard.take());
@@ -4204,60 +4414,91 @@ impl Fonts {
                     outline_guard = Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?);
                     built
                 };
-            // Static faces without a `wght` axis ignore weight shaping
-            // entirely; synthesize bold with the classic four-way sub-pixel
-            // outline smear (QuickDraw fake bold). Advances stay shaped, so
-            // layout, wrapping and exported width tables are unaffected.
-            let bold = self.synthetic_bold_delta(
-                glyph_outline.weight_axis,
-                f32::from(glyph_outline.us_weight),
-                glyph.weight,
-                glyph.size,
-            );
-            let offsets: &[(f64, f64)] = if bold > 0. {
-                &[(0., 0.), (bold, 0.), (0., bold), (bold, bold)]
-            } else {
-                &[(0., 0.)]
-            };
-            for (ox, oy) in offsets {
-                let (mut place_x, mut place_y) = (glyph.x + ox, glyph.y + oy);
+                italic_face = glyph_outline.italic_face;
+                let (mut base_x, mut base_y) = (glyph.x, glyph.y);
                 if self.quantize_glyph_origins {
-                    place_x = place_x.round_ties_even();
-                    place_y = place_y.round_ties_even();
+                    base_x = base_x.round_ties_even();
+                    base_y = base_y.round_ties_even();
                 }
-                let mut builder = Builder {
-                    path: &mut outline,
-                    x: place_x,
-                    y: place_y,
-                    scale: glyph.size / glyph_outline.units_per_em as f64,
-                };
-                glyph_outline.replay(&mut builder);
+                let glyph_scale = glyph.size / glyph_outline.units_per_em as f64;
+                if !glyph_outline.colr_layers.is_empty() && output != OutlineOutput::Geometry {
+                    for (layer_color, layer_cmds) in &glyph_outline.colr_layers {
+                        let mut layer_path = Path::default();
+                        let mut builder = Builder {
+                            path: &mut layer_path,
+                            x: base_x,
+                            y: base_y,
+                            scale: glyph_scale,
+                        };
+                        crate::font_glyph_cache::Outline::replay_commands(layer_cmds, &mut builder);
+                        if !layer_path.commands.is_empty() {
+                            colr_layer_paths
+                                .push((layer_color.clone().or_else(|| color.clone()), layer_path));
+                        }
+                    }
+                } else {
+                    // Static or clamped-axis faces without sufficient `wght` range
+                    // synthesize bold with the classic four-way sub-pixel outline
+                    // smear (QuickDraw fake bold). COLRv0 color emoji never smear.
+                    let bold = if glyph_outline.colr_layers.is_empty() {
+                        self.synthetic_bold_delta(
+                            glyph_outline.weight_axis,
+                            glyph_outline.effective_weight,
+                            glyph.weight,
+                            glyph.size,
+                        )
+                    } else {
+                        0.
+                    };
+                    let offsets: &[(f64, f64)] = if bold > 0. {
+                        &[(0., 0.), (bold, 0.), (0., bold), (bold, bold)]
+                    } else {
+                        &[(0., 0.)]
+                    };
+                    for (ox, oy) in offsets {
+                        let (mut place_x, mut place_y) = (glyph.x + ox, glyph.y + oy);
+                        if self.quantize_glyph_origins {
+                            place_x = place_x.round_ties_even();
+                            place_y = place_y.round_ties_even();
+                        }
+                        let mut builder = Builder {
+                            path: &mut outline,
+                            x: place_x,
+                            y: place_y,
+                            scale: glyph_scale,
+                        };
+                        glyph_outline.replay(&mut builder);
+                    }
+                }
             }
             if glyph.width_scale != 1.
                 || glyph.height_scale != 1.
                 || glyph.ink_offset != Point::default()
             {
                 let (sx, sy) = (glyph.width_scale, glyph.height_scale);
-                crate::text_path::transform_outline(
-                    &mut outline,
-                    crate::math::Transform([
-                        sx,
-                        0.,
-                        0.,
-                        sy,
-                        glyph.x * (1. - sx) + glyph.ink_offset.x,
-                        glyph.y * (1. - sy) + glyph.ink_offset.y,
-                    ]),
-                );
+                let scale_matrix = crate::math::Transform([
+                    sx,
+                    0.,
+                    0.,
+                    sy,
+                    glyph.x * (1. - sx) + glyph.ink_offset.x,
+                    glyph.y * (1. - sy) + glyph.ink_offset.y,
+                ]);
+                crate::text_path::transform_outline(&mut outline, scale_matrix);
+                for (_, layer_path) in &mut colr_layer_paths {
+                    crate::text_path::transform_outline(layer_path, scale_matrix);
+                }
             }
-            if run.map_or(style.italic, |r| r.italic) && !glyph_outline.italic_face {
+            if !glyph.skip_ink && run.map_or(style.italic, |r| r.italic) && !italic_face {
                 // Shear the ink about the shaped baseline. Layout advances
                 // and decorations still follow the original line.
                 let shear = 0.2;
-                crate::text_path::transform_outline(
-                    &mut outline,
-                    crate::math::Transform([1., 0., -shear, 1., shear * glyph.y, 0.]),
-                );
+                let shear_matrix =
+                    crate::math::Transform([1., 0., -shear, 1., shear * glyph.y, 0.]);
+                crate::text_path::transform_outline(&mut outline, shear_matrix);
+                for (_, layer_path) in &mut colr_layer_paths {
+                    crate::text_path::transform_outline(layer_path, shear_matrix);
+                }
             }
             for (underline, enabled) in [
                 (true, run.is_some_and(|r| r.underline)),
@@ -4340,41 +4581,58 @@ impl Fonts {
                 };
                 let matrix = baseline
                     .pose(along, normal_offset)
-                    .concat(crate::math::Transform([
-                        1.,
-                        0.,
-                        0.,
-                        1.,
-                        cancel_x,
-                        cancel_y,
-                    ]));
+                    .concat(crate::math::Transform([1., 0., 0., 1., cancel_x, cancel_y]));
                 glyph.path_transform = Some(matrix);
                 crate::text_path::transform_outline(&mut outline, matrix);
+                for (_, layer_path) in &mut colr_layer_paths {
+                    crate::text_path::transform_outline(layer_path, matrix);
+                }
             } else if let Some(matrix) = glyph.path_transform {
                 crate::text_path::transform_outline(&mut outline, matrix);
-            }
-            total_commands = total_commands.saturating_add(outline.commands.len());
-            if output == OutlineOutput::Geometry {
-                path.commands.extend(outline.commands);
-            } else {
-                if output != OutlineOutput::Spans && output != OutlineOutput::MotionSpans {
-                    path.commands.extend(outline.commands.clone());
+                for (_, layer_path) in &mut colr_layer_paths {
+                    crate::text_path::transform_outline(layer_path, matrix);
                 }
-                if let Some(span) = spans
-                    .last_mut()
-                    .filter(|s| s.color == color && s.link == link &&
-                        (output != OutlineOutput::MotionSpans || s.motion_cluster == Some(glyph.cluster)))
-                {
-                    span.outline.commands.extend(outline.commands);
+            }
+            let motion_cluster = (output == OutlineOutput::MotionSpans).then_some(glyph.cluster);
+            let mut push_span = |span_color: Option<String>, span_outline: Path| {
+                if span_outline.commands.is_empty() && !spans.is_empty() {
+                    return;
+                }
+                if output != OutlineOutput::Spans && output != OutlineOutput::MotionSpans {
+                    path.commands.extend(span_outline.commands.clone());
+                }
+                if let Some(span) = spans.last_mut().filter(|s| {
+                    s.color == span_color
+                        && s.link == link
+                        && (output != OutlineOutput::MotionSpans
+                            || s.motion_cluster == motion_cluster)
+                }) {
+                    span.outline.commands.extend(span_outline.commands);
                 } else {
                     spans.push(TextSpan {
                         path: String::new(),
-                        color,
-                        link,
-                        outline,
-                        motion_cluster: (output == OutlineOutput::MotionSpans).then_some(glyph.cluster),
+                        color: span_color,
+                        link: link.clone(),
+                        outline: span_outline,
+                        motion_cluster,
                     });
                 }
+            };
+            let colr_cmds: usize = colr_layer_paths.iter().map(|(_, p)| p.commands.len()).sum();
+            total_commands = total_commands
+                .saturating_add(outline.commands.len())
+                .saturating_add(colr_cmds);
+            if output == OutlineOutput::Geometry {
+                path.commands.extend(outline.commands);
+            } else if !colr_layer_paths.is_empty() {
+                for (layer_color, layer_path) in colr_layer_paths {
+                    push_span(layer_color, layer_path);
+                }
+                if !outline.commands.is_empty() {
+                    push_span(color, outline);
+                }
+            } else {
+                push_span(color, outline);
             }
             if total_commands > 2_000_000 {
                 return Err("Text outline work budget exceeded".into());
@@ -4407,8 +4665,202 @@ impl Fonts {
             list_marker_glyphs,
         })
     }
-
 }
+/// Unicode `Default_Ignorable_Code_Point` property (UAX #44 / DerivedCoreProperties).
+/// Standalone default-ignorable code points have zero advance and paint no ink
+/// (never falling through to `.notdef`), while remaining addressable in UTF-16
+/// caret/cluster ranges and participating in ZWJ / Variation-Selector shaping.
+fn is_default_ignorable(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD                  // SOFT HYPHEN
+        | 0x034F                // COMBINING GRAPHEME JOINER
+        | 0x061C                // ARABIC LETTER MARK
+        | 0x115F..=0x1160       // HANGUL CHOSEONG / JUNGSEONG FILLER
+        | 0x17B4..=0x17B5       // KHMER VOWEL INHERENT AQ / AA
+        | 0x180B..=0x180F       // MONGOLIAN FREE VARIATION SELECTORS & MVS
+        | 0x200B..=0x200F       // ZWSP, ZWNJ, ZWJ, LRM, RLM
+        | 0x202A..=0x202E       // BiDi LRE, RLE, PDF, LRO, RLO
+        | 0x2060..=0x206F       // WORD JOINER, invisible operators, BiDi isolates
+        | 0x3164                // HANGUL FILLER
+        | 0xFE00..=0xFE0F       // VARIATION SELECTORS VS1..VS16
+        | 0xFEFF                // ZERO WIDTH NO-BREAK SPACE (BOM)
+        | 0xFFA0                // HALFWIDTH HANGUL FILLER
+        | 0xFFF0..=0xFFF8       // Specials default-ignorables
+        | 0x1BCA0..=0x1BCA3     // Shorthand format controls
+        | 0x1D173..=0x1D17A     // Musical symbol beam/tie/slur controls
+        | 0xE0000..=0xE0FFF     // Tags & Variation Selectors Supplement (VS17..VS256)
+    )
+}
+
+fn is_ignorable_or_control(c: char) -> bool {
+    c.is_control() || is_default_ignorable(c)
+}
+
+enum PlatformScriptPreference {
+    Ordered(&'static [&'static str]),
+    CjkHan,
+    None,
+}
+
+fn is_cjk_han_platform_family(key: &str) -> bool {
+    matches!(
+        key,
+        "microsoftyaheiui"
+            | "microsoftyahei"
+            | "microsoftjhengheiui"
+            | "microsoftjhenghei"
+            | "notosanscjksc"
+            | "notosanscjktc"
+            | "yugothicui"
+            | "yugothic"
+            | "notosanscjkjp"
+            | "malgungothic"
+            | "notosanscjkkr"
+    )
+}
+
+/// UTS #51 `Emoji_Presentation=Yes` ranges plus keycap/pictographic blocks so
+/// emoji clusters prioritize `Segoe UI Emoji` / `Noto Color Emoji` ahead of
+/// `Segoe UI Symbol` and CJK fullwidth symbol tables.
+fn is_default_emoji_presentation(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x231A..=0x231B
+        | 0x23E9..=0x23EC
+        | 0x23F0
+        | 0x23F3
+        | 0x25FD..=0x25FE
+        | 0x2614..=0x2615
+        | 0x2648..=0x2653
+        | 0x267F
+        | 0x2693
+        | 0x26A1
+        | 0x26AA..=0x26AB
+        | 0x26BD..=0x26BE
+        | 0x26C4..=0x26C5
+        | 0x26CE
+        | 0x26D4
+        | 0x26EA
+        | 0x26F2..=0x26F3
+        | 0x26F5
+        | 0x26FA
+        | 0x26FD
+        | 0x2705
+        | 0x270A..=0x270B
+        | 0x2728
+        | 0x274C
+        | 0x274E
+        | 0x2753..=0x2755
+        | 0x2757
+        | 0x2795..=0x2797
+        | 0x27B0
+        | 0x27BF
+        | 0x2B1B..=0x2B1C
+        | 0x2B50
+        | 0x2B55
+        | 0x1F004
+        | 0x1F0CF
+        | 0x1F18E
+        | 0x1F191..=0x1F19A
+        | 0x1F1E6..=0x1F1FF
+        | 0x1F201..=0x1F251
+        | 0x1F300..=0x1F6FF
+        | 0x1F7E0..=0x1F7EB
+        | 0x1F900..=0x1FAFF
+    )
+}
+
+/// DirectWrite-style script-to-family priority for host platform fallbacks.
+/// Script-specialized OS faces are tried first for their script; all remaining
+/// installed platform families still follow in host-declared order.
+fn cluster_platform_script_preference(cluster: &str) -> PlatformScriptPreference {
+    const EMOJI: &[&str] = &["segoeuiemoji", "notocoloremoji", "segoeuisymbol"];
+    const TEXT_SYMBOL: &[&str] = &[
+        "segoeuisymbol",
+        "segoeui",
+        "tahoma",
+        "dejavusans",
+        "segoeuiemoji",
+        "notocoloremoji",
+    ];
+    const INDIC: &[&str] = &["nirmalaui"];
+    const THAI: &[&str] = &["leelawadeeui", "tahoma"];
+    const LAO: &[&str] = &["leelawadeeui", "laoui"];
+    const KHMER: &[&str] = &["leelawadeeui", "khmerui"];
+    const MYANMAR: &[&str] = &["myanmartext"];
+    const JAVANESE: &[&str] = &["javanesetext"];
+    const AFRICAN: &[&str] = &["ebrima"];
+    const SYLLABICS_CHEROKEE: &[&str] = &["gadugi"];
+    const HISTORIC: &[&str] = &["segoeuihistoric"];
+    const RTL_SEMITIC: &[&str] = &["segoeui", "tahoma", "dejavusans"];
+    const EUROPEAN: &[&str] = &["segoeui", "tahoma", "dejavusans"];
+    const HANGUL: &[&str] = &["malgungothic", "notosanscjkkr"];
+    const KANA: &[&str] = &["yugothicui", "yugothic", "notosanscjkjp"];
+
+    if cluster.contains('\u{fe0e}') {
+        return PlatformScriptPreference::Ordered(TEXT_SYMBOL);
+    }
+    if cluster.contains('\u{fe0f}') || cluster.contains('\u{20e3}') {
+        return PlatformScriptPreference::Ordered(EMOJI);
+    }
+    let Some(base) = cluster.chars().find(|&c| !is_ignorable_or_control(c)) else {
+        return PlatformScriptPreference::None;
+    };
+    if is_default_emoji_presentation(base) {
+        return PlatformScriptPreference::Ordered(EMOJI);
+    }
+    match base as u32 {
+        0x0900..=0x0DFF | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF | 0x11000..=0x1107F => {
+            PlatformScriptPreference::Ordered(INDIC)
+        }
+        0x0E00..=0x0E7F => PlatformScriptPreference::Ordered(THAI),
+        0x0E80..=0x0EFF => PlatformScriptPreference::Ordered(LAO),
+        0x1780..=0x17FF | 0x19E0..=0x19FF => PlatformScriptPreference::Ordered(KHMER),
+        0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => {
+            PlatformScriptPreference::Ordered(MYANMAR)
+        }
+        0xA980..=0xA9DF => PlatformScriptPreference::Ordered(JAVANESE),
+        0x07C0..=0x07FF
+        | 0x1200..=0x139F
+        | 0x2D30..=0x2DDF
+        | 0xA500..=0xA63F
+        | 0xA6A0..=0xA6FF
+        | 0xAB00..=0xAB2F
+        | 0x10480..=0x104AF
+        | 0x1E900..=0x1E95F => PlatformScriptPreference::Ordered(AFRICAN),
+        0x13A0..=0x167F | 0x18B0..=0x18FF | 0xAB70..=0xABBF => {
+            PlatformScriptPreference::Ordered(SYLLABICS_CHEROKEE)
+        }
+        0x10300..=0x1047F | 0x10800..=0x10BFF | 0x12000..=0x1254F | 0x13000..=0x1342F => {
+            PlatformScriptPreference::Ordered(HISTORIC)
+        }
+        0x0590..=0x07BF | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE => {
+            PlatformScriptPreference::Ordered(RTL_SEMITIC)
+        }
+        0x0021..=0x058F
+        | 0x10A0..=0x10FF
+        | 0x1C80..=0x1CBF
+        | 0x1D00..=0x1FFF
+        | 0x2C60..=0x2C7F
+        | 0xA640..=0xA69F
+        | 0xA720..=0xA7FF => PlatformScriptPreference::Ordered(EUROPEAN),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => {
+            PlatformScriptPreference::Ordered(HANGUL)
+        }
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF65..=0xFF9F => {
+            PlatformScriptPreference::Ordered(KANA)
+        }
+        0x2E80..=0x303F
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xF900..=0xFAFF
+        | 0x20000..=0x323AF => PlatformScriptPreference::CjkHan,
+        0x2190..=0x2BFF | 0x1F000..=0x1FAFF => PlatformScriptPreference::Ordered(EMOJI),
+        _ => PlatformScriptPreference::None,
+    }
+}
+
 /// Ideographic / CJK scripts eligible for inter-character justification when a
 /// wrapped line has no expandable word spaces.
 fn is_cjk_justifiable(c: char) -> bool {
