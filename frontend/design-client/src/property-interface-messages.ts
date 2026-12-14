@@ -540,6 +540,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "垂直翻转": "Flip vertical",
   "所选图层的数值不同；输入数值可同时修改": "Selected layers have different values; enter a value to update them together",
   "拖动调整数值；Shift 加速，Option 精细调整": "Drag to adjust; Shift for larger steps, Option for finer steps",
+  "拖动调整数值；Shift 加速，Alt 精细调整": "Drag to adjust; Shift for larger steps, Alt for finer steps",
   "请输入有效数值；若属性已变化，请按 Esc 取消后重试": "Enter a valid number. If the property changed, press Esc to cancel and try again.",
   "字体管理": "Font management",
   "搜索文档字体": "Search document fonts",

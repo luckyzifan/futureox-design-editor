@@ -5,6 +5,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { nudgePreference } from './nudge-preference'
+import { shortcutPlatform } from './shortcut-profiles'
 
 // A single window pair tracks the Option/Alt scrub cursor for every field; the
 // attribute ships the intent to CSS without per-input key listeners.
@@ -324,7 +325,10 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         '',
       ) || rawCaption
     : rawCaption
-  const scrubHelp = tr("拖动调整数值；Shift 加速，Option 精细调整")
+  // Linux and Windows have no Option key; their fine-adjust scrub modifier is Alt.
+  const scrubHelp = shortcutPlatform() === 'mac'
+    ? tr("拖动调整数值；Shift 加速，Option 精细调整")
+    : tr("拖动调整数值；Shift 加速，Alt 精细调整")
   const shownUnit = unitDescription ? tr(unitDescription) : undefined
   const field = <label className="number-field">
     {/* Pointer-only scrub handle. Keeping it out of the tab order prevents a

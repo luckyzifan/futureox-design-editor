@@ -9,6 +9,7 @@ import { NumberField } from './fields'
 import { DraftInput } from './DraftInput'
 import { blank, node, stroke, effect, type Matrix } from './model'
 import { propertyUnits, hasProportionalStyleUnits, styleUnitDescription, STYLE_UNIT_DESCRIPTION } from './property-units'
+import { translateProperty } from './property-interface-messages'
 import { displayProperties } from './automation/display-properties'
 vi.mock('react', async original => {
   const actual = await original<typeof import('react')>()
@@ -81,6 +82,11 @@ test('multi-selection indicates the affected subset without changing per-node va
   expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
 })
 
+test('scrub help has an English catalog entry for the Option and Alt variants', () => {
+  expect(translateProperty('拖动调整数值；Shift 加速，Option 精细调整', 'en')).toContain('Option for finer steps')
+  expect(translateProperty('拖动调整数值；Shift 加速，Alt 精细调整', 'en')).toContain('Alt for finer steps')
+})
+
 test('numeric titles and independent aria-describedby references survive the extra description', () => {
   const plain = input(renderToStaticMarkup(<NumberField label="字号" value={36} onChange={() => {}} />), '字号')
   const qualified = input(renderToStaticMarkup(<NumberField label="字号" value={36} onChange={() => {}} unitDescription={STYLE_UNIT_DESCRIPTION} />), '字号')
@@ -96,11 +102,21 @@ test('numeric titles and independent aria-describedby references survive the ext
 
 test('scrub accessible description retains drag and modifier instructions with the unit qualifier', () => {
   const render = (unitDescription?: string) => renderToStaticMarkup(<NumberField label="字号" value={36} onChange={() => {}} unitDescription={unitDescription} />).match(/<span class="number-scrub"[^>]*>/)?.[0] ?? ''
-  const instructions = '拖动调整数值；Shift 加速，Option 精细调整'
-  const plain = render(), qualified = render(STYLE_UNIT_DESCRIPTION)
-  expect(plain).toContain(`title="字号: ${instructions}"`)
-  expect(plain).not.toContain('aria-description=')
-  expect(qualified).toContain(`title="字号: ${instructions}"`)
-  expect(qualified).toContain(`aria-description="${instructions}；${STYLE_UNIT_DESCRIPTION}"`)
-  expect(qualified).toContain('aria-label="拖动调整 字号"')
+  const platform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+  try {
+    // macOS keeps the physical Option key name; Linux and Windows have Alt (#2950).
+    for (const [value, modifier] of [['MacIntel', 'Option'], ['Linux x86_64', 'Alt'], ['Win32', 'Alt']] as const) {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value })
+      const instructions = `拖动调整数值；Shift 加速，${modifier} 精细调整`
+      const plain = render(), qualified = render(STYLE_UNIT_DESCRIPTION)
+      expect(plain, value).toContain(`title="字号: ${instructions}"`)
+      expect(plain, value).not.toContain('aria-description=')
+      expect(qualified, value).toContain(`title="字号: ${instructions}"`)
+      expect(qualified, value).toContain(`aria-description="${instructions}；${STYLE_UNIT_DESCRIPTION}"`)
+      expect(qualified, value).toContain('aria-label="拖动调整 字号"')
+    }
+  } finally {
+    if (platform) Object.defineProperty(navigator, 'platform', platform)
+    else delete (navigator as { platform?: string }).platform
+  }
 })
