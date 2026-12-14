@@ -45,6 +45,41 @@ fn full_ellipse_retains_the_original_analytic_commands() {
     assert_eq!(actual, Path::ellipse(80., 64.));
 }
 #[test]
+fn partial_ellipse_corner_radius_changes_the_cut_edges_in_both_directions() {
+    for sweep_angle in [PI * 0.7, -PI * 0.7] {
+        for inner_radius in [0., 0.55] {
+            let mut document = fixture("ellipse");
+            let node = document.nodes.get_mut("n").unwrap();
+            node.arc = Some(EllipseArc {
+                start_angle: 0.3,
+                sweep_angle,
+                inner_radius,
+            });
+            let (sharp, _) = node.paths().unwrap();
+            node.corner_radius = 6.;
+            let (rounded, _) = node.paths().unwrap();
+            assert_ne!(rounded, sharp);
+            assert!(
+                rounded
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Quad(_, _)))
+            );
+            assert_eq!(rounded.commands.last(), Some(&Command::Close));
+            let mut engine = Engine::new();
+            engine
+                .load_document(&serde_json::to_string(&document).unwrap())
+                .unwrap();
+            let rounded_bytes = engine.render(&options()).unwrap();
+            document.nodes.get_mut("n").unwrap().corner_radius = 0.;
+            engine
+                .load_document(&serde_json::to_string(&document).unwrap())
+                .unwrap();
+            assert_ne!(rounded_bytes, engine.render(&options()).unwrap());
+        }
+    }
+}
+#[test]
 fn ring_keeps_opposite_inner_winding_and_hit_testing_excludes_the_hole() {
     let mut d = fixture("ellipse");
     let n = d.nodes.get_mut("n").unwrap();

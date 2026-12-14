@@ -2271,7 +2271,14 @@ impl Node {
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
                 || Path::ellipse(self.width, self.height),
-                |arc| crate::authoring_shapes::ellipse_arc(self.width, self.height, arc),
+                |arc| {
+                    crate::authoring_shapes::ellipse_arc_rounded(
+                        self.width,
+                        self.height,
+                        arc,
+                        self.corner_radius,
+                    )
+                },
             ),
             "line" => Path::polygon(
                 &[Point::default(), Point::new(self.width, self.height)],

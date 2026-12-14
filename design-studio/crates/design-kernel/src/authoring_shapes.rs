@@ -48,6 +48,96 @@ pub fn ellipse_arc(width: f64, height: f64, arc: EllipseArc) -> Path {
     Path { commands, ..Path::default() }
 }
 
+/// Round the cut ends of a sector or partial ring. Keep the elliptical portions
+/// analytic; a quadratic blends each cut edge into the trimmed ellipse.
+/// Trim distances are local design units and are clamped to leave both arcs
+/// and radial edges non-overlapping. A full ellipse/ring has no cut corners.
+pub fn ellipse_arc_rounded(width: f64, height: f64, arc: EllipseArc, corner: f64) -> Path {
+    use std::f64::consts::{PI, TAU};
+
+    let rx = width / 2.;
+    let ry = height / 2.;
+    let sweep = arc.sweep_angle.abs();
+    if corner <= 0. || rx <= 0. || ry <= 0. || !(0. < sweep && sweep < TAU) {
+        return ellipse_arc(width, height, arc);
+    }
+    let sign = arc.sweep_angle.signum();
+    let start = arc.start_angle;
+    let end = start + arc.sweep_angle;
+    let inner = arc.inner_radius;
+    let center = Point::new(rx, ry);
+    let radial_length = |a: f64| (rx * a.cos()).hypot(ry * a.sin());
+    let tangent_length = |a: f64| (rx * a.sin()).hypot(ry * a.cos());
+    let point =
+        |a: f64, scale: f64| Point::new(rx + rx * a.cos() * scale, ry + ry * a.sin() * scale);
+    // A lower bound on arc length prevents opposing fillets from crossing.
+    let outer_cap = rx.min(ry) * (sweep * 0.25).min(PI * 0.2);
+    // Arc trim angles stay strictly below pi/2 even for a nearly full ellipse.
+    // The ellipse tangent meets the radial line at scale / cos(angle trim),
+    // making the quadratic tangent to both analytic neighbors.
+    let trim = |a: f64| {
+        corner
+            .min(outer_cap)
+            .min(radial_length(a) * (1. - inner) * 0.45)
+    };
+    let ds = trim(start);
+    let de = trim(end);
+    let os = start + sign * ds / tangent_length(start);
+    let oe = end - sign * de / tangent_length(end);
+    let mut commands = vec![
+        Command::Move(point(os, 1.)),
+        Command::Arc {
+            center,
+            radius: center,
+            start: os,
+            sweep: oe - os,
+        },
+        Command::Quad(
+            point(end, 1. / (end - oe).cos()),
+            point(end, 1. - de / radial_length(end)),
+        ),
+    ];
+    if inner > 0. {
+        let is = ds.min(inner * outer_cap);
+        let ie = de.min(inner * outer_cap);
+        let ia = end - sign * ie / (inner * tangent_length(end));
+        let ib = start + sign * is / (inner * tangent_length(start));
+        commands.extend([
+            Command::Line(point(end, inner + ie / radial_length(end))),
+            Command::Quad(point(end, inner / (end - ia).cos()), point(ia, inner)),
+            Command::Arc {
+                center,
+                radius: Point::new(rx * inner, ry * inner),
+                start: ia,
+                sweep: ib - ia,
+            },
+            Command::Quad(
+                point(start, inner / (ib - start).cos()),
+                point(start, inner + is / radial_length(start)),
+            ),
+        ]);
+    } else if sweep < PI {
+        // The center is convex for a minor sector. On a reflex sector the
+        // exact sharp center is kept, rather than rounding outside the shape.
+        let trim = corner.min(rx.min(ry) * 0.45);
+        commands.extend([
+            Command::Line(point(end, trim / radial_length(end))),
+            Command::Quad(center, point(start, trim / radial_length(start))),
+        ]);
+    } else {
+        commands.push(Command::Line(center));
+    }
+    commands.extend([
+        Command::Line(point(start, 1. - ds / radial_length(start))),
+        Command::Quad(point(start, 1. / (os - start).cos()), point(os, 1.)),
+        Command::Close,
+    ]);
+    Path {
+        commands,
+        ..Path::default()
+    }
+}
+
 /// Circular fillets on a closed polygon. Each corner consumes at most half of
 /// either incident edge, so adjacent fillets cannot cross. Concave corners
 /// retain their opposite winding instead of turning into convex bulges.
