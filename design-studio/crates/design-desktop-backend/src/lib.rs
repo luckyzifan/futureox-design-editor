@@ -137,7 +137,8 @@ impl BackendError {
             "WORKSPACE_DELETED" => "deleted",
             futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
             | futureox_design_foundation::error_codes::FRAME_TOO_LARGE
-            | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT => {
+            | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT
+            | sketch_file::SKETCH_ARCHIVE_TOO_LARGE => {
                 "payload_too_large"
             }
             "INVALID_REQUEST"

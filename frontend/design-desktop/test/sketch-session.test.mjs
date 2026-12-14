@@ -1,6 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { resultError } from '../src/security.mjs'
 import { SketchSessionHost } from '../src/sketch-session.mjs'
+
+test('native Sketch size rejection gives a localized alternate open route and leaves no pending session', async () => {
+  const code = 'SKETCH_ARCHIVE_TOO_LARGE'
+  const error = Object.assign(new Error('/private/oversize.sketch'), { code })
+  const window = { isDestroyed: () => false }
+  let picks = 0
+  const host = new SketchSessionHost(async method => {
+    assert.equal(method, 'sketch.session.open', 'a rejected admission does not need an outcome probe')
+    throw error
+  }, {
+    showOpenDialog: async () => ++picks === 1
+      ? { canceled: false, filePaths: ['/private/oversize.sketch'] }
+      : { canceled: true, filePaths: [] },
+  }, () => window)
+  await assert.rejects(host.open(), { code })
+  assert.deepEqual(await host.open(), { status: 'cancelled' })
+  assert.match(resultError(error, 'en').message, /64 MiB.*Open large JSON \/ Sketch.*on demand/)
+  assert.match(resultError(error, 'zh-CN').message, /64 MiB.*打开大型 JSON \/ Sketch.*按需/)
+})
+
 test('native session bridge fences ownership and confirms discard after a lost rename reply', async () => {
   const window = { isDestroyed: () => false }, calls = []
   let native, confirmations = 0, confirm = 0, loseReply = true

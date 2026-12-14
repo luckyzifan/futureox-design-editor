@@ -731,12 +731,7 @@ fn dispatch(
                 .status(parse_params(params)?)
                 .map_err(|e| BackendError::new("SKETCH_SESSION_FAILED", e))?,
         ),
-        "sketch.session.open" => output(
-            backend
-                .sketch_sessions
-                .open(parse_params(params)?, cancel)
-                .map_err(|e| BackendError::new("SKETCH_SESSION_FAILED", e))?,
-        ),
+        "sketch.session.open" => output(backend.sketch_sessions.open(parse_params(params)?, cancel)?),
         "sketch.session.rename" => output(
             backend
                 .sketch_sessions
@@ -751,10 +746,7 @@ fn dispatch(
         ),
         "sketch.inspect" => {
             let request = parse_params::<crate::sketch_inspect::InspectRequest>(params)?;
-            output(
-                crate::sketch_inspect::inspect(request, cancel)
-                    .map_err(|message| BackendError::new("SKETCH_ADMISSION_FAILED", message))?,
-            )
+            output(crate::sketch_inspect::inspect(request, cancel)?)
         }
         "video.encode" => encode_video(params, cancel),
         "health" => {
