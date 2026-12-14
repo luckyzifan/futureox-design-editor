@@ -102,7 +102,6 @@ function snapshot(input) {
   return next
 }
 
-
 /** Serve only the window entry and static renderer assets. */
 function bundled(url) {
   if (!isAppResource(url)) return false
