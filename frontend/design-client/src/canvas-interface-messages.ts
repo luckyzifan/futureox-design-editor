@@ -57,6 +57,8 @@ const phrases = {
   eyedropperSample: ['点击取样', 'Click to sample'],
   vertexCount: ['拖动调整顶点数量', 'Drag to change the point count'],
   starInner: ['拖动调整星形内半径', 'Drag to change the star inner radius'],
+  lineEndpointStart: ['拖动调整直线起点', 'Drag to move the line start'],
+  lineEndpointEnd: ['拖动调整直线终点', 'Drag to move the line end'],
 } as const
 const catalog = (column: 0 | 1) => Object.fromEntries(Object.entries(phrases).map(([key, pair]) => [key, pair[column]])) as { readonly [K in keyof typeof phrases]: string }
 export const canvasText = { 'zh-CN': catalog(0), en: catalog(1) } as const

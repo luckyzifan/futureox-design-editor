@@ -29,6 +29,7 @@ import {
   showEllipseHandles,
   showPolygonStarHandles,
 } from './shape-control-handles'
+import { LINE_ENDPOINT_CURSOR, lineEndpointVertices } from './line-endpoint-handles'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { canUseSketchFade } from './SketchFadeSection'
 
@@ -46,6 +47,7 @@ function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
 
 export function CanvasMaterialAndShapeHandlesSvg({
   showTransformHandles,
+  showLineEndpoints,
   canTransform,
   state,
   chromeSelected,
@@ -70,6 +72,9 @@ export function CanvasMaterialAndShapeHandlesSvg({
   onStartParameter,
 }: {
   showTransformHandles: boolean
+  /** The selected layer is a two-point line/arrow: show its free endpoints
+   * instead of the 2D transform frame. */
+  showLineEndpoints: boolean
   canTransform: boolean
   state: Omit<EditorState, 'view'>
   chromeSelected: readonly { id: string; matrix: Matrix }[]
@@ -97,6 +102,36 @@ export function CanvasMaterialAndShapeHandlesSvg({
 }) {
   return (
     <>
+      {showLineEndpoints && chromeSelected.length === 1 && (() => {
+        const n = chromeDocument.nodes[chromeSelected[0].id]
+        const endpoints = lineEndpointVertices(n)
+        if (!endpoints) return null
+        const beginLineEndpoint = (event: React.PointerEvent, parameter: 'lineStart' | 'lineEnd', history: string) => {
+          event.stopPropagation()
+          onStartParameter(event, undefined, n.id)
+          if (dragRef.current?.kind === 'parameter') {
+            dragRef.current.parameter = parameter
+            dragRef.current.gestureCursor = LINE_ENDPOINT_CURSOR
+            editor.begin(history)
+          }
+        }
+        return ([
+          ['start', 'Start', endpoints.start, 'lineStart', chromeCopy.lineEndpointStart, '拖动调整直线起点'],
+          ['end', 'End', endpoints.end, 'lineEnd', chromeCopy.lineEndpointEnd, '拖动调整直线终点'],
+        ] as const).map(([endpoint, field, vertex, parameter, title, history]) => {
+          const p = apply(chromeSelected[0].matrix, vertex)
+          return <g key={endpoint} data-line-endpoint={endpoint} data-node-id={n.id}>
+            <circle data-testid={`shape-line${field}-hit`} cx={p.x} cy={p.y} r={11 / zoom}
+              fill="transparent" stroke="none" style={{ cursor: LINE_ENDPOINT_CURSOR }}
+              onPointerDown={event => beginLineEndpoint(event, parameter, history)} />
+            <circle data-testid={`shape-line${field}-handle`} data-node-id={n.id}
+              cx={p.x} cy={p.y} r={5 / zoom} fill="white" stroke={selectionColor} strokeWidth={1 / zoom}
+              style={{ cursor: LINE_ENDPOINT_CURSOR, pointerEvents: 'none' }}>
+              <title>{title}</title>
+            </circle>
+          </g>
+        })
+      })()}
       {showTransformHandles &&
         state.tool !== 'scale' &&
         chromeSelected.length === 1 &&

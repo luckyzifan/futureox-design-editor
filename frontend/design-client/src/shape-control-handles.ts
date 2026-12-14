@@ -4,6 +4,11 @@ import type { EllipseArc, Point } from './model'
 /** Full turn. A closed ellipse is this sweep with no inner hole. */
 const TAU = Math.PI * 2
 
+/** Figma keeps a closed ellipse's arc point at 75% of the right radius. The
+ * old outer-edge point overlapped the `x = width` resize handle and sat on the
+ * contour, so entering the handle cleared hover and unmounted it mid-approach. */
+const CLOSED_ARC_HANDLE_RADIUS = 0.75
+
 export type EllipseHandleField = 'arcStart' | 'arcSweep' | 'arcInner'
 
 export type EllipseHandle = { field: EllipseHandleField; point: Point }
@@ -41,7 +46,7 @@ export function ellipseHandlePoints(
   const sweep = arc?.sweepAngle ?? TAU
   const inner = arc?.innerRadius ?? 0
   const gap = Number.isFinite(minGap) && minGap > 0 ? minGap : 14
-  if (closed) return [{ field: 'arcSweep', point: onEllipse(width, height, start + sweep, 1) }]
+  if (closed) return [{ field: 'arcSweep', point: onEllipse(width, height, start + sweep, CLOSED_ARC_HANDLE_RADIUS) }]
   const sweepPoint = onEllipse(width, height, start + sweep, 1)
   let startPoint = onEllipse(width, height, start, 1)
   for (const radius of [1, 0.72, 0.48]) {
@@ -59,6 +64,23 @@ export function ellipseHandlePoints(
     { field: 'arcSweep', point: sweepPoint },
     { field: 'arcInner', point: innerPoint },
   ]
+}
+
+/** Direct hit test for the visible ellipse controls. Hover routing uses it so
+ * the closed sweep point survives the approach even when the ellipse has no
+ * fill and the contour hit test would otherwise clear the selected layer. */
+export function ellipseHandleHit(
+  width: number,
+  height: number,
+  arc: { startAngle: number; sweepAngle: number; innerRadius: number } | undefined,
+  closed: boolean,
+  local: Point,
+  radius: number,
+  minGap = 14,
+): boolean {
+  if (!Number.isFinite(local.x) || !Number.isFinite(local.y) || !(radius > 0)) return false
+  return ellipseHandlePoints(width, height, arc, closed, minGap)
+    .some(handle => Math.hypot(local.x - handle.point.x, local.y - handle.point.y) <= radius)
 }
 
 /** Polygon/star corner handle: the point moves down as the radius grows, so a
