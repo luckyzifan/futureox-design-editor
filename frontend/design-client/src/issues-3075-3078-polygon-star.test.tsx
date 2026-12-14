@@ -121,3 +121,56 @@ test('#3075 a four-sided polygon keeps the count handle hovered past the contour
   await flush()
   expect(mount.querySelector('[data-testid="shape-points-handle"]')).not.toBeNull()
 })
+
+const rotatedTransforms = [
+  ['90° rotation', [0, 1, -1, 0, 200, 50]],
+  ['vertical flip', [1, 0, 0, -1, 40, 140]],
+  ['180° rotation', [-1, 0, 0, -1, 300, 200]],
+] as const
+
+async function beginHandle(testid: string) {
+  const handle = mount.querySelector<SVGCircleElement>(`[data-testid="${testid}"]`)
+  expect(handle, testid).not.toBeNull()
+  const x = Number(handle!.getAttribute('cx')), y = Number(handle!.getAttribute('cy'))
+  await act(async () => pointer('pointerdown', x, y, {}, handle!))
+  return { x, y }
+}
+async function endHandle(x: number, y: number) {
+  await act(async () => pointer('pointerup', x, y))
+}
+function localAxis(m: readonly number[], localY: number): { dx: number; dy: number } {
+  return { dx: m[2] * localY, dy: m[3] * localY }
+}
+
+for (const [name, transform] of rotatedTransforms) {
+  test(`#3076 corner-radius drag follows the node transform under ${name}`, async () => {
+    const polygon = polygonAt(0, 0, 100, 100, 3)
+    polygon.transform = [...transform]
+    polygon.cornerRadius = 10
+    await render([polygon])
+    await act(async () => editor.select([polygon.id]))
+    await act(async () => editor.hoverLayer(polygon.id, 'canvas'))
+    const { x, y } = await beginHandle('shape-cornerRadius-handle')
+    // The authored handle moves along local +Y as the radius grows.
+    const step = localAxis(transform, 10)
+    await act(async () => pointer('pointermove', x + step.dx, y + step.dy))
+    await flush()
+    expect(editor.state.doc.nodes[polygon.id].cornerRadius).toBeCloseTo(20, 6)
+    await endHandle(x + step.dx, y + step.dy)
+  })
+
+  test(`#3076 point-count drag follows the node transform under ${name}`, async () => {
+    const polygon = polygonAt(0, 0, 100, 100, 3)
+    polygon.transform = [...transform]
+    await render([polygon])
+    await act(async () => editor.select([polygon.id]))
+    await act(async () => editor.hoverLayer(polygon.id, 'canvas'))
+    const { x, y } = await beginHandle('shape-points-handle')
+    // Two count steps need 24 authored units opposite local +Y.
+    const step = localAxis(transform, -24)
+    await act(async () => pointer('pointermove', x + step.dx, y + step.dy))
+    await flush()
+    expect(editor.state.doc.nodes[polygon.id].points).toBe(5)
+    await endHandle(x + step.dx, y + step.dy)
+  })
+}
