@@ -94,7 +94,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
-import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
+import { clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 
@@ -116,7 +116,7 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
-import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName } from './model'
+import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
 import { imageData } from './persistence'
@@ -259,7 +259,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (state.frameCrop && uiMode !== 'sketch') editor.set({ frameCrop: null })
   }, [editor, state.frameCrop, uiMode])
   useEffect(() => { editor.applyPencilLayout(uiMode) }, [editor, uiMode])
-  useEffect(() => { if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor) }, [editor, state.tool])
+  useEffect(() => {
+    if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor)
+    if (state.tool !== 'polygon') clearSketchTriangleMode(editor)
+  }, [editor, state.tool])
   const chromeCopy = canvasText[locale]
   const blurEditActive = useRef(false)
   const exitBlurEditor = useRef(onExitBlurEdit)
@@ -1105,6 +1108,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (kind === 'rectangle' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchRoundedRectangleMode(editor)) {
       seed.radii = [8, 8, 8, 8]
       seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
+    }
+    // The Sketch Triangle preset rides on the polygon tool; the shape itself
+    // still comes from the same drag gesture as every other shape tool.
+    if (kind === 'polygon' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchTriangleMode(editor)) {
+      seed.points = 3
+      seed.name = locale === 'en' ? 'Triangle' : '三角形'
     }
     if (kind === 'text' && interfacePreference.getSnapshot().uiMode === 'figma') {
       seed.fontSize = 12
@@ -5332,7 +5341,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
       const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey }, true)!
       if (d.creationTool === 'graphic') n.name = locale === 'en' ? 'Graphic' : '图形'
-      else n.name = defaultNodeName(n.kind, locale)
+      // A preset tool may name its layer before the drag (Triangle, Rounded
+      // Rectangle); only replace the generated kind name with the locale form.
+      else if (isDefaultNodeName(n.kind, n.name)) n.name = defaultNodeName(n.kind, locale)
       if (d.creationTool === 'text') {
         // The text tool opens an empty editing surface. A placeholder would
         // commit as a visible ghost when Escape cancels the edit.

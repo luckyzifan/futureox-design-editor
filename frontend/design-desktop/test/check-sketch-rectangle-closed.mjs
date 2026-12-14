@@ -54,6 +54,13 @@ try {
 
   await page.getByRole('button', { name: /^(置入|Insert)$/ }).click()
   await page.getByRole('menuitem', { name: /^(圆角矩形|Rounded Rectangle)$/ }).click()
+  // The menu arms the rounded-rectangle draw tool, as in Sketch; the layer
+  // comes from the drag below rather than a default-size placement.
+  const createBox = await canvas.boundingBox()
+  await page.mouse.move(createBox.x + 120, createBox.y + 120)
+  await page.mouse.down()
+  await page.mouse.move(createBox.x + 266, createBox.y + 229, { steps: 6 })
+  await page.mouse.up()
   const inspector = page.locator('[data-workspace-host="sketch-inspector"]')
   const commit = async (label, value) => {
     const input = inspector.getByRole('spinbutton', { name: label, exact: true })

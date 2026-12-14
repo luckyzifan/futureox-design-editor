@@ -8,8 +8,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { regularShapeCornerRadiusLimit, regularShapeCountHandlePoint, regularShapePoints } from './geometry'
+import { isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { Inspector } from './Inspector'
 import { PendingEditContext } from './pending-edit-context'
+import { SketchWindowTools } from './SketchWindowTools'
 import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignDocument, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
@@ -242,3 +244,65 @@ for (const uiMode of ['figma', 'sketch'] as const) {
   })
 }
 
+
+test('#3078 Sketch Triangle and Rounded Rectangle menu commands arm drag creation', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const existing = node('rectangle', 20, 20, 60, 40)
+  const doc = blank('sketch shape tools'); doc.schemaVersion = 7
+  doc.nodes = { [existing.id]: existing }; doc.pages[0].children = [existing.id]
+  editor.load(doc)
+  editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false, tool: 'select' })
+  const noop = () => {}
+  await act(async () => {
+    root.render(<>
+      <SketchWindowTools editor={editor} disabled={false} onPresets={noop} onImages={noop}
+        onSystems={noop} onShapeBuilder={noop} onSection={noop} onEditText={noop} />
+      <Canvas editor={editor} />
+    </>)
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  })
+  host().focus()
+  const menuItem = async (name: string) => {
+    await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')
+    expect(menu, name).not.toBeNull()
+    const item = [...menu!.querySelectorAll('button')].find(button => button.textContent === name)
+    expect(item, name).not.toBeNull()
+    await act(async () => item!.click())
+  }
+
+  await menuItem('三角形')
+  expect(editor.state.tool).toBe('polygon')
+  expect(isSketchTriangleMode(editor)).toBe(true)
+  expect(editor.state.doc.pages[0].children).toEqual([existing.id])
+
+  await act(async () => pointer('pointerdown', 200, 200))
+  await act(async () => pointer('pointermove', 300, 280))
+  await flush()
+  const triangleGhost = mount.querySelector('[data-testid="creation-fill"]')
+  expect(triangleGhost).not.toBeNull()
+  await act(async () => pointer('pointerup', 300, 280))
+  const triangle = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(triangle.kind).toBe('polygon')
+  expect(triangle.points).toBe(3)
+  expect(triangle.name).toBe('三角形')
+  expect(triangle.width).toBe(100)
+  expect(triangle.height).toBe(80)
+  // Sketch shape tools are one-shot: the drag ends back on the select tool.
+  expect(editor.state.tool).toBe('select')
+
+  await menuItem('圆角矩形')
+  expect(editor.state.tool).toBe('rectangle')
+  expect(isSketchRoundedRectangleMode(editor)).toBe(true)
+  expect(editor.state.doc.pages[0].children).toHaveLength(2)
+
+  await act(async () => pointer('pointerdown', 200, 320))
+  await act(async () => pointer('pointermove', 320, 400))
+  await flush()
+  await act(async () => pointer('pointerup', 320, 400))
+  const rounded = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(rounded.kind).toBe('rectangle')
+  expect(rounded.radii).toEqual([8, 8, 8, 8])
+  expect(rounded.name).toBe('圆角矩形')
+  expect(editor.state.tool).toBe('select')
+})
