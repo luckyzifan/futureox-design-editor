@@ -103,7 +103,7 @@ const RECLAIM_BATCH_RESOURCES = 64
 /** Past this share a completed checkpoint also drops least-recently-used
  * images; they reload through the same deterministic decoder when sampled
  * again, so no pixel value can change. */
-import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, containsRect, gaussianRadii, isLevelKey, isSamplingFieldOverGuardError, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rgb, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sketchBackdropReach, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
+import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, containsRect, gaussianRadii, isLevelKey, isSamplingFieldOverGuardError, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rgb, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
 } from './renderer-surface-math'
 export {
   gaussianRadii, isSamplingFieldOverGuardError, mipLevelsFor, rotatedLocalCaptureRect,
@@ -658,6 +658,18 @@ export class GpuRenderer {
   private async interactionBackdropDisplay(n: GpuNode, backdrop: Surface, sigma: number): Promise<Surface> {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const effect = backdropEffect(n.effects)
+    const frost = effect && sketchFrostAperture(effect, n)
+    if (effect && frost) {
+      await this.reclaimForSurface(frost)
+      this.checkFrameCurrent()
+      const input = this.copy(backdrop, frost)
+      try {
+        return await this.filterBackdropEffect(input, n, effect, false)
+      } catch (error) {
+        this.release(input)
+        throw error
+      }
+    }
     if (effect?.sketchBackdrop || effect?.gradientBlur?.sketch) {
       const [x, y, w, h] = n.backdropBox ?? [n.rect.x, n.rect.y, n.rect.w, n.rect.h]
       const capture = rect(x, y, w, h)
@@ -5283,7 +5295,8 @@ export class GpuRenderer {
           !this.driver.managed && n.captureReplay && n.glassShape && evaluatedGlass(backgrounds[0])
         const cropped = backgrounds.every((e) => e.kind === 'background-blur')
         const box = n.backdropBox
-        const capture = cropped && box ? rect(box[0], box[1], box[2], box[3]) : n.rect
+        const capture = cropped && box ? rect(box[0], box[1], box[2], box[3])
+          : sketchFrostAperture(backgrounds[0], n) ?? n.rect
         if (!replay) { await this.reclaimForSurface(capture); this.checkFrameCurrent() }
         let background = replay ? undefined : n.rotatedBackdropBounds
           ? this.run(26, capture, opticalInputs ?? targets, u => this.setBackdropCapture(n, false, u))
@@ -5622,7 +5635,8 @@ export class GpuRenderer {
     const cropped = fx.kind === 'background-blur', box = n.backdropBox
     const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
     const resolvedGlass = evaluatedGlass(fx)
-    let capture = cropped && box ? rect(box[0], box[1], box[2], box[3]) : n.rect
+    let capture = cropped && box ? rect(box[0], box[1], box[2], box[3])
+      : sketchFrostAperture(fx, n) ?? n.rect
     if (!cropped && resolvedGlass && !fx.sketchBackdrop && !this.scene.disableSparseGlass && !n.opaqueCoverage && n.fill.count && !n.captureReplay &&
         this.driver.name==='webgpu' && this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
         !this.scene.softwareRaster && !this.scene.displayFilters && !this.scene.interactionRetained &&
@@ -7092,7 +7106,8 @@ export class GpuRenderer {
     // Match Effect::sketch_backdrop_sigma for both Sketch backdrop modes.
     if (effect?.gradientBlur?.sketch) return this.sketchBlurRamp(input, node, effect, radius * Math.SQRT2 * 0.75, true)
     if (effect?.sketchBackdrop) {
-      return this.blur(input, radius * Math.SQRT2, true, false, false, true, false, true)
+      const sketchSigma = effect.kind === 'glass' ? effect.radius * scale(node.matrix) : radius * Math.SQRT2
+      return this.blur(input, sketchSigma, true, false, false, true, false, true)
     }
     const backdrop = node.blend === 'normal' ? backdropEffect(node.effects || []) : undefined
     const displayEligible = backdrop?.kind === 'background-blur' && !backdrop.gradientBlur &&

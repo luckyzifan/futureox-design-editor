@@ -255,7 +255,7 @@ export async function filterBackdropEffect(this: GpuRendererHost, background: Su
     }
     const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
     const blurred = fx.sketchBackdrop && fx.kind === 'glass'
-      ? this.blur(background, fx.radius * scale(n.matrix) * Math.SQRT2, true, false, false, true, false, true)
+      ? this.blur(background, fx.radius * scale(n.matrix), true, false, false, true, false, true)
       : cropped
         ? await this.blurBackdropRegion(background, sigma, n)
         : this.blur(background, sigma, false)
