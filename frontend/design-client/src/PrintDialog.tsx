@@ -77,6 +77,14 @@ export function PrintDialog({
   )
   const dims = useMemo(() => pageDimensionsMm(setup), [setup])
   const desktop = desktopBridge()
+  // The host PDF save can outlive its UI. Let the user close the dialog while
+  // it is pending: abort is best-effort for local rendering, and the unmount
+  // cleanup ignores any late host reply (#2978).
+  const dismiss = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    onClose()
+  }, [onClose])
 
   useEffect(() => () => {
     abortRef.current?.abort()
@@ -217,7 +225,7 @@ export function PrintDialog({
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget) dismiss()
       }}
     >
       <section
@@ -228,7 +236,7 @@ export function PrintDialog({
         aria-label={mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印文档', 'Print Document')}
         tabIndex={-1}
         style={{ width: 'min(620px, 94vw)', maxHeight: 'min(740px, 92vh)' }}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, dismiss)}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -241,9 +249,8 @@ export function PrintDialog({
             ref={closeButton}
             type="button"
             className="dialog-close-btn"
-            disabled={busy}
             aria-label={tx('关闭打印对话框', 'Close print dialog')}
-            onClick={onClose}
+            onClick={dismiss}
           >
             ×
           </button>
@@ -486,7 +493,7 @@ export function PrintDialog({
             {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="dialog-btn" onClick={dismiss}>
               {tx('取消', 'Cancel')}
             </button>
             {mode === 'page-setup' ? (

@@ -1153,3 +1153,10 @@
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-1) { display: none; }
 }
+
+/* Sketch text metrics use one full-width row per control. The shared two-column
+   grid left the letter-spacing label less than one glyph wide and the native
+   select clipped long style names (#2989, #2990). */
+.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-metrics {
+  grid-template-columns: minmax(0, 1fr);
+}

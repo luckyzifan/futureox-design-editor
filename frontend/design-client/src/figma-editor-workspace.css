@@ -2037,3 +2037,10 @@
   border-top: 1px solid var(--workspace-border, #e6e6e6);
   margin: 0;
 }
+
+/* A style name such as "Regular (v2.000)" needs the full inspector row. The
+   former style+size columns clipped it under the select arrow on Linux
+   (#2989); stack the two controls instead. */
+.figma-type-weight-size {
+  grid-template-columns: minmax(0, 1fr);
+}

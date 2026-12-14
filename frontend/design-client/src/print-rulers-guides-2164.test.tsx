@@ -188,6 +188,33 @@ test('PrintDialog invokes desktop printDocument & PDF with progress bar cleanup,
   expect(document.querySelector('[data-print-portal="true"]')).toBeNull()
 })
 
+test('a pending print PDF leaves Cancel and Close usable (#2978)', async () => {
+  const editor = makeEditor(true)
+  const sheets = collectPrintableSheets(editor.state.doc, editor.state.page, [], 'page-frames')
+  const printDocument = vi.fn(() => new Promise<never>(() => {}))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: { version: 1, printDocument, setProgressBar: async () => ({ status: 'ok' }) },
+  })
+  const onClose = vi.fn()
+  const stubRender = vi.fn(async (plan: (typeof sheets)[number]) => ({
+    id: plan.id, title: plan.title, pageName: plan.pageName,
+    dataUrl: 'data:image/png;base64,AA==', width: plan.width, height: plan.height,
+  }))
+  await act(async () => {
+    root.render(<PrintDialog editor={editor} initialMode="print" onClose={onClose} renderSheet={stubRender} />)
+  })
+  const pdfBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '存储为 PDF…')!
+  await act(async () => { pdfBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  expect(printDocument).toHaveBeenCalledTimes(1)
+  const close = document.querySelector<HTMLButtonElement>('.dialog-close-btn')!
+  const cancel = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '取消')!
+  expect(close.disabled).toBe(false)
+  expect(cancel.disabled).toBe(false)
+  await act(async () => { cancel.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
 test('ruler origin drag & double-click reset work in both Figma and Sketch modes and reflect in ticks & commands', async () => {
   const editor = makeEditor(false)
   editor.set({ rulers: true })
