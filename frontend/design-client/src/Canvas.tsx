@@ -4386,7 +4386,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     // Rotation follows from the node's own paint. A framebuffer crop bakes
     // encoded alpha and drops pixels that sit outside the viewport.
-    if (d.kind === 'rotate') { placeRotationSource(d, matrix, screen, degrees); return }
+    if (d.kind === 'rotate') {
+      // A page-level frame is a composition of its children, not an opaque
+      // leaf. Its captured tile certifies only the pixels that existed when
+      // the gesture began: a platform whose compositor does not replay the
+      // tile's new transform leaves the frame itself upright while the
+      // selection polygon follows. Keep the CPU vector presentation
+      // authoritative during the whole gesture so the painted scene carries
+      // the same published transform the inspector and release commit use.
+      const source = d.sourceDocument || state.doc
+      const node = d.ids.length === 1 ? source.nodes[d.ids[0]] : undefined
+      if (uiMode === 'figma' && !gpuPreviewAvailable && vectorPreviewSupported &&
+          node?.kind === 'frame' && node.children.length > 0) {
+        dropGestureFollow()
+        return
+      }
+      placeRotationSource(d, matrix, screen, degrees)
+      return
+    }
     if (d.duplicating || !host.current) { dropGestureFollow(); return }
     if (gestureFollow.current?.holding) dropGestureFollow()
     let layer = gestureFollow.current

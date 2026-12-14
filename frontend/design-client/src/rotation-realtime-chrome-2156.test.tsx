@@ -354,6 +354,46 @@ test.each(['ellipse', 'text', 'vector', 'group', 'rounded-effects'] as const)(
   },
 )
 
+test('CPU frame rotation paints the published live transform, not only the captured selection tile', async () => {
+  boundary.withReadyCanvas = true
+  const a = node('rectangle', 10, 10, 50, 40)
+  const b = node('rectangle', 60, 90, 60, 40)
+  const frame = node('frame', 80, 80, 200, 180)
+  frame.children = [a.id, b.id]
+  const before = await mountScene([frame, a, b], { roots: [frame.id], rasterProfile: 'analytic' })
+  await act(async () => editor.select([frame.id]))
+  const handle = mount.querySelector<HTMLElement>('[data-testid="rotate-corner-1"]')!
+  const start = { x: Number(handle.dataset.anchorX), y: Number(handle.dataset.anchorY) }
+  const center = { x: 180, y: 170 }
+
+  await act(async () => pointer('pointerdown', start.x, start.y, handle))
+  const pt = turn(start, center, 35)
+  await act(async () => pointer('pointermove', pt.x, pt.y))
+  await flushFrames()
+
+  // On the CPU presentation the rotated frame must be painted by the live
+  // document scene, not a captured leaf tile that can leave the frame itself
+  // upright while only its selection polygon follows the pointer.
+  expect(mount.querySelector('[data-testid="rotation-composite-preview"]')).toBeNull()
+  expect(mount.querySelector('[data-testid="rotation-source-paint"]')).toBeNull()
+  const paint = mount.querySelector<HTMLElement>('[data-testid="canvas-edit-preview"]')!
+  expect(paint.dataset.active).toBe('true')
+  expect(paint.style.visibility).toBe('visible')
+  const frameGroup = paint.querySelector<SVGGElement>(`[data-edit-node="${frame.id}"]`)
+  expect(frameGroup).not.toBeNull()
+  const painted = frameGroup!.getAttribute('transform')!
+  const live = editor.state.doc.nodes[frame.id].transform
+  expect(live[1]).not.toBe(0)
+  expect(live[2]).not.toBe(0)
+  expect(painted).toBe(`matrix(${live.join(' ')})`)
+
+  await act(async () => pointer('pointerup', pt.x, pt.y))
+  expect(editor.state.doc.nodes[frame.id].transform).toEqual(live)
+  await presentExact(editor.state.doc)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
 test('multi-selection composited rotation lifts independent sprites, rotates member outlines, settles exact, and undoes cleanly', async () => {
   boundary.withReadyCanvas = true
   const a = node('ellipse', 80, 100, 80, 60)
