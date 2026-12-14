@@ -312,6 +312,20 @@
     border: 0; border-radius: 14px; background: #f8f8f8;
   }
   .sketch-constraint-box .edge-center { background: #767679; color: white; }
+  /* Fixed-size toggles sit in the two free corners of the pin box, clear of the
+     edge pins and Auto Pin. Unpositioned, they flowed over the top pin (#2933). */
+  .sketch-constraint-box > .pin-sizing-toggle {
+    position: absolute; top: 4px; width: 14px; height: 14px; padding: 0;
+    display: grid; place-items: center; border: 0; border-radius: 4px;
+    font-size: 9px; font-weight: 600; line-height: 1;
+    color: var(--workspace-muted); background: var(--workspace-panel);
+    box-shadow: inset 0 0 0 1px var(--workspace-border);
+    &:hover:not(:disabled) { color: var(--workspace-text); background: var(--workspace-hover); }
+    &[aria-pressed="true"] { color: var(--workspace-text); box-shadow: inset 0 0 0 1px var(--workspace-muted); }
+    &:disabled { cursor: default; }
+  }
+  .sketch-constraint-box > .pin-sizing-width { left: 4px; }
+  .sketch-constraint-box > .pin-sizing-height { right: 4px; }
   .inspector .geometry-dimensions:not(.geometry-multiple-dimensions) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) 30px 30px; gap: 10px;
   }

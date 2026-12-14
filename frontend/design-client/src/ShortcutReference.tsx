@@ -226,7 +226,9 @@ function ShortcutDock() {
       {visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${id}-${value}`} tabIndex={activeTab === value ? 0 : -1}
         aria-controls={`${id}-panel`} aria-selected={activeTab === value} onClick={() => setTab(value)}>{text[value]}</button>)}
     </div>
-    <div className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
+    {/* Keyed per tab: the list is one scroll container, so without a remount a
+        tab opened after scrolling another tab starts half a row down (#2910). */}
+    <div key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
       {activeTab === 'layout' ? <label>{text.keyboard}<select value={figmaKeyboardLayout}
         onChange={event => interfacePreference.set({ figmaKeyboardLayout: event.currentTarget.value as FigmaKeyboardLayout })}>
         <option value="us-qwerty">US QWERTY</option>
