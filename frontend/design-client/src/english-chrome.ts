@@ -530,6 +530,7 @@ const phrases: Record<string, string> = {
   "已保存到本机助手，密钥不会出现在列表里。": "Saved to the local assistant. The secret is not shown in the list.",
   "已改用本机模式。不需要外部模型密钥，一键出图由本机规则直接改画布。": "Switched to local mode. No external model key is required. Generate page edits the canvas with local rules.",
   "切换连接失败": "Could not switch connection",
+  "切换连接失败，仍在使用": "Switch failed; still using",
 
   "先生成画面，再拆成独立图层。移动、缩放、透明度和图片效果均可继续编辑。": "Generate a picture first, then split it into separate layers. Move, scale, opacity and image effects stay editable.",
   "请使用桌面版连接图片服务。当前浏览器不会发送生成请求。": "Use the desktop app to connect the image service. This browser does not send generation requests.",
