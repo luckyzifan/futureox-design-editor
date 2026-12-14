@@ -386,6 +386,7 @@ pub struct PageSpec {
     pub unit: f64,
     pub contents: Vec<u32>,
     pub resources: Obj,
+    pub annots: Vec<Obj>,
 }
 
 pub struct PdfFile<'a> {
@@ -1017,11 +1018,19 @@ impl<'a> PdfFile<'a> {
         if let Some(contents_obj) = node.get("Contents").cloned() {
             self.collect_content_streams(&contents_obj, &mut contents, 0)?;
         }
+        let annots = match node.get("Annots").cloned() {
+            Some(value) => match self.resolve(&value)? {
+                Obj::Array(items) => items,
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
         out.push(PageSpec {
             geometry,
             unit,
             contents,
             resources: resources.unwrap_or(Obj::Null),
+            annots,
         });
         Ok(())
     }
@@ -1453,5 +1462,23 @@ mod tests {
         too_far.extend_from_slice(&base);
         assert!(!is_pdf_file(&too_far));
         assert!(PdfFile::new(&too_far).is_err());
+    }
+
+    #[test]
+    fn page_annots_direct_and_indirect_arrays_resolve_into_page_spec() {
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots 4 0 R >>".to_vec(),
+            b"[5 0 R]".to_vec(),
+            b"<< /Type /Annot /Subtype /Highlight /Rect [10 10 40 20] /C [1 1 0] >>".to_vec(),
+        ];
+        let pdf = build_objects_pdf("1.4", &objects);
+        let mut file = PdfFile::new(&pdf).unwrap();
+        let pages = file.pages().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].annots.len(), 1);
+        let annot = file.resolve(&pages[0].annots[0]).unwrap();
+        assert_eq!(annot.get("Subtype").and_then(Obj::name), Some("Highlight"));
     }
 }

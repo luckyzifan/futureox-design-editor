@@ -67,6 +67,11 @@ const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'PDF Helvetica 文字已转为可编辑文字，使用随包替代字体 Inter，字形和字距可能有差异': 'PDF Helvetica text was converted to editable text using the bundled Inter fallback; glyph shapes and spacing may differ.',
   'PDF 中使用未支持字体、编码或绘制模式的文字未转换': 'Some PDF text using unsupported fonts, encodings, or rendering modes was not converted.',
   'PDF 中未支持的剪裁、透明度模式、图形或图像指令未完整转换': 'Some unsupported PDF clipping, transparency, vector, or image operators were not converted completely.',
+  'PDF 中未支持的混合模式已回退为正常叠加': 'Some unsupported PDF blend modes fell back to normal compositing.',
+  'PDF 中未支持的图案平铺填充未完整转换': 'Some unsupported PDF pattern fills were not converted completely.',
+  'PDF 中部分可见批注未完整转换': 'Some visible PDF annotations were not converted completely.',
+  'SVG textPath 引用包含多段路径，已仅沿首段连续路径排布文字': 'SVG textPath target contains multiple subpaths; text was placed along the first continuous subpath.',
+  'SVG pattern 平铺数量超出上限，已跳过该图案填充': 'SVG pattern tile count exceeded the limit; the pattern fill was skipped.',
 }
 
 const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpExecArray) => string }> = [
@@ -92,6 +97,8 @@ const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpEx
   { pattern: /^SVG 文本子节点 (.+) 暂不支持，已跳过$/, format: m => `Unsupported SVG text child element <${m[1]}> was skipped.` },
   { pattern: /^SVG 文本基线 dominant-baseline=(.+) 已近似换算，请核对垂直位置$/, format: m => `SVG text baseline dominant-baseline=${m[1]} was approximated; please verify vertical alignment.` },
   { pattern: /^SVG 路径标记 <marker>（(.+)）暂不能无损导入，已保留主路径$/, format: m => `SVG path marker (${m[1]}) could not be imported losslessly; the main path was preserved.` },
+  { pattern: /^SVG vector-effect=(.+) 暂不支持无损导入，已按普通缩放描边保留$/, format: m => `SVG vector-effect=${m[1]} cannot be imported losslessly yet and was imported as a scaled stroke.` },
+  { pattern: /^SVG textPath 路径引用 (.+) 无效或为空，已跳过$/, format: m => `SVG textPath target ${m[1]} is invalid or empty and was skipped.` },
   { pattern: /^FIG 矢量 (.+) 的网络几何未能解码，已保留包围盒：(.+)$/s, format: m => `Vector network geometry for FIG layer “${m[1]}” could not be decoded (bounding box preserved): ${m[2]}` },
   { pattern: /^FIG 笔刷预设「(.+)」缺少可用轮廓$/, format: m => `FIG brush preset “${m[1]}” has no usable outline.` },
   { pattern: /^FIG 笔刷图层「(.+)」轮廓未能解码：(.+)$/s, format: m => `Outline for FIG brush layer “${m[1]}” could not be decoded: ${m[2]}` },

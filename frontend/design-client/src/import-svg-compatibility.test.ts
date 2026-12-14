@@ -188,7 +188,7 @@ test('native numeric errors reject before returning a document; existing safety/
     '<rect width="1" height="1" fill-opacity="0x0"/>', '<rect width="1" height="1" stroke="#000000" stroke-width="NaN"/>',
     '<g transform="translate()"><rect width="1" height="1"/></g>',
   ]) expect(() => importSvg(svg(content))).toThrow(/SVG/)
-  for (const content of ['<script/>', '<style/>', '<foreignObject><script>alert(1)</script></foreignObject>', '<foreignObject onclick="x()"/>', '<svg/>', '<rect onclick="x()"/>', '<rect filter="url(#blur)"/>', '<use href="https://example.invalid/a.svg#x"/>'])
+  for (const content of ['<script/>', '<style/>', '<foreignObject><script>alert(1)</script></foreignObject>', '<foreignObject onclick="x()"/>', '<svg width="-1"/>', '<rect onclick="x()"/>', '<rect filter="url(#blur)"/>', '<use href="https://example.invalid/a.svg#x"/>'])
     expect(() => importSvg(svg(content))).toThrow(/SVG/)
   expect(() => importSvg('<!DOCTYPE svg [<!ENTITY xxe "boom">]><svg/>')).toThrow(/声明/)
   expect(() => importSvg('<!DOCTYPE html><svg/>')).toThrow(/声明/)

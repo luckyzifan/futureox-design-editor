@@ -231,21 +231,25 @@ describe('#2826-3: font-size units, dominant-baseline, root <svg class>, stroke-
     expect(byName('r2').fills[0].color).toBe('#00aa55')
   })
 
-  test('preserves stroke-miterlimit on <path> and maps/warns for <marker>', () => {
+  test('preserves stroke-miterlimit on <path>, expands custom <marker> & marker-mid, round-trips fx-marker-*, and warns on missing markers', () => {
     const source = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
       <defs>
-        <marker id="arr" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
-          <path d="M0 0 L10 5 L0 10 Z"/>
+        <marker id="fx-marker-circle" markerWidth="6" markerHeight="6" refX="0" refY="0" orient="auto">
+          <circle cx="0" cy="0" r="1.5" fill="context-stroke"/>
+        </marker>
+        <marker id="fx-marker-triangle" markerWidth="6" markerHeight="6" refX="0" refY="0" orient="auto">
+          <path d="M 0 0 L -3 1.732 L -3 -1.732 Z" fill="context-stroke"/>
         </marker>
         <marker id="dot" markerWidth="6" markerHeight="6" refX="3" refY="3">
-          <circle cx="3" cy="3" r="3"/>
+          <circle cx="3" cy="3" r="3" fill="#ff0000"/>
         </marker>
         <marker id="custom" markerWidth="10" markerHeight="10">
-          <rect width="4" height="4"/><circle cx="6" cy="6" r="2"/>
+          <rect width="4" height="4" fill="#00aa00"/><circle cx="6" cy="6" r="2" fill="#0000ff"/>
         </marker>
       </defs>
-      <path id="miter" d="M10 10 L40 50 L70 10" fill="none" stroke="#111111" stroke-width="4" stroke-miterlimit="10" marker-start="url(#dot)" marker-end="url(#arr)"/>
-      <path id="custom-marker" d="M10 40 L90 40" fill="none" stroke="#222222" stroke-width="2" marker-end="url(#custom)" marker-mid="url(#dot)"/>
+      <path id="miter" d="M10 10 L40 50 L70 10" fill="none" stroke="#111111" stroke-width="4" stroke-miterlimit="10" marker-start="url(#fx-marker-circle)" marker-end="url(#fx-marker-triangle)"/>
+      <path id="custom-marker" d="M10 40 L50 40 L90 40" fill="none" stroke="#222222" stroke-width="2" marker-end="url(#custom)" marker-mid="url(#dot)"/>
+      <path id="missing-marker" d="M10 55 L90 55" fill="none" stroke="#333333" stroke-width="2" marker-end="url(#does-not-exist)"/>
     </svg>`
     const result = importSvg(source)
     const doc = validateDocument(result.document)
@@ -256,9 +260,12 @@ describe('#2826-3: font-size units, dominant-baseline, root <svg class>, stroke-
       startMarker: 'circle',
       endMarker: 'triangle',
     })
-    expect(result.warnings.some(w => w.includes('<marker>'))).toBe(true)
+    const customGroup = byName('custom-marker')
+    expect(customGroup.kind).toBe('group')
+    expect(customGroup.children.length).toBeGreaterThanOrEqual(3)
+    expect(Object.values(doc.nodes).some(n => n.kind === 'ellipse' && n.fills[0]?.color === '#ff0000')).toBe(true)
+    expect(Object.values(doc.nodes).some(n => n.kind === 'rectangle' && n.fills[0]?.color === '#00aa00')).toBe(true)
     expect(result.warnings.some(w => w.includes('marker-end'))).toBe(true)
-    expect(result.warnings.some(w => w.includes('marker-mid'))).toBe(true)
   })
 
   test('imports data:image/gif and data:image/jpg (canonicalized to image/jpeg) without placeholder, and rejects corrupted data:image/png', () => {

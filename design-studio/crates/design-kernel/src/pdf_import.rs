@@ -38,6 +38,9 @@ const MAX_NODES: u64 = 40_000;
 const MAX_GSTATE_DEPTH: usize = 256;
 const MAX_OPERANDS: usize = 65_536;
 const MAX_FORM_DEPTH: usize = 16;
+const MAX_PATTERN_DEPTH: usize = 4;
+const MAX_PATTERN_TILES: usize = 2048;
+const MAX_PAGE_ANNOTS: usize = 4096;
 const MAX_CLIP_STACK: usize = 64;
 const MAX_CMAP_ENTRIES: usize = 65_536;
 const MAX_CMAP_TOKENS: usize = 500_000;
@@ -53,11 +56,25 @@ const MAX_NETWORK_VERTICES: usize = 8000;
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
+enum BaseSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+#[derive(Clone, Copy)]
 enum Space {
     Gray,
     Rgb,
     Cmyk,
+    Pattern(Option<BaseSpace>),
     Unsupported,
+}
+
+#[derive(Clone)]
+struct PatternPaint {
+    name: String,
+    uncolored_color: Option<[f64; 3]>,
 }
 
 #[derive(Clone)]
@@ -75,6 +92,8 @@ struct GraphicsState {
     stroke: [f64; 3],
     fill_space: Space,
     stroke_space: Space,
+    fill_pattern: Option<PatternPaint>,
+    stroke_pattern: Option<PatternPaint>,
     line_width: f64,
     line_cap: u8,
     line_join: u8,
@@ -83,6 +102,7 @@ struct GraphicsState {
     dash_phase: f64,
     fill_alpha: f64,
     stroke_alpha: f64,
+    blend_mode: &'static str,
     text: TextState,
     clips: Vec<ClipPath>,
 }
@@ -96,6 +116,8 @@ impl Default for GraphicsState {
             stroke: [0., 0., 0.],
             fill_space: Space::Gray,
             stroke_space: Space::Gray,
+            fill_pattern: None,
+            stroke_pattern: None,
             line_width: 1.,
             line_cap: 0,
             line_join: 0,
@@ -104,6 +126,7 @@ impl Default for GraphicsState {
             dash_phase: 0.,
             fill_alpha: 1.,
             stroke_alpha: 1.,
+            blend_mode: "normal",
             text: TextState::default(),
             clips: Vec::new(),
         }
@@ -213,6 +236,7 @@ struct PendingTextRun {
     tracking: f64,
     fill: [f64; 3],
     fill_alpha: f64,
+    blend_mode: &'static str,
     base_matrix: Transform,
     cursor_x: f64,
     clips: Vec<ClipPath>,
@@ -938,6 +962,63 @@ const TEXT_SUBSTITUTION: &str =
     "PDF Helvetica 文字已转为可编辑文字，使用随包替代字体 Inter，字形和字距可能有差异";
 const TEXT_UNSUPPORTED: &str = "PDF 中使用未支持字体、编码或绘制模式的文字未转换";
 const GRAPHICS_UNSUPPORTED: &str = "PDF 中未支持的剪裁、透明度模式、图形或图像指令未完整转换";
+const BLEND_MODE_UNSUPPORTED: &str = "PDF 中未支持的混合模式已回退为正常叠加";
+const PATTERN_UNSUPPORTED: &str = "PDF 中未支持的图案平铺填充未完整转换";
+const ANNOTATIONS_UNSUPPORTED: &str = "PDF 中部分可见批注未完整转换";
+
+fn map_pdf_blend_mode(name: &str) -> Option<&'static str> {
+    match name {
+        "Normal" | "Compatible" => Some("normal"),
+        "Multiply" => Some("multiply"),
+        "Screen" => Some("screen"),
+        "Overlay" => Some("overlay"),
+        "Darken" => Some("darken"),
+        "Lighten" => Some("lighten"),
+        "ColorDodge" => Some("color-dodge"),
+        "ColorBurn" => Some("color-burn"),
+        "HardLight" => Some("hard-light"),
+        "SoftLight" => Some("soft-light"),
+        "Difference" => Some("difference"),
+        "Exclusion" => Some("exclusion"),
+        "Hue" => Some("hue"),
+        "Saturation" => Some("saturation"),
+        "Color" => Some("color"),
+        "Luminosity" => Some("luminosity"),
+        _ => None,
+    }
+}
+
+fn order_quad_points(pts: [Point; 4]) -> [Point; 4] {
+    fn is_convex_simple(q: [Point; 4]) -> bool {
+        let mut sign = 0.0_f64;
+        for i in 0..4 {
+            let a = q[i];
+            let b = q[(i + 1) % 4];
+            let c = q[(i + 2) % 4];
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() <= 1e-9 {
+                continue;
+            }
+            if sign == 0.0 {
+                sign = cross;
+            } else if sign * cross < 0.0 {
+                return false;
+            }
+        }
+        sign != 0.0
+    }
+    let candidates = [
+        [pts[0], pts[1], pts[3], pts[2]],
+        [pts[0], pts[1], pts[2], pts[3]],
+        [pts[0], pts[2], pts[1], pts[3]],
+    ];
+    for cand in candidates {
+        if is_convex_simple(cand) {
+            return cand;
+        }
+    }
+    candidates[0]
+}
 
 struct Runner<'a, 'f> {
     file: &'f mut PdfFile<'a>,
@@ -958,6 +1039,9 @@ struct Runner<'a, 'f> {
     next_clip_id: u64,
     active_clip_group: Option<(Vec<u64>, String, String)>,
     form_stack: Vec<u32>,
+    pattern_stack: Vec<u32>,
+    pattern_base_ctm: Transform,
+    uncolored_pattern_locked: bool,
 }
 
 impl<'a, 'f> Runner<'a, 'f> {
@@ -987,6 +1071,9 @@ impl<'a, 'f> Runner<'a, 'f> {
             next_clip_id: 0,
             active_clip_group: None,
             form_stack: Vec::new(),
+            pattern_stack: Vec::new(),
+            pattern_base_ctm: Transform::default(),
+            uncolored_pattern_locked: false,
         }
     }
 
@@ -1109,51 +1196,89 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             // color spaces and colors
             "cs" => {
-                if let [.., Operand::Name(name)] = operands {
-                    self.state.fill_space = self.space_of(name);
+                if !self.uncolored_pattern_locked
+                    && let [.., Operand::Name(name)] = operands
+                {
+                    let space = self.space_of(name);
+                    self.state.fill_space = space;
+                    if !matches!(space, Space::Pattern(_)) {
+                        self.state.fill_pattern = None;
+                    }
                 }
             }
             "CS" => {
-                if let [.., Operand::Name(name)] = operands {
-                    self.state.stroke_space = self.space_of(name);
+                if !self.uncolored_pattern_locked
+                    && let [.., Operand::Name(name)] = operands
+                {
+                    let space = self.space_of(name);
+                    self.state.stroke_space = space;
+                    if !matches!(space, Space::Pattern(_)) {
+                        self.state.stroke_pattern = None;
+                    }
                 }
             }
-            "sc" | "scn" => self.set_space_color(operands, true),
-            "SC" | "SCN" => self.set_space_color(operands, false),
+            "sc" | "scn" => {
+                if !self.uncolored_pattern_locked {
+                    self.set_space_color(operands, true);
+                }
+            }
+            "SC" | "SCN" => {
+                if !self.uncolored_pattern_locked {
+                    self.set_space_color(operands, false);
+                }
+            }
             "rg" => {
-                if let Some(n) = trailing_numbers(operands, 3) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 3)
+                {
                     self.state.fill = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.fill_space = Space::Rgb;
+                    self.state.fill_pattern = None;
                 }
             }
             "RG" => {
-                if let Some(n) = trailing_numbers(operands, 3) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 3)
+                {
                     self.state.stroke = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.stroke_space = Space::Rgb;
+                    self.state.stroke_pattern = None;
                 }
             }
             "g" => {
-                if let Some(n) = trailing_numbers(operands, 1) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 1)
+                {
                     self.state.fill = rgb_from_gray(clamp_unit(n[0]));
                     self.state.fill_space = Space::Gray;
+                    self.state.fill_pattern = None;
                 }
             }
             "G" => {
-                if let Some(n) = trailing_numbers(operands, 1) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 1)
+                {
                     self.state.stroke = rgb_from_gray(clamp_unit(n[0]));
                     self.state.stroke_space = Space::Gray;
+                    self.state.stroke_pattern = None;
                 }
             }
             "k" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 4)
+                {
                     self.state.fill = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.fill_space = Space::Cmyk;
+                    self.state.fill_pattern = None;
                 }
             }
             "K" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if !self.uncolored_pattern_locked
+                    && let Some(n) = trailing_numbers(operands, 4)
+                {
                     self.state.stroke = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.stroke_space = Space::Cmyk;
+                    self.state.stroke_pattern = None;
                 }
             }
             // path construction
@@ -1724,6 +1849,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
         let fill = self.state.fill;
         let fill_alpha = self.state.fill_alpha;
+        let blend_mode = self.state.blend_mode;
         let clips = self.state.clips.clone();
         let mut coalesced = false;
         if let Some(run) = &mut self.pending_text {
@@ -1744,6 +1870,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 && (run.tracking - tracking).abs() <= 1e-4
                 && run.fill == fill
                 && (run.fill_alpha - fill_alpha).abs() <= 1e-6
+                && run.blend_mode == blend_mode
                 && same_clips
                 && same_basis
                 && run.text.len() + decoded_text.len() <= 4096;
@@ -1780,6 +1907,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 tracking,
                 fill,
                 fill_alpha,
+                blend_mode,
                 base_matrix,
                 cursor_x: advance * scale,
                 clips,
@@ -1829,6 +1957,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.width = layout.width.max(1e-3);
         node.height = layout.height.max(1e-3);
         node.transform = transform;
+        node.blend = run.blend_mode.into();
         node.fills.push(solid_paint(run.fill, run.fill_alpha));
         if run.substituted {
             self.builder.warnings.insert(TEXT_SUBSTITUTION);
@@ -1901,8 +2030,26 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.state.dash_array = dash_array;
             self.state.dash_phase = dash_phase;
         }
-        if dict.get("BM").is_some_and(|mode| !mode.is_name("Normal"))
-            || dict.get("SMask").is_some_and(|mask| !mask.is_name("None"))
+        if let Some(bm_obj) = dict.get("BM").cloned() {
+            let resolved_bm = self.file.resolve(&bm_obj).unwrap_or(bm_obj);
+            let mapped = match &resolved_bm {
+                Obj::Name(mode) => map_pdf_blend_mode(mode),
+                Obj::Array(modes) => modes.iter().find_map(|item| {
+                    self.file
+                        .resolve(item)
+                        .ok()
+                        .and_then(|o| o.name().and_then(map_pdf_blend_mode))
+                }),
+                _ => None,
+            };
+            if let Some(blend) = mapped {
+                self.state.blend_mode = blend;
+            } else {
+                self.state.blend_mode = "normal";
+                self.builder.warnings.insert(BLEND_MODE_UNSUPPORTED);
+            }
+        }
+        if dict.get("SMask").is_some_and(|mask| !mask.is_name("None"))
             || dict.get("TR").is_some()
             || dict.get("TR2").is_some()
         {
@@ -1916,6 +2063,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             "DeviceGray" | "CalGray" | "G" => return Space::Gray,
             "DeviceRGB" | "CalRGB" | "RGB" => return Space::Rgb,
             "DeviceCMYK" | "CMYK" => return Space::Cmyk,
+            "Pattern" => return Space::Pattern(None),
             _ => {}
         }
         let Some(entry) = self.resource_entry("ColorSpace", name) else {
@@ -1933,8 +2081,18 @@ impl<'a, 'f> Runner<'a, 'f> {
                 "DeviceGray" | "CalGray" | "G" => Space::Gray,
                 "DeviceRGB" | "CalRGB" | "RGB" => Space::Rgb,
                 "DeviceCMYK" | "CMYK" => Space::Cmyk,
+                "Pattern" => Space::Pattern(None),
                 _ => Space::Unsupported,
             },
+            Obj::Array(items) if items.first().is_some_and(|o| o.is_name("Pattern")) => {
+                let base = items.get(1).and_then(|inner| match self.resolve_color_space(inner) {
+                    Space::Gray => Some(BaseSpace::Gray),
+                    Space::Rgb => Some(BaseSpace::Rgb),
+                    Space::Cmyk => Some(BaseSpace::Cmyk),
+                    _ => None,
+                });
+                Space::Pattern(base)
+            }
             Obj::Array(items) if items.first().is_some_and(|o| o.is_name("ICCBased")) => {
                 // ICCBased falls back to its component count as RGB/CMYK/gray.
                 match items.get(1).cloned() {
@@ -1958,20 +2116,38 @@ impl<'a, 'f> Runner<'a, 'f> {
     }
 
     fn set_space_color(&mut self, operands: &[Operand], fill: bool) {
-        // A trailing name operand selects a pattern; keep the current color.
-        if matches!(operands.last(), Some(Operand::Name(_))) {
-            return;
-        }
         let space = if fill {
             self.state.fill_space
         } else {
             self.state.stroke_space
         };
+        if let Some(Operand::Name(pat_name)) = operands.last() {
+            let num_ops = &operands[..operands.len() - 1];
+            let uncolored_color = match space {
+                Space::Pattern(Some(BaseSpace::Gray)) => trailing_numbers(num_ops, 1)
+                    .map(|v| rgb_from_gray(clamp_unit(v[0]))),
+                Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers(num_ops, 3)
+                    .map(|v| [clamp_unit(v[0]), clamp_unit(v[1]), clamp_unit(v[2])]),
+                Space::Pattern(Some(BaseSpace::Cmyk)) => trailing_numbers(num_ops, 4)
+                    .map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3])),
+                _ => None,
+            };
+            let paint = PatternPaint {
+                name: pat_name.clone(),
+                uncolored_color,
+            };
+            if fill {
+                self.state.fill_pattern = Some(paint);
+            } else {
+                self.state.stroke_pattern = Some(paint);
+            }
+            return;
+        }
         let count = match space {
             Space::Gray => 1,
             Space::Rgb => 3,
             Space::Cmyk => 4,
-            Space::Unsupported => return,
+            Space::Pattern(_) | Space::Unsupported => return,
         };
         let Some(values) = trailing_numbers(operands, count) else {
             return;
@@ -1984,12 +2160,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                 clamp_unit(values[2]),
             ],
             Space::Cmyk => rgb_from_cmyk(values[0], values[1], values[2], values[3]),
-            Space::Unsupported => return,
+            Space::Pattern(_) | Space::Unsupported => return,
         };
         if fill {
             self.state.fill = color;
+            self.state.fill_pattern = None;
         } else {
             self.state.stroke = color;
+            self.state.stroke_pattern = None;
         }
     }
 
@@ -2070,10 +2248,50 @@ impl<'a, 'f> Runner<'a, 'f> {
 
     fn emit_path(&mut self, op: PaintOp) -> Result<(), String> {
         self.flush_pending_text()?;
-        let mut subpaths = std::mem::take(&mut self.path);
+        let raw_subpaths = std::mem::take(&mut self.path);
         self.pen = None;
         if let Some(evenodd) = self.pending_clip.take() {
-            self.push_clip(subpaths.clone(), self.state.ctm, evenodd);
+            self.push_clip(raw_subpaths.clone(), self.state.ctm, evenodd);
+        }
+        if op.fill
+            && let Some(pat) = self.state.fill_pattern.clone()
+        {
+            let mut fill_subpaths = raw_subpaths.clone();
+            for subpath in &mut fill_subpaths {
+                subpath.closed = true;
+            }
+            fill_subpaths.retain(|s| !s.segments.is_empty());
+            if !fill_subpaths.is_empty() {
+                self.emit_pattern_fill(&fill_subpaths, op.evenodd, &pat)?;
+            }
+            if !op.stroke {
+                return Ok(());
+            }
+            // Fall through to stroke-only pass below.
+            return self.emit_path_subpaths(
+                raw_subpaths,
+                PaintOp {
+                    fill: false,
+                    stroke: true,
+                    close: op.close,
+                    evenodd: op.evenodd,
+                },
+            );
+        }
+        self.emit_path_subpaths(raw_subpaths, op)
+    }
+
+    fn emit_path_subpaths(
+        &mut self,
+        mut subpaths: Vec<Subpath>,
+        mut op: PaintOp,
+    ) -> Result<(), String> {
+        if op.stroke && self.state.stroke_pattern.is_some() {
+            self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+            op.stroke = false;
+            if !op.fill {
+                return Ok(());
+            }
         }
         // Fill (and the close-then-paint ops) implicitly close subpaths.
         if op.fill || op.close {
@@ -2126,6 +2344,310 @@ impl<'a, 'f> Runner<'a, 'f> {
             index += count;
         }
         Ok(())
+    }
+
+    fn emit_pattern_fill(
+        &mut self,
+        subpaths: &[Subpath],
+        evenodd: bool,
+        pat: &PatternPaint,
+    ) -> Result<(), String> {
+        let Some(entry) = self.resource_entry("Pattern", &pat.name) else {
+            self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+            return Ok(());
+        };
+        if let Some((pat_num, _)) = entry.reference() {
+            if self.pattern_stack.contains(&pat_num) || self.pattern_stack.len() >= MAX_PATTERN_DEPTH
+            {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let object = self.file.object(pat_num)?;
+            let dict = match &*object {
+                PdfObject::Stream { dict, .. } => dict.clone(),
+                PdfObject::Plain(dict) => dict.clone(),
+            };
+            let pattern_type = dict.get("PatternType").and_then(Obj::integer);
+            if pattern_type == Some(2) {
+                return self.emit_shading_pattern_fill(subpaths, evenodd, &dict);
+            }
+            if pattern_type != Some(1) || !matches!(&*object, PdfObject::Stream { .. }) {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let paint_type = dict.get("PaintType").and_then(Obj::integer);
+            if !matches!(paint_type, Some(1 | 2)) {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let paint_type = paint_type.unwrap();
+            if paint_type == 2 && pat.uncolored_color.is_none() {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let Some(bbox_vals) = dict.get("BBox").and_then(|o| self.resolve_numbers(o)) else {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            };
+            if bbox_vals.len() != 4 {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let (bx0, by0, bx1, by1) = (
+                bbox_vals[0].min(bbox_vals[2]),
+                bbox_vals[1].min(bbox_vals[3]),
+                bbox_vals[0].max(bbox_vals[2]),
+                bbox_vals[1].max(bbox_vals[3]),
+            );
+            if bx1 - bx0 <= 1e-6 || by1 - by0 <= 1e-6 {
+                return Ok(());
+            }
+            let x_step = dict
+                .get("XStep")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.number())
+                .map(f64::abs)
+                .filter(|v| v.is_finite() && *v > 1e-6);
+            let y_step = dict
+                .get("YStep")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.number())
+                .map(f64::abs)
+                .filter(|v| v.is_finite() && *v > 1e-6);
+            let (Some(x_step), Some(y_step)) = (x_step, y_step) else {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            };
+            let pat_matrix = match dict.get("Matrix") {
+                Some(m) => {
+                    let Some(v) = self.resolve_numbers(m).filter(|v| v.len() == 6) else {
+                        self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                        return Ok(());
+                    };
+                    Transform([v[0], v[1], v[2], v[3], v[4], v[5]])
+                }
+                None => Transform::default(),
+            };
+            let pat_to_page = self.pattern_base_ctm.concat(pat_matrix);
+            let Ok(page_to_pat) = pat_to_page.inverse() else {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            };
+            let pat_resources = match dict.get("Resources").cloned() {
+                Some(res_obj) => self.file.resolve(&res_obj).unwrap_or(Obj::Null),
+                None => Obj::Null,
+            };
+
+            // Compute path bounds in page user space, clamped to visible page bounds.
+            let mut umin = Point::new(f64::INFINITY, f64::INFINITY);
+            let mut umax = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let mut absorb_page = |p: Point| {
+                let q = self.state.ctm.point(p);
+                if q.finite() {
+                    umin.x = umin.x.min(q.x);
+                    umin.y = umin.y.min(q.y);
+                    umax.x = umax.x.max(q.x);
+                    umax.y = umax.y.max(q.y);
+                }
+            };
+            for subpath in subpaths {
+                absorb_page(subpath.start);
+                for seg in &subpath.segments {
+                    match seg {
+                        Segment::Line(p) => absorb_page(*p),
+                        Segment::Cubic { c1, c2, to } => {
+                            absorb_page(*c1);
+                            absorb_page(*c2);
+                            absorb_page(*to);
+                        }
+                    }
+                }
+            }
+            if !umin.finite() || !umax.finite() {
+                return Ok(());
+            }
+            if let Ok(inv_flip) = self.flip.inverse() {
+                let page_corners = [
+                    inv_flip.point(Point::new(0., 0.)),
+                    inv_flip.point(Point::new(self.page_size.0, 0.)),
+                    inv_flip.point(Point::new(self.page_size.0, self.page_size.1)),
+                    inv_flip.point(Point::new(0., self.page_size.1)),
+                ];
+                let pg_min_x = page_corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                let pg_min_y = page_corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                let pg_max_x = page_corners
+                    .iter()
+                    .map(|p| p.x)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let pg_max_y = page_corners
+                    .iter()
+                    .map(|p| p.y)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                umin.x = umin.x.max(pg_min_x);
+                umin.y = umin.y.max(pg_min_y);
+                umax.x = umax.x.min(pg_max_x);
+                umax.y = umax.y.min(pg_max_y);
+                if umin.x >= umax.x || umin.y >= umax.y {
+                    return Ok(());
+                }
+            }
+            let corners = [
+                page_to_pat.point(Point::new(umin.x, umin.y)),
+                page_to_pat.point(Point::new(umax.x, umin.y)),
+                page_to_pat.point(Point::new(umax.x, umax.y)),
+                page_to_pat.point(Point::new(umin.x, umax.y)),
+            ];
+            let pmin_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let pmin_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let pmax_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let pmax_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            if ![pmin_x, pmin_y, pmax_x, pmax_y].iter().all(|v| v.is_finite()) {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            }
+            let ix_lo = ((pmin_x - bx1) / x_step).floor() as i64;
+            let ix_hi = ((pmax_x - bx0) / x_step).ceil() as i64;
+            let iy_lo = ((pmin_y - by1) / y_step).floor() as i64;
+            let iy_hi = ((pmax_y - by0) / y_step).ceil() as i64;
+            let mut tile_coords = Vec::new();
+            for iy in iy_lo..=iy_hi {
+                let ty0 = by0 + iy as f64 * y_step;
+                let ty1 = by1 + iy as f64 * y_step;
+                if ty1 <= pmin_y + 1e-6 || ty0 >= pmax_y - 1e-6 {
+                    continue;
+                }
+                for ix in ix_lo..=ix_hi {
+                    let tx0 = bx0 + ix as f64 * x_step;
+                    let tx1 = bx1 + ix as f64 * x_step;
+                    if tx1 <= pmin_x + 1e-6 || tx0 >= pmax_x - 1e-6 {
+                        continue;
+                    }
+                    tile_coords.push((ix, iy));
+                    if tile_coords.len() > MAX_PATTERN_TILES {
+                        self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                        return Ok(());
+                    }
+                }
+            }
+            if tile_coords.is_empty() {
+                return Ok(());
+            }
+
+            let target_clip = ClipPath {
+                id: 0,
+                subpaths: subpaths.to_vec(),
+                ctm: self.state.ctm,
+                evenodd,
+            };
+            let Some(mask_id) = self.build_clip_mask_node(&target_clip)? else {
+                self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                return Ok(());
+            };
+            let mut group_children = vec![mask_id];
+            let bbox_subpath = Subpath {
+                start: Point::new(bx0, by0),
+                segments: vec![
+                    Segment::Line(Point::new(bx1, by0)),
+                    Segment::Line(Point::new(bx1, by1)),
+                    Segment::Line(Point::new(bx0, by1)),
+                ],
+                closed: true,
+            };
+            let mut child_pat_stack = self.pattern_stack.clone();
+            child_pat_stack.push(pat_num);
+            for (ix, iy) in tile_coords {
+                let tile_ctm = pat_to_page.concat(Transform([
+                    1.,
+                    0.,
+                    0.,
+                    1.,
+                    ix as f64 * x_step,
+                    iy as f64 * y_step,
+                ]));
+                let mut tile_runner = Runner::new(
+                    self.file,
+                    pat_resources.clone(),
+                    self.flip,
+                    self.page_size,
+                    self.builder,
+                    &mut group_children,
+                );
+                tile_runner.form_stack = self.form_stack.clone();
+                tile_runner.pattern_stack = child_pat_stack.clone();
+                tile_runner.state.ctm = tile_ctm;
+                tile_runner.pattern_base_ctm = tile_ctm;
+                if paint_type == 2 {
+                    let base_rgb = pat.uncolored_color.unwrap();
+                    tile_runner.state.fill = base_rgb;
+                    tile_runner.state.stroke = base_rgb;
+                    tile_runner.uncolored_pattern_locked = true;
+                }
+                tile_runner.push_clip(vec![bbox_subpath.clone()], tile_ctm, false);
+                tile_runner.run_stream(pat_num)?;
+                tile_runner.flush_pending_text()?;
+            }
+            if group_children.len() <= 1 {
+                return Ok(());
+            }
+            let group_id = self.builder.fresh_id()?;
+            let mut group = crate::facet::sample_node(&group_id, "group");
+            group.name = "pattern-fill".into();
+            group.width = self.page_size.0.max(1e-3);
+            group.height = self.page_size.1.max(1e-3);
+            group.transform = Transform::default();
+            group.opacity = clamp_unit(self.state.fill_alpha);
+            group.blend = self.state.blend_mode.into();
+            group.fills.clear();
+            group.strokes.clear();
+            group.children = group_children;
+            self.builder.nodes.insert(group_id.clone(), group);
+            let clips = self.state.clips.clone();
+            self.append_node(group_id, &clips, None)?;
+            return Ok(());
+        }
+        // Direct dictionary (e.g. inline PatternType 2 shading pattern).
+        if let Ok(dict) = self.file.resolve(&entry)
+            && dict.get("PatternType").and_then(Obj::integer) == Some(2)
+        {
+            return self.emit_shading_pattern_fill(subpaths, evenodd, &dict);
+        }
+        self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+        Ok(())
+    }
+
+    fn emit_shading_pattern_fill(
+        &mut self,
+        subpaths: &[Subpath],
+        evenodd: bool,
+        pat_dict: &Obj,
+    ) -> Result<(), String> {
+        let Some(shading_obj) = pat_dict.get("Shading").cloned() else {
+            self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+            return Ok(());
+        };
+        let Ok(sh_dict) = self.file.resolve(&shading_obj) else {
+            self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+            return Ok(());
+        };
+        let pat_matrix = match pat_dict.get("Matrix") {
+            Some(m) => {
+                let Some(v) = self.resolve_numbers(m).filter(|v| v.len() == 6) else {
+                    self.builder.warnings.insert(PATTERN_UNSUPPORTED);
+                    return Ok(());
+                };
+                Transform([v[0], v[1], v[2], v[3], v[4], v[5]])
+            }
+            None => Transform::default(),
+        };
+        let clip = ClipPath {
+            id: 0,
+            subpaths: subpaths.to_vec(),
+            ctm: self.state.ctm,
+            evenodd,
+        };
+        let outer_clips = self.state.clips.clone();
+        let sh_ctm = self.pattern_base_ctm.concat(pat_matrix);
+        self.draw_shading_dict(&sh_dict, clip, outer_clips, sh_ctm, PATTERN_UNSUPPORTED)
     }
 
     fn emit_chunk(&mut self, chunk: Vec<Subpath>, op: PaintOp) -> Result<(), String> {
@@ -2246,6 +2768,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.width = (max.x - min.x).max(1e-3);
         node.height = (max.y - min.y).max(1e-3);
         node.transform = transform;
+        node.blend = self.state.blend_mode.into();
         // ca/CA map into one node opacity; the higher of the two is clamped.
         let node_alpha = match (op.fill, op.stroke) {
             (true, true) => self.state.fill_alpha.min(self.state.stroke_alpha),
@@ -2317,8 +2840,26 @@ impl<'a, 'f> Runner<'a, 'f> {
             .into(),
         );
         self.builder.nodes.insert(id.clone(), node);
+        let node_rect = if !op.stroke {
+            let corners = [
+                total.point(Point::new(min.x, min.y)),
+                total.point(Point::new(max.x, min.y)),
+                total.point(Point::new(max.x, max.y)),
+                total.point(Point::new(min.x, max.y)),
+            ];
+            let x0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let y0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let x1 = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let y1 = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            [x0, y0, x1, y1]
+                .iter()
+                .all(|v| v.is_finite())
+                .then_some([x0, y0, x1, y1])
+        } else {
+            None
+        };
         let clips = self.state.clips.clone();
-        self.append_node(id, &clips, None)?;
+        self.append_node(id, &clips, node_rect)?;
         Ok(())
     }
 
@@ -2519,6 +3060,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             group.width = self.page_size.0.max(1e-3);
             group.height = self.page_size.1.max(1e-3);
             group.transform = Transform::default();
+            group.blend = "pass-through".into();
             group.fills.clear();
             group.strokes.clear();
             group.children = vec![mask_id, current];
@@ -2598,7 +3140,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                         Space::Gray => vec![0.],
                         Space::Rgb => vec![0., 0., 0.],
                         Space::Cmyk => vec![0., 0., 0., 0.],
-                        Space::Unsupported => Vec::new(),
+                        Space::Pattern(_) | Space::Unsupported => Vec::new(),
                     });
                 let c1 = dict
                     .get("C1")
@@ -2607,7 +3149,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                         Space::Gray => vec![1.],
                         Space::Rgb => vec![1., 1., 1.],
                         Space::Cmyk => vec![1., 1., 1., 1.],
-                        Space::Unsupported => Vec::new(),
+                        Space::Pattern(_) | Space::Unsupported => Vec::new(),
                     });
                 let rgb0 = Self::color_from_space(space, &c0)?;
                 let rgb1 = Self::color_from_space(space, &c1)?;
@@ -2696,6 +3238,31 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
     }
 
+    fn default_page_clip(&self) -> Option<ClipPath> {
+        let inv_flip = self.flip.inverse().ok()?;
+        let (w, h) = self.page_size;
+        if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+            return None;
+        }
+        let p0 = inv_flip.point(Point::new(0., 0.));
+        let p1 = inv_flip.point(Point::new(w, 0.));
+        let p2 = inv_flip.point(Point::new(w, h));
+        let p3 = inv_flip.point(Point::new(0., h));
+        if ![p0, p1, p2, p3].iter().all(|p| p.finite()) {
+            return None;
+        }
+        Some(ClipPath {
+            id: 0,
+            subpaths: vec![Subpath {
+                start: p0,
+                segments: vec![Segment::Line(p1), Segment::Line(p2), Segment::Line(p3)],
+                closed: true,
+            }],
+            ctm: Transform::default(),
+            evenodd: false,
+        })
+    }
+
     fn draw_shading(&mut self, name: &str) -> Result<(), String> {
         let Some(entry) = self.resource_entry("Shading", name) else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
@@ -2705,45 +3272,91 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
-        let Some(clip) = self.state.clips.last().cloned() else {
+        let (clip, outer_clips) = if let Some(last) = self.state.clips.last().cloned() {
+            (
+                last,
+                self.state.clips[..self.state.clips.len() - 1].to_vec(),
+            )
+        } else if let Some(page_clip) = self.default_page_clip() {
+            (page_clip, Vec::new())
+        } else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
         };
-        let outer_clips: Vec<ClipPath> = self.state.clips[..self.state.clips.len() - 1].to_vec();
+        let sh_ctm = self.state.ctm;
+        self.draw_shading_dict(&dict, clip, outer_clips, sh_ctm, GRAPHICS_UNSUPPORTED)
+    }
+
+    fn draw_shading_dict(
+        &mut self,
+        dict: &Obj,
+        clip: ClipPath,
+        mut outer_clips: Vec<ClipPath>,
+        sh_ctm: Transform,
+        warn_msg: &'static str,
+    ) -> Result<(), String> {
         let shading_type = dict.get("ShadingType").and_then(Obj::integer);
         if !matches!(shading_type, Some(2 | 3)) {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         }
         let shading_type = shading_type.unwrap();
         let Some(cs_obj) = dict.get("ColorSpace").cloned() else {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
         let space = self.resolve_color_space(&cs_obj);
-        if matches!(space, Space::Unsupported) {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+        if matches!(space, Space::Pattern(_) | Space::Unsupported) {
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         }
         let Some(coords) = dict.get("Coords").and_then(|o| self.resolve_numbers(o)) else {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
         let expected_coords = if shading_type == 2 { 4 } else { 6 };
         if coords.len() != expected_coords {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         }
         let sh_matrix = match dict.get("Matrix") {
             Some(m) => {
                 let Some(v) = self.resolve_numbers(m).filter(|v| v.len() == 6) else {
-                    self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                    self.builder.warnings.insert(warn_msg);
                     return Ok(());
                 };
                 Transform([v[0], v[1], v[2], v[3], v[4], v[5]])
             }
             None => Transform::default(),
         };
+        if let Some(bbox_obj) = dict.get("BBox")
+            && let Some(b) = self.resolve_numbers(bbox_obj)
+            && b.len() == 4
+        {
+            let (bx0, by0, bx1, by1) = (
+                b[0].min(b[2]),
+                b[1].min(b[3]),
+                b[0].max(b[2]),
+                b[1].max(b[3]),
+            );
+            if bx1 - bx0 > 1e-6 && by1 - by0 > 1e-6 {
+                self.next_clip_id += 1;
+                outer_clips.push(ClipPath {
+                    id: self.next_clip_id,
+                    subpaths: vec![Subpath {
+                        start: Point::new(bx0, by0),
+                        segments: vec![
+                            Segment::Line(Point::new(bx1, by0)),
+                            Segment::Line(Point::new(bx1, by1)),
+                            Segment::Line(Point::new(bx0, by1)),
+                        ],
+                        closed: true,
+                    }],
+                    ctm: sh_ctm,
+                    evenodd: false,
+                });
+            }
+        }
         let sh_domain = dict
             .get("Domain")
             .and_then(|o| self.resolve_numbers(o))
@@ -2751,11 +3364,11 @@ impl<'a, 'f> Runner<'a, 'f> {
             .map(|v| [v[0], v[1]])
             .unwrap_or([0., 1.]);
         let Some(func_obj) = dict.get("Function").cloned() else {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
         let Some(mut stops) = self.parse_shading_stops(&func_obj, space, 0) else {
-            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+            self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
         let dom_span = sh_domain[1] - sh_domain[0];
@@ -2767,7 +3380,6 @@ impl<'a, 'f> Runner<'a, 'f> {
             stops.truncate(MAX_GRADIENT_STOPS);
         }
         let prev_ctm = self.state.ctm;
-        let sh_ctm = self.state.ctm;
         let subpaths = clip.subpaths;
         let mut index = 0;
         while index < subpaths.len() {
@@ -3012,6 +3624,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.height = height;
         node.transform = transform;
         node.opacity = clamp_unit(self.state.fill_alpha);
+        node.blend = self.state.blend_mode.into();
         node.fills.push(paint);
         node.network = Some(
             (Network {
@@ -3095,6 +3708,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let saved_pen = self.pen.take();
         let saved_pending_clip = self.pending_clip.take();
         let saved_text = self.text.take();
+        let saved_pattern_base_ctm = self.pattern_base_ctm;
 
         let result = (|| -> Result<(), String> {
             if let Some(m_obj) = dict.get("Matrix")
@@ -3104,6 +3718,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 let m = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
                 self.state.ctm = self.state.ctm.concat(m);
             }
+            self.pattern_base_ctm = self.state.ctm;
             if let Some(bbox_obj) = dict.get("BBox")
                 && let Some(b) = self.resolve_numbers(bbox_obj)
                 && b.len() == 4
@@ -3145,6 +3760,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         self.pen = saved_pen;
         self.pending_clip = saved_pending_clip;
         self.text = saved_text;
+        self.pattern_base_ctm = saved_pattern_base_ctm;
         if let Some(state) = self.stack.pop() {
             self.state = state;
         }
@@ -3460,6 +4076,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.width = node_w;
         node.height = node_h;
         node.opacity = clamp_unit(self.state.fill_alpha);
+        node.blend = self.state.blend_mode.into();
         node.transform = total.concat(Transform([1. / node_w, 0., 0., 1. / node_h, 0., 0.]));
         node.fills.push(Paint {
             transform: None,
@@ -3597,6 +4214,379 @@ impl<'a, 'f> Runner<'a, 'f> {
         let png = encode_rgba(width, height, &rgba).ok()?;
         Some(data_uri("image/png", &png))
     }
+
+    fn resolve_annot_color(&mut self, obj: &Obj) -> Option<Option<[f64; 3]>> {
+        let nums = self.resolve_numbers(obj)?;
+        match nums.len() {
+            0 => Some(None),
+            1 => Some(Some(rgb_from_gray(clamp_unit(nums[0])))),
+            3 => Some(Some([
+                clamp_unit(nums[0]),
+                clamp_unit(nums[1]),
+                clamp_unit(nums[2]),
+            ])),
+            4 => Some(Some(rgb_from_cmyk(nums[0], nums[1], nums[2], nums[3]))),
+            _ => None,
+        }
+    }
+
+    fn resolve_annot_normal_appearance(&mut self, annot: &Obj) -> Option<(u32, Obj)> {
+        let ap_obj = annot.get("AP")?.clone();
+        let ap_dict = self.file.resolve(&ap_obj).ok()?;
+        let n_entry = ap_dict.get("N")?.clone();
+        let stream_ref = if let Some((num, _)) = n_entry.reference() {
+            let object = self.file.object(num).ok()?;
+            match &*object {
+                PdfObject::Stream { dict, .. } => return Some((num, dict.clone())),
+                PdfObject::Plain(state_dict) => {
+                    let state_name = annot
+                        .get("AS")
+                        .and_then(|o| self.file.resolve(o).ok())
+                        .and_then(|o| o.name().map(str::to_string))?;
+                    if state_name == "Off" {
+                        return None;
+                    }
+                    state_dict.get(&state_name)?.reference()?
+                }
+            }
+        } else if let Obj::Dict(_) = &n_entry {
+            let state_name = annot
+                .get("AS")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.name().map(str::to_string))?;
+            if state_name == "Off" {
+                return None;
+            }
+            n_entry.get(&state_name)?.reference()?
+        } else {
+            return None;
+        };
+        let object = self.file.object(stream_ref.0).ok()?;
+        match &*object {
+            PdfObject::Stream { dict, .. } => Some((stream_ref.0, dict.clone())),
+            _ => None,
+        }
+    }
+
+    fn render_annotations(&mut self, annots: &[Obj]) -> Result<(), String> {
+        if annots.is_empty() {
+            return Ok(());
+        }
+        self.flush_pending_text()?;
+        let limit = annots.len().min(MAX_PAGE_ANNOTS);
+        if annots.len() > MAX_PAGE_ANNOTS {
+            self.builder.warnings.insert(ANNOTATIONS_UNSUPPORTED);
+        }
+        for annot_ref in &annots[..limit] {
+            let Ok(annot) = self.file.resolve(annot_ref) else {
+                continue;
+            };
+            if !matches!(annot, Obj::Dict(_)) {
+                continue;
+            }
+            let flags = annot
+                .get("F")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.integer())
+                .unwrap_or(0);
+            // ISO 32000-1 Table 165: bit 2 = Hidden, bit 6 = NoView.
+            if (flags & 2) != 0 || (flags & 32) != 0 {
+                continue;
+            }
+            let subtype = annot
+                .get("Subtype")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.name().map(str::to_string));
+            let rect = annot
+                .get("Rect")
+                .and_then(|o| self.resolve_numbers(o))
+                .filter(|v| v.len() == 4)
+                .map(|v| {
+                    [
+                        v[0].min(v[2]),
+                        v[1].min(v[3]),
+                        v[0].max(v[2]),
+                        v[1].max(v[3]),
+                    ]
+                });
+            let ca = annot
+                .get("CA")
+                .and_then(|o| self.file.resolve(o).ok())
+                .and_then(|o| o.number())
+                .map(clamp_unit)
+                .unwrap_or(1.);
+
+            // 1. Prefer explicit Normal appearance stream (/AP /N) when present.
+            if let Some((ap_num, ap_dict)) = self.resolve_annot_normal_appearance(&annot) {
+                let Some(rect) = rect else {
+                    continue;
+                };
+                if rect[2] - rect[0] <= 1e-6 || rect[3] - rect[1] <= 1e-6 {
+                    continue;
+                }
+                let ap_bbox = ap_dict
+                    .get("BBox")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .filter(|v| v.len() == 4)
+                    .map(|v| {
+                        [
+                            v[0].min(v[2]),
+                            v[1].min(v[3]),
+                            v[0].max(v[2]),
+                            v[1].max(v[3]),
+                        ]
+                    });
+                let ap_matrix = ap_dict
+                    .get("Matrix")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .filter(|v| v.len() == 6)
+                    .map(|v| Transform([v[0], v[1], v[2], v[3], v[4], v[5]]))
+                    .unwrap_or_default();
+                let placement = if let Some(b) = ap_bbox {
+                    let corners = [
+                        ap_matrix.point(Point::new(b[0], b[1])),
+                        ap_matrix.point(Point::new(b[2], b[1])),
+                        ap_matrix.point(Point::new(b[2], b[3])),
+                        ap_matrix.point(Point::new(b[0], b[3])),
+                    ];
+                    let ax0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                    let ay0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                    let ax1 = corners
+                        .iter()
+                        .map(|p| p.x)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let ay1 = corners
+                        .iter()
+                        .map(|p| p.y)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let aw = ax1 - ax0;
+                    let ah = ay1 - ay0;
+                    if aw.is_finite() && ah.is_finite() && aw > 1e-6 && ah > 1e-6 {
+                        let sx = (rect[2] - rect[0]) / aw;
+                        let sy = (rect[3] - rect[1]) / ah;
+                        Transform([sx, 0., 0., sy, rect[0] - ax0 * sx, rect[1] - ay0 * sy])
+                    } else {
+                        continue;
+                    }
+                } else {
+                    Transform([1., 0., 0., 1., rect[0], rect[1]])
+                };
+                let saved_state = self.state.clone();
+                let saved_pattern_base = self.pattern_base_ctm;
+                self.state = GraphicsState::default();
+                self.state.ctm = placement;
+                self.state.fill_alpha = ca;
+                self.state.stroke_alpha = ca;
+                self.pattern_base_ctm = placement;
+                let res = self.draw_form_xobject(ap_num, &ap_dict);
+                self.state = saved_state;
+                self.pattern_base_ctm = saved_pattern_base;
+                res?;
+                continue;
+            }
+
+            // If /AP /N is a state dict whose active /AS is /Off, the widget is invisible.
+            if annot.get("AP").is_some()
+                && annot
+                    .get("AS")
+                    .and_then(|o| self.file.resolve(o).ok())
+                    .is_some_and(|o| o.is_name("Off"))
+            {
+                continue;
+            }
+
+            // 2. Synthesize standard markup annotations without /AP streams.
+            match subtype.as_deref() {
+                Some("Popup") => continue,
+                Some("Link") => {
+                    let has_visible_border = annot
+                        .get("BS")
+                        .and_then(|o| self.file.resolve(o).ok())
+                        .and_then(|d| d.get("W").and_then(Obj::number))
+                        .is_some_and(|w| w > 0.)
+                        || annot
+                            .get("Border")
+                            .and_then(|o| self.resolve_numbers(o))
+                            .and_then(|v| v.get(2).copied())
+                            .is_some_and(|w| w > 0.);
+                    if has_visible_border {
+                        self.builder.warnings.insert(ANNOTATIONS_UNSUPPORTED);
+                    }
+                    continue;
+                }
+                Some("Highlight") => {
+                    if ca <= 0. {
+                        continue;
+                    }
+                    let color = match annot.get("C").cloned() {
+                        Some(c_obj) => match self.resolve_annot_color(&c_obj) {
+                            Some(Some(rgb)) => rgb,
+                            Some(None) => continue, // explicitly transparent
+                            None => [1., 1., 0.],
+                        },
+                        None => [1., 1., 0.],
+                    };
+                    let mut subpaths = Vec::new();
+                    if let Some(qp_obj) = annot.get("QuadPoints")
+                        && let Some(qp) = self.resolve_numbers(qp_obj)
+                    {
+                        for quad in qp.chunks_exact(8) {
+                            let ordered = order_quad_points([
+                                Point::new(quad[0], quad[1]),
+                                Point::new(quad[2], quad[3]),
+                                Point::new(quad[4], quad[5]),
+                                Point::new(quad[6], quad[7]),
+                            ]);
+                            subpaths.push(Subpath {
+                                start: ordered[0],
+                                segments: vec![
+                                    Segment::Line(ordered[1]),
+                                    Segment::Line(ordered[2]),
+                                    Segment::Line(ordered[3]),
+                                ],
+                                closed: true,
+                            });
+                        }
+                    }
+                    if subpaths.is_empty()
+                        && let Some(r) = rect
+                        && r[2] - r[0] > 1e-6
+                        && r[3] - r[1] > 1e-6
+                    {
+                        subpaths.push(Subpath {
+                            start: Point::new(r[0], r[1]),
+                            segments: vec![
+                                Segment::Line(Point::new(r[2], r[1])),
+                                Segment::Line(Point::new(r[2], r[3])),
+                                Segment::Line(Point::new(r[0], r[3])),
+                            ],
+                            closed: true,
+                        });
+                    }
+                    if subpaths.is_empty() {
+                        continue;
+                    }
+                    let saved_state = self.state.clone();
+                    let before_len = self.children.len();
+                    self.state = GraphicsState::default();
+                    self.state.fill = color;
+                    self.state.fill_alpha = ca;
+                    self.state.blend_mode = "multiply";
+                    let res = self.emit_path_subpaths(
+                        subpaths,
+                        PaintOp {
+                            fill: true,
+                            stroke: false,
+                            close: true,
+                            evenodd: false,
+                        },
+                    );
+                    self.state = saved_state;
+                    res?;
+                    for child_id in &self.children[before_len..] {
+                        if let Some(node) = self.builder.nodes.get_mut(child_id) {
+                            node.name = "annotation-highlight".into();
+                        }
+                    }
+                }
+                Some(kind @ ("Underline" | "StrikeOut")) => {
+                    if ca <= 0. {
+                        continue;
+                    }
+                    let color = match annot.get("C").cloned() {
+                        Some(c_obj) => match self.resolve_annot_color(&c_obj) {
+                            Some(Some(rgb)) => rgb,
+                            Some(None) => continue,
+                            None => [0., 0., 0.],
+                        },
+                        None => [0., 0., 0.],
+                    };
+                    let mut subpaths = Vec::new();
+                    let mut stroke_w = 1.0_f64;
+                    if let Some(qp_obj) = annot.get("QuadPoints")
+                        && let Some(qp) = self.resolve_numbers(qp_obj)
+                    {
+                        for quad in qp.chunks_exact(8) {
+                            let p0 = Point::new(quad[0], quad[1]);
+                            let p1 = Point::new(quad[2], quad[3]);
+                            let p2 = Point::new(quad[4], quad[5]);
+                            let p3 = Point::new(quad[6], quad[7]);
+                            let h = (p0 - p2).length().max((p1 - p3).length());
+                            stroke_w = (h * 0.07).max(0.75);
+                            let (a, b) = if kind == "Underline" {
+                                (
+                                    Point::new(p2.x + (p0.x - p2.x) * 0.12, p2.y + (p0.y - p2.y) * 0.12),
+                                    Point::new(p3.x + (p1.x - p3.x) * 0.12, p3.y + (p1.y - p3.y) * 0.12),
+                                )
+                            } else {
+                                (
+                                    Point::new((p0.x + p2.x) * 0.5, (p0.y + p2.y) * 0.5),
+                                    Point::new((p1.x + p3.x) * 0.5, (p1.y + p3.y) * 0.5),
+                                )
+                            };
+                            subpaths.push(Subpath {
+                                start: a,
+                                segments: vec![Segment::Line(b)],
+                                closed: false,
+                            });
+                        }
+                    } else if let Some(r) = rect
+                        && r[2] - r[0] > 1e-6
+                        && r[3] - r[1] > 1e-6
+                    {
+                        let h = r[3] - r[1];
+                        stroke_w = (h * 0.07).max(0.75);
+                        let y = if kind == "Underline" {
+                            r[1] + h * 0.12
+                        } else {
+                            (r[1] + r[3]) * 0.5
+                        };
+                        subpaths.push(Subpath {
+                            start: Point::new(r[0], y),
+                            segments: vec![Segment::Line(Point::new(r[2], y))],
+                            closed: false,
+                        });
+                    }
+                    if subpaths.is_empty() {
+                        continue;
+                    }
+                    let saved_state = self.state.clone();
+                    let before_len = self.children.len();
+                    self.state = GraphicsState::default();
+                    self.state.stroke = color;
+                    self.state.stroke_alpha = ca;
+                    self.state.line_width = stroke_w;
+                    let res = self.emit_path_subpaths(
+                        subpaths,
+                        PaintOp {
+                            fill: false,
+                            stroke: true,
+                            close: false,
+                            evenodd: false,
+                        },
+                    );
+                    self.state = saved_state;
+                    res?;
+                    let name = if kind == "Underline" {
+                        "annotation-underline"
+                    } else {
+                        "annotation-strikeout"
+                    };
+                    for child_id in &self.children[before_len..] {
+                        if let Some(node) = self.builder.nodes.get_mut(child_id) {
+                            node.name = name.into();
+                        }
+                    }
+                }
+                _ => {
+                    if rect.is_some_and(|r| r[2] - r[0] > 1e-6 && r[3] - r[1] > 1e-6) {
+                        self.builder.warnings.insert(ANNOTATIONS_UNSUPPORTED);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3684,6 +4674,7 @@ pub fn import_pdf_report(bytes: &[u8]) -> Result<PdfImportReport, String> {
                 runner.run_stream(*content)?;
             }
             runner.flush_pending_text()?;
+            runner.render_annotations(&spec.annots)?;
         }
         let frame_id = builder.fresh_id()?;
         let mut frame = crate::facet::sample_node(&frame_id, "frame");
