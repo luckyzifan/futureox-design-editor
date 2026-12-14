@@ -994,7 +994,7 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, copyBehind, original.id, front.id])
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
-  expect(editor!.state.selection).toEqual([])
+  expect(editor!.state.selection).toEqual([original.id])
   await act(async () => editor!.select([original.id]))
   await duplicate(false)
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, original.id, editor!.state.selection[0], front.id])

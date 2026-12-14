@@ -32,6 +32,19 @@ test('web-local and file-only Home stay metadata-only without per-entry operatio
  expect(localHomeSource(null,web()).ops).toBeUndefined()
  expect(localHomeSource(desktop(false),web()).ops).toBeUndefined()
 })
+test('open-in-new-tab routes only when the tab model advertises addWorkspaceTab',async()=>{
+ const base=desktop()
+ expect(localHomeSource(base,web()).openInNewTab).toBeUndefined()
+ expect(localHomeSource(null,web()).openInNewTab).toBeUndefined()
+ expect(localHomeSource(desktop(false),web()).openInNewTab).toBeUndefined()
+ const addWorkspaceTab=vi.fn((_id:string,_name:string)=>true)
+ const native={...base,addWorkspaceTab} as unknown as Parameters<typeof localHomeSource>[0]
+ const source=localHomeSource(native,web())
+ expect(await source.openInNewTab!('local-b','Beta')).toBe(true)
+ expect(addWorkspaceTab).toHaveBeenCalledExactlyOnceWith('local-b','Beta')
+ addWorkspaceTab.mockReturnValue(false)
+ expect(await source.openInNewTab!('local-b','Beta')).toBe(false)
+})
 
 const available = {ready:true,switching:false,busy:false,transitioning:false,interactionActive:false,modalOwnsFocus:false}
 test.each(['new','open','openPending'])('native Home %s respects every command ownership gate',name=>{

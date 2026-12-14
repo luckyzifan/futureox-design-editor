@@ -25,12 +25,16 @@ export type HomeSource = {
   listDeleted?:()=>Promise<HomeEntry[]>
   listTrash?:()=>Promise<HomeEntry[]>
   open:(id:string)=>Promise<boolean>
+  /** Adds the document as an inactive tab, or reuses the existing tab for it,
+   * without adopting it into the current canvas. Hosts without a tab model
+   * omit this capability so Home never promises a replace that cannot happen. */
+  openInNewTab?:(id:string,name:string)=>Promise<boolean>
   /** Cache-first artboard preview. Listing itself stays metadata-only. */
   preview?:(entry:HomeEntry)=>Promise<string | undefined>
   ops?:HomeDocumentOps
 }
 type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'> &
-  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'>>
+  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'|'addWorkspaceTab'>>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
 export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
@@ -50,7 +54,9 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
     const opened=await (desktop.openWorkspaceAndWait ? desktop.openWorkspaceAndWait(id) : desktop.openWorkspace(id))
     if(!opened&&desktop.status.error)throw new Error(desktop.status.error)
     return opened
-  },ops:{
+  },
+  ...(desktop.addWorkspaceTab ? { openInNewTab:async(id,name)=>desktop.addWorkspaceTab!(id,name) } : {}),
+  ops:{
     rename:(id,name)=>desktop.renameWorkspaceFile(id,name),
     duplicate:id=>desktop.duplicateWorkspaceFile(id),
     trash:(id,revision)=>trashResult(desktop,id,revision,true),

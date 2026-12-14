@@ -1,5 +1,6 @@
 import { webPath } from './web-path'
-import { useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode } from 'react'
+import { useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { File,FileText,Folder,FolderOpen,Grid2X2,LayoutTemplate,Library,List,MoreVertical,Plus,Search,Settings,Star,Trash2 } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
@@ -7,6 +8,7 @@ import { useInterfacePreferences, useInterfaceText } from './interface-preferenc
 import { UiModeSwitch } from './UiModeSwitch'
 import { translateProfessional } from './professional-dialog-messages'
 import { shortcutPlatform } from './shortcut-profiles'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { HomeEntry,HomeSource } from './local-home-source'
 import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
@@ -90,6 +92,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
  const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|null>(null)
  const folderCommit=useRef(false)
+ const confirmTrashReturn=useRef<HTMLElement|null>(null)
  const [previews,setPreviews]=useState<Record<string,string>>({})
  const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),operation=useRef(false)
  const latest=useRef(source),composing=useRef(false),sectionRef=useRef(section),anchor=useRef<string|null>(null),shift=useRef(false)
@@ -401,13 +404,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    </div>
    {section==='trash'&&<div className="local-home-actions">
     <button type="button" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
-      onClick={()=>setConfirmTrash({kind:'empty'})}>{locale==='en'?'Empty trash':'清空废纸篓'}</button>
+      onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{locale==='en'?'Empty trash':'清空废纸篓'}</button>
    </div>}
-   {confirmTrash&&<div className="local-home-actions" role="alertdialog" aria-modal="true" aria-label={locale==='en'?'Confirm permanent deletion':'确认永久删除'}>
-    <span>{confirmTrash.kind==='empty'
-      ? (locale==='en'?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
-      : (locale==='en'?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</span>
-    <button type="button" data-testid="home-confirm-purge" autoFocus disabled={working} onClick={()=>{
+   {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} locale={locale} returnFocus={confirmTrashReturn.current}
+     onCancel={()=>setConfirmTrash(null)} onConfirm={()=>{
       const choice=confirmTrash
       setConfirmTrash(null)
       void operate(async()=>{
@@ -423,9 +423,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         if(!entry)return false
         return !!(await latest.current.ops?.purge?.(entry.id,entry.revision))
       })
-    }}>{locale==='en'?'Delete permanently':'永久删除'}</button>
-    <button type="button" onClick={()=>setConfirmTrash(null)}>{locale==='en'?'Cancel':'取消'}</button>
-   </div>}
+     }}/>}
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status">{shown(notice)}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void refresh()}>{text.refresh}</button><select aria-label={text.homeFormatFilter} value={format} onChange={e=>setFormat(e.target.value==='fd'||e.target.value==='fig'||e.target.value==='sketch'?e.target.value:'all')}><option value="all">{text.homeFormatAll}</option><option value="fd">.fd</option><option value="fig">.fig</option><option value="sketch">.sketch</option></select><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
@@ -479,7 +477,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>
      {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>}
-     {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="open-new-tab" onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
+     {!entry.deleted&&latest.current.openInNewTab&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="open-new-tab" onClick={()=>{
+      setMenu(null)
+      void operate(async()=>{
+        const ok=await latest.current.openInNewTab?.(entry.id,entry.name)
+        if(ok)setNotice(locale==='en'?`Opened “${entry.name}” in a new tab`:`已在新标签页中打开“${entry.name}”`)
+        return ok??false
+      })
+     }}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
      {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
      {ops?.duplicate&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.duplicate!(entry.id))}}>{text.duplicateDesignEntry}</button>}
@@ -489,7 +494,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {ops?.exportFile&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.exportFile!(entry.id,entry.revision))}}>{text.homeExportEntry}</button>}
      {ops?.reveal&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
      {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.restore!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.homeRestoreEntry}</button>}
-     {entry.deleted&&ops?.purge&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);setConfirmTrash({kind:'purge',id:entry.id})}}>{locale==='en'?'Delete permanently':'永久删除'}</button>}
+     {entry.deleted&&ops?.purge&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);confirmTrashReturn.current=entryMenuTrigger.current;setConfirmTrash({kind:'purge',id:entry.id})}}>{locale==='en'?'Delete permanently':'永久删除'}</button>}
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
     </div>}
@@ -504,6 +509,34 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    </div>}</div>)}
   </div>
  </section>
+}
+
+function HomeTrashConfirm({kind,locale,returnFocus,onCancel,onConfirm}:{
+ kind:'empty'|'purge';locale:'zh-CN'|'en';returnFocus:HTMLElement|null;onCancel:()=>void;onConfirm:()=>void
+}) {
+ const dialog=useRef<HTMLElement>(null),cancel=useRef<HTMLButtonElement>(null),title=useId(),body=useId()
+ // Reuses the shared modal ownership contract: the Home chrome becomes inert,
+ // Tab stays inside the alert, Escape cancels instead of resuming the editor,
+ // and focus returns to the opener when the confirmation closes.
+ useModalOwnership(dialog,cancel,returnFocus)
+ return createPortal(<div className="modal-backdrop" data-home-trash-confirm="true" role="presentation"
+  onPointerDown={event=>{
+   event.stopPropagation()
+   if(event.target===event.currentTarget){event.preventDefault();onCancel()}
+  }}>
+  <section ref={dialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
+   aria-labelledby={title} aria-describedby={body} tabIndex={-1}
+   onKeyDown={event=>modalKeyDown(event,onCancel)}>
+   <h2 id={title}>{locale==='en'?'Confirm permanent deletion':'确认永久删除'}</h2>
+   <p id={body}>{kind==='empty'
+    ? (locale==='en'?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
+    : (locale==='en'?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</p>
+   <div className="remote-actions">
+    <button ref={cancel} type="button" onClick={onCancel}>{locale==='en'?'Cancel':'取消'}</button>
+    <button type="button" className="danger" data-testid="home-confirm-purge" onClick={onConfirm}>{locale==='en'?'Delete permanently':'永久删除'}</button>
+   </div>
+  </section>
+ </div>,document.body)
 }
 
 function templateLabel(id:string):'homeTemplateIos'|'homeTemplateMacos'|'homeTemplateWeb'|'homeTemplatePresentation'|'homeTemplateIcons'{
