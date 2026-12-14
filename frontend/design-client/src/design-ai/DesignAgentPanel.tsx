@@ -288,6 +288,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [poppedOut, setPoppedOut] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
+  // Escape closes the `/` palette without touching the draft (#3096): the panel is
+  // derived from `input`, so a dismissal flag hides it until the text changes again.
+  const [slashDismissed, setSlashDismissed] = useState(false)
   const [taskGroup, setTaskGroup] = useState<string | null>('tidy')
   // Layers the user removed from the *next* prompt only. The canvas selection
   // itself is untouched, matching Figma's per-prompt context chip.
@@ -345,7 +348,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   )
   const nodes = snapshot.doc.nodes
   const knownNodeIds = useMemo(() => ({ has: (id: string) => Object.hasOwn(nodes, id) }), [nodes])
-  const slashMatches = useMemo(() => filterSlashCommands(input), [input])
+  const slashMatches = useMemo(() => (slashDismissed ? [] : filterSlashCommands(input)), [input, slashDismissed])
+  // Editing the draft re-opens the palette that Escape dismissed.
+  useEffect(() => { if (slashDismissed) setSlashDismissed(false) }, [input])
   const atMention = useMemo(() => (slashMatches.length ? null : activeAtMention(input, cursorPos)), [input, cursorPos, slashMatches.length])
   const mentionPageId = page ? target : snapshot.page
   const mentionMatches = useMemo(
@@ -2451,7 +2456,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
-                  setInput('')
+                  event.stopPropagation()
+                  // Close the palette only; the typed `/command` draft stays.
+                  setSlashDismissed(true)
                   return
                 }
               }
