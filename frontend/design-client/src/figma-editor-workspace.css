@@ -87,6 +87,24 @@
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }
+/* Docked layout: `.canvas` and `.canvas-workspace` both clip, but the
+   workspace's own layers (stage z 3, floating toolbar z 20, toggles z 35)
+   are positioned descendants of a box that is not a stacking context, so
+   they order themselves against the side panels in the shell's context and
+   rely on that clip alone. A presented surface that paints past the clip
+   therefore covers the inspector (#2881, Linux CPU Electron after zoom to a
+   frame). One stacking context keeps every canvas layer below the panels;
+   the narrow overlay drawers keep their own z 35/36 above the canvas. */
+@media (min-width: 901px) {
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace { z-index: 0; }
+}
+/* 781–900px still docks both panels when they leave a 320px canvas
+   (`data-side-panels-docked`). The compact drawer z-indexes live in the
+   `max-width: 900px` block of styles.css and are overridden there, so the
+   workspace needs the same containment. */
+@media (min-width: 781px) and (max-width: 900px) {
+  .editor-shell[data-ui-mode="figma"][data-side-panels-docked] .canvas-workspace { z-index: 0; }
+}
 /* Keep the navigation commands inside the layer panel. No extra canvas
    column is reserved when the inspector or the agent dock is toggled. */
 .editor-shell[data-ui-mode="figma"] .adaptive-layers-shell {
