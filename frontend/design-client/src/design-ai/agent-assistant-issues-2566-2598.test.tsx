@@ -12,7 +12,7 @@ import { listenForAgentTargets } from './agent-target-listener'
 import { AGENT_TARGET_EVENT } from './target-event'
 import { dispatchEditorShortcut } from '../editor-shortcuts'
 import { DesignImageAssistant } from './DesignImageAssistant'
-import { requestImageAssistant } from './image-assistant-session'
+import { requestImageAssistant, resetImageAssistantRequestForTests } from './image-assistant-session'
 import { commandSearchEntries } from '../command-search'
 
 let root: Root | undefined
@@ -31,6 +31,7 @@ afterEach(() => {
   root = undefined
   document.body.innerHTML = ''
   resetAgentDockForTests()
+  resetImageAssistantRequestForTests()
   editors.splice(0).forEach(editor => editor.dispose())
   vi.unstubAllGlobals()
 })
