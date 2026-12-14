@@ -27,6 +27,7 @@ async function populateMinimalRenderer(rendererDir, overrides = {}) {
   const defaults = {
     'index.html': '<!doctype html><title>Futureox Design</title>\n',
     'prototype.html': '<!doctype html><title>Preview</title>\n',
+    'assistant.html': '<!doctype html><title>Design assistant</title>\n',
     'branding/futureox-desgin.svg': '<svg viewBox="0 0 512 512"></svg>\n',
     'branding/favicon.ico': Buffer.from([0, 0, 1, 0]),
     'branding/apple-touch-icon.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
