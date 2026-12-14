@@ -15,7 +15,11 @@
 .frame-preset-custom label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--workspace-muted); min-width: 0; }
 .frame-preset-custom input { width: 100%; min-width: 0; }
 .sketch-replacement-panel { width: min(380px, 100%); }
-.sketch-replacement-panel form { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; margin: 0; }
+/* Compact sketch panels keep the header edge-to-edge, then give every body child
+   one shared padding box: a submitted <form> or a plain panel body such as
+   Sketch Data / Detach Data, so text and buttons never touch the card edge (#3046). */
+.sketch-replacement-panel > form,
+.sketch-replacement-panel > .frame-preset-body { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 14px 16px; }
 .sketch-replacement-panel form label:not(.dialog-field) { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
 .sketch-replacement-panel form label.sketch-check-row { justify-content: flex-start; gap: 8px; }
 .sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }

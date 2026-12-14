@@ -3,6 +3,7 @@ import type { Editor } from './engine'
 import { RASTER_MIME_ACCEPT } from './embedded-raster'
 import { imageData } from './image-import'
 import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import {
   analyzeImageSizeReduction,
   applyImageSizeReduction,
@@ -74,6 +75,19 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
   } | null>(null)
   const bgAbort = useRef<AbortController | null>(null)
 
+  // Both sheets go through the shared modal ownership + keyboard path so Esc
+  // works wherever focus sits inside the card, like every other dialog (#3045).
+  const reduceDialog = useRef<HTMLDivElement>(null)
+  const reduceCancel = useRef<HTMLButtonElement>(null)
+  useModalOwnership(reduceDialog, reduceCancel, undefined, reduceState !== null)
+  const bgDialog = useRef<HTMLDivElement>(null)
+  const bgClose = useRef<HTMLButtonElement>(null)
+  const closeBackgroundSheet = () => {
+    bgAbort.current?.abort()
+    setBgState(null)
+  }
+  useModalOwnership(bgDialog, bgClose, undefined, bgState !== null)
+
   useEffect(() => subscribeRemoveBackgroundSheet(req => {
     if (req.editor !== editor) return
     bgAbort.current?.abort()
@@ -140,17 +154,19 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
           className="modal-backdrop"
           role="presentation"
           onClick={() => setReduceState(null)}
-          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setReduceState(null) } }}
         >
           <div
+            ref={reduceDialog}
             className="modal-card"
             role="dialog"
             aria-modal="true"
+            tabIndex={-1}
             data-testid="sketch-reduce-size-dialog"
             aria-label={reduceState.scope === 'document'
               ? (en ? 'Reduce File Size' : '缩减文件大小')
               : (en ? 'Reduce Image Size' : '减少图像大小')}
             onClick={e => e.stopPropagation()}
+            onKeyDown={event => modalKeyDown(event, () => setReduceState(null))}
           >
             <h3>
               {reduceState.scope === 'document'
@@ -186,7 +202,7 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
               <p>{en ? 'Images are already at optimal size.' : '图像已处于最佳大小。'}</p>
             )}
             <div className="modal-actions">
-              <button type="button" onClick={() => setReduceState(null)}>
+              <button type="button" ref={reduceCancel} onClick={() => setReduceState(null)}>
                 {en ? 'Cancel' : '取消'}
               </button>
               {!reduceState.loading && reduceState.plan && reduceState.plan.totalSavedBytes > 0 && (
@@ -231,21 +247,17 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
         <div
           className="modal-backdrop"
           role="presentation"
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              bgAbort.current?.abort()
-              setBgState(null)
-            }
-          }}
         >
           <div
+            ref={bgDialog}
             className="modal-card"
             role="dialog"
             aria-modal="true"
+            tabIndex={-1}
             data-testid="sketch-remove-bg-sheet"
             aria-label={en ? 'Remove Background' : '移除背景'}
             onClick={e => e.stopPropagation()}
+            onKeyDown={event => modalKeyDown(event, closeBackgroundSheet)}
           >
             <h3>{en ? 'Remove Background' : '移除背景'}</h3>
             {bgState.running ? (
@@ -263,11 +275,9 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
             <div className="modal-actions">
               <button
                 type="button"
+                ref={bgClose}
                 data-testid="sketch-remove-bg-cancel"
-                onClick={() => {
-                  bgAbort.current?.abort()
-                  setBgState(null)
-                }}
+                onClick={closeBackgroundSheet}
               >
                 {bgState.running ? (en ? 'Cancel' : '取消') : (en ? 'Close' : '关闭')}
               </button>
