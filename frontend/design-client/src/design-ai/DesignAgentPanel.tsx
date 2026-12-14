@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AppWindow,
@@ -84,7 +84,7 @@ import {
 import { useInterfacePreferences } from '../interface-preference'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
-import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
+import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
@@ -332,6 +332,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const imageInput = useRef<HTMLInputElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const composerBoxRef = useRef<HTMLDivElement>(null)
   const lastFocusSerial = useRef(0)
   const lastResumeSerial = useRef(0)
 
@@ -2239,6 +2240,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
 
         <div
+          ref={composerBoxRef}
           className={`nomi-composer-box${dragOver ? ' is-dragover' : ''}`}
           onDragOver={event => { event.preventDefault(); setDragOver(true) }}
           onDragLeave={() => setDragOver(false)}
@@ -2249,7 +2251,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           }}
         >
           {slashMatches.length > 0 && !busy && (
-            <div className="nomi-slash-palette" role="listbox" aria-label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
+            <ComposerPalette anchor={composerBoxRef} label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
               {slashMatches.map((cmd, idx) => (
                 <button
                   key={cmd.name}
@@ -2268,11 +2270,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   <span className="nomi-slash-desc">{locale === 'en' ? cmd.descriptionEn : cmd.description}</span>
                 </button>
               ))}
-            </div>
+            </ComposerPalette>
           )}
 
           {mentionMatches.length > 0 && !busy && slashMatches.length === 0 && (
-            <div className="nomi-slash-palette nomi-layer-mention-palette" role="listbox" aria-label={locale === 'en' ? 'Reference layer' : '引用图层'}>
+            <ComposerPalette anchor={composerBoxRef} className="nomi-layer-mention-palette" label={locale === 'en' ? 'Reference layer' : '引用图层'}>
               {mentionMatches.map((layer, idx) => (
                 <button
                   key={layer.id}
@@ -2291,7 +2293,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   </span>
                 </button>
               ))}
-            </div>
+            </ComposerPalette>
           )}
 
           {snapshot.selection.length > 0 && (
@@ -2702,4 +2704,65 @@ function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' 
     <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
     <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
   </div>
+}
+
+/** Composer `/` and `@` completion palettes open upwards above the input box.
+ * The composer is its own `overflow-y: auto` scroll container capped at 48% of
+ * the panel, so an absolutely positioned palette was clipped by that container
+ * (the top rows were invisible and could not be clicked). Like the model picker,
+ * the palette is portaled to <body> and placed in viewport coordinates; CSS owns
+ * `position: fixed`, this component owns `left`/`top`/`width` and re-measures on
+ * scroll, resize and while the match list shrinks. */
+function ComposerPalette({ anchor, className, label, children }: {
+  anchor: RefObject<HTMLDivElement | null>
+  className?: string
+  label: string
+  children: ReactNode
+}) {
+  const palette = useRef<HTMLDivElement>(null)
+  const [box, setBox] = useState<{ left: number; top: number; width: number | null } | null>(null)
+  const measure = useCallback(() => {
+    const anchorElement = anchor.current
+    if (!anchorElement) return
+    const rect = anchorElement.getBoundingClientRect()
+    const own = palette.current?.getBoundingClientRect()
+    // The palette spans the composer box. Height comes from the rendered list so
+    // a shrinking match count keeps the palette flush with the input; jsdom and
+    // the first layout pass report zero rects, so fall back to the 260px cap.
+    const width = Math.round(rect.width)
+    const height = Math.round(own && own.height > 0 ? own.height : 260)
+    const placed = placeFixedPopoverAboveAnchor(
+      rect,
+      { width, height },
+      { width: window.innerWidth, height: window.innerHeight },
+      'left',
+      6,
+      8,
+    )
+    setBox(current => current && current.left === placed.left && current.top === placed.top && current.width === (width > 0 ? width : null)
+      ? current
+      : { ...placed, width: width > 0 ? width : null })
+  }, [anchor])
+  useLayoutEffect(() => { measure() })
+  useEffect(() => {
+    window.addEventListener('resize', measure)
+    document.addEventListener('scroll', measure, true)
+    return () => {
+      window.removeEventListener('resize', measure)
+      document.removeEventListener('scroll', measure, true)
+    }
+  }, [measure])
+  return createPortal(
+    <div
+      ref={palette}
+      className={`nomi-slash-palette${className ? ` ${className}` : ''}`}
+      role="listbox"
+      aria-label={label}
+      data-composer-palette=""
+      style={box ? { left: box.left, top: box.top, width: box.width ?? undefined } : undefined}
+    >
+      {children}
+    </div>,
+    document.body,
+  )
 }
