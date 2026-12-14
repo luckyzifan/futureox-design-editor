@@ -768,8 +768,13 @@ export type CapturedPresentationSnapshot = {
 }
 
 function snapshotRotationPresentation(host: HTMLElement): CapturedPresentationSnapshot | null {
-  const presentation = host.querySelector('.kernel-presentation[data-presentation-ready="true"]')
+  // The DOM edit preview marks the surface not-ready for the current request
+  // while it still displays the last complete frame. Rotation needs exactly
+  // those displayed pixels; requiring ready here left CPU Electron vectors and
+  // frames with no own-paint plan upright during the gesture (#2968).
+  const presentation = host.querySelector('.kernel-presentation')
   if (!presentation) return null
+  if (presentation.getAttribute('data-presentation-state') === 'error') return null
   const hostBox = host.getBoundingClientRect()
   const pixelRatio = window.devicePixelRatio || 1
   if (!(pixelRatio > 0) || !(hostBox.width > 0) || !(hostBox.height > 0)) return null

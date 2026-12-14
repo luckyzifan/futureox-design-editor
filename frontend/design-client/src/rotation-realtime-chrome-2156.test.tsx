@@ -21,6 +21,7 @@ const boundary = vi.hoisted(() => ({
   initialPresented: false,
   withReadyCanvas: false,
   gpuControlMode: 'none' as 'none' | 'pending-gpu',
+  presentationReady: true,
   gpuApplies: 0,
   gpuInputSequence: 0,
   gpuEnds: 0,
@@ -60,7 +61,7 @@ vi.mock('./kernel/Surface', async () => {
         })
       }, [props])
       return (
-        <div className="kernel-presentation" data-presentation-ready="true" data-testid="surface-boundary">
+        <div className="kernel-presentation" data-presentation-ready={String(boundary.presentationReady)} data-presentation-state={boundary.presentationReady ? 'ready' : 'preview'} data-testid="surface-boundary">
           {boundary.withReadyCanvas && <canvas width={1200} height={800} style={{ width: '1200px', height: '800px' }} />}
         </div>
       )
@@ -98,6 +99,7 @@ beforeEach(() => {
   boundary.initialPresented = false
   boundary.withReadyCanvas = false
   boundary.gpuControlMode = 'none'
+  boundary.presentationReady = true
   boundary.gpuApplies = 0
   boundary.gpuInputSequence = 0
   boundary.gpuEnds = 0
@@ -279,6 +281,32 @@ test.each([
 
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
+})
+
+test('a displayed frame that is no longer presentation-ready still supplies the rotation capture (#2968)', async () => {
+  boundary.withReadyCanvas = true
+  boundary.presentationReady = false
+  const target = node('vector', 120, 120, 100, 70)
+  const before = await mountScene([target], { rasterProfile: 'figma' })
+  await act(async () => editor.select([target.id]))
+  const handle = mount.querySelector<HTMLElement>('[data-testid="rotate-corner-1"]')!
+  const start = { x: Number(handle.dataset.anchorX), y: Number(handle.dataset.anchorY) }
+  const center = { x: 170, y: 155 }
+  expect(mount.querySelector('.kernel-presentation')?.getAttribute('data-presentation-ready')).toBe('false')
+  await act(async () => pointer('pointerdown', start.x, start.y, handle))
+  const transforms: string[] = []
+  for (const deg of [12, 24]) {
+    const pt = turn(start, center, deg)
+    await act(async () => pointer('pointermove', pt.x, pt.y))
+    await flushFrames()
+    const sprite = mount.querySelector<HTMLElement>('[data-testid="rotation-composite-sprite"]')
+    expect(sprite).not.toBeNull()
+    transforms.push(sprite!.style.transform)
+  }
+  expect(new Set(transforms).size).toBe(2)
+  expect(editor.state.doc).toBe(before)
+  await act(async () => key('Escape'))
+  expect(mount.querySelector('[data-testid="rotation-composite-preview"]')).toBeNull()
 })
 
 test.each(['ellipse', 'text', 'vector', 'group', 'rounded-effects'] as const)(
