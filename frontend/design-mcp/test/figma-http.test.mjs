@@ -291,8 +291,17 @@ test('IPv6 loopback publishes its own reachable URL', async t => {
   const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '::1', port: 0 })
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/\[::1\]:\d+\/mcp$/)
-  const response = await fetch(server.url)
-  assert.equal(response.status, 401)
+  const status = await new Promise((resolve, reject) => {
+    // Use a dedicated direct agent: this probes the local server, not proxies.
+    const agent = new http.Agent()
+    t.after(() => agent.destroy())
+    http.get(server.url, { agent }, response => {
+      response.resume()
+      response.once('end', () => resolve(response.statusCode))
+      response.once('error', reject)
+    }).once('error', reject)
+  })
+  assert.equal(status, 401)
 })
 
 test('PDF export URLs return the PDF bytes only with the bearer', async t => {
