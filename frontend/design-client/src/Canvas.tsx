@@ -2224,7 +2224,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const cutMatrix = (id: string) => displayedSnapshot?.document === editor.state.doc
     ? getDisplayedScene()?.entry(id)?.matrix ?? null : null
-  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix)
+  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,setTextEdit)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {

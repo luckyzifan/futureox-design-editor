@@ -103,6 +103,7 @@ export function useUtilityTools(
   hit: (p: Point, deep: boolean, eligible?: (node: DesignNode) => boolean) => string | null,
   displayZoom: number,
   cutMatrix?: (id: string) => Matrix | null,
+  onTextEdit?: (id: string) => void,
 ) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
@@ -501,6 +502,10 @@ export function useUtilityTools(
           },
           [result.root],
         )
+        if (g.tool === 'sticky' || g.tool === 'code-block') {
+          const text = result.nodes.find(item => item.kind === 'text')
+          if (text) { editor.select([text.id]); onTextEdit?.(text.id) }
+        }
         if (!creationToolStaysArmed(g.tool)) editor.set({ tool: 'select' })
         setPreview(null)
       }
