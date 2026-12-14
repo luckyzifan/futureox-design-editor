@@ -96,14 +96,22 @@ pub(crate) fn progressive_background_import(
     let note = |out: &mut serde_json::Map<String, Value>, message: &str| {
         out.insert("note".into(), Value::String(message.into()));
     };
-    if kind == "background-blur" {
+    if matches!(kind, "background-blur" | "blur") {
+        let layer = kind == "blur";
+        let reason = |message: &str| {
+            if layer {
+                message.replacen("progressive-background-blur", "progressive-layer-blur", 1)
+            } else {
+                message.to_owned()
+            }
+        };
         match fig_background_progressive(effect, size) {
             Ok(FigProgressive::NotProgressive) => {}
             Ok(FigProgressive::Uniform(radius)) => {
                 out.insert("radius".into(), Value::from(radius));
                 note(
                     &mut out,
-                    "progressive-background-blur-equal-radii-kept-uniform",
+                    &reason("progressive-background-blur-equal-radii-kept-uniform"),
                 );
             }
             Ok(FigProgressive::Ramp(params)) => {
@@ -113,13 +121,7 @@ pub(crate) fn progressive_background_import(
                     serde_json::to_value(params).expect("gradient parameters serialize"),
                 );
             }
-            Err(message) => note(&mut out, message),
-        }
-    } else if kind == "blur" {
-        match fig_progressive_flag(effect) {
-            Ok(true) => note(&mut out, "progressive-layer-blur-outside-background-scope"),
-            Err(message) => note(&mut out, message),
-            Ok(false) => {}
+            Err(message) => note(&mut out, &reason(message)),
         }
     }
     Value::Object(out)

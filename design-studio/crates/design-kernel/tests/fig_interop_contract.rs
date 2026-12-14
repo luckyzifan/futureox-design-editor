@@ -2190,10 +2190,21 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     );
     assert_eq!(re_slots.values().next().unwrap().name, "Body");
 
-    // Negative controls: fail closed on non-background progressive blur and populated instance slot_contents
-    let mut bad_blur = doc.clone();
-    bad_blur.nodes.get_mut("card").unwrap().effects[0].kind = "blur".into();
-    assert!(fig::export_fig(&bad_blur).is_err());
+    // Foreground ramps must survive the real FIG archive and native reimport.
+    let mut layer_blur = doc.clone();
+    layer_blur.nodes.get_mut("card").unwrap().effects[0].kind = "blur".into();
+    let bytes = fig::export_fig(&layer_blur).unwrap();
+    let roundtrip = fig::import_fig_native(&bytes).unwrap();
+    let effect = &roundtrip.nodes.values().find(|n| n.name == "GlassCard").unwrap().effects[0];
+    assert_eq!(effect.kind, "blur");
+    let ramp = effect.gradient_blur.as_ref().expect("foreground ramp preserved");
+    assert!((ramp.start[0] - 20.).abs() < 1e-3 && (ramp.start[1] - 50.).abs() < 1e-3);
+    assert!((ramp.end[0] - 180.).abs() < 1e-3 && (ramp.end[1] - 50.).abs() < 1e-3);
+    assert!((ramp.start_count - 2.).abs() < 1e-3 && (ramp.end_count - 18.).abs() < 1e-3);
+
+    // Negative control: other effect types cannot encode a progressive blur.
+    layer_blur.nodes.get_mut("card").unwrap().effects[0].kind = "shadow".into();
+    assert!(fig::export_fig(&layer_blur).is_err());
 
     let mut bad_slot_inst = doc.clone();
     let mut payload = sample_node("payload", "rectangle");

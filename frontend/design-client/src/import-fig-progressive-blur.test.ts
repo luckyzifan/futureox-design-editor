@@ -42,14 +42,15 @@ test('a style or override without a layer box cannot place the two ends', () => 
   expect(notes).toEqual(['progressive-background-blur-needs-layer-bounds'])
 })
 
-test('progressive layer blur stays outside this background import', () => {
+test('a FIG foreground progressive blur keeps both editable ends', () => {
   const notes: string[] = []
   const mapped = mapFigBlurEffect(
     { type: 'LAYER_BLUR', radius: 6, startRadius: 0, blurType: 'PROGRESSIVE', startOffset: { x: 0, y: 0 }, endOffset: { x: 1, y: 0 } },
     'blur', [80, 40], message => notes.push(message),
   )
-  expect(mapped.gradientBlur).toBeUndefined()
-  expect(notes).toEqual(['progressive-layer-blur-outside-background-scope'])
+  expect(mapped.radius).toBe(1)
+  expect(mapped.gradientBlur).toEqual({ start: [0, 0], end: [80, 0], startCount: 0, endCount: 6, smooth: true })
+  expect(notes).toEqual([])
 })
 
 test('an ordinary background blur is left unchanged', () => {
