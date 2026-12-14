@@ -266,10 +266,19 @@
   background: color-mix(in srgb, var(--workspace-field) 60%, transparent);
 }
 .sketch-overlay-origin[data-layer=true] {
-  grid-template: 1fr 11px 10px 11px 1fr / 1fr 11px 10px 11px 1fr;
+  height: 140px; min-width: 140px;
+  grid-template: repeat(5, minmax(28px, 1fr)) / repeat(5, minmax(28px, 1fr));
 }
 .sketch-overlay-origin > button {
   position: relative; padding: 0; border: 0; min-width: 0; min-height: 0; background: transparent;
+}
+.sketch-overlay-origin[data-layer=true] > button {
+  min-width: 28px; min-height: 28px;
+}
+.sketch-overlay-origin[data-layer=true] > button::before {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px;
+  border-radius: 50%; background: color-mix(in srgb, var(--workspace-muted, #888) 45%, transparent);
+  transform: translate(-50%, -50%); pointer-events: none;
 }
 .sketch-overlay-origin > button:hover:not(:disabled) { background: #6869e915; }
 .sketch-overlay-origin[data-layer=false] button::before {
@@ -284,10 +293,14 @@
   position: absolute; pointer-events: none;
 }
 .sketch-overlay-origin .origin-layer {
-  z-index: 1; width: 15px; height: 15px; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 1px solid #0003;
+  z-index: 1; width: 60%; height: 60%; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  border: 1px solid var(--workspace-border, #0003); border-radius: 4px; box-sizing: border-box;
 }
 .sketch-overlay-origin .origin-card {
   width: 25px; height: 25px; background: var(--workspace-panel, var(--sketch-panel, #ffffff)); box-shadow: 0 1px 3px #0002; border-radius: 5px;
+}
+.sketch-overlay-origin[data-layer=true] .origin-card {
+  width: 20%; height: 20%;
 }
 .sketch-overlay-origin .origin-cross { z-index: 2; transform: translate(-50%, -50%); color: var(--workspace-accent); }
 .sketch-overlay-options .overlay-pair { display: flex; gap: 10px; }

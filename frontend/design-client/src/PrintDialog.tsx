@@ -90,13 +90,26 @@ export function PrintDialog({
     setStatus('')
   }, [])
 
+  const handleCancel = () => {
+    const controller = abortRef.current
+    abortRef.current = null
+    controller?.abort()
+    webCleanupRef.current?.()
+    webCleanupRef.current = null
+    setBusy(false)
+    setStatus('')
+    onClose()
+  }
+
   const renderAllSheets = useCallback(async (signal: AbortSignal, onProgress?: (ratio: number) => void): Promise<RenderedPrintSheet[]> => {
     if (!plans.length) throw new Error(tx('当前范围没有可打印内容', 'No printable content in the selected scope.'))
     const rendered: RenderedPrintSheet[] = []
     if (renderSheet) {
       for (const [index, plan] of plans.entries()) {
         if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
-        rendered.push(await renderSheet(plan, signal))
+        const sheet = await renderSheet(plan, signal)
+        if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+        rendered.push(sheet)
         onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
       }
       return rendered
@@ -109,7 +122,9 @@ export function PrintDialog({
       if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
       // Use exact CPU/vector rendering pipeline at 2x print density, never low-res canvas capture.
       const asset = await exportImage(s.doc, plan.pageId, 'png', 2, colorOutput, signal, plan.target)
+      if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
       const dataUrl = await blobToDataUrl(asset.blob)
+      if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
       rendered.push({
         id: plan.id,
         title: plan.title,
@@ -124,9 +139,8 @@ export function PrintDialog({
   }, [plans, renderSheet, s.doc, locale])
 
   async function generatePreview() {
-    if (busy || !plans.length) return
+    if (busy || abortRef.current || !plans.length) return
     if (!commitExportEdits(editor)) return
-    abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     setBusy(true)
@@ -136,11 +150,11 @@ export function PrintDialog({
         report => renderAllSheets(controller.signal, report),
         0.1,
       )
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || abortRef.current !== controller) return
       setPreviews(sheets)
       setStatus(tx(`已生成 ${sheets.length} 页打印预览`, `Prepared ${sheets.length} printable sheet(s).`))
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && abortRef.current === controller) {
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
@@ -152,10 +166,9 @@ export function PrintDialog({
   }
 
   async function executePrint(outputMode: 'print' | 'pdf') {
-    if (busy || !plans.length) return
+    if (busy || abortRef.current || !plans.length) return
     if (!commitExportEdits(editor)) return
     savePageSetup(setup)
-    abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     setBusy(true)
@@ -167,7 +180,7 @@ export function PrintDialog({
     try {
       const sheets = await withDesktopProgress(async report => {
         const rendered = await renderAllSheets(controller.signal, report)
-        if (controller.signal.aborted) return rendered
+        if (controller.signal.aborted || abortRef.current !== controller) return rendered
         setPreviews(rendered)
         report(0.85)
         const html = buildPrintableHtmlDocument(rendered, setup, s.doc.name)
@@ -178,6 +191,7 @@ export function PrintDialog({
             filename: `${s.doc.name || 'Untitled'}.pdf`,
           })
           const result = await desktop.printDocument(request)
+          if (controller.signal.aborted || abortRef.current !== controller) return rendered
           if (result.status === 'cancelled') {
             setStatus(tx('已取消打印', 'Print cancelled.'))
           } else if (result.status === 'ok') {
@@ -197,11 +211,11 @@ export function PrintDialog({
         setStatus(tx(`已调用浏览器打印（共 ${rendered.length} 页）`, `Opened browser print dialog (${rendered.length} sheet(s)).`))
         return rendered
       }, 0.1)
-      if (!controller.signal.aborted && !sheets.length) {
+      if (!controller.signal.aborted && abortRef.current === controller && !sheets.length) {
         setStatus(tx('没有可打印内容', 'Nothing to print.'))
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && abortRef.current === controller) {
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
@@ -217,7 +231,7 @@ export function PrintDialog({
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget) handleCancel()
       }}
     >
       <section
@@ -228,7 +242,7 @@ export function PrintDialog({
         aria-label={mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印文档', 'Print Document')}
         tabIndex={-1}
         style={{ width: 'min(620px, 94vw)', maxHeight: 'min(740px, 92vh)' }}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, handleCancel)}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -241,9 +255,8 @@ export function PrintDialog({
             ref={closeButton}
             type="button"
             className="dialog-close-btn"
-            disabled={busy}
             aria-label={tx('关闭打印对话框', 'Close print dialog')}
-            onClick={onClose}
+            onClick={handleCancel}
           >
             ×
           </button>
@@ -486,7 +499,7 @@ export function PrintDialog({
             {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="dialog-btn" onClick={handleCancel}>
               {tx('取消', 'Cancel')}
             </button>
             {mode === 'page-setup' ? (

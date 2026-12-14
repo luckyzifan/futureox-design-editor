@@ -27,6 +27,7 @@ export const utilityToolNames: Partial<Record<Tool, string>> = {
   'offset-path': '偏移路径',
   'paint-bucket': '油漆桶',
   'shape-builder': '形状构建器',
+  width: '宽度',
   comments: '评论',
   annotate: '标注',
   measure: '测量',
@@ -72,6 +73,14 @@ type Gesture = {
   board?: ReturnType<typeof boardObjects>
   preview?: ReturnType<typeof boardObjects>
 }
+export const CONNECTOR_SNAP_SCREEN_PX = 12
+export const CONNECTOR_SIDE_PORTS = [
+  { side: 'top', anchor: { x: 0.5, y: 0 } },
+  { side: 'right', anchor: { x: 1, y: 0.5 } },
+  { side: 'bottom', anchor: { x: 0.5, y: 1 } },
+  { side: 'left', anchor: { x: 0, y: 0.5 } },
+] as const
+
 export function connectorEndpointForLocalPoint(
   n: Pick<DesignNode, 'id' | 'width' | 'height'>,
   local: Point,
@@ -89,11 +98,22 @@ export function connectorEndpointForLocalPoint(
   if (n.width <= 0) {
     return { point: p, nodeId: n.id, anchor: { x: 0.5, y } }
   }
-  const edge = [x, 1 - x, y, 1 - y].indexOf(Math.min(x, 1 - x, y, 1 - y))
+  const dxOut = local.x < 0 ? -local.x : local.x > n.width ? local.x - n.width : 0
+  const dyOut = local.y < 0 ? -local.y : local.y > n.height ? local.y - n.height : 0
+  const edge =
+    dxOut > 0 || dyOut > 0
+      ? dxOut >= dyOut
+        ? (local.x < 0 ? 0 : 1)
+        : (local.y < 0 ? 2 : 3)
+      : [x, 1 - x, y, 1 - y].indexOf(Math.min(x, 1 - x, y, 1 - y))
+  const snapMid = (v: number) => (Math.abs(v - 0.5) <= 0.15 ? 0.5 : v)
   return {
     point: p,
     nodeId: n.id,
-    anchor: { x: edge === 0 ? 0 : edge === 1 ? 1 : x, y: edge === 2 ? 0 : edge === 3 ? 1 : y },
+    anchor: {
+      x: edge === 0 ? 0 : edge === 1 ? 1 : snapMid(x),
+      y: edge === 2 ? 0 : edge === 3 ? 1 : snapMid(y),
+    },
   }
 }
 
@@ -116,6 +136,22 @@ export function useUtilityTools(
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
+  const [connectorSnap, setConnectorSnap] = useState<{ nodeId: string; anchor?: Point } | null>(null)
+  const updateConnectorSnap = (end: ConnectorEndpoint | null) => {
+    const next = end?.nodeId ? { nodeId: end.nodeId, anchor: end.anchor } : null
+    setConnectorSnap((prev) => {
+      if (!next) return prev ? null : prev
+      if (
+        prev &&
+        prev.nodeId === next.nodeId &&
+        prev.anchor?.x === next.anchor?.x &&
+        prev.anchor?.y === next.anchor?.y
+      ) {
+        return prev
+      }
+      return next
+    })
+  }
   const cancel = (pointer?: number) => {
     if (typeof pointer === 'number' && drag.current?.pointer !== pointer) return
     if (drag.current) {
@@ -125,9 +161,11 @@ export function useUtilityTools(
     }
     setDrawing(null)
     setPreview(null)
+    setConnectorSnap(null)
   }
   useLayoutEffect(() => {
     const active=drag.current
+    if (!tool.startsWith('connector-')) setConnectorSnap(null)
     if(active && active.tool===tool && active.session===editor.sessionGeneration && active.page===editor.state.page)return
     cancel()
   }, [tool, editor.sessionGeneration, editor.state.page])
@@ -157,15 +195,56 @@ export function useUtilityTools(
       if (drag.current) { editor.cancel(); drag.current.action.cancel(ActionReason.sessionEnd) }
     }
   }, [editor])
-  function connectorEnd(p: Point): ConnectorEndpoint {
-    const id = hit(p, true, (n) => !n.connector && n.kind !== 'slice')
-    let n = id && editor.state.doc.nodes[id]
-    if (!n) return { point: p }
-    const parents = allParents(editor.state.doc)
-    for (let at = parents.get(n.id); at && editor.state.doc.nodes[at]; at = parents.get(at)) {
-      const parent = editor.state.doc.nodes[at]
+  function connectorTarget(p: Point): DesignNode | null {
+    const doc = editor.state.doc
+    const eligible = (n: DesignNode) => !n.connector && n.kind !== 'slice'
+    const directId = hit(p, true, eligible)
+    const directNode = directId ? doc.nodes[directId] : undefined
+    let n: DesignNode | undefined = directNode
+    if (!n || n.children.length > 0) {
+      const snapTol = CONNECTOR_SNAP_SCREEN_PX / Math.max(1e-6, displayZoom)
+      const entries = scene(doc, editor.state.page)
+      const directIndex = directNode ? entries.findIndex((entry) => entry.id === directNode.id) : -1
+      let bestNode: DesignNode | undefined
+      let bestDist = Infinity
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (directNode && i <= directIndex) break
+        const entry = entries[i]
+        const candidate = doc.nodes[entry.id]
+        if (!candidate || !eligible(candidate) || entry.locked || candidate.locked) continue
+        const b = entry.bounds
+        if (
+          p.x < b.x - snapTol || p.x > b.x + b.width + snapTol ||
+          p.y < b.y - snapTol || p.y > b.y + b.height + snapTol
+        ) continue
+        const inv = inverse(entry.matrix)
+        if (!inv.every(Number.isFinite)) continue
+        const local = apply(inv, p)
+        if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) continue
+        const clamped = {
+          x: Math.max(0, Math.min(Math.max(0, candidate.width), local.x)),
+          y: Math.max(0, Math.min(Math.max(0, candidate.height), local.y)),
+        }
+        const nearestWorld = apply(entry.matrix, clamped)
+        const dist = Math.hypot(nearestWorld.x - p.x, nearestWorld.y - p.y)
+        if (dist <= snapTol && dist + 1e-4 < bestDist) {
+          bestDist = dist
+          bestNode = candidate
+        }
+      }
+      if (bestNode) n = bestNode
+    }
+    if (!n) return null
+    const parents = allParents(doc)
+    for (let at = parents.get(n.id); at && doc.nodes[at]; at = parents.get(at)) {
+      const parent = doc.nodes[at]
       if (parent.board) n = parent
     }
+    return n
+  }
+  function connectorEnd(p: Point): ConnectorEndpoint {
+    const n = connectorTarget(p)
+    if (!n) return { point: p }
     const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p)
     return connectorEndpointForLocalPoint(n, local, p)
   }
@@ -221,10 +300,12 @@ export function useUtilityTools(
     try {
       if (tool.startsWith('connector-')) {
         const root = node('vector', p.x, p.y, 1, 1)
+        const fromEnd = connectorEnd(p)
+        updateConnectorSnap(fromEnd)
         root.name = boardToolLabel(tool as BoardTool, locale)
         root.strokes = [{ ...stroke('#333333', 2), endMarker: 'arrow' }]
         root.connector = {
-          from: connectorEnd(p),
+          from: fromEnd,
           to: { point: { x: p.x + 0.01, y: p.y } },
           style: tool === 'connector-straight' ? 'straight' : 'elbow',
         }
@@ -384,7 +465,12 @@ export function useUtilityTools(
   }
   function move(e: ReactPointerEvent, p: Point): boolean {
     const g = drag.current
-    if (!g) return false
+    if (!g) {
+      if (editor.state.tool.startsWith('connector-')) {
+        updateConnectorSnap(connectorEnd(p))
+      }
+      return false
+    }
     if (g.pointer !== e.pointerId || g.session !== editor.sessionGeneration || g.page !== editor.state.page)
       return true
     g.action.sample()
@@ -392,8 +478,10 @@ export function useUtilityTools(
     try {
       if (g.points.length >= 10000) throw new Error('手势超过10000个采样点，请分段操作')
       if (g.board?.nodes[0].connector) {
+        const toEnd = connectorEnd(p)
         g.preview = structuredClone(g.board)
-        g.preview.nodes[0].connector!.to = connectorEnd(p)
+        g.preview.nodes[0].connector!.to = toEnd
+        updateConnectorSnap(toEnd)
         setPreview(g.preview)
       } else if (g.board) {
         const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale >= 3,
@@ -529,7 +617,7 @@ export function useUtilityTools(
     if (g.tool !== 'measure') setDrawing(null)
     return true
   }
-  const overlay =
+  const gestureOverlay =
     drawing && drawing.points.length > 1 ? (
       <g pointerEvents="none" data-testid="utility-gesture">
         <polyline
@@ -559,6 +647,40 @@ export function useUtilityTools(
           })()}
       </g>
     ) : null
+  const connectorPortOverlay = (() => {
+    if (!tool.startsWith('connector-') || !connectorSnap) return null
+    const target = editor.state.doc.nodes[connectorSnap.nodeId]
+    if (!target || !target.visible) return null
+    const m = worldMatrix(editor.state.doc, target.id)
+    const w = Math.max(0, target.width)
+    const h = Math.max(0, target.height)
+    return (
+      <g pointerEvents="none" data-testid="connector-port-hints" data-node-id={target.id}>
+        {CONNECTOR_SIDE_PORTS.map(({ side, anchor }) => {
+          const worldPt = apply(m, { x: anchor.x * w, y: anchor.y * h })
+          const active =
+            !!connectorSnap.anchor &&
+            Math.abs(connectorSnap.anchor.x - anchor.x) < 1e-3 &&
+            Math.abs(connectorSnap.anchor.y - anchor.y) < 1e-3
+          return (
+            <circle
+              key={side}
+              data-testid="connector-port-dot"
+              data-port-side={side}
+              data-port-active={active ? 'true' : undefined}
+              cx={worldPt.x}
+              cy={worldPt.y}
+              r={(active ? 5 : 4) / displayZoom}
+              fill={active ? PEN_BLUE : '#ffffff'}
+              stroke={PEN_BLUE}
+              strokeWidth={1.5 / displayZoom}
+            />
+          )
+        })}
+      </g>
+    )
+  })()
+  const overlay = gestureOverlay || connectorPortOverlay ? <>{gestureOverlay}{connectorPortOverlay}</> : null
   const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null)
   const pins = (
     <g data-testid="review-pins">
@@ -643,7 +765,10 @@ export function useUtilityTools(
         })}
     </g>
   )
-  return { start, move, end, cancel, overlay, pins, preview, active: () => !!drag.current }
+  const leave = () => {
+    if (!drag.current) setConnectorSnap(null)
+  }
+  return { start, move, end, cancel, leave, overlay, pins, preview, active: () => !!drag.current }
 }
 
 export function translateVertices(
