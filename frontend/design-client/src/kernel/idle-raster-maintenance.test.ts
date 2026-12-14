@@ -87,3 +87,48 @@ test('browser driver tracks live host display frequency updates via onDisplayFre
   expect(delays.at(-1)).toBe(maintenanceDelayMs(undefined, 60))
   cancelBack()
 })
+
+test('minimized/hidden window suspends background raster maintenance timers until visible again (#2218)', async () => {
+  let visibilityState = 'hidden'
+  const listeners = new Set<() => void>()
+  vi.stubGlobal('document', {
+    get visibilityState() { return visibilityState },
+    addEventListener: (type: string, cb: () => void) => { if (type === 'visibilitychange') listeners.add(cb) },
+    removeEventListener: (type: string, cb: () => void) => { if (type === 'visibilitychange') listeners.delete(cb) },
+  })
+  const c = clock()
+  let waitVisibleCalls = 0
+  const driver: MaintenanceDriver = {
+    ...c.driver,
+    waitVisible(run) {
+      waitVisibleCalls++
+      if (document.visibilityState !== 'hidden') { run(); return () => {} }
+      const onVis = () => {
+        if (document.visibilityState !== 'hidden') {
+          document.removeEventListener('visibilitychange', onVis)
+          run()
+        }
+      }
+      document.addEventListener('visibilitychange', onVis)
+      return () => document.removeEventListener('visibilitychange', onVis)
+    },
+  }
+  const submit = vi.fn(async () => {})
+  const cancel = scheduleRasterMaintenance([1, 2], submit, () => true, () => {}, driver)
+  expect(waitVisibleCalls).toBe(1)
+  expect(c.delay.size).toBe(0)
+  expect(submit).not.toHaveBeenCalled()
+
+  // Restore window visibility -> maintenance resumes one tile at a time.
+  visibilityState = 'visible'
+  for (const cb of [...listeners]) cb()
+  expect(c.delay.size).toBe(1)
+  c.advance(); c.opportunity(); await flush()
+  expect(submit.mock.calls).toEqual([[1]])
+
+  // Minimize again before second tile -> suspends without arming another delay timer.
+  visibilityState = 'hidden'
+  // Next tile parked on visibilitychange, zero active timers; cancelling removes listener cleanly.
+  cancel()
+  expect(listeners.size).toBe(0)
+})

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
 const ready = () => ({ dpr: 2, status: ['Ready'], tiles: [{ detailReady: 'true', previewActive: 'false', renderer: 'webgpu', samplingScale: '4', requestedCameraZoom: '2', revision: '7', requestedRevision: '7' }], presentation: [{ presentationReady: 'true', presentationBackend: 'gpu', previewActive: 'false', displayedDocument: 'owned-doc', requestedDocument: 'owned-doc', displayedEpoch: '3', requestedEpoch: '3', cameraX: '0', requestedCameraX: '0', cameraY: '-3', requestedCameraY: '-3', cameraZoom: '2', requestedCameraZoom: '2', pixelRatio: '2' }], compositor: [{ missingTextureCount: '0' }] })
 test('matching ready native-density frame is accepted, but is not a pixel oracle', () => {
   const current = ready(); assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6 }), current)
@@ -259,4 +259,48 @@ test('observeNativeZoomFrameInDom accepts an exact CPU fallback only when opted 
   const wrapped = await waitForNativeZoomFrame(page, { zoom: 1, afterRevision: 6, acceptCpuFallback: true })
   assert.equal(wrapped.inPageMs, 0)
   assertNativeZoomFrame(wrapped.current, { zoom: 1, afterRevision: 6, acceptCpuFallback: true })
+})
+test('IddDriver / missing-adapter exact CPU fallback and explicit strict-CPU opt-in preserve pixel/camera/revision contracts (#1881)', async () => {
+  const idd = exactCpu()
+  idd.presentation[0].fallbackReason = 'GPU_UNAVAILABLE: Hardware WebGPU adapter unavailable (fallback adapter rejected)'
+  assert.throws(() => assertNativeZoomFrame(idd, { zoom: 1 }), /Matching ready GPU presentation did not finish/)
+  assert.equal(assertNativeZoomFrame(idd, { zoom: 1, afterRevision: 6, acceptCpuFallback: true }), idd)
+  assert.deepEqual(describeAcceptedZoomFrame(idd), {
+    presentationBackend: 'cpu',
+    fallbackPhase: 'cpu',
+    fallbackReason: idd.presentation[0].fallbackReason,
+    revision: 7,
+    density: 1.5,
+    frameWidth: 1280,
+    frameHeight: 720,
+    bitmapWidth: 1920,
+    bitmapHeight: 1080,
+  })
+  assert.deepEqual(describeAcceptedZoomFrame(ready()), {
+    presentationBackend: 'gpu',
+    fallbackPhase: 'none',
+    fallbackReason: '',
+    revision: 7,
+    density: 4,
+  })
+
+  // Explicit strict-CPU opt-in accepts exact CPU under host cpuOnly policy, never fallbackPhase=cpu without --accept-cpu-fallback, and never blank/stale frames.
+  assert.equal(acceptStrictHostCpu([], {}), false)
+  assert.equal(acceptStrictHostCpu(['--accept-strict-cpu'], {}), true)
+  assert.equal(acceptStrictHostCpu([], { FUTUREOX_ACCEPT_STRICT_CPU: '1' }), true)
+  assert.throws(() => acceptStrictHostCpu([], { FUTUREOX_ACCEPT_STRICT_CPU: 'true' }), /FUTUREOX_ACCEPT_STRICT_CPU/)
+  assert.equal(exactFrameTimeoutMs(false, true), 180_000)
+
+  const strict = exactCpu()
+  strict.presentation[0].fallbackPhase = 'none'
+  strict.presentation[0].fallbackReason = ''
+  assert.throws(() => assertNativeZoomFrame(strict, { zoom: 1, acceptCpuFallback: true }), /exact CPU fallback/)
+  assert.throws(() => assertNativeZoomFrame(idd, { zoom: 1, acceptStrictCpu: true }), /exact CPU fallback/)
+  assert.equal(assertNativeZoomFrame(strict, { zoom: 1, afterRevision: 6, acceptStrictCpu: true }), strict)
+  const hiddenStrict = structuredClone(strict)
+  hiddenStrict.cpuSurface[0].frameVisible = 'false'
+  assert.throws(() => assertNativeZoomFrame(hiddenStrict, { zoom: 1, acceptStrictCpu: true }), /exact CPU fallback/)
+  const page = { evaluate: async (fn, opts) => fn(opts, fakeDomEnv(strict)) }
+  const waited = await waitForNativeZoomFrame(page, { zoom: 1, afterRevision: 6, acceptStrictCpu: true })
+  assertNativeZoomFrame(waited.current, { zoom: 1, afterRevision: 6, acceptStrictCpu: true })
 })

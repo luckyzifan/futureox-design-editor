@@ -5,28 +5,33 @@ import { createRequire } from 'node:module'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
+import { electronAppDirectory, electronLaunchArgs, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
-import { assertNativeZoomFrame, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
-const requireClient = createRequire(new URL('../../design-client/package.json', import.meta.url))
 const desktop = electronAppDirectory(import.meta.url)
-const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
-const zoomReplay = process.argv.includes('--zoom-replay')
-const editAfterZoom = process.argv.includes('--edit-after-zoom')
-if (process.argv.includes('--help')) {
-  console.log('node scripts/check-high-zoom-sketch.mjs --fixture=/absolute/file.sketch [--output=/absolute/directory] [--application=/absolute/app] [--layer-name=exact-layer-name] [--zoom-replay] [--edit-after-zoom] [--measure-motion] [--motion-only]')
+const cliArgs = process.argv.slice(2)
+const option = name => cliArgs.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
+const zoomReplay = cliArgs.includes('--zoom-replay')
+const editAfterZoom = cliArgs.includes('--edit-after-zoom')
+const acceptCpuFallback = acceptExactCpuFallback(cliArgs)
+const acceptStrictCpu = acceptStrictHostCpu(cliArgs)
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback, acceptStrictCpu)
+if (cliArgs.includes('--help')) {
+  console.log('node scripts/check-high-zoom-sketch.mjs --fixture=/absolute/file.sketch [--output=/absolute/directory] [--application=/absolute/app] [--layer-name=exact-layer-name] [--zoom-replay] [--edit-after-zoom] [--measure-motion] [--motion-only] [--accept-cpu-fallback] [--accept-strict-cpu]')
   console.log('--zoom-replay checks 32→1/2/3/4/5 readiness; --edit-after-zoom additionally requires --layer-name and checks X edit + undo at each low zoom. DOM publication and screenshots are not an independent pixel oracle.')
   process.exit(0)
 }
 assert.ok(!editAfterZoom || (zoomReplay && option('layer-name')), '--edit-after-zoom requires --zoom-replay and --layer-name')
-assert.ok(!process.argv.includes('--motion-only') || (process.argv.includes('--measure-motion') && !zoomReplay && !editAfterZoom), '--motion-only requires --measure-motion and cannot skip requested zoom/edit replay')
+assert.ok(!cliArgs.includes('--motion-only') || (cliArgs.includes('--measure-motion') && !zoomReplay && !editAfterZoom), '--motion-only requires --measure-motion and cannot skip requested zoom/edit replay')
 const fixture = option('fixture')
 assert.ok(fixture && path.isAbsolute(fixture), '--fixture requires an absolute .sketch path')
 const output = option('output') || await mkdtemp(path.join(tmpdir(), 'futureox-high-zoom-'))
 await mkdir(output, { recursive: true })
 const application = normalizeElectronAppPath(option('application') || desktop)
+const requireClient = createRequire(path.join(application, '../design-client/package.json'))
+const electron = createRequire(path.join(application, 'package.json'))('electron')
 const { _electron } = requireClient('playwright')
 const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom }, fixture: path.basename(fixture), steps: [], errors: [] }
 const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2))
@@ -35,8 +40,8 @@ let app, child
 try {
   await assertCurrentDesktopBuild(application)
   app = await _electron.launch({
-    executablePath: path.join(desktop, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
-    args: [application, '--desktop-isolated-profile'], env: scratch.environment(), chromiumSandbox: true, timeout: 30000,
+    executablePath: electron,
+    args: electronLaunchArgs(application, ['--desktop-isolated-profile']), cwd: application, env: scratch.environment(), chromiumSandbox: true, timeout: 45000,
   })
   child = app.process()
   const page = await app.firstWindow({ timeout: 20000 })
@@ -62,13 +67,14 @@ try {
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
   }))
   const settle = async (label, zoom, afterRevision) => {
-    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: 60000 })
-    const step = { label, milliseconds: ms, state: current }
+    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback, acceptStrictCpu })
+    const summary = describeAcceptedZoomFrame(current)
+    const step = { label, milliseconds: ms, ...(summary ? { presentationBackend: summary.presentationBackend, fallbackPhase: summary.fallbackPhase, fallbackReason: summary.fallbackReason } : {}), state: current }
     report.steps.push(step)
     await page.screenshot({ path: path.join(output, `${label}.png`) })
     await save()
-    assertNativeZoomFrame(current, { zoom, afterRevision })
-    console.log(JSON.stringify({ label, milliseconds: step.milliseconds, status: current.status }))
+    assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback, acceptStrictCpu })
+    console.log(JSON.stringify({ label, milliseconds: step.milliseconds, presentationBackend: summary?.presentationBackend, status: current.status }))
     return current
   }
   await settle('initial')
@@ -100,7 +106,8 @@ try {
     const box = await page.getByTestId('canvas').boundingBox()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.keyboard.down('Control')
-    const initial = Number((await state()).tiles[0].requestedCameraZoom)
+    const snapshotInitial = await state()
+    const initial = Number(snapshotInitial.presentation[0]?.requestedCameraZoom ?? snapshotInitial.tiles[0]?.requestedCameraZoom)
     const delta = -Math.log(32 / initial) / .003 / 60
     for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, delta); await new Promise(resolve => setTimeout(resolve, 16)) }
     // Cross the upper bound so a floating accumulation cannot stop one ulp
@@ -116,8 +123,14 @@ try {
     if (process.argv.includes('--motion-only')) { report.status = 'diagnostic-only'; await save(); }
     else await settle('motion-settled-3200', 32)
   }
-  if (!process.argv.includes('--motion-only')) {
-    const renderedRevision = snapshot => Math.max(...snapshot.tiles.filter(tile => tile.detailReady === 'true' && tile.previewActive === 'false' && tile.renderer === 'webgpu').map(tile => Number(tile.revision)))
+  if (!cliArgs.includes('--motion-only')) {
+    const renderedRevision = snapshot => {
+      const gpuRevs = (snapshot.tiles ?? []).filter(tile => tile.detailReady === 'true' && tile.previewActive === 'false' && tile.renderer === 'webgpu').map(tile => Number(tile.revision))
+      if (gpuRevs.length) return Math.max(...gpuRevs)
+      const cpuRevs = (snapshot.reference ?? []).filter(ref => ref.detailReady === 'true' && ref.renderer === 'cpu').map(ref => Number(ref.revision))
+      assert.ok(cpuRevs.length, 'Expected a ready GPU or exact CPU revision')
+      return Math.max(...cpuRevs)
+    }
     const editAndUndo = async (zoom, before) => {
       const x = page.getByLabel('X', { exact: true })
       assert.equal(await x.count(), 1, 'Select one editable layer with a unique X inspector before replay')

@@ -9,16 +9,25 @@ export const SHARP_ZOOM_QUIET_MS = 100
 export function useSharpZoomActivity(zoom: number, identity: string): boolean {
   const current = useRef({ identity, zoom, changedAt: -Infinity, active: false })
   const [published, setPublished] = useState({ identity, active: false })
+  const publishedRef = useRef(published)
+  publishedRef.current = published
+  const publish = (nextIdentity: string, nextActive: boolean) => {
+    const prev = publishedRef.current
+    if (prev.identity === nextIdentity && prev.active === nextActive) return
+    const next = { identity: nextIdentity, active: nextActive }
+    publishedRef.current = next
+    setPublished(next)
+  }
   useLayoutEffect(() => {
     if (current.current.identity !== identity) {
       current.current = { identity, zoom, changedAt: -Infinity, active: false }
-      setPublished({ identity, active: false })
+      publish(identity, false)
       return
     }
     const state = current.current
     if (!Object.is(state.zoom, zoom)) {
       state.zoom = zoom; state.changedAt = performance.now(); state.active = true
-      setPublished({ identity, active: true })
+      publish(identity, true)
     }
     if (!state.active) return
     let live = true, timer: ReturnType<typeof setTimeout> | undefined
@@ -27,7 +36,7 @@ export function useSharpZoomActivity(zoom: number, identity: string): boolean {
       const remaining = SHARP_ZOOM_QUIET_MS - (performance.now() - state.changedAt)
       if (remaining > 0) { timer = setTimeout(settle, remaining); return }
       state.active = false
-      setPublished({ identity, active: false })
+      publish(identity, false)
     }
     timer = setTimeout(settle, Math.max(0, SHARP_ZOOM_QUIET_MS - (performance.now() - state.changedAt)))
     return () => { live = false; if (timer !== undefined) clearTimeout(timer) }

@@ -6,15 +6,24 @@ function useActivity(value: number | string, identity: string) {
   const state = useRef(new FrameDebouncedValue<number | string>(2)),
     owner = useRef(identity)
   const [settled, setSettled] = useState({ value, identity })
+  const settledRef = useRef(settled)
+  settledRef.current = settled
+  const publishSettled = (nextValue: number | string, nextIdentity: string) => {
+    const prev = settledRef.current
+    if (Object.is(prev.value, nextValue) && prev.identity === nextIdentity) return
+    const next = { value: nextValue, identity: nextIdentity }
+    settledRef.current = next
+    setSettled(next)
+  }
   useLayoutEffect(() => {
     if (owner.current !== identity) {
       state.current.clear()
       owner.current = identity
     }
-    if (state.current.queue(value)) setSettled({ value, identity })
+    if (state.current.queue(value)) publishSettled(value, identity)
     let frame: number | undefined
     const tick = () => {
-      if (state.current.onFrame()) setSettled({ value: state.current.value!, identity })
+      if (state.current.onFrame()) publishSettled(state.current.value!, identity)
       if (state.current.pending) frame = requestAnimationFrame(tick)
     }
     if (state.current.pending) frame = requestAnimationFrame(tick)

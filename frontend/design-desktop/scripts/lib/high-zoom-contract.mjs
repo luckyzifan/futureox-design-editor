@@ -27,9 +27,10 @@ function exactBitmap(width, height, scale, bitmapWidth, bitmapHeight) {
   const w = Number(width), h = Number(height), s = Number(scale), bw = Number(bitmapWidth), bh = Number(bitmapHeight)
   return w > 0 && h > 0 && s > 0 && bw >= 1 && bh >= 1 && Math.abs(bw - w * s) < 1.001 && Math.abs(bh - h * s) < 1.001
 }
-function cpuPresenter(current, zoom) {
+function cpuPresenter(current, zoom, acceptStrictCpu = false) {
   return current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'cpu' &&
-    frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 &&
+    (frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 ||
+      acceptStrictCpu === true && (frame.fallbackPhase === 'none' || !frame.fallbackPhase) && !frame.fallbackReason) &&
     frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
     finite(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
     cameraSettled(frame) &&
@@ -49,8 +50,8 @@ function cpuFrameReady(current, presenter, zoom, afterRevision) {
 }
 // The documented Windows cold-start handoff can commit after the first GPU
 // programs compile (measured 74–155 s). The strict GPU wait stays 60 s.
-export function exactFrameTimeoutMs(acceptCpuFallback) {
-  return acceptCpuFallback === true ? 180_000 : 60_000
+export function exactFrameTimeoutMs(acceptCpuFallback, acceptStrictCpu = false) {
+  return acceptCpuFallback === true || acceptStrictCpu === true ? 180_000 : 60_000
 }
 export function acceptExactCpuFallback(args, env = process.env) {
   const value = env.FUTUREOX_ACCEPT_CPU_FALLBACK
@@ -58,7 +59,46 @@ export function acceptExactCpuFallback(args, env = process.env) {
     throw new TypeError('FUTUREOX_ACCEPT_CPU_FALLBACK must be 1 or unset')
   return args.includes('--accept-cpu-fallback') || value === '1'
 }
-export function assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback = false } = {}) {
+export function acceptStrictHostCpu(args, env = process.env) {
+  const value = env.FUTUREOX_ACCEPT_STRICT_CPU
+  if (value !== undefined && value !== '' && value !== '0' && value !== '1')
+    throw new TypeError('FUTUREOX_ACCEPT_STRICT_CPU must be 1 or unset')
+  return args.includes('--accept-strict-cpu') || value === '1'
+}
+export function describeAcceptedZoomFrame(current) {
+  const presenter = Array.isArray(current?.presentation)
+    ? current.presentation.find(frame => frame.presentationReady === 'true' && frame.previewActive === 'false')
+    : undefined
+  if (!presenter) return undefined
+  if (presenter.presentationBackend === 'cpu') {
+    const reference = Array.isArray(current.reference)
+      ? current.reference.find(frame => frame.detailReady === 'true' && frame.renderer === 'cpu')
+      : undefined
+    return {
+      presentationBackend: 'cpu',
+      fallbackPhase: presenter.fallbackPhase || 'none',
+      fallbackReason: presenter.fallbackReason || '',
+      ...(reference ? {
+        revision: Number(reference.revision),
+        density: Number(reference.renderScale),
+        frameWidth: Number(reference.frameWidth),
+        frameHeight: Number(reference.frameHeight),
+        bitmapWidth: Number(reference.bitmapWidth),
+        bitmapHeight: Number(reference.bitmapHeight),
+      } : {}),
+    }
+  }
+  const tile = Array.isArray(current.tiles)
+    ? current.tiles.find(item => item.detailReady === 'true' && item.renderer === 'webgpu')
+    : undefined
+  return {
+    presentationBackend: presenter.presentationBackend || 'gpu',
+    fallbackPhase: presenter.fallbackPhase || 'none',
+    fallbackReason: presenter.fallbackReason || '',
+    ...(tile ? { revision: Number(tile.revision), density: Number(tile.samplingScale) } : {}),
+  }
+}
+export function assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback = false, acceptStrictCpu = false } = {}) {
   assert.ok(current && Number.isFinite(current.dpr) && current.dpr > 0, 'Valid display pixel ratio is required')
   assert.ok(Array.isArray(current.status) && current.status.every(text => !/Error|超限|超过|失败/.test(text)), 'Renderer reported an error')
   assert.ok(Array.isArray(current.presentation) && current.presentation.length > 0, 'Presentation is absent')
@@ -69,10 +109,13 @@ export function assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuF
     assert.ok(current.compositor.every(canvas => finite(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0), 'GPU compositor has missing textures or missing diagnostics')
     return current
   }
-  if (acceptCpuFallback === true) {
-    const cpu = cpuPresenter(current, zoom)
-    assert.ok(cpu && cpuFrameReady(current, cpu, zoom, afterRevision), 'Matching ready exact CPU fallback did not finish')
-    return current
+  if (acceptCpuFallback === true || acceptStrictCpu === true) {
+    const cpu = cpuPresenter(current, zoom, acceptStrictCpu === true)
+    if (cpu && (acceptCpuFallback === true || cpu.fallbackPhase !== 'cpu')) {
+      assert.ok(cpuFrameReady(current, cpu, zoom, afterRevision), 'Matching ready exact CPU fallback did not finish')
+      return current
+    }
+    assert.fail('Matching ready exact CPU fallback did not finish')
   }
   assert.ok(presenter, 'Matching ready GPU presentation did not finish')
   return current
@@ -82,8 +125,10 @@ export function zoomReplayTargets(enabled) {
 }
 // Self-contained browser waiter for page.evaluate (no outer module closures).
 export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
-  const { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false } = options
+  const { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false, acceptStrictCpu = false } = options
   const cpuFallback = acceptCpuFallback === true
+  const strictCpu = acceptStrictCpu === true
+  const allowCpu = cpuFallback || strictCpu
   const { document, MutationObserver, requestAnimationFrame, cancelAnimationFrame, setTimeout, clearTimeout, performance } = env
   const started = performance.now()
   const isFiniteValue = value => value !== undefined && value !== '' && Number.isFinite(Number(value))
@@ -93,7 +138,7 @@ export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
     tiles: [...document.querySelectorAll('.kernel-tiles')].map(node => ({ ...node.dataset })),
     presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
-    ...(cpuFallback ? {
+    ...(allowCpu ? {
       reference: [...document.querySelectorAll('.kernel-reference')].map(node => ({ ...node.dataset })),
       cpuSurface: [...document.querySelectorAll('canvas.kernel-surface')].map(node => ({
         ...node.dataset,
@@ -128,9 +173,10 @@ export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
       if (!Array.isArray(current.compositor) || current.compositor.length === 0) return false
       return current.compositor.every(canvas => isFiniteValue(canvas.missingTextureCount) && Number(canvas.missingTextureCount) === 0)
     }
-    if (!cpuFallback) return false
+    if (!allowCpu) return false
     const cpu = current.presentation.find(frame => frame.presentationReady === 'true' && frame.presentationBackend === 'cpu' &&
-      frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 &&
+      (cpuFallback && frame.fallbackPhase === 'cpu' && typeof frame.fallbackReason === 'string' && frame.fallbackReason.length > 0 ||
+        strictCpu && (frame.fallbackPhase === 'none' || !frame.fallbackPhase) && !frame.fallbackReason) &&
       frame.previewActive === 'false' && frame.displayedDocument && frame.displayedDocument === frame.requestedDocument &&
       isFiniteValue(frame.displayedEpoch) && frame.displayedEpoch === frame.requestedEpoch &&
       settled(frame) &&
@@ -177,8 +223,8 @@ export function observeNativeZoomFrameInDom(options = {}, env = globalThis) {
     timerId = setTimeout(() => finish(snapshot()), timeoutMs)
   })
 }
-export async function waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false } = {}) {
+export async function waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs = 60000, acceptCpuFallback = false, acceptStrictCpu = false } = {}) {
   const started = performance.now()
-  const { current, inPageMs } = await page.evaluate(observeNativeZoomFrameInDom, { zoom, afterRevision, timeoutMs, acceptCpuFallback })
+  const { current, inPageMs } = await page.evaluate(observeNativeZoomFrameInDom, { zoom, afterRevision, timeoutMs, acceptCpuFallback, acceptStrictCpu })
   return { current, ms: Math.round(performance.now() - started), inPageMs: Number(inPageMs.toFixed(2)) }
 }

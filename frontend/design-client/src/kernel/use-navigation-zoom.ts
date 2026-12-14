@@ -17,10 +17,13 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     translationOwner = useRef(includeTranslation), schedulingOwner = useRef(sampleOnFrame), quietOwner = useRef(adaptiveQuiet),
     maximumZoomOwner = useRef(settleAtMaximumZoom)
   const [published, setPublished] = useState<NavigationZoomSample>(state.current.sample)
+  const publishedRef = useRef(published)
+  publishedRef.current = published
   useLayoutEffect(() => {
-    if (owner.current !== identity || translationOwner.current !== includeTranslation ||
-        schedulingOwner.current !== sampleOnFrame || quietOwner.current !== adaptiveQuiet ||
-        maximumZoomOwner.current !== settleAtMaximumZoom || !enabled) {
+    const ownerChanged = owner.current !== identity || translationOwner.current !== includeTranslation ||
+      schedulingOwner.current !== sampleOnFrame || quietOwner.current !== adaptiveQuiet ||
+      maximumZoomOwner.current !== settleAtMaximumZoom
+    if (ownerChanged || !enabled) {
       state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom }); owner.current = identity
       translationOwner.current = includeTranslation; schedulingOwner.current = sampleOnFrame; quietOwner.current = adaptiveQuiet
       maximumZoomOwner.current = settleAtMaximumZoom
@@ -31,7 +34,15 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       translationOwner.current === includeTranslation && schedulingOwner.current === sampleOnFrame && quietOwner.current === adaptiveQuiet &&
       maximumZoomOwner.current === settleAtMaximumZoom
     const publish = (sample: NavigationZoomSample) => {
-      if (owns()) setPublished(old => old === sample ? old : sample)
+      if (!owns()) return
+      const prev = publishedRef.current
+      if (prev === sample || (!prev.active && !sample.active)) return
+      publishedRef.current = sample
+      setPublished(sample)
+    }
+    if (!enabled) {
+      publish(current.sample)
+      return () => { live = false }
     }
     publish(current.update(view, performance.now(), pointerHeld))
     let handle: number | undefined

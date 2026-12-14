@@ -8,11 +8,37 @@
  * batches that the surface may re-plan, never drops them. */
 
 export const NATIVE_ADMISSION_FRAME_BUDGET_MS = 32
+export const MIN_NATIVE_ADMISSION_FRAME_BUDGET_MS = 8
+export const MAX_NATIVE_ADMISSION_FRAME_BUDGET_MS = 64
 export const NATIVE_ADMISSION_MAX_BATCH = 8
 /** Engage at one full frame budget of measured per-tile cost; release below
  * half of it. The gap is the anti-oscillation band. */
 export const NATIVE_ADMISSION_HIGH_MS = NATIVE_ADMISSION_FRAME_BUDGET_MS
 export const NATIVE_ADMISSION_LOW_MS = NATIVE_ADMISSION_FRAME_BUDGET_MS / 2
+
+/** Derive a bounded two-frame interactive raster budget from host-owned display
+ * refresh policy. 60 Hz and unknown hosts keep the 32 ms baseline; >60 Hz
+ * displays and explicit host `tileFrameBudgetMs` pins scale proportionally
+ * within [8, 64] ms without trusting caller or document fields. */
+export function selectNativeAdmissionFrameBudgetMs(
+  displayFrequencyHz?: number,
+  tileFrameBudgetMs?: number,
+): number {
+  const clamp = (value: number, max = MAX_NATIVE_ADMISSION_FRAME_BUDGET_MS) =>
+    Math.min(max, Math.max(MIN_NATIVE_ADMISSION_FRAME_BUDGET_MS, value))
+  if (typeof tileFrameBudgetMs === 'number' && Number.isFinite(tileFrameBudgetMs) && tileFrameBudgetMs > 0) {
+    return clamp(Math.round(tileFrameBudgetMs * 2))
+  }
+  if (
+    displayFrequencyHz !== undefined &&
+    Number.isSafeInteger(displayFrequencyHz) &&
+    displayFrequencyHz > 60 &&
+    displayFrequencyHz <= 1000
+  ) {
+    return clamp(Math.ceil(2000 / displayFrequencyHz), NATIVE_ADMISSION_FRAME_BUDGET_MS)
+  }
+  return NATIVE_ADMISSION_FRAME_BUDGET_MS
+}
 
 export type NativeAdmissionSample = {
   /** Exponentially smoothed per-tile native raster time; 0 when unmeasured. */
@@ -43,6 +69,7 @@ export function nextNativeAdmission(
   state: NativeAdmissionState,
   kernelBatchLimit: number,
   sample: NativeAdmissionSample,
+  frameBudgetMs = NATIVE_ADMISSION_FRAME_BUDGET_MS,
 ): NativeAdmission {
   if (
     !Number.isSafeInteger(kernelBatchLimit) ||
@@ -50,18 +77,24 @@ export function nextNativeAdmission(
     kernelBatchLimit > NATIVE_ADMISSION_MAX_BATCH
   )
     throw new Error('Invalid native admission batch limit')
+  const budgetMs =
+    typeof frameBudgetMs === 'number' && Number.isFinite(frameBudgetMs) && frameBudgetMs >= MIN_NATIVE_ADMISSION_FRAME_BUDGET_MS
+      ? Math.min(MAX_NATIVE_ADMISSION_FRAME_BUDGET_MS, frameBudgetMs)
+      : NATIVE_ADMISSION_FRAME_BUDGET_MS
+  const highMs = budgetMs
+  const lowMs = budgetMs / 2
   const tileMs = Number.isFinite(sample.tileMs) && sample.tileMs > 0 ? sample.tileMs : 0
   const queueDepth = Number.isSafeInteger(sample.queueDepth) && sample.queueDepth > 0 ? sample.queueDepth : 0
   const queueFull = sample.queueFull === true
-  const pressured = queueFull || tileMs >= NATIVE_ADMISSION_HIGH_MS
-  const holding = state.engaged && tileMs >= NATIVE_ADMISSION_LOW_MS && queueDepth > 0
+  const pressured = queueFull || tileMs >= highMs
+  const holding = state.engaged && tileMs >= lowMs && queueDepth > 0
   if (!pressured && !holding) {
     const released = { engaged: false, limit: kernelBatchLimit }
     return { state: released, limit: kernelBatchLimit }
   }
   // The issue's floor(fpsBudget/nativeTileMs) bound, capped by the kernel's
   // gesture ceiling. A full queue or a missing measurement admits one tile.
-  const measured = queueFull || tileMs <= 0 ? 1 : Math.max(1, Math.floor(NATIVE_ADMISSION_FRAME_BUDGET_MS / tileMs))
+  const measured = queueFull || tileMs <= 0 ? 1 : Math.max(1, Math.floor(budgetMs / tileMs))
   const target = Math.min(kernelBatchLimit, measured)
   const previous = state.engaged ? state.limit : target
   const limit = Math.max(1, Math.min(target, previous * 2))
@@ -74,8 +107,12 @@ export function nextNativeAdmission(
 export class NativeRenderAdmission {
   private state: NativeAdmissionState = NATIVE_ADMISSION_IDLE
 
-  limit(kernelBatchLimit: number, sample: NativeAdmissionSample): number {
-    const step = nextNativeAdmission(this.state, kernelBatchLimit, sample)
+  limit(
+    kernelBatchLimit: number,
+    sample: NativeAdmissionSample,
+    frameBudgetMs = NATIVE_ADMISSION_FRAME_BUDGET_MS,
+  ): number {
+    const step = nextNativeAdmission(this.state, kernelBatchLimit, sample, frameBudgetMs)
     this.state = step.state
     return step.limit
   }

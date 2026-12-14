@@ -88,6 +88,60 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
+const SYNTHETIC_COMMIT_DESCRIPTIONS = new Set([
+  'WebGPU',
+  'exact local repair',
+  'exact whole viewport',
+  'exact zoom focus viewport',
+  'native commit viewport',
+  'retained native page translation',
+])
+
+function isHardwareAdapterDescription(description: string | undefined): description is string {
+  return typeof description === 'string' && description.length > 0 && !SYNTHETIC_COMMIT_DESCRIPTIONS.has(description)
+}
+
+/** O(1)-bounded check (`<= limit + 1` node visits) detecting whether at least
+ * one selected container owns a multi-node subtree exceeding `limit` nodes.
+ * Single or <=16 leaf selections stay false so localized leaf edits preserve
+ * their 512px world-tile cache; complex artboard/group transforms (`Products`,
+ * 9k+ nodes) become eligible for atomic `wholeViewportCommit` once >=75% of the
+ * visible tile lattice is damaged (#1507). */
+function selectionSubtreeExceeds(
+  doc: SurfaceProps['document'],
+  selection: readonly string[] | undefined,
+  limit: number,
+): boolean {
+  if (!selection?.length || selection.length > 4096) return false
+  let hasContainer = false
+  for (const id of selection) {
+    if ((doc.nodes[id]?.children.length ?? 0) > 0) {
+      hasContainer = true
+      break
+    }
+  }
+  if (!hasContainer) return false
+  const stack = [...selection]
+  const seen = new Set<string>()
+  let count = 0
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const entry = doc.nodes[id]
+    if (!entry) continue
+    count += 1
+    if (count > limit) return true
+    for (let i = 0; i < entry.children.length; i += 1) {
+      stack.push(entry.children[i])
+      if (seen.size + stack.length > limit * 4 && count + entry.children.length - i > limit) {
+        // Keep verifying actual unique nodes in `doc.nodes` up to `limit + 1`.
+      }
+    }
+  }
+  return false
+}
+
 type PaintedTile = TileResult & {
   revision: number
   serial: number
@@ -603,6 +657,7 @@ export function ProgressiveSurfaceImpl(
   const [lodSnapshots] = useState(() => new LodSnapshotCache())
   const [stats, setStats] = useState({
     actualBackend: '' as TileResult['backend'] | '',
+    adapterDescription: '',
     rendered: 0,
     viewportRendered: 0,
     hits: 0,
@@ -614,7 +669,7 @@ export function ProgressiveSurfaceImpl(
     complete: false,
     completeKey: '',
   })
-  const deliveries = useRef<{ cancel?: () => void; backend?: TileResult['backend']; rendered: number; viewport: number; hits: number }>({
+  const deliveries = useRef<{ cancel?: () => void; backend?: TileResult['backend']; adapter?: string; rendered: number; viewport: number; hits: number }>({
     rendered: 0, viewport: 0, hits: 0,
   })
   const publishTileDeliveries = () => {
@@ -622,8 +677,12 @@ export function ProgressiveSurfaceImpl(
     batch.cancel?.()
     deliveries.current = { rendered: 0, viewport: 0, hits: 0 }
     if (batch.backend) setStats(previous => ({
-      ...previous, actualBackend: batch.backend!, rendered: previous.rendered + batch.rendered,
-      viewportRendered: previous.viewportRendered + batch.viewport, hits: previous.hits + batch.hits,
+      ...previous,
+      actualBackend: batch.backend!,
+      adapterDescription: batch.adapter || previous.adapterDescription,
+      rendered: previous.rendered + batch.rendered,
+      viewportRendered: previous.viewportRendered + batch.viewport,
+      hits: previous.hits + batch.hits,
     }))
     setTiles(tileRef.current)
   }
@@ -1647,7 +1706,7 @@ export function ProgressiveSurfaceImpl(
     if (fillOwner.current?.contract !== contract || fillOwner.current.key !== fillKey) {
       // A declined optional capture owes one real native batch a turn. Camera
       // changes may supersede its queued successors, not cancel that batch.
-      if (!repairScope && !matchedPreflight) c.cancelTileFill(undefined, navigationZoom.active ? view.zoom * dpr : undefined, navigationZoom.active && zoomOutCoverage)
+      if (!repairScope && !matchedPreflight) c.cancelTileFill(undefined, navigationZoom.active ? view.zoom * dpr : renderScale, navigationZoom.active && zoomOutCoverage)
       fillOwner.current = { contract, key: fillKey }
     } else if (flippedToZoomOut && navigationZoom.active && !repairScope) {
       // Immediate 0ms wheel reversal preempts inward focal tile preparation so
@@ -1840,12 +1899,14 @@ export function ProgressiveSurfaceImpl(
       const refining = refinementTile.current
       if (refining && !refining.cancelled) {
         const targetDensity = requestedView.zoom * dpr
-        const exactEndpointCovered = !navigationZoom.active && requestedView.zoom === MAX_CANVAS_ZOOM &&
-          refining.density < targetDensity && hasContinuityBacking()
+        const settledMismatchCovered = !navigationZoom.active &&
+          (Math.abs(refining.density - renderScale) > 1e-6 ||
+            requestedView.zoom === MAX_CANVAS_ZOOM && refining.density < targetDensity) &&
+          hasContinuityBacking()
         const refinementDiverged = navigationZoom.active && Number.isFinite(targetDensity) && targetDensity > 0 &&
           (targetDensity > refining.density * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6) ||
             refining.density > targetDensity * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6))
-        if (exactEndpointCovered || refinementDiverged || captureMostlyOffscreen(refining, requestedView, width, height)) {
+        if (settledMismatchCovered || refinementDiverged || captureMostlyOffscreen(refining, requestedView, width, height)) {
           // Cancel the older tile's CPU preparation as well as its fill.
           // Later pointer samples must not cancel this same owner again.
           refining.cancelled = true
@@ -2017,6 +2078,7 @@ export function ProgressiveSurfaceImpl(
       // transport to destroy an incoming handle the surface now owns.
       const delivery = deliveries.current
       delivery.backend = tile.backend
+      if (isHardwareAdapterDescription(tile.description)) delivery.adapter = tile.description
       delivery.rendered += Number(!tile.cached)
       delivery.viewport += Number(!tile.cached && !tile.prefetch && !entry.lod)
       delivery.hits += Number(!!tile.cached)
@@ -2080,10 +2142,12 @@ export function ProgressiveSurfaceImpl(
     // Start with reusable world tiles so the first pan only fills exposed
     // cells. Filtered and color-managed pages keep their shared effect halo.
     const reuseOverviewTiles = unfilteredDesktop && detailLevel <= 1 / 8
-    // Large selections can invalidate the full visible tile cohort. After
-    // synchronization, allow the existing 75% miss test to choose one exact
-    // capture, even when the previous edit frame still covers the viewport.
-    const batchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 4096
+    // Large selections or complex artboard/container transforms (>16 subtree
+    // nodes) can invalidate the full visible tile cohort. After synchronization,
+    // allow the existing 75% miss test to choose one exact capture, even when
+    // the previous edit frame still covers the viewport.
+    const batchEdit = unfilteredDesktop && selectionCount <= 4096 &&
+      (selectionCount > 16 || selectionSubtreeExceeds(doc, props.interaction?.selection, 16))
     const rigidBatchEdit = unfilteredDesktop && selectionCount > 16 && selectionCount <= 128
     const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
@@ -3702,12 +3766,13 @@ export function ProgressiveSurfaceImpl(
         }
         const finishingCoverage = coverageFlight.current
         if (finishingCoverage?.contract === contract && finishingCoverage.generation === generation) {
-          if (canWholeViewportRefine && !finishingCoverage.tile &&
+          if (!navigationZoom.active && !finishingCoverage.tile &&
               (!finishingCoverage.coversViewport(view, width, height)
                 ? finishingCoverage.cancelForNative()
-                : finishingCoverage.cancelForNative(detailLevel))) {
+                : (canWholeViewportRefine || hasContinuityBacking() || !!retainedEditViewport) &&
+                  finishingCoverage.cancelForNative(detailLevel))) {
             // An obsolete navigation preview from a prior pan/zoom step must
-            // not stall the settled atomic whole-viewport commit behind it.
+            // not stall the settled exact commit behind it.
           } else {
             await finishingCoverage.done
             if (!current()) return
@@ -4485,6 +4550,7 @@ export function ProgressiveSurfaceImpl(
         data-display-mode={singleCanvas ? 'single-gpu-canvas' : 'managed-tiles'}
         data-display-depth={presentationPlan.mode}
         data-display-bits={presentationPlan.bits}
+        data-gpu-adapter={stats.adapterDescription || undefined}
         data-display-fallback={doc.colorManagement ? displayFallback : undefined}
         data-revision={displayed?.revision || 0}
         data-camera-x={displayed?.view.x ?? view.x}
@@ -4715,7 +4781,7 @@ export function ProgressiveSurfaceImpl(
       {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
-        title={failure ? presentKernelStatus(failure, locale) : english ? 'Canvas detail' : '画布高清显示'}
+        title={failure ? presentKernelStatus(failure, locale) : `${english ? 'Canvas detail' : '画布高清显示'}${stats.adapterDescription ? ` · ${stats.adapterDescription}` : ''}`}
         style={{
           position: 'absolute',
           right: 14,

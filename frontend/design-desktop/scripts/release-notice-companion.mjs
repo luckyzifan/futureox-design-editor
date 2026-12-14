@@ -22,7 +22,7 @@ import {
 } from './release-component-inventory.mjs'
 import { verifyPackageByteInventory } from './release-package-bytes.mjs'
 
-const auditor = fileURLToPath(new URL('../../../', import.meta.url))
+const auditor = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const digest = (value) => createHash('sha256').update(value).digest('hex')
 const json = (filename) => JSON.parse(readFileSync(filename, 'utf8'))
 const cargoNotices = 'frontend/design-desktop/third-party-notices/cargo'

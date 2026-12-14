@@ -4,20 +4,24 @@ import { createReadStream } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { electronAppDirectory } from './lib/electron-app-path.mjs'
+import { electronAppDirectory, electronLaunchArgs, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { gzipSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs } from './lib/high-zoom-contract.mjs'
 import { readPageDocumentIdentity } from './lib/document-identity.mjs'
 
-const root = fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = electronAppDirectory(import.meta.url)
-await assertCurrentDesktopBuild(desktop)
-const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
-const acceptCpuFallback = acceptExactCpuFallback(process.argv.slice(2))
-const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback)
+const root = path.resolve(desktop, '../..')
+const cliArgs = process.argv.slice(2)
+for (const arg of cliArgs) assert.match(arg, /^(?:--accept-cpu-fallback|--accept-strict-cpu|--(?:application|fig|sketch|large-sketch)=.+)$/)
+const option = name => cliArgs.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
+const application = normalizeElectronAppPath(option('application') ?? desktop)
+await assertCurrentDesktopBuild(application)
+const acceptCpuFallback = acceptExactCpuFallback(cliArgs)
+const acceptStrictCpu = acceptStrictHostCpu(cliArgs)
+const acceptCpu = acceptCpuFallback || acceptStrictCpu
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback, acceptStrictCpu)
 function frameSnapshot(acceptCpu) {
   const frame = {
     dpr: devicePixelRatio,
@@ -39,9 +43,9 @@ const sketch = option('sketch') ?? path.join(root, 'testing/fixtures/regression/
 const portable = path.join(root, 'docs/branding/futureox-desgin.fd')
 const svg = path.join(root, 'frontend/design-client/public/branding/futureox-desgin.svg')
 const png = path.join(root, 'frontend/design-client/public/branding/futureox-desgin-192.png')
-const require = createRequire(path.join(root, 'frontend/design-client/package.json'))
+const require = createRequire(path.join(application, '../design-client/package.json'))
 const { _electron, expect } = require('@playwright/test')
-const electron = createRequire(path.join(desktop, 'package.json'))('electron')
+const electron = createRequire(path.join(application, 'package.json'))('electron')
 const scratch = await createTestScratch('desktop-startup-formats-')
 const profile = path.join(scratch.root, 'profile')
 const marks = [], errors = []
@@ -60,8 +64,8 @@ async function launch() {
   const at = performance.now()
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(CORE_|VITE_DESIGN_|FUTUREOX_ACCEPTANCE_PROFILE|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
-  app = await _electron.launch({ executablePath: electron, args: [desktop, `--desktop-acceptance-profile=${profile}`],
-    cwd: desktop, env: scratch.environment({ ...env, CORE_RENDER_DIAGNOSTICS: '1' }), chromiumSandbox: true, timeout: 45000 })
+  app = await _electron.launch({ executablePath: electron, args: electronLaunchArgs(application, [`--desktop-acceptance-profile=${profile}`]),
+    cwd: application, env: scratch.environment({ ...env, CORE_RENDER_DIAGNOSTICS: '1' }), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
   page = await app.firstWindow({ timeout: 45000 })
   page.on('pageerror', error => errors.push(String(error)))
@@ -93,15 +97,35 @@ let lastFrame
 async function exactFrame() {
   const at = performance.now()
   await expect.poll(async () => {
-    const frame = await page.evaluate(frameSnapshot, acceptCpuFallback)
-    try { assertNativeZoomFrame(frame, { acceptCpuFallback }); lastFrame = frame; return true } catch { return false }
+    const frame = await page.evaluate(frameSnapshot, acceptCpu)
+    try { assertNativeZoomFrame(frame, { acceptCpuFallback, acceptStrictCpu }); lastFrame = frame; return true } catch { return false }
   }, { timeout: detailTimeoutMs }).toBe(true)
+  if (acceptCpu && describeAcceptedZoomFrame(lastFrame)?.presentationBackend === 'cpu') {
+    const pixels = await page.locator('canvas.kernel-surface[data-frame-visible="true"]').first().evaluate(element => {
+      const copy = new OffscreenCanvas(element.width, element.height)
+      const ctx = copy.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
+      if (!ctx || !element.width || !element.height) return { width: 0, height: 0, nonzero: 0 }
+      ctx.drawImage(element, 0, 0)
+      const rgba = ctx.getImageData(0, 0, element.width, element.height).data
+      let nonzero = 0
+      for (let i = 0; i < rgba.length; i += 4) if (rgba[i] || rgba[i + 1] || rgba[i + 2] || rgba[i + 3]) nonzero++
+      return { width: element.width, height: element.height, nonzero }
+    })
+    assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.nonzero > 0, 'The exact CPU fallback bitmap was empty')
+  }
   return Math.round(performance.now() - at)
 }
 function frameReport(detailMs) {
-  if (!acceptCpuFallback || !lastFrame) return { detailMs }
-  const presenter = lastFrame.presentation.find(frame => frame.presentationReady === 'true' && frame.previewActive === 'false')
-  return { detailMs, presentationBackend: presenter?.presentationBackend, fallbackPhase: presenter?.fallbackPhase, fallbackReason: presenter?.fallbackReason }
+  const summary = describeAcceptedZoomFrame(lastFrame)
+  if (!summary) return { detailMs }
+  return {
+    detailMs,
+    presentationBackend: summary.presentationBackend,
+    ...(summary.fallbackPhase !== 'none' || acceptCpu ? {
+      fallbackPhase: summary.fallbackPhase,
+      fallbackReason: summary.fallbackReason,
+    } : {}),
+  }
 }
 
 async function openFile(filename, before) {

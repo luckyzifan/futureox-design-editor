@@ -162,6 +162,7 @@ let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
 // updates do not change the gap proof used by an already prepared tile.
 let displayCoverageVersion = {}
 let displayFramePending = false
+let displayBurstActive = false
 let displayOrderSequence = 0
 const displayOrder = new DisplayCommandOrder()
 const displayTasks = new MessageChannel()
@@ -173,9 +174,11 @@ function scheduleDisplayFrame() {
   displayFramePending = true
   // Input already follows the window animation clock. Coalesce worker commands
   // at a task boundary to avoid a second, independently throttled rAF.
-  displayTasks.port2.postMessage(0)
+  if (!displayBurstActive) displayTasks.port2.postMessage(0)
 }
 displayTasks.port1.onmessage=()=>{
+  displayBurstActive=false
+  if (!displayFramePending) return
   displayFramePending=false
   const attachment = displayAttachment
   try {
@@ -2083,10 +2086,12 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        displayFrame && !displayFrame.interaction && !displayFramePending) {
+        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive) {
       const attachment = displayAttachment
       if (attachment && attachment.canvas === displayCanvas && !obsoleteBitmapFrame(displayFrame) &&
           !(heldBitmapViewport?.frame === displayFrame && heldBitmapViewport.driver === attachment.driver)) {
+        displayBurstActive = true
+        displayTasks.port2.postMessage(0)
         try { attachment.driver.presentFrame?.(displayFrame); return }
         catch (error) { reportDisplay({ error: String(error) }); return }
       }
