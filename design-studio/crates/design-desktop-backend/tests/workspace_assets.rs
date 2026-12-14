@@ -58,7 +58,19 @@ async fn image_resources_in_strokes_instance_overrides_styles_and_animation_pose
  {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
-    let image = format!("data:image/png;base64,{}", asset(7, 4096));
+    // Use a real PNG large enough for the snapshot store to extract, not inline.
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 32, 32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_compression(png::Compression::NoCompression);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[7; 32 * 32 * 4]).unwrap();
+    }
+    let image = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png_bytes)
+    );
     let paint = json!({"kind":"image","color":"#ffffff","image":image});
     let master = "10000000-0000-0000-0000-000000000003";
     let instance = "10000000-0000-0000-0000-000000000004";

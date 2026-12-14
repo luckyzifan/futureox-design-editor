@@ -58,7 +58,14 @@ it.skipIf(!enabled)('pages all 101 actual durable revisions with no omissions an
   const f = await fixture(), document = structuredClone(f.editor.state.doc)
   for (let revision = 1; revision < 101; revision++) {
     document.name = `Revision ${revision + 1}`
-    await f.sidecar.request('workspace.commit', { document, expectedRevision: revision, mutationId: `history_${revision}` })
+    const args = { expectedRevision: revision, mutationId: `history_${revision}` }
+    // Keep 51 named milestones plus 50 auto revisions (including the initial save).
+    // An all-auto fixture would hit retention before reaching the pagination boundary.
+    if (revision <= 51) {
+      await f.sidecar.request('workspace.createMilestone', { ...args, documentJson: JSON.stringify(document), title: `Milestone ${revision + 1}` })
+    } else {
+      await f.sidecar.request('workspace.commit', { ...args, document })
+    }
   }
   const status = (await f.call('workspace.root.status', {})).result
   const params = { rootHandle: f.grant.rootHandle, documentHandle: status.activeDocumentHandle }
