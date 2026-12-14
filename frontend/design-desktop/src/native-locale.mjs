@@ -116,6 +116,8 @@ const menuLabels = {
   'Convert to Hotspot Layer': '转换为热区', 'Remove Links': '移除链接',
   'Hide Layer': '隐藏图层', 'Lock Layer': '锁定图层',
   'Ignore Underlying Mask': '忽略底层蒙版', 'Mask Mode': '蒙版模式', 'Outline Mask': '轮廓蒙版', 'Alpha Mask': '透明度蒙版',
+  // #3025: the Sketch Layer menu's Data submenu and Clip Content row kept their English template labels.
+  'Data': '数据', 'Refresh Data': '刷新数据', 'Data Source…': '数据源…', 'Clip Content': '裁剪内容',
   'Insert': '插入', 'Layer': '图层', 'Arrange': '排列', 'Text': '文本', 'Vector': '矢量', 'Path': '路径', 'Help': '帮助',
   'Component': '组件', 'Detach': '分离', 'Detach All Contents': '分离全部内容',
   'Edit in Library': '在组件库中编辑',
