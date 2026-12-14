@@ -397,7 +397,7 @@ try {
   console.log(`[PASS] Steps 2 & 3: .fig (${figState.nodeCount}n, wheel peak ${peakZoom}x, 3200% ${figZoom3200.settleMs}ms) & .sketch (${sketchState.nodeCount}n 200% + clipped 3200% ${clippedZoom3200.settleMs}ms)`)
 
   // 4) Fresh design: Figma UI3 authoring, Auto Layout, Inspector W/H, Undo/Redo & Nomi AI dock
-  await page.locator('.editor-header button.brand').click()
+  await page.locator('button.brand').first().click()
   await page.getByRole('button', { name: /^(新建设计|New design)$/i }).click()
   await expect.poll(async () => (await readEditorState(page))?.nodeCount ?? -1, { timeout: 30_000 }).toBe(0)
   await setZoomViaUi(page, 100)
@@ -575,7 +575,7 @@ try {
 
   const figOut = path.join(exportsDir, 'regression.fig')
   await armDownloadCapture(app, '.fig', figOut)
-  await page.locator('.editor-header button.brand').click()
+  await page.locator('button.brand').first().click()
   await page.getByRole('button', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
   await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 32, { timeout: 30_000 }).toBe(true)
   const figEntries = unzipSync(await readFile(figOut))
@@ -585,7 +585,7 @@ try {
   await expect.poll(async () => (await readEditorState(page))?.uiMode).toBe('sketch')
   const sketchOut = path.join(exportsDir, 'regression.sketch')
   await armDownloadCapture(app, '.sketch', sketchOut)
-  await page.locator('.editor-header button.brand').click()
+  await page.locator('button.brand').first().click()
   await page.getByRole('button', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
   await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 64, { timeout: 45_000 }).toBe(true)
   const sketchEntries = unzipSync(await readFile(sketchOut))
