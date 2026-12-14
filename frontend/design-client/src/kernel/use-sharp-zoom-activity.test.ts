@@ -38,7 +38,9 @@ test('starts in the first changed render and exits only after 100 ms of quiet', 
 test('ordinary 16 ms wheel gaps never switch back to the exact phase between inputs', () => {
   const f = fixture(); f.render(1)
   for (let i = 1; i <= 60; i++) {
-    expect(f.render(1 + i / 20)[0]).toBe(true)
+    const passes = f.render(1 + i / 20)
+    expect(passes[0]).toBe(true)
+    if (i > 1) expect(passes).toEqual([true])
     f.advance(16); expect(f.active).toBe(true); expect(vi.getTimerCount()).toBe(1)
   }
   f.advance(83); expect(f.active).toBe(true)

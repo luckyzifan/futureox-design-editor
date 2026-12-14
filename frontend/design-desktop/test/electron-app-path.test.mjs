@@ -155,6 +155,15 @@ test('real-window runners normalize directory URLs before launch', async () => {
     const text = await readFile(path.join(desktopRoot, rel), 'utf8')
     assert.match(text, /electronAppDirectory\(/, rel)
     assert.doesNotMatch(text, rawDirectoryUrl, rel)
-    if (rel !== 'scripts/check-startup-formats.mjs') assert.match(text, /normalizeElectronAppPath\(/, rel)
+    assert.match(text, /normalizeElectronAppPath\(/, rel)
+    assert.doesNotMatch(text, /Electron\.app\/Contents\/MacOS\/Electron/, rel)
+  }
+  for (const rel of [
+    'scripts/check-startup-formats.mjs',
+    'scripts/release-notice-companion.mjs',
+    'scripts/lib/full-packaged-gui-journey.mjs',
+  ]) {
+    const text = await readFile(path.join(desktopRoot, rel), 'utf8')
+    assert.doesNotMatch(text, /(?<!path\.resolve\()fileURLToPath\(\s*new URL\(\s*['"](?:\.\.\/)+['"]/, rel)
   }
 })

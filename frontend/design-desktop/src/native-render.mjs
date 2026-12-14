@@ -32,11 +32,18 @@ const NATIVE_PROGRESS_TOKEN = 'FUTUREOX_NATIVE_PROGRESS '
 // metadata headroom instead of tearing the child down on a legal frame.
 export const NATIVE_RENDER_RESPONSE_BYTES = MAX_FRAME_BYTES + 2 * 1024 * 1024
 
-// Host-owned admission. 'reject' is the unchanged FIFO contract: the newest
-// request is refused once the queue is full. 'coalesce' may drop queued
-// interactive previews (never export/exact/control requests) so stale frames
-// cannot occupy the bridge or turn into an error surface.
+// Host-owned admission. 'coalesce' is the desktop bridge default (`auto` /
+// unset): queued interactive previews (`intent === 'preview'`) yield latest-wins
+// (`SUPERSEDED`) so stale frames cannot occupy the bridge or turn into an error
+// surface, while export/exact/control requests are never dropped. 'reject'
+// preserves strict FIFO refusal (`QUEUE_FULL`) for negative-control testing.
 export const NATIVE_RENDER_ADMISSION_MODES = Object.freeze(['reject', 'coalesce'])
+
+export function selectNativeRenderAdmission(value) {
+  if (value === undefined || value === 'auto' || value === 'coalesce') return 'coalesce'
+  if (value === 'reject') return 'reject'
+  throw new TypeError('CORE_NATIVE_RENDER_ADMISSION must be auto, coalesce or reject')
+}
 
 let warnedFrameTransport = false
 
@@ -74,6 +81,7 @@ export class NativeRenderProcess {
     this.loadChunkBytes = loadChunkBytes
     this.maxDocumentBytes = Math.min(maxDocumentBytes, DOCUMENT_BYTE_LIMIT)
     this.waitingForUpload = 0
+    this.uploadWaiters = []
     // Host-owned policy: the slot exists only for the correlated frb1 protocol.
     // Any other value, and the json protocol, keep the unchanged stdout path.
     this.frameShm = frameTransport === 'shm' && protocol === 'frb1'
@@ -352,14 +360,42 @@ export class NativeRenderProcess {
     })
   }
 
-  request(kind, msg, options) {
+  request(kind, msg, options = {}) {
     if (!this.uploadGate) return this.enqueueRequest(kind, msg, options)
-    if (this.queueDepth + this.waitingForUpload >= NATIVE_RENDER_MAX_PENDING)
+    const supersedable = options?.supersedable === true
+    const full = this.queueDepth + this.uploadWaiters.length >= NATIVE_RENDER_MAX_PENDING
+    let displaced
+    if (this.admission === 'coalesce' && (supersedable || full)) {
+      displaced = this.uploadWaiters.filter(waiter => waiter.supersedable)
+      if (!supersedable && displaced.length > 1) displaced.length = 1
+    }
+    if (full && !displaced?.length)
       return Promise.reject(admissionError('QUEUE_FULL', 'Native render queue full'))
-    this.waitingForUpload += 1
-    return this.uploadGate.then(() => {
-      this.waitingForUpload -= 1
-      return this.enqueueRequest(kind, msg, options)
+    if (displaced?.length) {
+      for (const stale of displaced) {
+        const idx = this.uploadWaiters.indexOf(stale)
+        if (idx >= 0) this.uploadWaiters.splice(idx, 1)
+        this.waitingForUpload = this.uploadWaiters.length
+        stale.settled = true
+        stale.reject(admissionError('SUPERSEDED', 'Native render request superseded'))
+      }
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { kind, msg, options, supersedable, settled: false, resolve, reject }
+      this.uploadWaiters.push(waiter)
+      this.waitingForUpload = this.uploadWaiters.length
+      void this.uploadGate.then(() => {
+        if (waiter.settled) return
+        const idx = this.uploadWaiters.indexOf(waiter)
+        if (idx >= 0) this.uploadWaiters.splice(idx, 1)
+        this.waitingForUpload = this.uploadWaiters.length
+        waiter.settled = true
+        if (this.closed) {
+          reject(new Error('Bridge stopped'))
+          return
+        }
+        this.enqueueRequest(kind, msg, options).then(resolve, reject)
+      })
     })
   }
 
@@ -465,6 +501,13 @@ export class NativeRenderProcess {
     this.pending = undefined
     for (const request of this.queue) this.settle(request, error)
     this.queue = []
+    for (const waiter of this.uploadWaiters.splice(0)) {
+      if (!waiter.settled) {
+        waiter.settled = true
+        waiter.reject(error)
+      }
+    }
+    this.waitingForUpload = 0
     // The slot waits for the child: Windows refuses to delete an open file and
     // the renderer may still be inside its last flush.
     const release = () => this.releaseFrameSlot()
@@ -551,7 +594,7 @@ export function registerNativeRender(ipcMain, options) {
       protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL,
       frameTransport: process.env.CORE_FRAME_TRANSPORT,
       spawnProcess: options.spawnProcess,
-      admission: process.env.CORE_NATIVE_RENDER_ADMISSION ?? 'reject',
+      admission: selectNativeRenderAdmission(process.env.CORE_NATIVE_RENDER_ADMISSION),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),

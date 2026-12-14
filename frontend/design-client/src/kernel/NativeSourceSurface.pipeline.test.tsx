@@ -10,7 +10,7 @@ import type {SourceCanvasSnapshot} from '../desktop'
 import type {ResidentFrame} from './gpu/resident-presenter'
 import type {RasterTile} from './tile-cache'
 
-type Job={options:KernelOptions;signal?:AbortSignal;receive:(tile:TileResult)=>void;finish:()=>void;active:boolean}
+type Job={options:KernelOptions;signal?:AbortSignal;receive:(tile:TileResult)=>void;finish:()=>void;fail:(error:Error)=>void;active:boolean}
 const state=vi.hoisted(()=>({jobs:[] as Job[],frames:[] as ResidentFrame[],released:[] as number[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,echoZoomUnderlay:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)}))
 vi.mock('./client',()=>({backendPreference:()=> 'webgpu',renderExecutionPolicy:{desktopFullMath:true,desktopDisplay:true,cpuOnly:false,hdrCompositing:false},KernelClient:class{
  onPresentation?: (value:Record<string,unknown>)=>void
@@ -19,7 +19,7 @@ vi.mock('./client',()=>({backendPreference:()=> 'webgpu',renderExecutionPolicy:{
   state.active++;state.maxActive=Math.max(state.maxActive,state.active)
   return new Promise((resolve,reject)=>{
    const done=()=>{if(job.active){job.active=false;state.active--}}
-   const job:Job={options,signal,receive,active:true,finish:()=>{done();resolve({})}}
+   const job:Job={options,signal,receive,active:true,finish:()=>{done();resolve({})},fail:(error:Error)=>{done();reject(error)}}
    state.jobs.push(job)
    signal?.addEventListener('abort',()=>{done();reject(Error('PREVIEW_CANCELLED'))},{once:true})
   })
@@ -890,4 +890,55 @@ test('suppressStatusBadge hides routine loading status while an opening overlay 
     await pause()
   })
   expect(badge.style.opacity).toBe('')
+})
+
+test('required exact cohort recovers from transient QUEUE_FULL without error surface and partial drag batches feed nativeTileMs (#2217)',async()=>{
+  // Large source so settled exact viewport ceiling starts at 8 tiles.
+  state.viewportTiles=8
+  state.positionedTiles=true
+  const large={...source,nodes:5000,colorManaged:false,rasterProfile:'analytic' as const}
+  vi.stubGlobal('OffscreenCanvas',class {})
+  vi.stubGlobal('ImageBitmapRenderingContext',class {})
+  Object.defineProperty(dom.window.HTMLCanvasElement.prototype,'getContext',{configurable:true,value:()=>({transferFromImageBitmap(){}})})
+  await draw({x:0,y:0,zoom:1},large)
+  const first=state.jobs[0]
+  expect(first.options.tileViewport).toHaveLength(2)
+  // Simulate transient QUEUE_FULL on required exact batch: must NOT transition
+  // to phase:'error', must collapse refineBatch to 1, and must keep every tile.
+  await act(async()=>{
+    first.fail(Object.assign(new Error('Native render queue full'),{code:'QUEUE_FULL'}))
+    await pause()
+  })
+  expect(statuses.some(s=>s.phase==='error')).toBe(false)
+  const retried=state.jobs.at(-1)!
+  expect(retried).not.toBe(first)
+  expect(retried.options.tileViewport).toHaveLength(1)
+  expect(document.querySelector('.native-source-content')?.getAttribute('data-refine-batch')).toBe('1')
+  // Finish remaining exact tiles and simulate a 200ms tile inside a partially
+  // cancelled drag batch so nativeTileMs still closes the pacing loop.
+  await act(async()=>{
+    for(let guard=0;guard<12;guard++){
+      const job=state.jobs.find(item=>item.active)
+      if(!job)break
+      job.options.tileViewport!.forEach((_,idx)=>deliver(job,idx,500+guard*10+idx))
+      job.finish();await pause();paint()
+    }
+  })
+  expect(statuses.at(-1)).toMatchObject({phase:'ready',sharp:true})
+  // Zoom to 2x; once exact cohort starts (batch=2), deliver 1 tile after 200ms
+  // and zoom to 4x so the batch aborts mid-flight with 1 delivered tile and
+  // still feeds nativeTileMs to shrink the next batch to 1.
+  await draw({x:0,y:0,zoom:2},large)
+  await act(async()=>{await pause(40);paint();await pause()})
+  const dragBatch=state.jobs.find(item=>item.active)!
+  expect(dragBatch.options.tileViewport).toHaveLength(2)
+  await act(async()=>{
+    await pause(200)
+    deliver(dragBatch,0,701)
+  })
+  await draw({x:0,y:0,zoom:4},large)
+  await act(async()=>{await pause(40);paint();await pause()})
+  const paced=state.jobs.find(item=>item.active)!
+  expect(paced.options.tileViewport).toHaveLength(1)
+  expect(document.querySelector('.native-source-content')?.getAttribute('data-refine-batch')).toBe('1')
 })

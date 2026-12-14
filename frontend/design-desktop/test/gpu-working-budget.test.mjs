@@ -47,3 +47,27 @@ test('Windows launch budgets follow physical viewport demand within the host mem
   assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, scaleFactor: Infinity }), 512)
   assert.equal(selectGpuWorkingBudgetMiB('256', { ...host, scaleFactor: 4 }), 256)
 })
+
+test('opted-in battery power state halves automatic GPU working budgets while AC, unknown, non-adaptive and explicit caps stay unchanged (#2218)', () => {
+  const GiB = 1024 ** 3
+  const mac = { platform: 'darwin', arch: 'arm64', total: 16 * GiB, available: 4 * GiB }
+  const win = { platform: 'win32', arch: 'x64', total: 32 * GiB, available: 12 * GiB,
+    viewport: { width: 1920, height: 1080 }, scaleFactor: 2 }
+  const batteryAdaptive = { state: 'battery', adaptive: true }
+  const batteryDisabled = { state: 'battery', adaptive: false }
+  const acAdaptive = { state: 'ac', adaptive: true }
+  const unknownAdaptive = { state: 'unknown', adaptive: true }
+
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...mac, powerSnapshot: batteryAdaptive }), 1024)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...mac, powerSnapshot: batteryDisabled }), 2048)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...mac, powerSnapshot: acAdaptive }), 2048)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...mac, powerSnapshot: unknownAdaptive }), 2048)
+  assert.equal(selectGpuWorkingBudgetMiB('1536', { ...mac, powerSnapshot: batteryAdaptive }), 1536)
+
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, powerSnapshot: batteryAdaptive }), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, scaleFactor: 4, powerSnapshot: batteryAdaptive }), 1024)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, scaleFactor: 1, powerSnapshot: batteryAdaptive }), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, powerSnapshot: batteryDisabled }), 768)
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, powerSnapshot: acAdaptive }), 768)
+  assert.equal(selectGpuWorkingBudgetMiB('768', { ...win, powerSnapshot: batteryAdaptive }), 768)
+})

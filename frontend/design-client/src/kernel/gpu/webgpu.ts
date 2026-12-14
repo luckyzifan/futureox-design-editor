@@ -132,6 +132,34 @@ type ParkedDriver = {
   settled: Promise<void>
   reaper: ReturnType<typeof setTimeout>
 }
+
+/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
+ * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
+ * or dGPU even when `info.description` is masked to an empty string (#2218). */
+export function formatWebGpuAdapterLabel(info?: {
+  vendor?: string
+  architecture?: string
+  device?: string
+  description?: string
+} | null): string {
+  const clean = (raw?: string) =>
+    typeof raw === 'string'
+      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
+      : ''
+  const description = clean(info?.description)
+  const vendor = clean(info?.vendor)
+  const architecture = clean(info?.architecture)
+  const device = clean(info?.device)
+  let label = description
+  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
+    label = `${vendor} ${label}`
+  }
+  if (!label) {
+    label = [vendor, architecture, device].filter(Boolean).join(' ')
+  }
+  return (label || 'WebGPU').slice(0, 96)
+}
+
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -953,7 +981,7 @@ private queuedNativeInteractionPresentation = false
     const diagnosticIdentity = registerDeviceDiagnosticOwner(this, this.device, 1)
     recordDeviceLifecycle(this, deviceLifecyclePhase.created, { deviceCounterMask: 0 })
     if (timing) this.timingQueries = this.device.createQuerySet({ type: 'timestamp', count: 4096 })
-    this.description = adapter.info?.description || adapter.info?.architecture || 'WebGPU'
+    this.description = formatWebGpuAdapterLabel(adapter.info)
     this.device.lost.then((info) => {
       this.terminal = true
       // Intentional teardown (dispose/reaper) has nothing further to report.

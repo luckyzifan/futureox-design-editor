@@ -13,7 +13,14 @@ export function parseGpuWorkingBudgetMiB(value) {
   return budget
 }
 
-export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor } = {}) {
+function applyBatteryWorkingBudgetCap(budget, powerSnapshot) {
+  if (budget === undefined) return undefined
+  if (powerSnapshot?.state !== 'battery' || powerSnapshot?.adaptive !== true) return budget
+  const reduced = Math.floor(budget / 2 / MIN_GPU_WORKING_BUDGET_MIB) * MIN_GPU_WORKING_BUDGET_MIB
+  return Math.max(MIN_GPU_WORKING_BUDGET_MIB, reduced)
+}
+
+export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor, powerSnapshot } = {}) {
   const configured = parseGpuWorkingBudgetMiB(value)
   if (configured !== undefined) return configured
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
@@ -21,7 +28,8 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
   if (platform === 'darwin' && arch === 'arm64') {
     // macOS reports unified memory. Allow a larger working set only when
     // startup has enough reclaimable memory for both the renderer and the OS.
-    return total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
+    const base = total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
+    return applyBatteryWorkingBudgetCap(base, powerSnapshot)
   }
   if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
     // Use only the host's launch geometry. A document or an oversized
@@ -32,12 +40,16 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     const ceiling = Math.min(2048, Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
     const { width, height } = viewport ?? {}
     if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) ||
-        !Number.isFinite(scaleFactor) || scaleFactor <= 0) return 512
+        !Number.isFinite(scaleFactor) || scaleFactor <= 0) {
+      return applyBatteryWorkingBudgetCap(512, powerSnapshot)
+    }
     // Allow six simultaneous 16-byte intermediate surfaces at display DPR.
     const pixels = Math.ceil(width * scaleFactor) * Math.ceil(height * scaleFactor)
-    if (!Number.isSafeInteger(pixels) || pixels <= 0) return 512
+    if (!Number.isSafeInteger(pixels) || pixels <= 0) {
+      return applyBatteryWorkingBudgetCap(512, powerSnapshot)
+    }
     const demand = Math.ceil(pixels * 96 / (step * 1024 ** 2)) * step
-    return Math.min(ceiling, Math.max(512, demand))
+    return applyBatteryWorkingBudgetCap(Math.min(ceiling, Math.max(512, demand)), powerSnapshot)
   }
   return undefined
 }

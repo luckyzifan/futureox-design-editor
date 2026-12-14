@@ -14,7 +14,7 @@ import { hashReadonlyFile } from '../release-package-resources.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './high-zoom-contract.mjs'
 import { createJourneyScratch } from './journey-scratch.mjs'
 
-const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+const repoRoot = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)))
 const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
 
 function pngDimensions(bytes) {

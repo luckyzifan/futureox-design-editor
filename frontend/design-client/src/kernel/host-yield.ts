@@ -13,6 +13,9 @@ let channel: MessageChannel | undefined
 let pending: Array<() => void> = []
 
 function channelYield(): Promise<void> {
+  if (typeof MessageChannel !== 'function') {
+    return new Promise<void>(resolve => { setTimeout(resolve, 0) })
+  }
   if (!channel) {
     channel = new MessageChannel()
     channel.port1.onmessage = () => {
@@ -26,6 +29,21 @@ function channelYield(): Promise<void> {
     pending.push(resolve)
     if (pending.length === 1) current.port2.postMessage(0)
   })
+}
+
+/** Schedule a cancellable next-macrotask callback via `MessageChannel` (zero
+ * Windows 4–15.6 ms timer floor), falling back to `setTimeout(..., 0)` only
+ * when `MessageChannel` is unavailable. */
+export function scheduleImmediateHostTask(callback: () => void): () => void {
+  if (typeof MessageChannel !== 'function') {
+    const timer = setTimeout(callback, 0)
+    return () => clearTimeout(timer)
+  }
+  let cancelled = false
+  void channelYield().then(() => {
+    if (!cancelled) callback()
+  })
+  return () => { cancelled = true }
 }
 
 export function yieldToHost(): Promise<void> {

@@ -1186,11 +1186,22 @@ register('appearance-set', value => {
 // Electron exposes powerMonitor only after `ready`, so the host is created on
 // the first renderer handshake instead of at module evaluation.
 let powerHost
+let latestGpuBudgetDisplay = {}
+function refreshGpuWorkingBudget(powerSnapshot = powerHost?.snapshot()) {
+  gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(gpuBudgetSetting, {
+    ...gpuBudgetHost,
+    ...latestGpuBudgetDisplay,
+    powerSnapshot,
+  })
+}
 function getPowerHost() {
   powerHost ??= createPowerHost({
     powerMonitor,
     policy: process.env.CORE_POWER_POLICY,
-    send: value => { if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:power-state', value) },
+    send: value => {
+      refreshGpuWorkingBudget(value)
+      if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:power-state', value)
+    },
   })
   return powerHost
 }
@@ -2626,10 +2637,9 @@ async function buildWindow() {
   })
   if (process.platform === 'win32') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
-    gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(gpuBudgetSetting, {
-      ...gpuBudgetHost, viewport: placement.bounds, scaleFactor: display.scaleFactor,
-    })
+    latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
   }
+  refreshGpuWorkingBudget(getPowerHost().snapshot())
   permitClose = !!renderCheck; closePending = false; closeRequestId = undefined; dirty = !renderCheck; rendererReady = false
   const isolated = session.fromPartition('persist:forma-desktop')
   if (!sessionConfigured) {

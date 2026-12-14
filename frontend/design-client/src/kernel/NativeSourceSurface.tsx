@@ -9,6 +9,7 @@ import {navigationOverview,nearOverviewTiles,overviewWarmBatch,panStripOverview,
 import {NAVIGATION_BACKING_BYTES} from './navigation-backing'
 import type {CanvasCamera} from '../canvas-camera'
 import {KernelClient,backendPreference,renderExecutionPolicy,type TileResult} from './client'
+import {currentTileSchedulePolicy} from './tile-schedule-source'
 import {canvasSamplingProfile} from './render-policy'
 import {SourceViewportPlanner,backingCoversSettledSource,coveredSourceDetail,retainedZoomOut,retainedSourceReturn,improvesSourceZoom,visibleSourceDensity} from './source-viewport-plan'
 import {zoomInCanShowReadyTile,zoomInPartialTiles} from './zoom-underlay'
@@ -22,7 +23,7 @@ import {yieldToHost} from './host-yield'
 import {densityCertifiesDemand,settledCoverageChoice} from './frame-handoff'
 import {acceptFrameClarity,type ViewportCoverage} from './frame-acceptance'
 import {scheduleZoomRefine,type RefineFacts} from './zoom-refine-schedule'
-import {NativeRenderAdmission,nativeRenderQueueFull,nativeRenderRequestSuperseded} from './native-render-admission'
+import {NativeRenderAdmission,nativeRenderQueueFull,nativeRenderRequestSuperseded,selectNativeAdmissionFrameBudgetMs} from './native-render-admission'
 import {previewCameraScaleWithinLimit,tileIntersectsView,tilePlacementAtView} from './tile-preview'
 import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
@@ -172,7 +173,7 @@ export function NativeSourceSurface(props:Props){
     let alive=true,initialized=false,running=false,failed=false,frameHandle=0,idleTimer:ReturnType<typeof setTimeout>|undefined
     let rejectedCamera:CanvasCamera|undefined
     let prefetchReady=''
-    let seededOverview=false, nativeTileMs=0, queueFull=false, lastInputAt=performance.now(), optionalNotBefore=0
+    let seededOverview=false, nativeTileMs=0, queueFull=false, consecutiveQueueFull=0, lastInputAt=performance.now(), optionalNotBefore=0
     let optionalTimer:ReturnType<typeof setTimeout>|undefined
     let previewRequested=false, previewGeneration=0, previewTimer: ReturnType<typeof setTimeout> | undefined
     const skippedPrefetch=new Set<string>()
@@ -739,7 +740,12 @@ export function NativeSourceSurface(props:Props){
           // Measured per-tile cost and the queued plan depth pace the admission
           // below the kernel's semantic ceiling. This only sizes the batch; the
           // same plan keeps every tile across the following loops.
-          const batchLimit=admission.limit(policyLimit,{tileMs:nativeTileMs,queueDepth:missing.length,queueFull})
+          const schedulePolicy=currentTileSchedulePolicy()
+          const frameBudgetMs=selectNativeAdmissionFrameBudgetMs(
+            schedulePolicy.displayFrequencyHz ?? desktopBridge()?.displayFrequencyHz,
+            schedulePolicy.tileFrameBudgetMs,
+          )
+          const batchLimit=admission.limit(policyLimit,{tileMs:nativeTileMs,queueDepth:missing.length,queueFull},frameBudgetMs)
           element.dataset.refineBatch=String(batchLimit)
           if(decision.consumesCold)coldBudget--
           const stripTile=stripOverview?.tiles[0]
@@ -765,6 +771,15 @@ export function NativeSourceSurface(props:Props){
           if(decision.wantStrip&&translated)element.dataset.sourceCoverageExtend='pan'
           const camera = decision.cohort==='strip'&&stripOverview ? stripOverview.view : decision.cohort==='overview'&&overview ? overview.view : raster.camera
           const batchStarted=performance.now()
+          let batchDelivered=0
+          let batchUncachedDelivered=0
+          const recordMeasuredBatch=()=>{
+            const measuredCount=batchUncachedDelivered || (optional ? 0 : batchDelivered)
+            if (measuredCount>0) {
+              const elapsed=(performance.now()-batchStarted)/measuredCount
+              nativeTileMs=nativeTileMs ? .5*(nativeTileMs+elapsed) : elapsed
+            }
+          }
           try{
             await client.renderSource(source,{pageId:source.pageId,width:Math.ceil(p.width*ratio),height:Math.ceil(p.height*ratio),
               view:camera,transparent:false,grid:false,rasterProfile:profile,
@@ -776,17 +791,19 @@ export function NativeSourceSurface(props:Props){
                   if(tile.gpuTile&&![...cache.values()].some(value=>value.gpuTile===tile.gpuTile))client.releasePresented([tile.gpuTile])
                   return
                 }
+                batchDelivered++
+                if(!tile.cached)batchUncachedDelivered++
+                consecutiveQueueFull=0
                 receive(tile);cpuRepairs.delete(tile.key);workQueue.delivered(work,tile.key);updateWorkDemand()
               },work.controller.signal)
             // A completed batch clears the queue-full latch and feeds the
             // measured per-tile cost, interactive gestures included: the
             // admission loop must see the work it is pacing.
             queueFull=false
-            if (!optional && !work.pending.size) {
-              const elapsed=(performance.now()-batchStarted)/batch.length
-              nativeTileMs=nativeTileMs ? .5*(nativeTileMs+elapsed) : elapsed
-            }
+            consecutiveQueueFull=0
+            if (!work.pending.size) recordMeasuredBatch()
           }catch(error){
+            if (batchDelivered>0) recordMeasuredBatch()
             if(work.controller.signal.aborted||String(error).includes('PREVIEW_CANCELLED'))continue
             if(nativeRenderRequestSuperseded(error)){
               // A newer interactive request replaced this queued preview. The
@@ -804,6 +821,16 @@ export function NativeSourceSurface(props:Props){
             if((optional||decision.cohort==='strip')&&(nativeRenderQueueFull(error)||/budget|memory|内存|表面.*超限/i.test(String(error))||isCompilerSpatialBudget(error))){
               if(nativeRenderQueueFull(error))queueFull=true
               for(const tile of batch)skippedPrefetch.add(tile.key)
+              continue
+            }
+            if(!optional&&nativeRenderQueueFull(error)&&++consecutiveQueueFull<=64){
+              // Transient bridge backpressure is an admission signal, not a
+              // fatal render failure: collapse the next batch to 1 tile, yield
+              // one host turn for in-flight replies, and re-plan without
+              // dropping required exact tiles.
+              queueFull=true
+              schedulePaint()
+              await yieldToHost()
               continue
             }
             throw error
@@ -1111,7 +1138,7 @@ export function NativeSourceSurface(props:Props){
         const stepped=outwardInteractionScale(full,outward.width,outward.height,outward.view.zoom)
         if(stepped<full&&(quality.scale===undefined||quality.scale>stepped))quality.seed(stepped,full)
       }
-      lastInputAt=performance.now();optionalNotBefore=0;clearTimeout(optionalTimer)
+      lastInputAt=performance.now();optionalNotBefore=0;consecutiveQueueFull=0;clearTimeout(optionalTimer)
       moving=!releasedPan;clearTimeout(idleTimer)
       cpuRepairs.clear();clearTimeout(repairTimer)
       project()

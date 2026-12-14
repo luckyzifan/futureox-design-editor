@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   compileSignals: [] as (AbortSignal | undefined)[],
   onCompilePacket: undefined as ((options: any) => void) | undefined,
   onGpuRender: undefined as ((scene: any) => void) | undefined,
+  onPresentFrame: undefined as ((frame: any) => void) | undefined,
   blockSubtileCompile: false,
   releaseSubtileCompile: undefined as (() => void) | undefined,
   forwardedDamages: [] as any[],
@@ -38,7 +39,7 @@ vi.mock('./gpu/factory', () => ({
       lost: false,
       description: 'Test WebGPU Driver',
       attachPresenter: vi.fn(),
-      presentFrame: vi.fn(),
+      presentFrame: vi.fn((frame: any) => state.onPresentFrame?.(frame)),
       releasePresented: vi.fn(),
       abortFrameAndReleaseFilterScratch: async () => {},
       tagExactTile(id: number, owner: object, contract: string) {
@@ -723,4 +724,64 @@ test('wholeViewportCommit encountering 64 MiB sampling field budget falls back c
   const delivered = w.messages.filter(m => m.id === 2 && m.tile)
   expect(delivered).toHaveLength(2)
   expect(delivered.every((m: any) => m.tile.backend === 'webgpu' && m.tile.gpuTile > 0)).toBe(true)
+})
+
+test('display-frame burst presents leading frame synchronously and coalesces trailing same-turn zoom frames latest-wins (#1507)', async () => {
+  const w = await bootWorker()
+  const doc = blank('display-frame burst coalescing')
+  const board = node('frame', 0, 0, 600, 400)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+
+  const presentedZooms: number[] = []
+  state.onPresentFrame = (frame: any) => {
+    presentedZooms.push(frame.view.zoom)
+  }
+
+  // Initialize GPU driver and attach display canvas.
+  w.send({
+    id: 1,
+    document: JSON.stringify(doc),
+    documentRevision: 1,
+    options: {
+      pageId,
+      width: 512,
+      height: 384,
+      view: { x: 0, y: 0, zoom: 1 },
+      rasterProfile: 'analytic' as const,
+      renderIntent: 'canvas' as const,
+      tileViewport: [{ key: 't0', x: 0, y: 0, width: 514, height: 514, zoom: 1, gutter: 1 }],
+    },
+  })
+  await w.finish(1)
+  const canvas = { width: 512, height: 384 } as unknown as OffscreenCanvas
+  w.send({
+    command: 'display-attach',
+    canvas,
+    atomic: true,
+    executionPolicy: createRenderPolicy(false, false, false, false, true, true),
+  })
+
+  // Send 4 back-to-back display-frame messages in the same turn:
+  // Frame #1 (zoom=1.1) presents synchronously; intermediate frames #2 (1.2) and
+  // #3 (1.3) coalesce without GPU presentFrame calls; trailing frame #4 (1.4)
+  // presents once when the MessageChannel burst turn drains!
+  for (const [idx, zoom] of [1.1, 1.2, 1.3, 1.4].entries()) {
+    w.send({
+      command: 'display-frame',
+      sequence: idx + 1,
+      frame: {
+        presentationId: `zoom:${idx + 1}`,
+        view: { x: 0, y: 0, zoom },
+        width: 512,
+        height: 384,
+        dpr: 1,
+        interaction: false,
+        items: [],
+      },
+    })
+  }
+  expect(presentedZooms).toEqual([1.1])
+  await vi.waitFor(() => expect(presentedZooms).toEqual([1.1, 1.4]))
 })

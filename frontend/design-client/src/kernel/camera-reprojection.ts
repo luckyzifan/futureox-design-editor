@@ -4,6 +4,7 @@ import type { ResidentAcknowledgement } from './resident-presentation'
 import { previewCameraScaleWithinLimit, showRetainedPreview, zoomOutBeyondPreview } from './tile-preview'
 
 import { NavigationBacking, type ScreenRect } from './navigation-backing'
+import { scheduleImmediateHostTask } from './host-yield'
 export { keepCompleteCameraBacking } from './navigation-backing'
 
 /** Main-thread ownership makes image replacement and CSS camera publication
@@ -75,6 +76,7 @@ export class CameraReprojection {
   private zoom?:number
   private size=''
   private zoomTimer?:ReturnType<typeof setTimeout>
+  private cancelZoomJumpTask?:()=>void
   private zoomHold?:ReturnType<typeof setTimeout>
   zooming=false
   readonly history: NavigationBacking
@@ -83,7 +85,7 @@ export class CameraReprojection {
   update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false) {
     const size=`${width}/${height}`
     const sameSize = size===this.size
-    if(!allowed||!backing||!sameSize){clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
+    if(!allowed||!backing||!sameSize){this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
     this.size=size
     if(allowed&&backing){
       if(this.zoom!==undefined&&this.zoom!==view.zoom){
@@ -96,9 +98,9 @@ export class CameraReprojection {
         // The exact frame is still requested on a large jump. The gesture
         // itself stays open for the same quiet window, so a narrow crop cannot
         // replace the wide picture between two wheel events.
-        this.zooming=true;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold)
+        this.zooming=true;this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold)
         if(jump){
-          this.zoomTimer=setTimeout(()=>{this.zoomTimer=undefined;this.zoomSettled?.()},0)
+          this.cancelZoomJumpTask=scheduleImmediateHostTask(()=>{this.cancelZoomJumpTask=undefined;this.zoomSettled?.()})
           // A narrow exact image may have been discarded during the hold.
           // Wake the presenter again once it can accept the latest cohort.
           this.zoomHold=setTimeout(()=>{this.zoomHold=undefined;this.zooming=false;this.zoomSettled?.()},80)
@@ -249,5 +251,5 @@ export class CameraReprojection {
       : safeFallback
     if (style.transform !== delta) style.transform = delta
   }
-  dispose() { this.cachedStage = null; this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

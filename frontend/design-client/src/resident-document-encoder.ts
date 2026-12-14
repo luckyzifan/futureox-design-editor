@@ -1,5 +1,6 @@
 import { Inflate } from 'fflate'
 import { documentPatch } from './document-patch'
+import { yieldToHost } from './kernel/host-yield'
 import type { DesignDocument } from './model'
 
 export type CodecDelta = {
@@ -22,7 +23,7 @@ const chunkBytes = 256 * 1024
 const inflateStepBytes = 16 * 1024
 const adlerMod = 65521
 const adlerBlock = 5552
-const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+const nextTask = () => yieldToHost()
 
 type LazyDeflateState = {
   readonly documentDeflate: Uint8Array<ArrayBuffer>

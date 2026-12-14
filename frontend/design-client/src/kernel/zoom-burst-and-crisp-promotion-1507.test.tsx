@@ -888,3 +888,131 @@ test.each([32, 256])('settled jump from 100% directly to %sx holds partial tiles
     host.remove()
   }
 })
+
+test('complex root artboard (>16 subtree nodes) post-transform settle takes atomic wholeViewportCommit and reports GPU adapter info (#1507, #2218)', async () => {
+  const { ProgressiveSurfaceImpl } = await import('./ProgressiveSurface')
+  const doc = blank('Products 9k root artboard settle')
+  const artboard = node('frame', 0, 0, 1280, 900)
+  const childIds: string[] = []
+  for (let i = 0; i < 20; i++) {
+    const child = node('rectangle', (i % 5) * 200, Math.floor(i / 5) * 180, 120, 100)
+    doc.nodes[child.id] = child
+    childIds.push(child.id)
+  }
+  artboard.children = childIds
+  doc.nodes[artboard.id] = artboard
+  doc.pages[0].children = [artboard.id]
+  const pageId = doc.pages[0].id
+  const width = 1024, height = 768
+  const view = { x: 0, y: 0, zoom: 1 }
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const latestComposite = () => navHarness.composites.at(-1)
+  let commitListener: ((event: any) => void) | undefined
+  const subscribeDocumentCommits = (listener: (event: any) => void) => {
+    commitListener = listener
+    return () => { commitListener = undefined }
+  }
+
+  const renderDoc = async (currentDoc: typeof doc, selected: string[]) => {
+    await act(async () => {
+      root.render(React.createElement(ProgressiveSurfaceImpl, {
+        document: currentDoc,
+        pageId,
+        width,
+        height,
+        view,
+        grid: false,
+        rasterProfile: 'analytic',
+        backend: 'webgpu',
+        subscribeDocumentCommits,
+        interaction: {
+          document: currentDoc,
+          selection: selected,
+          active: false,
+          epoch: 1,
+          control: { current: null },
+          onReady() {},
+        },
+        onFallback: message => { throw new Error(message) },
+      }))
+    })
+  }
+
+  try {
+    // 1. Settle initial viewport and verify WebGPU adapter info reporting (#2218).
+    await renderDoc(doc, [artboard.id])
+    await vi.waitFor(() => expect(navHarness.pending.length).toBeGreaterThanOrEqual(1))
+    let gpuId = 900
+    while (navHarness.pending.some(p => !p.settled)) {
+      for (const job of navHarness.pending.filter(p => !p.settled)) {
+        await act(async () => {
+          if (job.options.wholeViewportCommit) {
+            job.progress?.({
+              key: `commit-capture:init:${gpuId}`,
+              x: 0, y: 0, width: width * 2, height: height * 2, zoom: 2, gutter: 0,
+              committedViewport: true, viewportPreview: true, gpuTile: gpuId++,
+              backend: 'webgpu', description: 'intel gen-12lp', milliseconds: 2, cached: false,
+            })
+            job.resolve({
+              bytes: new Uint8Array(0), backend: 'webgpu', retainedCommit: true,
+              description: 'intel gen-12lp', milliseconds: 2, compileMs: 1,
+            })
+          } else {
+            for (const tile of job.options.tileViewport || []) {
+              job.progress?.({
+                ...tile, gpuTile: gpuId++, bytes: new Uint8Array(0),
+                backend: 'webgpu', description: 'intel gen-12lp', milliseconds: 1, cached: false,
+              })
+            }
+            job.resolve({ bytes: new Uint8Array(0), backend: 'webgpu', description: 'intel gen-12lp', milliseconds: 1, compileMs: 1 })
+          }
+        })
+      }
+    }
+    await renderDoc(doc, [artboard.id])
+    const device = { client: navHarness.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 }
+    await act(async () => {
+      for (const item of latestComposite().items) latestComposite().onReady(item.tile.key, item.tile.serial, false)
+    })
+    await renderDoc(doc, [artboard.id])
+    const activeInitial = latestComposite().items.filter((i: any) => i.active)
+    await act(async () => {
+      latestComposite().onPresented({
+        ids: activeInitial.map((i: any) => i.tile.gpuTile),
+        view, width, height, dpr: 2, interaction: false, preview: false,
+      }, latestComposite().presentation, device)
+    })
+    await renderDoc(doc, [artboard.id])
+    const tilesEl = host.querySelector('.kernel-tiles')!
+    const statusEl = host.querySelector('.kernel-status')!
+    expect(tilesEl.getAttribute('data-detail-ready')).toBe('true')
+    expect(tilesEl.getAttribute('data-gpu-adapter')).toBe('intel gen-12lp')
+    expect(statusEl.getAttribute('title')).toContain('intel gen-12lp')
+
+    // 2. Rotate/transform the single selected complex root artboard (selectionCount = 1, >16 subtree nodes):
+    // damage invalidates the full viewport while retainedEditViewport is active -> chooses 1 atomic wholeViewportCommit!
+    const rotated = structuredClone(doc)
+    rotated.nodes[artboard.id].transform = [0.866, 0.5, -0.5, 0.866, 40, -20]
+    const beforeRotate = navHarness.pending.length
+    await act(async () => {
+      commitListener?.({ kind: 'edit', document: rotated, pageId, session: 0 })
+    })
+    await renderDoc(rotated, [artboard.id])
+    await vi.waitFor(() => expect(navHarness.pending.length).toBeGreaterThan(beforeRotate))
+    const syncJob = navHarness.pending[beforeRotate]
+    await act(async () => {
+      navHarness.clients[0].onDamage?.({ full: true })
+      syncJob.resolve({ bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, compileMs: 1 })
+    })
+    await vi.waitFor(() => expect(navHarness.pending.length).toBeGreaterThan(beforeRotate + 1))
+    const settleJob = navHarness.pending[beforeRotate + 1]
+    expect(settleJob.options.wholeViewportCommit).toBe(true)
+    expect(settleJob.options.tileViewport).toEqual([])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})

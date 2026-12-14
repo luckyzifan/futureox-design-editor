@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  NATIVE_ADMISSION_FRAME_BUDGET_MS,
   NATIVE_ADMISSION_HIGH_MS,
   NATIVE_ADMISSION_IDLE,
   NATIVE_ADMISSION_LOW_MS,
@@ -7,6 +8,7 @@ import {
   nativeRenderQueueFull,
   nativeRenderRequestSuperseded,
   nextNativeAdmission,
+  selectNativeAdmissionFrameBudgetMs,
 } from './native-render-admission'
 
 const sample = (tileMs: number, queueDepth = 0, queueFull = false) => ({ tileMs, queueDepth, queueFull })
@@ -89,5 +91,25 @@ describe('native render admission loop', () => {
     expect(nativeRenderRequestSuperseded({ code: 'SUPERSEDED' })).toBe(true)
     expect(nativeRenderRequestSuperseded(new Error('Layout command document was superseded'))).toBe(false)
     expect(nativeRenderRequestSuperseded(new Error('Native render timed out'))).toBe(false)
+  })
+
+  test('host display refresh and frame budget pins scale the admission loop within bounded host ceilings (#2217)', () => {
+    expect(selectNativeAdmissionFrameBudgetMs()).toBe(NATIVE_ADMISSION_FRAME_BUDGET_MS)
+    expect(selectNativeAdmissionFrameBudgetMs(60)).toBe(32)
+    expect(selectNativeAdmissionFrameBudgetMs(120)).toBe(17)
+    expect(selectNativeAdmissionFrameBudgetMs(144)).toBe(14)
+    expect(selectNativeAdmissionFrameBudgetMs(240)).toBe(9)
+    expect(selectNativeAdmissionFrameBudgetMs(1000)).toBe(8)
+    expect(selectNativeAdmissionFrameBudgetMs(120, 10)).toBe(20)
+    expect(selectNativeAdmissionFrameBudgetMs(120, 2)).toBe(8)
+    expect(selectNativeAdmissionFrameBudgetMs(120, 99)).toBe(64)
+    expect(selectNativeAdmissionFrameBudgetMs(Number.NaN)).toBe(32)
+
+    const admission120 = new NativeRenderAdmission()
+    // At 120 Hz (17 ms two-frame budget), a 22 ms tile exceeds the budget and drops batch to 1,
+    // whereas at 60 Hz (32 ms budget) 22 ms is below 32 ms and stays unengaged.
+    expect(admission120.limit(8, sample(22, 8), selectNativeAdmissionFrameBudgetMs(120))).toBe(1)
+    const admission60 = new NativeRenderAdmission()
+    expect(admission60.limit(8, sample(22, 8), selectNativeAdmissionFrameBudgetMs(60))).toBe(8)
   })
 })
