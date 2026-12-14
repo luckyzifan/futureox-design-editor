@@ -274,7 +274,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'toggle-layout-guides', combo: 'Shift+G' },
       { command: 'toggle-rulers', combo: 'Shift+R', physicalCode: 'KeyR' },
       { command: 'text-align-left', combo: 'Mod+Alt+L', physicalCode: 'KeyL' },
-      { command: 'text-align-center', combo: 'Mod+Alt+T', physicalCode: 'KeyT' },
+      // ⌥⌘T (align center) and ⌃⌥T (tidy up) are both Ctrl+Alt+T on Windows and
+      // Linux. As with letter spacing, the text chord adds Shift there.
+      { command: 'text-align-center', combo: platform === 'mac' ? 'Mod+Alt+T' : 'Mod+Shift+Alt+T', physicalCode: 'KeyT' },
       { command: 'text-align-right', combo: 'Mod+Alt+R', physicalCode: 'KeyR' },
       { command: 'text-align-justify', combo: 'Mod+Alt+J', physicalCode: 'KeyJ' },
     )
