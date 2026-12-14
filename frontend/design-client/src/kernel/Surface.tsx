@@ -1,6 +1,7 @@
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
+import { documentLayerCount } from './document-layer-count'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
@@ -460,7 +461,10 @@ export function ReferenceSurface(
             .join('；'),
         )
         setStatus(
-          `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${result.stats.nodes} 图层${result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
+          // `stats.nodes` counts only nodes newly painted by this frame, so a
+          // cache hit legitimately reports zero while the page still has
+          // layers (#2995). Report the active page's document layer count.
+          `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${documentLayerCount(request.document, request.options.pageId)} 图层${result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
         )
       } catch (e) {
         if (current()) {
