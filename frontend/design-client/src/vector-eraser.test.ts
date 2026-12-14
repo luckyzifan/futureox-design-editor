@@ -1,7 +1,10 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint } from './model'
+import { blank, node, paint, uid, validateDocument } from './model'
 import { pointInContours } from './geometry'
 import { applyEraserEdits, createEraserPlanCache, downsampleEraserPoints, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
+import { Editor } from './engine'
+import { validate_document_json } from './generated/design-kernel/design_kernel'
+import { defaultBrush, freehandNode } from './freehand'
 import type { Network } from './model'
 
 test('a brush across an open stroke removes only the covered span and keeps both ends', () => {
@@ -72,6 +75,69 @@ test('locked geometry is rejected and a stroked line is cut in document space', 
   expect(plan.rejected).toBe(1)
   expect(plan.edits.map(edit => edit.id)).toEqual([line.id])
   expect(plan.edits[0].kind).toBe('update')
+})
+
+test('#3073 a Figma Draw vector brush stroke splits under the eraser and stays valid', () => {
+  const samples = [
+    { x: 40, y: 100, pressure: 0.5 },
+    { x: 120, y: 100, pressure: 0.5 },
+    { x: 200, y: 100, pressure: 0.5 },
+  ]
+  const doc = blank('draw eraser')
+  doc.schemaVersion = 15
+  const stroke = freehandNode(uid(), samples, { ...defaultBrush(), style: 'heist', width: 16, color: '#2b59c3' }, 1, 'brush', 'figma')
+  doc.nodes[stroke.id] = stroke
+  doc.pages[0].children = [stroke.id]
+  expect(stroke.fills.length).toBe(1)
+
+  const plan = planVectorEraser(doc, doc.pages[0].id, [{ x: 120, y: 100 }], 12)
+  expect(plan.rejected).toBe(0)
+  expect(plan.edits).toHaveLength(1)
+  expect(plan.edits[0]).toMatchObject({ id: stroke.id, kind: 'update' })
+  const edited = plan.edits[0].kind === 'update' ? plan.edits[0].node : undefined
+  expect(edited).toBeDefined()
+  // The brush body is painted by vectorBrush; erasing cuts its guide path
+  // instead of subtracting the open guide from the brush fill.
+  expect(edited!.vectorBrush?.mode).toBe('stretch')
+  expect(edited!.strokes[0].visible).toBe(false)
+  expect(edited!.network!.edges.length).toBeGreaterThan(1)
+  const xs = edited!.network!.vertices.map(vertex => vertex.x).sort((a, b) => a - b)
+  expect(xs[0]).toBe(0)
+  expect(xs.at(-1)).toBe(160)
+  expect(xs.some(x => x >= 55 && x <= 70)).toBe(true)
+  expect(xs.some(x => x >= 90 && x <= 110)).toBe(true)
+
+  const before = structuredClone(doc)
+  const editor = new Editor(before)
+  const result = editor.change('橡皮擦除', draft => applyEraserEdits(draft, plan.edits), [stroke.id])
+  expect(result.status).toBe('committed')
+  const committed = editor.state.doc.nodes[stroke.id]
+  expect(committed.network!.edges.length).toBeGreaterThan(1)
+  expect(committed.vectorBrush?.mode).toBe('stretch')
+  expect(() => validate_document_json(JSON.stringify(editor.state.doc))).not.toThrow()
+  expect(() => validateDocument(editor.state.doc)).not.toThrow()
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  editor.dispose()
+})
+
+test('#3073 covering a whole Figma Draw brush stroke deletes it in one edit', () => {
+  const samples = [
+    { x: 40, y: 160, pressure: 0.5 },
+    { x: 120, y: 160, pressure: 0.5 },
+    { x: 200, y: 160, pressure: 0.5 },
+  ]
+  const doc = blank('draw eraser whole')
+  doc.schemaVersion = 15
+  const stroke = freehandNode(uid(), samples, { ...defaultBrush(), style: 'bubblegum', width: 16, color: '#2b59c3' }, 1, 'brush', 'figma')
+  doc.nodes[stroke.id] = stroke
+  doc.pages[0].children = [stroke.id]
+  const plan = planVectorEraser(doc, doc.pages[0].id, samples.map(({ x, y }) => ({ x, y })), 24)
+  expect(plan.rejected).toBe(0)
+  expect(plan.edits).toEqual([{ id: stroke.id, kind: 'delete' }])
+  applyEraserEdits(doc, plan.edits)
+  expect(doc.nodes[stroke.id]).toBeUndefined()
+  expect(doc.pages[0].children).toEqual([])
 })
 
 function walks(network: Network) {
