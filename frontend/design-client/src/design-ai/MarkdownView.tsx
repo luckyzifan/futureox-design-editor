@@ -173,12 +173,16 @@ export function LayerRichText({
   text,
   knownNodeIds,
   onSelectNode,
+  locale: preferredLocale,
 }: {
   text: string
   knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
+  /** A detached window can carry the editor locale without its preference store. */
+  locale?: InterfaceLocale
 }) {
-  const { locale } = useInterfacePreferences()
+  const preference = useInterfacePreferences()
+  const locale = preferredLocale ?? preference.locale
   if (!text) return null
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   return (
@@ -197,12 +201,16 @@ export function MarkdownView({
   text,
   knownNodeIds,
   onSelectNode,
+  locale: preferredLocale,
 }: {
   text: string
   knownNodeIds?: KnownNodeIds
   onSelectNode?: (nodeId: string) => void
+  /** A detached window can carry the editor locale without its preference store. */
+  locale?: InterfaceLocale
 }) {
-  const { locale } = useInterfacePreferences()
+  const preference = useInterfacePreferences()
+  const locale = preferredLocale ?? preference.locale
   if (!text) return null
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   const blocks: Array<

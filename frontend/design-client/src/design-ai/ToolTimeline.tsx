@@ -19,7 +19,16 @@ import {
   X,
 } from 'lucide-react'
 import type { AgentToolRecord } from './agent-loop'
-import { useAgentText } from './agent-english'
+import { translateAgent } from './agent-english'
+import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
+
+/** The detached assistant window carries the editor locale in its snapshot and
+ * has no shared interface-preference store; the docked panel keeps using it. */
+function useToolText(locale?: InterfaceLocale) {
+  const preference = useInterfacePreferences()
+  const active = locale ?? preference.locale
+  return { locale: active, tr: (source: string) => translateAgent(source, active) }
+}
 
 function formatDuration(ms?: number): string {
   if (!ms || ms < 0) return ''
@@ -64,8 +73,8 @@ function ToolKindIcon({ tool }: { tool: AgentToolRecord }) {
   return <Pencil size={13} className="nomi-tool-kind" />
 }
 
-function ToolStatusBadge({ status }: { status: AgentToolRecord['status'] }) {
-  const { tr } = useAgentText()
+function ToolStatusBadge({ status, locale }: { status: AgentToolRecord['status']; locale?: InterfaceLocale }) {
+  const { tr } = useToolText(locale)
   if (status === 'running') {
     return <span className="nomi-tool-status nomi-tool-spin" aria-label={tr('执行中')}><Loader2 size={13} /></span>
   }
@@ -80,14 +89,16 @@ function ToolRow({
   onSelectNode,
   onUndo,
   onZoomImage,
+  locale,
 }: {
   tool: AgentToolRecord
   onSelectNode?: (nodeId: string) => void
   onUndo?: () => void
   onZoomImage?: (src: string) => void
+  locale?: InterfaceLocale
 }) {
   const [open, setOpen] = useState(false)
-  const { tr } = useAgentText()
+  const { tr } = useToolText(locale)
   const { verb, target } = toolLabel(tool, tr)
   const statusAttr = tool.status === 'completed' ? 'done' : tool.status === 'running' ? 'running' : 'error'
 
@@ -107,7 +118,7 @@ function ToolRow({
         </span>
         <span className="nomi-tool-tail">
           {tool.durationMs ? <span className="nomi-tool-duration">{formatDuration(tool.durationMs)}</span> : null}
-          <ToolStatusBadge status={tool.status} />
+          <ToolStatusBadge status={tool.status} locale={locale} />
         </span>
       </button>
 
@@ -168,8 +179,8 @@ function ToolRow({
   )
 }
 
-export function ReasoningBlock({ text, streaming }: { text: string; streaming?: boolean }) {
-  const { tr } = useAgentText()
+export function ReasoningBlock({ text, streaming, locale }: { text: string; streaming?: boolean; locale?: InterfaceLocale }) {
+  const { tr } = useToolText(locale)
   const [open, setOpen] = useState(Boolean(streaming))
   if (!text.trim()) return null
   return (
@@ -221,14 +232,16 @@ function ReadGroup({
   onSelectNode,
   onUndo,
   onZoomImage,
+  locale,
 }: {
   tools: AgentToolRecord[]
   onSelectNode?: (nodeId: string) => void
   onUndo?: () => void
   onZoomImage?: (src: string) => void
+  locale?: InterfaceLocale
 }) {
   const [open, setOpen] = useState(false)
-  const { tr } = useAgentText()
+  const { tr } = useToolText(locale)
   const running = tools.some(t => t.status === 'running')
   const failed = tools.some(t => t.status === 'error')
   const totalMs = tools.reduce((sum, t) => sum + (t.durationMs || 0), 0)
@@ -243,14 +256,14 @@ function ReadGroup({
         </span>
         <span className="nomi-tool-tail">
           {totalMs > 0 && <span className="nomi-tool-duration">{formatDuration(totalMs)}</span>}
-          <ToolStatusBadge status={running ? 'running' : failed ? 'error' : 'completed'} />
+          <ToolStatusBadge status={running ? 'running' : failed ? 'error' : 'completed'} locale={locale} />
         </span>
       </button>
       {open && (
         <div className="nomi-tool-body">
           <div className="nomi-tool-group-list">
             {tools.map(tool => (
-              <ToolRow key={tool.id} tool={tool} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} />
+              <ToolRow key={tool.id} tool={tool} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} locale={locale} />
             ))}
           </div>
         </div>
@@ -264,22 +277,24 @@ export function ToolTimeline({
   onSelectNode,
   onUndo,
   onZoomImage,
+  locale,
 }: {
   tools: AgentToolRecord[]
   onSelectNode?: (nodeId: string) => void
   onUndo?: () => void
   onZoomImage?: (src: string) => void
+  locale?: InterfaceLocale
 }) {
-  const { tr } = useAgentText()
+  const { tr } = useToolText(locale)
   if (!tools.length) return null
   const segments = groupTools(tools)
   return (
     <div className="nomi-tool-timeline">
       {segments.map((seg, idx) =>
         seg.kind === 'read-group' ? (
-          <ReadGroup key={`grp-${idx}`} tools={seg.tools} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} />
+          <ReadGroup key={`grp-${idx}`} tools={seg.tools} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} locale={locale} />
         ) : (
-          <ToolRow key={seg.tool.id} tool={seg.tool} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} />
+          <ToolRow key={seg.tool.id} tool={seg.tool} onSelectNode={onSelectNode} onUndo={onUndo} onZoomImage={onZoomImage} locale={locale} />
         ),
       )}
     </div>

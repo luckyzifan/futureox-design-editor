@@ -23,7 +23,8 @@ import type { DesignChangeItem } from './design-changes'
 import type { TaskPlanState } from './mcp-tool-bridge'
 import type { ContextCompactionInfo } from './agent-loop'
 import { formatTokenCount } from './provider-presets'
-import { useAgentText } from './agent-english'
+import { translateAgent, useAgentText } from './agent-english'
+import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 
 export function DesignChangesPanel({
   changes,
@@ -170,11 +171,15 @@ export function DesignChangesPanel({
 export function TaskPlanCard({
   plan,
   onDismiss,
+  locale: preferredLocale,
 }: {
   plan: TaskPlanState
   onDismiss: () => void
+  /** A detached window carries the editor locale in its snapshot. */
+  locale?: InterfaceLocale
 }) {
-  const { tr } = useAgentText()
+  const preference = useInterfacePreferences()
+  const tr = (source: string) => translateAgent(source, preferredLocale ?? preference.locale)
   const [open, setOpen] = useState(true)
   const done = plan.steps.filter(s => s.status === 'completed').length
 
