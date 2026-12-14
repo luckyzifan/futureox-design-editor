@@ -66,7 +66,7 @@ import { invalidatedFlowStarts } from './prototype-flows'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
-import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
+import { defaultPencil, defaultBrush, defaultMarker, defaultTape, FIGMA_PENCIL_WIDTH, SKETCH_PENCIL_COLOR, SKETCH_PENCIL_WIDTH, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
@@ -862,22 +862,31 @@ export class Editor {
    * identity changes with each camera commit, pan or zoom alike. */
   viewSnapshot = () => this.state.view
   private pencilColorTuned = false
+  private pencilWidthTuned = false
   private applyingPencilLayout = false
   set(patch: Partial<EditorState>) {
-    if (patch.pencil && !this.applyingPencilLayout && this.pencilAppearanceEdited(this.state.pencil, patch.pencil))
-      this.pencilColorTuned = true
+    if (patch.pencil && !this.applyingPencilLayout) {
+      if (this.pencilColorEdited(this.state.pencil, patch.pencil)) this.pencilColorTuned = true
+      if (patch.pencil.width !== this.state.pencil.width) this.pencilWidthTuned = true
+    }
     this.setState(patch)
   }
-  private pencilAppearanceEdited(previous: PencilSettings, next: PencilSettings) {
+  private pencilColorEdited(previous: PencilSettings, next: PencilSettings) {
     return previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
   }
-  /** Untouched pencil color follows the layout. A hand-set or sampled color stays. */
+  /** Untouched pencil defaults follow the layout: Figma is a 3px black round
+   * stroke, Sketch a 1px #979797 pencil. A hand-set or sampled value stays. */
   applyPencilLayout(uiMode: 'figma' | 'sketch') {
-    if (this.disposed || this.pencilColorTuned) return
-    const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : '#000000'
-    if (this.state.pencil.color.toLowerCase() === color.toLowerCase()) return
+    if (this.disposed) return
+    const sketch = uiMode === 'sketch'
+    const color = sketch ? SKETCH_PENCIL_COLOR : '#000000'
+    const width = sketch ? SKETCH_PENCIL_WIDTH : FIGMA_PENCIL_WIDTH
+    const current = this.state.pencil, next = { ...current }
+    if (!this.pencilColorTuned && current.color.toLowerCase() !== color.toLowerCase()) next.color = color
+    if (!this.pencilWidthTuned && current.width !== width) next.width = width
+    if (next.color === current.color && next.width === current.width) return
     this.applyingPencilLayout = true
-    try { this.set({ pencil: { ...this.state.pencil, color } }) }
+    try { this.set({ pencil: next }) }
     finally { this.applyingPencilLayout = false }
   }
   /** Only accepted commit publications opt into this notification-error channel.

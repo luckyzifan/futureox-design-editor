@@ -37,6 +37,9 @@ export const defaultPencil = (): PencilSettings => ({
 })
 /** Sketch 2026.3.1 clean-prefs pencil border color. Width stays 1. */
 export const SKETCH_PENCIL_COLOR = '#979797'
+export const SKETCH_PENCIL_WIDTH = 1
+/** Native Figma pencil defaults to a black, round 3px stroke. */
+export const FIGMA_PENCIL_WIDTH = 3
 export const defaultBrush = (): PencilSettings => ({
   width: 12,
   color: '#7451ca',

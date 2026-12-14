@@ -271,8 +271,8 @@ test('figma pencil stays black and round, and an edited sketch color is not repl
   await render([])
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
   const figma = await draw([[20, 20], [80, 20], [140, 20]])
-  expect(styleOf(figma)).toMatchObject({ width: 1, color: '#000000', cap: 'round', join: 'round' })
-  expect(editor.state.pencil).toEqual(defaultPencil())
+  expect(styleOf(figma)).toMatchObject({ width: 3, color: '#000000', cap: 'round', join: 'round' })
+  expect(editor.state.pencil).toEqual({ ...defaultPencil(), width: 3 })
   await act(async () => {
     interfacePreference.set({ uiMode: 'sketch' })
     shortcutPreference.set('sketch-like')
@@ -285,6 +285,29 @@ test('figma pencil stays black and round, and an edited sketch color is not repl
   expect(editor.state.pencil.color).toBe('#112233')
   const kept = await draw([[20, 80], [100, 120], [180, 80]])
   expect(styleOf(kept)).toMatchObject({ color: '#112233', cap: 'butt', join: 'miter', width: 1 })
+})
+
+test('issue #3004: Figma pencil defaults to a black 3px round stroke while Sketch keeps 1px #979797', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  shortcutPreference.set('figma-like')
+  await render([])
+  expect(editor.state.pencil).toEqual({ width: 3, color: '#000000', smoothing: 0.8, pressure: false })
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
+  const figma = await draw([[20, 20], [80, 20], [140, 20]])
+  expect(styleOf(figma)).toMatchObject({ width: 3, color: '#000000', cap: 'round', join: 'round' })
+
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch' })
+    shortcutPreference.set('sketch-like')
+  })
+  expect(editor.state.pencil).toEqual({ width: 1, color: '#979797', smoothing: 0.8, pressure: false })
+  const sketch = await draw([[20, 80], [100, 120], [180, 80]])
+  expect(styleOf(sketch)).toMatchObject({ width: 1, color: '#979797', cap: 'butt', join: 'miter' })
+
+  // A hand-set width stays across layouts instead of being reset to the default.
+  await act(async () => { editor.set({ pencil: { ...editor.state.pencil, width: 5 } }) })
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  expect(editor.state.pencil.width).toBe(5)
 })
 
 test('sketch brush strokes keep their own color and round ends', async () => {
