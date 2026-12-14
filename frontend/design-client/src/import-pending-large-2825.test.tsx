@@ -178,6 +178,8 @@ test('#2825-1: fail-closed close of orphaned LargeDocumentHost session when two 
   let resolveSecond!: (value: { status: 'ok'; kind: 'large'; displayName: string; large: { status: 'ok' } & LargeDocumentStatus }) => void
   const secondPromise = new Promise<{ status: 'ok'; kind: 'large'; displayName: string; large: { status: 'ok' } & LargeDocumentStatus }>(r => { resolveSecond = r })
   const openPendingImport = vi.fn()
+    // App polls the OS queue once on startup. There is no pending file yet.
+    .mockResolvedValueOnce({ status: 'cancelled' as const })
     .mockResolvedValueOnce({
       status: 'ok' as const,
       kind: 'large' as const,
@@ -206,6 +208,8 @@ test('#2825-1: fail-closed close of orphaned LargeDocumentHost session when two 
     root.render(<App />)
     for (let i = 0; i < 30; i++) await Promise.resolve()
   })
+  expect(openPendingImport).toHaveBeenCalledOnce()
+  expect(largeMounts).not.toHaveBeenCalled()
   // Fire two openPending commands before the first finishes mounting LargeDocumentWorkspace.
   await act(async () => {
     dispatchCommand!('openPending')
@@ -213,6 +217,7 @@ test('#2825-1: fail-closed close of orphaned LargeDocumentHost session when two 
     for (let i = 0; i < 30; i++) await Promise.resolve()
   })
   expect(document.querySelector('[data-testid="mock-large-workspace"]')?.textContent).toBe('huge-design.sketch')
+  expect(openPendingImport).toHaveBeenCalledTimes(3)
   expect(closeLarge).not.toHaveBeenCalled()
 
   // When the racing second openPendingImport resolves with a second large session, App closes it fail-closed!

@@ -8,6 +8,7 @@ import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { CameraReprojection } from './camera-reprojection'
 import { selectCoverageUnderlay } from './coverage-stack'
 import { NavigationBacking, NAVIGATION_BACKING_BYTES } from './navigation-backing'
+import { scheduleImmediateHostTask } from './host-yield'
 import { referenceOverlayCamera } from './reference-zoom-frame'
 import { previewCameraScaleWithinLimit, previewUpscaleWithinLimit, showRetainedPreview } from './tile-preview'
 import type { RasterTile } from './tile-cache'
@@ -46,7 +47,7 @@ test('a low-zoom fit with no earlier frame keeps the only bitmap on screen', () 
   dom.window.close()
 })
 
-test('a zoom jump past 2× keeps the previous image until a covering replacement exists', () => {
+test('a zoom jump past 2× keeps the previous image until a covering replacement exists', async () => {
   expect(showRetainedPreview({ sourceZoom: 256, viewZoom: 1.197, intersects: true, replacementCovers: false })).toBe(true)
   expect(showRetainedPreview({ sourceZoom: 1, viewZoom: 8, intersects: true, replacementCovers: false })).toBe(true)
   expect(showRetainedPreview({ sourceZoom: 256, viewZoom: 1.197, intersects: true, replacementCovers: true })).toBe(false)
@@ -73,7 +74,7 @@ test('a zoom jump past 2× keeps the previous image until a covering replacement
   expect(canvas.dataset.cameraReprojected).toBe('true')
   expect(canvas.dataset.previewUpscaleRejected).toBe('true')
   expect(settled).not.toHaveBeenCalled()
-  vi.advanceTimersByTime(0)
+  await new Promise<void>(resolve => scheduleImmediateHostTask(resolve))
   expect(settled).toHaveBeenCalledOnce()
   const page = {
     presentationId: 'accepted', view: { x: 0, y: 0, zoom: 1 },
