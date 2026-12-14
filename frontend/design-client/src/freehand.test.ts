@@ -223,3 +223,19 @@ test('batched appends keep every sample so a skipped preview frame cannot drop p
   expect(committed.network!.vertices.length).toBeGreaterThan(1)
   expect(fitFreehand(batched.samples, 0.8).inputSamples).toBe(batched.samples.length)
 })
+
+test('packed binary WASM freehand ABI matches freehand_json across large strokes and single-point dots', async () => {
+  const kernel = await import('./generated/design-kernel/design_kernel')
+  expect(typeof (kernel as any).freehand_packed).toBe('function')
+
+  const large = Array.from({ length: 320 }, (_, i) => {
+    const t = i * 0.05
+    return { x: t * 14 + Math.sin(t * 1.9) * 10, y: Math.cos(t * 1.1) * 22, pressure: 0.2 + 0.7 * Math.abs(Math.sin(t * 2.1)) }
+  })
+  const expectedLarge = JSON.parse(kernel.freehand_json(JSON.stringify({ samples: large, tolerance: 0.8, pressureTolerance: 0.015 })))
+  expect(fitFreehand(large, 0.8)).toEqual(expectedLarge)
+
+  const dot = [{ x: 42.5, y: -17.25, pressure: 0.65 }]
+  const expectedDot = JSON.parse(kernel.freehand_json(JSON.stringify({ samples: dot, tolerance: 0.8, pressureTolerance: 0.015 })))
+  expect(fitFreehand(dot, 0.8)).toEqual(expectedDot)
+})

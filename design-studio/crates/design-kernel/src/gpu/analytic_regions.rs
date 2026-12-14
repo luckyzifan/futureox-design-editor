@@ -1139,4 +1139,105 @@ mod tests {
         assert!(regional.nodes["bg_card"].analytic_region.is_some());
         assert!(regional.nodes["frost"].analytic_region.is_some());
     }
+
+    /// `111.sketch` shape: nested groups, a 54.66×33 ellipse with an inner
+    /// shadow (`radius = 120`), a text run and a small outline. 200% on a
+    /// Retina display is device zoom 4.
+    #[test]
+    fn retina_200_inner_shadow_extent_fits_the_default_working_set() {
+        let doc = json!({"schemaVersion":20,"id":"d","name":"111-2",
+            "pages":[{"id":"p","name":"111-2","background":"#ffffff","children":["outer"]}],
+            "nodes":{
+                "outer":{"id":"outer","kind":"group","name":"编组 14备份 6","width":400,"height":240,"children":["inner"]},
+                "inner":{"id":"inner","kind":"group","name":"编组 13","width":220,"height":120,"children":["ellipse","label","outline"]},
+                "ellipse":{"id":"ellipse","kind":"ellipse","name":"椭圆形","width":54.66,"height":33,
+                    "fills":[{"kind":"solid","color":"#2358ab"}],
+                    "effects":[{"kind":"inner-shadow","radius":120,"x":0,"y":4,"color":"#1a1a1a","opacity":0.55}]},
+                "label":{"id":"label","kind":"text","text":"111-2","fontSize":14,"width":72,"height":18,
+                    "transform":[1,0,0,1,70,0],"fills":[{"kind":"solid","color":"#111111"}]},
+                "outline":{"id":"outline","kind":"rectangle","width":18,"height":10,
+                    "transform":[1,0,0,1,80,36],
+                    "strokes":[{"width":1,"paint":{"kind":"solid","color":"#111111"}}]}
+            }});
+        let mut engine = crate::Engine::new();
+        let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+        engine.load_font(&font).unwrap();
+        engine.load_document(&doc.to_string()).unwrap();
+        let frame = |zoom: f64, width: u32, height: u32| {
+            json!({"pageId":"p","width":width,"height":height,"rasterProfile":"analytic",
+                "view":{"x": width as f64 / 2. - 27.33 * zoom, "y": height as f64 / 2. - 16.5 * zoom, "zoom": zoom}})
+        };
+        let mild = engine.compile_gpu_request(&frame(4., 800, 600).to_string()).unwrap();
+        let harsh = engine.compile_gpu_request(&frame(4., 2400, 1500).to_string()).unwrap();
+        let low = engine.compile_gpu_request(&frame(1., 2400, 1500).to_string()).unwrap();
+        let limit = (1024u64 * 1024 * 1024) / (5 * 16);
+        assert!(mild.extent.w > 800, "a mild halo still uses the uniform extent, got {}x{}", mild.extent.w, mild.extent.h);
+        assert!((harsh.extent.pixels() as u64) <= limit, "200% extent {} px", harsh.extent.pixels());
+        assert!(harsh.extent.w < 3200 && harsh.extent.h < 2400,
+            "200% kept a uniform halo {}x{}", harsh.extent.w, harsh.extent.h);
+        assert!(harsh.extent.w >= 2400 && harsh.extent.h >= 1500);
+        let ellipse = &harsh.nodes["ellipse"];
+        assert!(ellipse.rect.w > 1000 && ellipse.rect.h > 800, "inner-shadow support {:?} was clipped", ellipse.rect);
+        assert!(low.extent.w > 2400, "50% stays on the uniform extent");
+        assert!((low.extent.pixels() as u64) <= limit);
+        let tile = json!({"pageId":"p","width":514,"height":514,"rasterProfile":"analytic",
+            "view":{"x":257. - 27.33 * 4.,"y":257. - 16.5 * 4.,"zoom":4.},
+            "gpuViewport":{"x":0,"y":0,"w":514,"h":514}});
+        let tiled = engine.compile_gpu_request(&tile.to_string()).unwrap();
+        assert!((tiled.extent.pixels() as u64) <= limit);
+    }
+
+    #[test]
+    fn retina_200_inner_shadow_does_not_inflate_sibling_image_or_gradient_past_64mib() {
+        for (managed, profile) in [(false, "analytic"), (false, "figmaSubpixel"), (true, "figmaSubpixel")] {
+            let mut doc = json!({"schemaVersion":20,"id":"d-img","name":"111-2-sampled",
+                "pages":[{"id":"p","name":"111-2","background":"#ffffff","children":["bg_img","bg_grad","outer"]}],
+                "nodes":{
+                    "bg_img":{"id":"bg_img","kind":"rectangle","width":1000,"height":800,
+                        "transform":[0.9961946980917455,0.08715574274765817,-0.08715574274765817,0.9961946980917455,-200,-160],
+                        "fills":[{"kind":"image","color":"#ffffff","fit":"cover","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="}]},
+                    "bg_grad":{"id":"bg_grad","kind":"rectangle","width":1000,"height":800,
+                        "transform":[1,0,0,1,-200,-160],
+                        "fills":[{"kind":"radial","color":"#ffffff","stops":[{"offset":0,"color":"#224488"},{"offset":1,"color":"#ddeeff"}]}]},
+                    "outer":{"id":"outer","kind":"group","width":400,"height":240,"children":["ellipse"]},
+                    "ellipse":{"id":"ellipse","kind":"ellipse","width":54.66,"height":33,
+                        "fills":[{"kind":"solid","color":"#2358ab"}],
+                        "effects":[{"kind":"inner-shadow","radius":120,"x":0,"y":4,"color":"#1a1a1a","opacity":0.55}]}
+                }});
+            if managed {
+                doc["colorManagement"] = serde_json::to_value(crate::color::ColorSettings::default()).unwrap();
+            }
+            let mut engine = crate::Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let req = json!({
+                "pageId": "p",
+                "width": 2400,
+                "height": 1500,
+                "rasterProfile": profile,
+                "view": { "x": 1200. - 27.33 * 4., "y": 750. - 16.5 * 4., "zoom": 4. }
+            });
+            let scene = engine.compile_gpu_request(&req.to_string()).unwrap();
+            let img = &scene.nodes["bg_img"];
+            let grad = &scene.nodes["bg_grad"];
+            let ellipse = &scene.nodes["ellipse"];
+            assert!(
+                img.rect.pixels() <= 4_194_304,
+                "managed={managed} profile={profile}: bg_img rect {:?} ({} px) exceeded 64 MiB sampling cap",
+                img.rect,
+                img.rect.pixels()
+            );
+            assert!(
+                grad.rect.pixels() <= 4_194_304,
+                "managed={managed} profile={profile}: bg_grad rect {:?} ({} px) exceeded 64 MiB parameter cap",
+                grad.rect,
+                grad.rect.pixels()
+            );
+            let sample = (profile != "analytic").then_some(0);
+            crate::paint::image_sampling_grid(img.rect, img.matrix, img.size, [1, 1], &img.fills[0], sample)
+                .expect("GPU image sampling grid must stay within 64 MiB");
+            crate::paint::gradient_sampling_grid(grad.rect, grad.matrix, grad.size, &grad.fills[0], sample)
+                .expect("GPU gradient parameter grid must stay within 64 MiB");
+            assert!(ellipse.rect.w > 1000 && ellipse.rect.h > 800, "inner-shadow support {:?} was clipped", ellipse.rect);
+        }
+    }
 }

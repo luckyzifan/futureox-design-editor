@@ -376,3 +376,104 @@ pub fn fit_json(json: &str) -> Result<String, String> {
     let request = serde_json::from_str(json).map_err(|e| format!("{e}"))?;
     serde_json::to_string(&fit_samples(request)?).map_err(|e| format!("{e}"))
 }
+
+/// Binary flat-array freehand fitting entry point avoiding JSON serialization
+/// and string formatting on high-rate pointermove events.
+///
+/// Input `triples`: `[x0, y0, pressure0, x1, y1, pressure1, ...]`.
+/// Output layout (`f64` words):
+/// - `[0..8]`: `[origin.x, origin.y, width, height, dot_pressure_or_nan, input_samples, edge_count, width_profile_count]`
+/// - If `edge_count > 0`:
+///   - `[8..10]`: `[v0.x, v0.y]`
+///   - `edge_count * 6` words: `[c1.x, c1.y, c2.x, c2.y, to.x, to.y]` per cubic segment `i` (`v{i} -> v{i+1}`)
+///   - `width_profile_count * 3` words: `[position, left, right]`
+pub fn fit_packed(
+    triples: &[f64],
+    tolerance: f64,
+    pressure_tolerance: f64,
+) -> Result<Vec<f64>, String> {
+    if triples.is_empty() || !triples.len().is_multiple_of(3) {
+        return Err("Invalid freehand samples or fitting tolerance".into());
+    }
+    let samples: Vec<Sample> = triples
+        .chunks_exact(3)
+        .map(|chunk| Sample {
+            x: chunk[0],
+            y: chunk[1],
+            pressure: chunk[2],
+        })
+        .collect();
+    let fitted = fit_samples(Request {
+        samples,
+        tolerance,
+        pressure_tolerance,
+    })?;
+    let edge_count = fitted.network.edges.len();
+    let wp_count = fitted.width_profile.len();
+    let mut out = Vec::with_capacity(
+        8 + if edge_count > 0 {
+            2 + edge_count * 6 + wp_count * 3
+        } else {
+            0
+        },
+    );
+    out.extend_from_slice(&[
+        fitted.origin.x,
+        fitted.origin.y,
+        fitted.width,
+        fitted.height,
+        fitted.dot_pressure.unwrap_or(f64::NAN),
+        fitted.input_samples as f64,
+        edge_count as f64,
+        wp_count as f64,
+    ]);
+    if edge_count > 0 {
+        let v0 = &fitted.network.vertices[0];
+        out.extend_from_slice(&[v0.x, v0.y]);
+        for (i, edge) in fitted.network.edges.iter().enumerate() {
+            let c1 = edge.c1.ok_or("Missing fitted cubic control point c1")?;
+            let c2 = edge.c2.ok_or("Missing fitted cubic control point c2")?;
+            let to = &fitted.network.vertices[i + 1];
+            out.extend_from_slice(&[c1.x, c1.y, c2.x, c2.y, to.x, to.y]);
+        }
+        for wp in &fitted.width_profile {
+            out.extend_from_slice(&[wp.position, wp.left, wp.right]);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod packed_tests {
+    use super::*;
+
+    #[test]
+    fn fit_packed_matches_fit_json_bit_for_bit() {
+        let samples: Vec<Sample> = (0..120)
+            .map(|i| {
+                let t = i as f64 * 0.08;
+                Sample {
+                    x: t * 18.0 + (t * 1.7).sin() * 12.0,
+                    y: (t * 0.9).cos() * 24.0,
+                    pressure: (0.25 + 0.65 * (t * 2.3).sin().abs()).clamp(0.0, 1.0),
+                }
+            })
+            .collect();
+        let triples: Vec<f64> = samples.iter().flat_map(|s| [s.x, s.y, s.pressure]).collect();
+        let expected = fit_samples(Request {
+            samples,
+            tolerance: 0.8,
+            pressure_tolerance: 0.015,
+        })
+        .unwrap();
+        let packed = fit_packed(&triples, 0.8, 0.015).unwrap();
+        assert_eq!(packed[0].to_bits(), expected.origin.x.to_bits());
+        assert_eq!(packed[1].to_bits(), expected.origin.y.to_bits());
+        assert_eq!(packed[2].to_bits(), expected.width.to_bits());
+        assert_eq!(packed[3].to_bits(), expected.height.to_bits());
+        assert!(packed[4].is_nan());
+        assert_eq!(packed[5] as usize, expected.input_samples);
+        assert_eq!(packed[6] as usize, expected.network.edges.len());
+        assert_eq!(packed[7] as usize, expected.width_profile.len());
+    }
+}

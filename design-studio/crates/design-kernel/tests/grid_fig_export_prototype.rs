@@ -753,11 +753,12 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
     doc.pages[0].children.push(node.id.clone());
     doc.nodes.insert(node.id.clone(), node);
     assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("stroke geometry"));
+    doc.schema_version = doc.schema_version.max(34);
     let node = doc.nodes.get_mut("node").unwrap();
     node.strokes.clear();
     node.fills = vec![serde_json::from_value(json!({
         "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-        "video":"data:video/webm;base64,GkXfo4EBAQEB"
+        "video":"data:video/webm;base64,GkXfo0KChHdlYm0A"
     })).unwrap()];
     assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video paint"));
     doc.nodes.get_mut("node").unwrap().fills.clear();
@@ -1032,4 +1033,71 @@ fn child_reorder_patch_localizes_damage_to_displaced_layer_only() {
     assert!(!damage.full, "page root reorder must stay localized: {:?}", damage.reason);
     let bounds = damage.bounds.expect("finite damage bounds");
     assert!(bounds[0] + bounds[2] < 300.0, "must not union stationary siblings at 2000/4000: {bounds:?}");
+}
+
+#[test]
+fn sketch_imported_line_box_baseline_and_fixed_paragraph_export_to_fig_without_regression() {
+    use futureox_design_kernel::font::{TextParagraph, TextRun, TextStyle};
+    use futureox_design_kernel::scene::ExportSetting;
+
+    for baseline in ["sketch-font-leading", "sketch-fixed-advance", "nearest-point"] {
+        let mut doc = base_doc();
+        let mut text = sample_node("sketch_txt", "text");
+        text.text = "Sketch 117 导出回归验证".into();
+        text.font_size = 16.0;
+        let style = TextStyle {
+            line_height: 1.5,
+            line_height_auto: false,
+            line_box_baseline: baseline.into(),
+            wrap_style: "balance".into(),
+            truncation: "ending".into(),
+            max_lines: Some(2),
+            list_spacing: Some(6.0),
+            features: vec!["liga".into(), "-dlig".into()].into(),
+            ..TextStyle::default()
+        };
+        text.text_style = Some(style.into());
+        text.text_runs.push(TextRun {
+            start: 0,
+            end: 6,
+            paragraph: Some(TextParagraph {
+                minimum_line_height: 24.0,
+                maximum_line_height: 24.0,
+                spacing: 4.0,
+                ..TextParagraph::default()
+            }),
+            ..TextRun::default()
+        });
+        text.export_settings.push(ExportSetting {
+            id: "png2x".into(),
+            format: "png".into(),
+            scale: 2.0,
+            suffix: "@2x".into(),
+            include_bounding_box: None,
+        });
+        text.export_settings.push(ExportSetting {
+            id: "webp1x".into(),
+            format: "webp".into(),
+            scale: 1.0,
+            suffix: String::new(),
+            include_bounding_box: None,
+        });
+        doc.pages[0].children.push("sketch_txt".into());
+        doc.nodes.insert("sketch_txt".into(), text);
+
+        let archive = futureox_design_kernel::fig::export_fig(&doc)
+            .unwrap_or_else(|e| panic!("Sketch baseline `{baseline}` must export to FIG: {e}"));
+        let reopened = futureox_design_kernel::fig::import_fig_native(&archive)
+            .expect("exported FIG archive must reopen cleanly");
+        let imported_text = reopened
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .expect("reopened text node");
+        assert_eq!(imported_text.text, "Sketch 117 导出回归验证");
+        let reopened_style = imported_text.text_style.as_ref().expect("text style");
+        assert_eq!(reopened_style.wrap_style, "balance");
+        assert_eq!(reopened_style.truncation, "ending");
+        assert_eq!(reopened_style.max_lines, Some(2));
+    }
 }

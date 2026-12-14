@@ -1161,6 +1161,7 @@ fn continuous_zoom_stage_costs_keep_parallel_pixels() {
         ),
         pixel_count: TILE_SIZE as u64 * TILE_SIZE as u64,
         clip: None,
+        band: false,
     };
     let tile_started = Instant::now();
     let tile_bytes = worker.rasterize_tile(&tile_request).expect("one tile");
@@ -1463,4 +1464,72 @@ fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let tiled = sub.render_tiled_frame(&subpixel, None).unwrap();
     assert_eq!(subpixel_shown, tiled.rgba);
     assert!(sub.tiled_renderer().is_some(), "Figma subpixel keeps the tiled batch");
+}
+
+#[test]
+fn settled_integer_pan_band_paints_only_exposed_strip_and_completes_on_payload_fetch() {
+    let doc = json!({
+        "schemaVersion": 1, "id": "d-band", "name": "band-pan",
+        "pages": [{"id": "p", "name": "p", "background": "#f8f9fa", "children": ["card", "pill"]}],
+        "nodes": {
+            "card": {"id": "card", "kind": "rectangle", "transform": [1, 0, 0, 1, 120., 80.],
+                "width": 720., "height": 340., "fills": [{"kind": "solid", "color": "#2255aa"}]},
+            "pill": {"id": "pill", "kind": "ellipse", "transform": [1, 0, 0, 1, 460., 140.],
+                "width": 240., "height": 120., "fills": [{"kind": "solid", "color": "#ee7733"}],
+                "effects": [{"kind": "shadow", "x": 0., "y": 6., "radius": 10., "color": "#000000", "opacity": 0.35}]}
+        }
+    }).to_string();
+    let frame = |x: f64, y: f64| serde_json::from_value::<RenderOptions>(json!({
+        "pageId": "p", "width": 600, "height": 400,
+        "view": { "x": x, "y": y, "zoom": 1. },
+        "transparent": false, "grid": false, "rasterProfile": "analytic"
+    })).unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&doc).unwrap();
+    let mut oracle = Engine::new();
+    oracle.load_document(&doc).unwrap();
+
+    // Cold frame at (0, 0) paints whole tiles covering [0..600] x [0..400].
+    let initial = frame(0., 0.);
+    assert_eq!(
+        engine.render_display_with_tiles(&initial).unwrap(),
+        oracle.render_unretained(&initial).unwrap()
+    );
+
+    // Pan right by 480px (`view.x = -480`): newly exposed world [600..1080]
+    // enters tile [2, 0] (`1024..1536`) by only 56px (`1024..1080`), so tile
+    // [2, 0] is band-painted rather than painted whole, while display bytes
+    // remain bit-identical to unretained rendering.
+    let step1 = frame(-480., 0.);
+    let step1_bytes = engine.render_display_with_tiles(&step1).unwrap();
+    assert_eq!(step1_bytes, oracle.render_unretained(&step1).unwrap());
+    let level = engine
+        .tiled_renderer()
+        .and_then(|r| r.level(futureox_design_kernel::tiled_renderer::level_index_for_scale(1.)))
+        .expect("level 1.0x");
+    assert!(
+        !level.tile_is_complete(&[2, 0]),
+        "partially revealed tile [2, 0] should retain unfinished remainder after band pan"
+    );
+
+    // Panning further right into [2, 0] paints the newly exposed band in place
+    // and still matches unretained bytes exactly.
+    let step2 = frame(-620., -40.);
+    assert_eq!(
+        engine.render_display_with_tiles(&step2).unwrap(),
+        oracle.render_unretained(&step2).unwrap()
+    );
+
+    // A whole-tile payload request (`update_tiled_frame`) completes any
+    // band-painted visible tile so texture uploads never see partial bytes.
+    let payload = engine.update_tiled_frame(&step2, None).unwrap();
+    assert!(
+        payload.tiles.iter().any(|t| t.address == [2, 0]),
+        "payload fetch must complete and publish tile [2, 0]"
+    );
+    let level_after = engine
+        .tiled_renderer()
+        .and_then(|r| r.level(futureox_design_kernel::tiled_renderer::level_index_for_scale(1.)))
+        .expect("level 1.0x");
+    assert!(level_after.tile_is_complete(&[2, 0]));
 }

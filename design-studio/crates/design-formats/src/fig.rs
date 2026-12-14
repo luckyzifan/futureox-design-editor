@@ -656,68 +656,74 @@ fn native_fig_inflater_matches_raw_deflate_reference() {
     assert!(zlib_inflate(&raw[..raw.len() / 2]).is_err());
 }
 
-/// Decompress a `.fig` message chunk with a hard output ceiling (the zlib
-/// path has always been capped; ruzstd <0.9.1 plus an unbounded read was the
-/// RUSTSEC-2026-0344 decompression-bomb window). The decoder writes into a
-/// caller-sized buffer, so a tiny input can never allocate past the cap.
-fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
+/// Decompress a `.fig` message chunk in a single streaming pass with a hard
+/// output ceiling (`RUSTSEC-2026-0344` decompression-bomb guard). Multi-frame
+/// concatenated Zstandard streams and skippable metadata frames decode in one
+/// pass without doubling retry allocations or re-decoding from byte 0.
+fn zstd_decompress_bounded(raw: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     #[cfg(feature = "fig-zstd")]
     {
-        use ruzstd::decoding::FrameDecoder;
-        const LIMIT: usize = 256 << 20;
+        use std::io::Read;
         const MAX_SKIPPABLE_FRAMES: usize = 1024;
-        // Skip leading skippable frames with an explicit count cap so adversarial
-        // streams cannot spin through millions of 8-byte empty skippable headers.
+        const MAX_FRAMES: usize = 4096;
         let mut slice = raw;
         let mut skipped = 0usize;
-        while slice.len() >= 4
-            && (slice[0] & 0xF0) == 0x50
-            && slice[1] == 0x2A
-            && slice[2] == 0x4D
-            && slice[3] == 0x18
-        {
-            skipped += 1;
-            if skipped > MAX_SKIPPABLE_FRAMES {
-                return Err(Error::Malformed("too many zstd skippable frames".into()));
-            }
-            if slice.len() < 8 {
-                return Err(Error::Io("zstd: truncated skippable frame header".into()));
-            }
-            let len = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]) as usize;
-            let end = 8usize
-                .checked_add(len)
-                .filter(|&e| e <= slice.len())
-                .ok_or_else(|| Error::Io("zstd: truncated skippable frame payload".into()))?;
-            slice = &slice[end..];
-        }
-        if slice.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut decoder = FrameDecoder::new();
-        let mut capacity = 1usize << 20;
-        loop {
-            let mut out = vec![0u8; capacity];
-            match decoder.decode_all(slice, &mut out) {
-                Ok(written) => {
-                    out.truncate(written);
-                    return Ok(out);
+        let mut frames = 0usize;
+        let mut out = Vec::new();
+        while !slice.is_empty() {
+            // Skip skippable frames with an explicit count cap so adversarial
+            // streams cannot spin through millions of 8-byte empty headers.
+            while slice.len() >= 4
+                && (slice[0] & 0xF0) == 0x50
+                && slice[1] == 0x2A
+                && slice[2] == 0x4D
+                && slice[3] == 0x18
+            {
+                skipped += 1;
+                if skipped > MAX_SKIPPABLE_FRAMES {
+                    return Err(Error::Malformed("too many zstd skippable frames".into()));
                 }
-                Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall)
-                    if capacity < LIMIT =>
-                {
-                    capacity = (capacity * 2).min(LIMIT);
+                if slice.len() < 8 {
+                    return Err(Error::Io("zstd: truncated skippable frame header".into()));
                 }
-                Err(e) => return Err(Error::Io(format!("zstd: {e}"))),
+                let len = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]) as usize;
+                let end = 8usize
+                    .checked_add(len)
+                    .filter(|&e| e <= slice.len())
+                    .ok_or_else(|| Error::Io("zstd: truncated skippable frame payload".into()))?;
+                slice = &slice[end..];
+            }
+            if slice.is_empty() {
+                break;
+            }
+            frames += 1;
+            if frames > MAX_FRAMES {
+                return Err(Error::Malformed("too many concatenated zstd frames".into()));
+            }
+            let remaining = limit.saturating_sub(out.len());
+            let decoder = ruzstd::decoding::StreamingDecoder::new(&mut slice)
+                .map_err(|e| Error::Io(format!("zstd: {e}")))?;
+            decoder
+                .take((remaining as u64).saturating_add(1))
+                .read_to_end(&mut out)
+                .map_err(|e| Error::Io(format!("zstd: {e}")))?;
+            if out.len() > limit {
+                return Err(Error::Io(format!("zstd: frame exceeds {limit} byte limit")));
             }
         }
+        Ok(out)
     }
     #[cfg(not(feature = "fig-zstd"))]
     {
-        let _ = raw;
+        let _ = (raw, limit);
         Err(Error::Io(
             "FIG Zstandard decompression is disabled in this kernel build".into(),
         ))
     }
+}
+
+fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
+    zstd_decompress_bounded(raw, 256 << 20)
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,10 +1310,16 @@ mod tests {
             assert!(is_zstd_stream(&stream));
             assert_eq!(zstd_decompress(&stream).unwrap(), schema);
 
-            // Multi-frame concatenated Zstd stream.
+            // Multi-frame concatenated Zstd stream + hard byte ceiling enforcement.
             let mut multi = zstd_raw_frame(&message[..2]);
             multi.extend_from_slice(&zstd_raw_frame(&message[2..]));
             assert_eq!(zstd_decompress(&multi).unwrap(), message);
+
+            let payload = b"Futureox-Zstd-Streaming-Test-Payload!";
+            let bounded = zstd_raw_frame(payload);
+            assert_eq!(zstd_decompress_bounded(&bounded, 64).unwrap(), payload);
+            let err = zstd_decompress_bounded(&bounded, 16).unwrap_err();
+            assert!(format!("{err:?}").contains("exceeds 16 byte limit"));
         }
     }
 }

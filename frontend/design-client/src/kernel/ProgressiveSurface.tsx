@@ -4138,7 +4138,9 @@ export function ProgressiveSurfaceImpl(
   const startupPreview = !displayed && visible.some(tile => tile.viewportPreview &&
     tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key))
   const atomicViewportRefineRender = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
-  const partialDetail=progressiveNativeRepair&&(!atomicViewportRefineRender||navigationZoom.active)&&residentDisplay&&reusableFrame&&currentPlan&&
+  const atomicZoomJump = !navigationZoom.active && import.meta.env.VITE_DESIGN_PROGRESSIVE_NATIVE_REPAIR !== '1' &&
+    !!displayed && !previewCameraScaleWithinLimit(displayed.view.zoom, requestedView.zoom)
+  const partialDetail=progressiveNativeRepair&&!atomicZoomJump&&(!atomicViewportRefineRender||navigationZoom.active)&&residentDisplay&&reusableFrame&&currentPlan&&
     !hdrCompositing&&!cameraDependent&&!props.grid&&!props.checkerboard&&!props.pixelPreview&&!props.interaction?.active&&syncedDoc.current===doc
   const partialFrame = (tile: PaintedTile, nativeDensity: boolean) => acceptFrameClarity({
     sampleRevision: tile.document === doc ? tile.revision : undefined,
@@ -4240,14 +4242,16 @@ export function ProgressiveSurfaceImpl(
     // small step over a retained frame. Zoom-out keeps its coverage path.
     const size = { width, height, dpr: progressiveNativeRepair &&
       (navigationZoom.active || !!displayed && requestedView.zoom > displayed.view.zoom) && !cameraDependent ? dpr : undefined }
+    const shownContributors = atomicZoomJump ? compositeCacheUse() : undefined
+    const sharperCandidates = shownContributors ? candidates.filter(tile => shownContributors.has(tile)) : candidates
     if (tilesCoverBounds(shown, world)) {
       if (zoomingOut && !zoomingIn) return none
-      const sharper = selectSharperCoverage(candidates, requestedView, size, shown)
+      const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, shown)
       return { tiles: sharper, sharper }
     }
     const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
     if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
-    const sharper = selectSharperCoverage(candidates, requestedView, size, [...shown, ...under], 24 - under.length)
+    const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, [...shown, ...under], 24 - under.length)
     return { tiles: [...under, ...sharper], sharper }
   })()
   const continuityUnderlay = continuityPlan.tiles

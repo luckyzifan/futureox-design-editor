@@ -105,6 +105,7 @@ fn request(options: &RenderOptions, band: (u32, u32, u32, u32)) -> TileRequest {
         options: options.clone(),
         pixel_count: u64::from(w) * u64::from(h),
         clip: Some((x, y, w, h)),
+        band: false,
     }
 }
 
