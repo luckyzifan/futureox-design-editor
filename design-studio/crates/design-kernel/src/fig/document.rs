@@ -777,9 +777,10 @@ pub(super) fn import_variables(
     bind_consumed_variables(doc, records, &key_to_id, &ids, notes);
     bind_paint_variables(doc, records, paint_slots, &key_to_id, &ids);
     // FIG number variables used as opacity are percentages (`50` means 50%).
-    // Scale a copy at this boundary only. The source variable stays unchanged
-    // so a width binding of the same number is still 50, and ordinary
-    // documents never pass through this function.
+    // A value in 0–1 is already an opacity and stays as authored. Scale a copy
+    // at this boundary only. The source variable stays unchanged so a width
+    // binding of the same number is still 50, and ordinary documents never
+    // pass through this function.
     normalize_imported_opacity(doc);
 }
 
@@ -880,7 +881,7 @@ fn scaled_fig_opacity_variable(
             }
             values.insert(mode.clone(), serde_json::json!({ "alias": next }));
         } else if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
-            if (0. ..=100.).contains(&number) {
+            if number > 1. && number <= 100. {
                 scaled = true;
                 values.insert(mode.clone(), serde_json::json!(number / 100.));
             } else {
@@ -928,21 +929,21 @@ fn percent_number_variable(variable: &Variable) -> bool {
         && variable.values.values().any(|value| {
             value
                 .as_f64()
-                .is_some_and(|number| number.is_finite() && number > 0. && number <= 100.)
+                .is_some_and(|number| number.is_finite() && number > 1. && number <= 100.)
         })
-        && variable.values.values().all(|value| {
-            value
-                .as_f64()
-                .is_some_and(|number| number.is_finite() && (0. ..=100.).contains(&number))
-        })
+        && variable
+            .values
+            .values()
+            .all(|value| value.as_f64().is_some_and(|number| number.is_finite()))
 }
 
 fn scale_opacity_numbers(variable: &mut Variable) {
     for value in variable.values.values_mut() {
+        // Only a number above 1 can be a percentage; 0–1 is already an opacity.
         if let Some(number) = value.as_f64()
-            && (0. ..=100.).contains(&number)
+            && number > 1.
+            && number <= 100.
         {
-            // FIG stores opacity as percent: 1 is 1%, not 100%.
             *value = serde_json::json!(number / 100.);
         }
     }
