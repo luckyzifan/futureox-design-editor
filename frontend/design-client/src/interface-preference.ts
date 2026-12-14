@@ -5,7 +5,34 @@ import { interfaceText } from './interface-messages'
 export type InterfaceLocale = 'zh-CN' | 'en'
 export type UiMode = 'figma' | 'sketch'
 export type SketchFrameOrder = 'ltr' | 'rtl'
-export type FigmaKeyboardLayout = 'us-qwerty' | 'de-qwertz'
+export type FigmaKeyboardLayout = 'us-qwerty' | 'de-qwertz' | 'uk-qwerty'
+/** Every layout Figma documents. Only the mapped ids above change shortcuts;
+ * the rest are listed in the Layout tab as disabled instead of falling back to
+ * US QWERTY without notice. */
+export type DocumentedFigmaKeyboardLayout = FigmaKeyboardLayout | 'zh-pinyin' | 'da-danish' | 'fi-finnish' |
+  'fr-azerty' | 'it-italian' | 'ja-kana' | 'ko-korean' | 'nb-norwegian' | 'pt-portuguese' |
+  'es-spanish' | 'es-latam' | 'sv-swedish'
+export const FIGMA_KEYBOARD_LAYOUTS: readonly Readonly<{ id: DocumentedFigmaKeyboardLayout; label: string; mapped: boolean }>[] =
+  Object.freeze([
+    Object.freeze({ id: 'zh-pinyin', label: 'Chinese (Pinyin)', mapped: false }),
+    Object.freeze({ id: 'da-danish', label: 'Danish', mapped: false }),
+    Object.freeze({ id: 'fi-finnish', label: 'Finnish', mapped: false }),
+    Object.freeze({ id: 'fr-azerty', label: 'French AZERTY', mapped: false }),
+    Object.freeze({ id: 'de-qwertz', label: 'Deutsch (QWERTZ)', mapped: true }),
+    Object.freeze({ id: 'it-italian', label: 'Italian', mapped: false }),
+    Object.freeze({ id: 'ja-kana', label: 'Japanese (Kana)', mapped: false }),
+    Object.freeze({ id: 'ko-korean', label: 'Korean', mapped: false }),
+    Object.freeze({ id: 'nb-norwegian', label: 'Norwegian', mapped: false }),
+    Object.freeze({ id: 'pt-portuguese', label: 'Portuguese', mapped: false }),
+    Object.freeze({ id: 'es-spanish', label: 'Spanish', mapped: false }),
+    Object.freeze({ id: 'es-latam', label: 'Spanish (Latin America)', mapped: false }),
+    Object.freeze({ id: 'sv-swedish', label: 'Swedish', mapped: false }),
+    Object.freeze({ id: 'uk-qwerty', label: 'U.K. (Mac / PC)', mapped: true }),
+    Object.freeze({ id: 'us-qwerty', label: 'US QWERTY / Generic', mapped: true }),
+  ] as const)
+export function isFigmaKeyboardLayout(value: unknown): value is FigmaKeyboardLayout {
+  return FIGMA_KEYBOARD_LAYOUTS.some(layout => layout.mapped && layout.id === value)
+}
 /** Official pages + layers column. Figma 126.10.13 is 240pt; Sketch 2026.4.1 is 230pt. */
 export const FIGMA_LAYERS_WIDTH = 240
 export const SKETCH_LAYERS_WIDTH = 230
@@ -143,7 +170,7 @@ export function createInterfacePreference(
       rightWidth: inspectorWidths[uiMode],
       locale: value.locale === 'en' || value.locale === 'zh-CN' ? value.locale : initialLocale,
       uiMode,
-      figmaKeyboardLayout: value.figmaKeyboardLayout === 'de-qwertz' ? 'de-qwertz' : 'us-qwerty',
+      figmaKeyboardLayout: isFigmaKeyboardLayout(value.figmaKeyboardLayout) ? value.figmaKeyboardLayout : 'us-qwerty',
       figmaPropertyLabels: value.figmaPropertyLabels === true,
     })
   }

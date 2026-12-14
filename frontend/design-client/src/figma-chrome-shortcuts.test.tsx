@@ -392,6 +392,22 @@ test('German Figma chrome uses period or circumflex and leaves the hash pixel-gr
   expect(editor!.canUndo).toBe(false)
 })
 
+test('U.K. Figma chrome names and honors the section sign from the layout table', async () => {
+  await render()
+  await act(async () => { interfacePreference.set({ figmaKeyboardLayout: 'uk-qwerty' }); canvas().focus() })
+  const before = editor!.authoredDocument
+  const hidden = () => shell().classList.contains('chrome-hidden')
+  const collapse = () => document.querySelector<HTMLButtonElement>('.ui-collapse-toggle')!
+  expect(collapse().title).toContain('§')
+  expect(collapse().title).not.toContain('⌘\\')
+  await press(canvas(), '§', { code: 'Backquote' })
+  expect(hidden()).toBe(true)
+  await press(canvas(), '§', { code: 'Backquote' })
+  expect(hidden()).toBe(false)
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
+})
+
 test('Design B selects the code tool, Draw B keeps the brush, and text fields keep the key', async () => {
   replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
   await render()

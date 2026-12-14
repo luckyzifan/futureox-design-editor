@@ -1,5 +1,11 @@
 /** Electron input boundary only. The renderer owns profile/tool commands and
  * focused-control/modal checks. No Electron import is needed for policy tests. */
+export const MAPPED_FIGMA_KEYBOARD_LAYOUTS = Object.freeze(['us-qwerty', 'de-qwertz', 'uk-qwerty'])
+/** Keep in sync with FIGMA_KEYBOARD_LAYOUTS's mapped entries in the renderer. */
+export function isMappedFigmaKeyboardLayout(value) {
+  return MAPPED_FIGMA_KEYBOARD_LAYOUTS.includes(value)
+}
+
 export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout) {
   return interfaceMode === 'figma' && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }

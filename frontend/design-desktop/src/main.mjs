@@ -17,7 +17,7 @@ import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
-import { forwardNativeEditorShortcut } from './keyboard-shortcuts.mjs'
+import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -1119,7 +1119,7 @@ register('set-figma-review-visibility', value => {
   return { status: 'ok' }
 }, false)
 register('set-figma-keyboard-layout', value => {
-  if (value !== 'us-qwerty' && value !== 'de-qwertz') throw new TypeError('Unsupported Figma keyboard layout')
+  if (!isMappedFigmaKeyboardLayout(value)) throw new TypeError('Unsupported Figma keyboard layout')
   if (value !== figmaKeyboardLayout) {
     figmaKeyboardLayout = value
     rebuildApplicationMenu()

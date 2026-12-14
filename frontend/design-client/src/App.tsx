@@ -2772,13 +2772,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               if (result?.status === 'rejected') editor.notify(result.message)
             }}
           />
-  const figmaHideCombo = germanFigmaKeyboard ? 'Mod+.' : 'Mod+\\'
+  const figmaHideLabel = shortcutLabel('toggle-ui', shortcutContext)
   const chromeUsesHidden = uiMode === 'figma'
   const chromeCollapsed = chromeUsesHidden ? uiHidden : uiMinimized
   const toggleShownChrome = chromeUsesHidden ? toggleFigmaChrome : toggleUi
   const uiCollapseButton = <button type="button" className="ui-collapse-toggle"
             aria-label={chromeCollapsed ? menuText.expandUi : menuText.collapseUi}
-            title={`${menuText.collapseUi} / ${menuText.expandUi} (${formatShortcutCombo(chromeUsesHidden ? figmaHideCombo : 'Mod+.', shortcutContext.platform)})`}
+            title={`${menuText.collapseUi} / ${menuText.expandUi} (${chromeUsesHidden ? figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform) : formatShortcutCombo('Mod+.', shortcutContext.platform)})`}
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
             {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
@@ -3695,7 +3695,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               className="figma-restore-ui-button"
               data-testid="figma-restore-ui"
               aria-label={menuText.expandUi}
-              title={`${menuText.expandUi} (${formatShortcutCombo(figmaHideCombo, shortcutContext.platform)})`}
+              title={`${menuText.expandUi} (${figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform)})`}
               onClick={toggleFigmaChrome}
             >
               <PanelLeftOpen size={15} aria-hidden="true" />
