@@ -12,7 +12,13 @@ export function canvasScrollAxis(contentStart: number, contentSize: number, came
   const travel = Math.max(0, track - thumb)
   const range = Math.max(0, span - visible)
   const fraction = range ? Math.max(0, Math.min(1, (start - minimum) / range)) : 0
-  return { minimum, range, track, thumb, travel, offset: fraction * travel, fraction }
+  // The half-viewport margin above is a pan allowance, not document overflow:
+  // it makes `range` non-zero even when every layer already fits. Painting a
+  // thumb in that state reads as an extra scrollbar under the Figma floating
+  // toolbar (#2993). Only real content outside the visible viewport gets one.
+  const scrollable = contentSize > 0 &&
+    (contentStart < start - .5 || contentStart + contentSize > start + visible + .5)
+  return { minimum, range, track, thumb, travel, offset: fraction * travel, fraction, scrollable }
 }
 
 export function scrollbarCamera(axis: ReturnType<typeof canvasScrollAxis>, offset: number, zoom: number) {
