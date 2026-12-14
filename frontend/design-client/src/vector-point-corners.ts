@@ -1,5 +1,6 @@
 import { strokeWalks } from './geometry'
 import { edit_vector_corners_json } from './generated/design-kernel/design_kernel'
+import { MAX_SKETCH_RADIUS, toggleSketchMaxRadius } from './canvas-material-handles'
 import type { DesignNode, Network, VectorCornerSource, VectorGeometry } from './model'
 
 type PointCorner =
@@ -44,9 +45,9 @@ export function editablePointCorner(node: DesignNode, network: Network, vertexId
   if (index >= 0) return { kind: 'contour', index, radius: source.radii[index], scale: Math.min(...source.scale), source }
 }
 
-function roundedGeometry(source: VectorCornerSource, radii: readonly number[]): VectorGeometry {
+function roundedGeometry(source: VectorCornerSource, radii: readonly number[], smoothing = source.smoothing): VectorGeometry {
   const input: VectorGeometry = { fillRule: source.network.fillRule, fill: [], cornerSource: source }
-  return JSON.parse(edit_vector_corners_json(JSON.stringify(input), Float64Array.from(radii), source.smoothing)) as VectorGeometry
+  return JSON.parse(edit_vector_corners_json(JSON.stringify(input), Float64Array.from(radii), smoothing)) as VectorGeometry
 }
 
 export function setEditablePointCorner(node: DesignNode, corner: PointCorner, radius: number): void {
@@ -62,6 +63,32 @@ export function setEditablePointCorner(node: DesignNode, corner: PointCorner, ra
   node.kind = 'vector'
   delete node.network
   node.vectorGeometry = geometry
+}
+
+/** The selected point's corner smoothing. Sketch keeps one smoothing value per
+ * editable contour, so this reuses `cornerSource.smoothing`; rectangles keep
+ * the shared `smoothing` field used by the Corners section. */
+export function setEditablePointSmoothing(node: DesignNode, corner: PointCorner, smoothing: number): void {
+  if (!Number.isFinite(smoothing) || smoothing < 0 || smoothing > 1) throw Error('矢量圆角平滑度无效')
+  if (corner.kind === 'rectangle') {
+    if (node.smoothing !== smoothing) node.smoothing = smoothing
+    return
+  }
+  if (corner.source.smoothing === smoothing) return
+  const geometry = roundedGeometry(corner.source, corner.source.radii, smoothing)
+  node.kind = 'vector'
+  delete node.network
+  node.vectorGeometry = geometry
+}
+
+/** Maximum is the largest admitted radius. The existing corner kernel fits it
+ * to each adjacent edge, matching the rectangle Max sentinel. */
+export function toggleEditablePointMaxCorner(node: DesignNode, corner: PointCorner): void {
+  if (corner.kind === 'rectangle') {
+    toggleSketchMaxRadius(node, corner.index)
+    return
+  }
+  setEditablePointCorner(node, corner, corner.radius === MAX_SKETCH_RADIUS ? 0 : MAX_SKETCH_RADIUS)
 }
 
 /** Point editing exposes the retained sharp anchors, in rendered local units. */

@@ -1026,6 +1026,8 @@
 .editor-shell[data-ui-mode=sketch] .inspector .sketch-point-controls {
   h4 { margin: 12px 0 6px; }
   h4:first-child { margin-top: 0; }
+  .sketch-point-corners { margin: 4px 0 0; }
+  .sketch-point-corners .sketch-corner-heading h4 span { color: var(--workspace-muted); font-weight: 400; }
   .sketch-point-options {
     display: grid; grid-template-columns: repeat(4, 1fr);
     background: var(--workspace-field); border-radius: 8px; gap: 1px; padding: 2px;
