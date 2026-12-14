@@ -376,6 +376,7 @@ test('#2250: system locale fallback (en-US, de-DE, zh-CN), authoritative saved p
     const state = await startDesktopHost({ platform: 'win32', appLocale })
     try {
       assert.ok(state.menu.some(item => item.label === expectedFileMenu), `appLocale=${appLocale}`)
+      assert.ok(!state.window.options.webPreferences.additionalArguments.some(arg => arg.startsWith('--core-interface-locale=')))
       assert.equal(state.prompts[0].title, expectedWorkspaceTitle, `workspace startup title for ${appLocale}`)
       const expectedJumpTitle = expectedFileMenu === 'File' ? 'New Design' : '新建设计'
       assert.equal(state.userTasks[0]?.title, expectedJumpTitle, `Jump List title for ${appLocale}`)
@@ -388,12 +389,25 @@ test('#2250: system locale fallback (en-US, de-DE, zh-CN), authoritative saved p
   const prefState = await startDesktopHost({ platform: 'win32', appLocale: 'en-US', savedLocale: 'zh-CN' })
   try {
     assert.ok(prefState.menu.some(item => item.label === '文件'))
+    assert.ok(prefState.window.options.webPreferences.additionalArguments.includes('--core-interface-locale=zh-CN'))
     assert.equal(prefState.prompts[0].title, '选择本地工作区')
     assert.deepEqual(await prefState.invoke('set-interface-locale', 'en'), { status: 'ok' })
     assert.ok(prefState.menu.some(item => item.label === 'File'))
     assert.equal(await readInterfaceLocale(path.join(prefState.root, 'interface-locale-v1.json')), 'en')
   } finally {
     await prefState.dispose()
+  }
+
+  const freshLinux = await startDesktopHost({ platform: 'linux', appLocale: 'en-US' })
+  try {
+    assert.equal(freshLinux.menu[0].label, 'File')
+    assert.equal((await freshLinux.invoke('renderer-ready', 'zh-CN')).status, 'ok')
+    assert.equal(freshLinux.menu[0].label, '文件')
+    assert.equal(await readInterfaceLocale(path.join(freshLinux.root, 'interface-locale-v1.json')), null)
+    assert.equal((await freshLinux.invoke('renderer-ready', 'de')).status, 'error')
+    assert.equal(freshLinux.menu[0].label, '文件')
+  } finally {
+    await freshLinux.dispose()
   }
 
   // Zero "Finder" wording anywhere on win32 or linux (even when pending file item is visible).
@@ -530,6 +544,40 @@ test('#2252: win32 and linux expose in-app Open Recent submenu with safe reopen 
       await state.dispose()
     }
   }
+})
+
+test('Windows recents merge drive and UNC separator variants without changing the path used to reopen', async () => {
+  const drivePath = 'D:/designs/Mockup.FD'
+  const networkPath = '\\\\Studio\\Work\\reviews\\mockup.fd'
+  const fromSystem = ['d:\\DESIGNS\\mockup.fd', '//studio/work/REVIEWS/MOCKUP.FD']
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'fx-recent-path-variants-'))
+  try {
+    const filePath = path.join(dir, 'recents.json')
+    const options = { filePath, platform: 'win32', getSystemRecent: () => fromSystem }
+    const store = new RecentDocumentsStore(options)
+    await store.load()
+    store.add(drivePath)
+    store.add(networkPath)
+    await store.flush()
+    const reopened = new RecentDocumentsStore(options)
+    assert.deepEqual(await reopened.load(), [networkPath, drivePath])
+    assert.equal(recentMenuItemLabel(drivePath, reopened.list(), 'win32'), 'Mockup.FD (designs)')
+    assert.equal(recentMenuItemLabel(networkPath, reopened.list(), 'win32'), 'mockup.fd (reviews)')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('recent labels distinguish matching parent names and keep Linux names case-sensitive', async () => {
+  const windows = ['C:\\first\\Designs\\Mockup.FD', 'D:\\second\\designs\\mockup.fd', 'C:\\Mockup.fd']
+  assert.equal(recentMenuItemLabel(windows[0], windows, 'win32'), 'Mockup.FD (C:\\first\\Designs)')
+  assert.equal(recentMenuItemLabel(windows[1], windows, 'win32'), 'mockup.fd (D:\\second\\designs)')
+  assert.equal(recentMenuItemLabel(windows[2], windows, 'win32'), 'Mockup.fd (C:\\)')
+  const linux = ['/first/Mockup.FD', '/second/mockup.fd']
+  const store = new RecentDocumentsStore({ platform: 'linux', getSystemRecent: () => linux })
+  assert.deepEqual(await store.load(), linux)
+  assert.equal(recentMenuItemLabel(linux[0], linux, 'linux'), 'Mockup.FD')
+  assert.equal(recentMenuItemLabel(linux[1], linux, 'linux'), 'mockup.fd')
 })
 
 test('#2253: check-startup-formats reads stable canvas DOM/workspace identity without touching __reactFiber$', async () => {

@@ -1,7 +1,7 @@
 import sketchGradientRanks from '../../../../../design-studio/crates/design-gpu-packet/shaders/sketch-gradient-noise.json'
 import { gaussian_box_radii } from '../../generated/design-kernel/design_kernel'
 import type { Effect } from '../../model'
-import type { BoxRegion, Driver, GpuScene, Rect, Texture } from './types'
+import type { BoxRegion, Driver, GpuNode, GpuScene, Rect, Texture } from './types'
 
 export type GpuRendererHost = {
   [key: string]: any
@@ -98,6 +98,15 @@ export function sketchPlateReadReach(stops: { strength: number }[] | undefined, 
 }
 export function sketchBackdropReach(stops: { strength: number }[] | undefined, sigma: number): number {
   return Math.max(sketchPlateReadReach(stops, sigma, true), sketchPlateReadReach(stops, sigma, false))
+}
+/** Mirror Effect::sketch_frost_aperture on the compiled backdrop lattice. */
+export function sketchFrostAperture(effect: Effect, node: GpuNode): Rect | undefined {
+  const box = node.backdropBox
+  if (!effect.sketchBackdrop || effect.kind !== 'glass' || !(effect.radius > 0) ||
+      !effect.glass || effect.gradientBlur || !node.glassShape || !box ||
+      node.matrix[1] !== 0 || node.matrix[2] !== 0 || !box.every(Number.isInteger)) return
+  const [x, y, w, h] = box
+  if (w > 0 && h > 0) return { x, y, w, h }
 }
 export function rotatedLocalCaptureRect(
   matrix: readonly number[],

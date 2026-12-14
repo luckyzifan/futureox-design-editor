@@ -8928,15 +8928,16 @@ impl Painter<'_> {
                 )?;
                 self.stats.backdrop_reads += reads;
             } else {
+                let frost = optical.and_then(|_| fx.sketch_frost_aperture(m, bounds));
                 let capture = if cropped {
                     Rect::new(0, 0, bounds[2] as u32, bounds[3] as u32)
                 } else {
-                    r
+                    frost.unwrap_or(r)
                 };
                 let origin = if cropped {
                     Point::new(bounds[0], bounds[1])
                 } else {
-                    Point::new(f64::from(r.x), f64::from(r.y))
+                    Point::new(f64::from(capture.x), f64::from(capture.y))
                 };
                 let mut background = if replay.is_some() {
                     self.allocate(capture)?
@@ -11785,7 +11786,19 @@ impl Painter<'_> {
                 // Foreground paint, children and their layout keep the usual path.
                 self.stats.backdrop_reads += 1;
             } else {
-                let mut blurred = if let Some(gradient) = fx.gradient_blur.clone() {
+                let frost = crate::optics::GlassShape::from_node(n).and_then(|_| {
+                    fx.sketch_frost_aperture(
+                        m,
+                        crate::coverage::backdrop_box(prepared.fill_bounds, self.extent),
+                    )
+                });
+                let mut blurred = if let Some(aperture) = frost {
+                    effects::gaussian_backdrop(
+                        effects::copy_region(target, aperture)?,
+                        fx.sketch_backdrop_sigma(scale),
+                        self.compatible,
+                    )?
+                } else if let Some(gradient) = fx.gradient_blur.clone() {
                     let radius = fx.radius;
                     let inverse = m.inverse_composed(r)?;
                     let source = effects::copy_region(target, r)?;
@@ -11845,7 +11858,7 @@ impl Painter<'_> {
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
                 {
                     let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
-                    let (domain, output) = if bounded {
+                    let (domain, output) = if bounded && frost.is_none() {
                         (basis, shade)
                     } else {
                         (blurred.rect, shade.intersect(blurred.rect))

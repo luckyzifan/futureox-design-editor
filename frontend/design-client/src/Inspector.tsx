@@ -282,7 +282,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 })
               }
             />
-            {!sketchColor && <span>{tr("画布背景")}</span>}
+            {!sketchColor && <span className="page-background-label">{tr("画布背景")}</span>}
           </PageColorRow>
           {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}

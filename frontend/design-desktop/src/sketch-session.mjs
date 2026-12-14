@@ -94,7 +94,12 @@ export class SketchSessionHost {
     let status
     try { status = admit(await this.request('sketch.session.open', { path: file, documentId: owner.document_id, sessionEpoch: epoch }), owner) }
     catch (error) {
-      if ((['SKETCH_SESSION_FAILED', 'UNKNOWN_METHOD', 'INVALID_REQUEST'].includes(error?.code) && error.outcomeUnknown !== true) || error?.outcomeUnknown === false || this.#clearIfSidecarRestarted()) { this.#active = undefined; throw error }
+      const rejected = error?.outcomeUnknown !== true &&
+        ['SKETCH_SESSION_FAILED', 'SKETCH_ARCHIVE_TOO_LARGE', 'UNKNOWN_METHOD', 'INVALID_REQUEST'].includes(error?.code)
+      if (rejected || error?.outcomeUnknown === false || this.#clearIfSidecarRestarted()) {
+        this.#active = undefined
+        throw error
+      }
       try { status = admit(await this.request('sketch.session.status', { owner }), owner) }
       catch (statusError) {
         if (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(statusError)) {

@@ -948,19 +948,24 @@ const designKnowledge = createDesignKnowledgeHost({
   storePath: () => path.join(app.getPath('userData'), 'design-knowledge.json'),
 })
 registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
-register('set-interface-locale', async value => {
-  if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
-  explicitInterfaceLocale = true
-  interfaceLocale = value
-  try { await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8') } catch { /* The in-memory locale still applies to this session. */ }
+function applyInterfaceLocale(locale) {
+  interfaceLocale = locale
   if (window && !window.isDestroyed?.()) {
-    window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
+    window.setTitle?.(locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
   }
   refreshWindowsJumpList()
   rebuildApplicationMenu()
+}
+register('set-interface-locale', async value => {
+  if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
+  explicitInterfaceLocale = true
+  applyInterfaceLocale(value)
   const persist = localeStateWrites
-    .then(() => writeInterfaceLocale(localePreferencePath(), value))
-    .catch(() => {})
+    .then(async () => {
+      await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8').catch(() => {})
+      await writeInterfaceLocale(localePreferencePath(), value)
+    })
+    .catch(() => {}) // The in-memory locale still applies to this session.
   localeStateWrites = persist
   await persist
   return { status: 'ok' }
@@ -1266,10 +1271,12 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
-register('renderer-ready', (value) => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
+register('renderer-ready', (locale) => {
+  if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
-  refreshEditorMenu()
+  // Match the visible editor even on a new profile with no saved preference.
+  if (locale !== undefined && interfaceLocale !== locale) applyInterfaceLocale(locale)
+  else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
@@ -2694,6 +2701,7 @@ async function buildWindow() {
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       additionalArguments: [
+        ...(explicitInterfaceLocale ? [`--core-interface-locale=${interfaceLocale}`] : []),
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),

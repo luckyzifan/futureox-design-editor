@@ -37,6 +37,15 @@ function load(argv = [], reply = { status: 'ok' }, window, webUtils) {
   return { api, events, calls, context }
 }
 
+test('preload exposes the native startup locale from a single supported value', () => {
+  for (const locale of ['en', 'zh-CN']) {
+    assert.equal(load([`--core-interface-locale=${locale}`]).api.initialInterfaceLocale, locale)
+  }
+  for (const args of [[], ['--core-interface-locale=de'], ['--core-interface-locale=zh-CN', '--core-interface-locale=en']]) {
+    assert.equal(load(args).api.initialInterfaceLocale, undefined)
+  }
+})
+
 test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or shell handle', async () => {
   const { api, context, calls } = load()
   assert.equal(Object.isFrozen(api), true)
@@ -56,6 +65,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'onDisplayFrequency',
       'diagnostics',
       'automation',
+      'initialInterfaceLocale',
       'setInterfaceLocale',
       'setInterfaceMode',
       'setEditorMenuState',

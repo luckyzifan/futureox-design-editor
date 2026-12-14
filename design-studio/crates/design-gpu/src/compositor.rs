@@ -13,7 +13,7 @@ use futureox_design_kernel::{
 };
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
 };
 
 const BLENDS: [&str; 21] = [
@@ -461,28 +461,35 @@ pub(crate) fn render(
     // Collect the unique (asset, level) entries the scene samples, then
     // allocate residency once: float scenes may shelf-pack small levels into
     // zero-padded atlas pages (byte scenes keep standalone textures because
-    // their inline-coordinate branches address textures directly).
+    // their inline-coordinate branches address textures directly). Each URI's
+    // dimensions are resolved once per compose; plain level-zero keys borrow
+    // from the scene until a texture is uploaded to device residency.
     let mut wanted: Vec<(
-        String,
+        Cow<'_, str>,
         u32,
-        String,
+        &str,
         Option<futureox_design_kernel::image_adjust::ImageAdjust>,
     )> = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<Cow<'_, str>> = HashSet::new();
     for n in scene.nodes.values() {
         for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
             if p.kind != "image" {
                 continue;
             }
             let uri = p.image.as_deref().ok_or("Missing image")?;
-            let base = decoder.image(uri)?;
-            let dims = [base.rect.w, base.rect.h];
-            c.image_dims.insert(uri, dims);
+            let dims = match c.image_dims.entry(uri) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let base = decoder.image(uri)?;
+                    *entry.insert([base.rect.w, base.rect.h])
+                }
+            };
             let level = c.paint_level(n, p, dims);
             let adjust = image_adjust_tag(p.adjust.as_ref());
-            let key = image_key(uri, level, adjust.as_deref()).into_owned();
-            if seen.insert(key.clone()) {
-                wanted.push((key, level, uri.to_owned(), p.adjust));
+            let key = image_key(uri, level, adjust.as_deref());
+            if !seen.contains(key.as_ref()) {
+                seen.insert(key.clone());
+                wanted.push((key, level, uri, p.adjust));
             }
         }
     }
@@ -532,19 +539,16 @@ pub(crate) fn render(
     }
     if atlas && scene.float_compositing {
         let packable: Vec<(
-            String,
+            Cow<'_, str>,
             Option<futureox_design_kernel::image_adjust::ImageAdjust>,
         )> = wanted
             .iter()
-            .filter(|(key, _, _, _)| {
-                let (uri, level) = image_key_parts(key);
-                let dims = decoder
-                    .image(uri)
-                    .map(|s| [s.rect.w, s.rect.h])
-                    .unwrap_or([u32::MAX, u32::MAX]);
-                let level_dims =
-                    futureox_design_kernel::image_mipmap::level_dimensions(dims, level);
-                level_dims[0] <= ATLAS_MAX_IMAGE && level_dims[1] <= ATLAS_MAX_IMAGE
+            .filter(|(_, level, uri, _)| {
+                c.image_dims.get(*uri).is_some_and(|&dims| {
+                    let [width, height] =
+                        futureox_design_kernel::image_mipmap::level_dimensions(dims, *level);
+                    width <= ATLAS_MAX_IMAGE && height <= ATLAS_MAX_IMAGE
+                })
             })
             .map(|(key, _, _, adjust)| (key.clone(), *adjust))
             .collect();
@@ -697,9 +701,9 @@ struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
     scene: &'c GpuScene,
     masks: HashMap<String, Surface>,
-    images: HashMap<String, Surface>,
+    images: HashMap<Cow<'c, str>, Surface>,
     image_dims: HashMap<&'c str, [u32; 2]>,
-    image_slots: HashMap<String, [i32; 2]>,
+    image_slots: HashMap<Cow<'c, str>, [i32; 2]>,
     mips: bool,
     blur_kernels: HashMap<BlurKernelKey, Surface>,
     certified_blur_kernels: HashMap<BlurKernelKey, Surface>,
@@ -723,17 +727,17 @@ const ATLAS_MAX_IMAGE: u32 = 512;
 const ATLAS_PAD: u32 = 1;
 /// Shelf-pack the given float entries into stitched pages. Pages upload once
 /// and every slot records its page origin for placed grid compilation.
-fn pack_atlas_pages(
-    c: &mut Compositor<'_, '_, '_>,
+fn pack_atlas_pages<'scene>(
+    c: &mut Compositor<'_, '_, 'scene>,
     decoder: &mut Images,
     keys: &[(
-        String,
+        Cow<'scene, str>,
         Option<futureox_design_kernel::image_adjust::ImageAdjust>,
     )],
     linear: bool,
 ) -> Result<(), String> {
     let sources: Vec<(
-        String,
+        Cow<'scene, str>,
         Option<futureox_design_kernel::image_adjust::ImageAdjust>,
         std::sync::Arc<futureox_design_kernel::blend::Surface>,
     )> = keys
@@ -747,19 +751,19 @@ fn pack_atlas_pages(
             ))
         })
         .collect::<Result<_, String>>()?;
-    struct Page {
+    struct Page<'scene> {
         buffer: Vec<f32>,
         x: u32,
         y: u32,
         row_height: u32,
-        slots: HashMap<String, [i32; 2]>,
+        slots: HashMap<Cow<'scene, str>, [i32; 2]>,
     }
     let side = ATLAS_SIDE;
-    let fits = |page: &Page, slot_w: u32, slot_h: u32| {
+    let fits = |page: &Page<'_>, slot_w: u32, slot_h: u32| {
         (page.x + slot_w <= side && page.y + page.row_height.max(slot_h) <= side)
             || (page.y + page.row_height + slot_h <= side)
     };
-    let mut pages: Vec<Page> = Vec::new();
+    let mut pages = Vec::new();
     for (key, adjust, source) in &sources {
         let slot_w = source.rect.w + ATLAS_PAD * 2;
         let slot_h = source.rect.h + ATLAS_PAD * 2;
@@ -811,7 +815,7 @@ fn pack_atlas_pages(
 }
 /// Level-qualified texture key; level 0 with no adjustment keeps the plain URI
 /// so existing lookups stay stable when mips and image adjustments are absent.
-fn image_key<'a>(uri: &'a str, level: u32, adjust: Option<&'a str>) -> Cow<'a, str> {
+fn image_key<'a>(uri: &'a str, level: u32, adjust: Option<&str>) -> Cow<'a, str> {
     match (level, adjust) {
         (0, None) => Cow::Borrowed(uri),
         (_, None) => Cow::Owned(format!("{uri}#{level}")),
@@ -1067,7 +1071,13 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[blurred, layer]);
                 layer = next;
             } else {
-                let mixed = if sketch_backdrop {
+                let frost = n.glass_shape.as_ref().and_then(|_| {
+                    fx.sketch_frost_aperture(n.matrix, n.backdrop_box)
+                });
+                let mixed = if let Some(aperture) = frost {
+                    let copy = self.copy(backdrop, aperture)?;
+                    self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
+                } else if sketch_backdrop {
                     let [x, y, w, h] = n.backdrop_box;
                     let capture = Rect::new(x as i32, y as i32, w as u32, h as u32);
                     let copy = self.frame.acquire(capture)?;
@@ -3111,10 +3121,11 @@ impl Compositor<'_, '_, '_> {
             {
                 let cropped = fx.kind == "background-blur";
                 let b = n.backdrop_box;
+                let frost = n.glass_shape.as_ref().and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
                 let capture = if cropped {
                     Rect::new(b[0] as i32, b[1] as i32, b[2] as u32, b[3] as u32)
                 } else {
-                    n.rect
+                    frost.unwrap_or(n.rect)
                 };
                 // Fractional capture origins are shader coordinates, not texture
                 // dimensions. Preserve their phase exactly, as the browser does.

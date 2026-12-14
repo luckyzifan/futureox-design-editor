@@ -364,16 +364,21 @@ impl Sessions {
         Err("Unknown Sketch session owner; outcome cannot be inferred".into())
     }
 
-    pub fn open(&self, request: InspectRequest, cancel: &AtomicBool) -> Result<Status, String> {
-        let mut slot = self.0.lock().map_err(|_| "Sketch session unavailable")?;
+    pub fn open(&self, request: InspectRequest, cancel: &AtomicBool) -> crate::Result<Status> {
+        const FAILURE: &str = "SKETCH_SESSION_FAILED";
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| crate::BackendError::new(FAILURE, "Sketch session unavailable"))?;
         if slot.is_some() {
-            return Err(
-                "Close the existing Sketch session explicitly before opening another".into(),
-            );
+            return Err(crate::BackendError::new(
+                FAILURE,
+                "Close the existing Sketch session explicitly before opening another",
+            ));
         }
         let path = request.path.clone();
-        let session = load_session(request, cancel)?;
-        cancelled(cancel)?;
+        let session = load_session(request, cancel, FAILURE)?;
+        cancelled(cancel).map_err(|message| crate::BackendError::new(FAILURE, message))?;
         let open = OpenSession {
             session,
             _source_path: path,

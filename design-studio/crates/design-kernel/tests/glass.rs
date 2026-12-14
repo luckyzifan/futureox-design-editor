@@ -441,3 +441,41 @@ fn sketch_glass_tone_matches_native_flat_srgb_samples() {
         assert_eq!(&rgba[index..index + 4], &expected, "pixel ({x}, {y})");
     }
 }
+
+#[test]
+fn sketch_glass_frost_uses_the_lens_aperture_at_one_and_two_x() {
+    let mut doc = glass_2676_document();
+    for id in ["blue", "yellow"] {
+        doc["nodes"][id]["fills"][0]["color"] = json!("#000000");
+    }
+    let strip = &mut doc["nodes"]["coral"];
+    strip["width"] = json!(1);
+    strip["height"] = json!(140);
+    strip["fills"][0]["color"] = json!("#ff0000");
+    let frost = &mut doc["nodes"]["glass"]["effects"][0];
+    frost["radius"] = json!(16.);
+    frost["sketchBackdrop"] = json!(true);
+    frost["glass"]["refraction"] = json!(0.);
+    frost["glass"]["dispersion"] = json!(0.);
+    frost["glass"]["lightIntensity"] = json!(0.);
+    let mut engine = Engine::new();
+
+    // With Sketch 2026.4.2, a strip at x=47 is not sampled by the
+    // lens, but the first strip inside the aperture at x=48 is.
+    for strip_x in [47, 48] {
+        doc["nodes"]["coral"]["transform"] = json!([1, 0, 0, 1, strip_x, 0]);
+        engine.load_document(&doc.to_string()).unwrap();
+        for zoom in [1, 2] {
+            let width = 200 * zoom;
+            let opts: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p", "width": width, "height": 140 * zoom,
+                "view": {"x": 0, "y": 0, "zoom": zoom}, "rasterProfile": "analytic"
+            }))
+            .unwrap();
+            let rgba = engine.render(&opts).unwrap();
+            let index = (70 * zoom * width + 51 * zoom) * 4;
+            assert_eq!(rgba[index] > 0, strip_x == 48, "zoom {zoom}, strip at {strip_x}");
+            assert_eq!(&rgba[index + 1..index + 4], &[0, 0, 255]);
+        }
+    }
+}

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { desktopBridge } from './desktop'
 import { interfaceText } from './interface-messages'
 
 export type InterfaceLocale = 'zh-CN' | 'en'
@@ -104,8 +105,12 @@ function readInspectorWidths(value: Record<string, unknown>): InspectorWidths {
   if (legacy === undefined || legacy === LEGACY_SHARED_INSPECTOR_WIDTH) return OFFICIAL_INSPECTOR_WIDTHS
   return Object.freeze({ figma: legacy, sketch: legacy })
 }
-export function createInterfacePreference(storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined) {
-  let snapshot = DEFAULT_INTERFACE_PREFERENCES, initialized = false, persisted = true, savedLocale = false
+export function createInterfacePreference(
+  storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined,
+  initialLocale = DEFAULT_INTERFACE_PREFERENCES.locale,
+) {
+  let snapshot = Object.freeze({ ...DEFAULT_INTERFACE_PREFERENCES, locale: initialLocale })
+  let initialized = false, persisted = true, savedLocale = false
   const listeners = new Set<() => void>()
   const sanitize = (input: unknown): InterfacePreferences => {
     const value = input && typeof input === 'object' ? input as Record<string, unknown> : {}
@@ -136,7 +141,7 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
       leftWidth: leftWidths[uiMode],
       inspectorWidths,
       rightWidth: inspectorWidths[uiMode],
-      locale: value.locale === 'en' ? 'en' : 'zh-CN',
+      locale: value.locale === 'en' || value.locale === 'zh-CN' ? value.locale : initialLocale,
       uiMode,
       figmaKeyboardLayout: value.figmaKeyboardLayout === 'de-qwertz' ? 'de-qwertz' : 'us-qwerty',
       figmaPropertyLabels: value.figmaPropertyLabels === true,
@@ -201,7 +206,10 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
       return () => { listeners.delete(listener); if (!listeners.size && typeof window !== 'undefined') window.removeEventListener('storage', external) } },
   }
 }
-export const interfacePreference = createInterfacePreference(() => typeof localStorage === 'undefined' ? undefined : localStorage)
+export const interfacePreference = createInterfacePreference(
+  () => typeof localStorage === 'undefined' ? undefined : localStorage,
+  desktopBridge()?.initialInterfaceLocale,
+)
 export function useInterfacePreferences() { return useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getSnapshot, () => DEFAULT_INTERFACE_PREFERENCES) }
 export { interfaceText } from './interface-messages'
 export function useInterfaceText() { return interfaceText[useInterfacePreferences().locale] }

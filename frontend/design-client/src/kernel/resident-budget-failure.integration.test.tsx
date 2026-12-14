@@ -67,12 +67,16 @@ test('required-frame budget rejection reaches explicit surface failure and exist
   expect(surface).toContain("className={`kernel-status ${failure ? 'error' : ''}`}")
   const status=surface.slice(surface.indexOf("className={`kernel-status ${failure ? 'error' : ''}`}"))
   const title=status.match(/title=\{([^\n]+)\}/)![1]
-  const titleFor=new Function('failure','locale','presentKernelStatus',`const english = locale === 'en'; return (${title})`)
+  const evaluateTitle=new Function('failure','locale','presentKernelStatus','stats',`const english = locale === 'en'; return (${title})`)
+  const titleFor=(failure:string|undefined,locale:string,status:typeof presentKernelStatus,adapterDescription?:string)=>
+    evaluateTitle(failure,locale,status,{adapterDescription})
   expect(titleFor(String(error),'zh-CN',presentKernelStatus)).toBe(String(error))
   expect(titleFor('Error: working-memory allowance exceeded','zh-CN',presentKernelStatus)).toBe('内存不足，当前画面已保留')
   expect(titleFor(undefined,'zh-CN',presentKernelStatus)).toBe('画布高清显示')
   expect(titleFor(String(error),'en',presentKernelStatus)).toBe(String(error))
   expect(titleFor(undefined,'en',presentKernelStatus)).toBe('Canvas detail')
+  expect(titleFor(undefined,'en',presentKernelStatus,'Test GPU')).toBe('Canvas detail · Test GPU')
+  expect(titleFor(String(error),'en',presentKernelStatus,'Test GPU')).toBe(String(error))
 })
 test.each(['display-read-pixel','display-capture-content','display-navigation-tile'] as const)('failed %s transport retires produced output and reports failure', async command=>{
   const worker=readFileSync(new URL('./render-worker.ts',import.meta.url),'utf8')

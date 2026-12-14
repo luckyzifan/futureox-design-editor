@@ -42,6 +42,17 @@ function sketchAlignments(platform = 'darwin') {
 }
 
 export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, sendCommand }) {
+  // The Assets View tabs own their contextual keyboard shortcuts.
+  const assetViewItems = sketchMenu ? [
+    { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
+    { label: 'Text Styles', click: () => sendCommand('sketch-assets-text') },
+    { label: 'Layer Styles', click: () => sendCommand('sketch-assets-layer') },
+    { label: 'Colors', click: () => sendCommand('sketch-assets-color') },
+    { label: 'Frame Templates', click: () => sendCommand('sketch-assets-frames') },
+    { label: 'Graphic Templates', click: () => sendCommand('sketch-assets-graphics') },
+    { label: 'Show as Grid', click: () => sendCommand('sketch-assets-view-grid') },
+    { label: 'Show as List', click: () => sendCommand('sketch-assets-view-list') },
+  ] : []
   return {
     label: 'View',
     submenu: [
@@ -74,17 +85,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       ...(sketchMenu ? [
         { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
-        // Assets View tabs respond to ⌘1..⌘6 contextually in the renderer when
-        // Assets View is active; omit menu accelerators here so View does not
-        // duplicate Fit Canvas (⌘1) and Zoom to Selection (⌘2).
-        { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
-        { label: 'Text Styles', click: () => sendCommand('sketch-assets-text') },
-        { label: 'Layer Styles', click: () => sendCommand('sketch-assets-layer') },
-        { label: 'Colors', click: () => sendCommand('sketch-assets-color') },
-        { label: 'Frame Templates', click: () => sendCommand('sketch-assets-frames') },
-        { label: 'Graphic Templates', click: () => sendCommand('sketch-assets-graphics') },
-        { label: 'Show as Grid', click: () => sendCommand('sketch-assets-view-grid') },
-        { label: 'Show as List', click: () => sendCommand('sketch-assets-view-list') },
+        // Keep the native Linux dropdown short enough to open below the menu bar.
+        ...(platform === 'linux' ? [{ label: 'Browse Assets', submenu: assetViewItems }] : assetViewItems),
         { label: 'Show Prototyping', type: 'checkbox', checked: sketchView.prototyping, accelerator: crossPlatformAccelerator('Alt+Command+P', 'CmdOrCtrl+Alt+P', platform), registerAccelerator: false,
           click: item => { if (item) item.checked = sketchView.prototyping; sendCommand('sketch-show-prototyping') } },
         { label: 'Sidebar', submenu: [
@@ -127,8 +129,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Previous Page', click: () => sendCommand('previous-page') },
         { label: 'Next Page', click: () => sendCommand('next-page') },
         { type: 'separator' },
-        { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
-        { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
+        { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
+        { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { label: 'Outlines', click: () => sendCommand('toggle-outlines') },

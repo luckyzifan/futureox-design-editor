@@ -240,6 +240,9 @@ export function resultError(error, locale = 'zh-CN') {
     UNSUPPORTED_FORMAT: 'Unsupported file format. Choose a .fd, .sketch, .fig, .svg, .pdf, .json, or image file.',
     DOCUMENT_RESOURCE_LIMIT: 'This document needs more working memory than this session can safely admit. Stored bytes and the current canvas are preserved.',
     DOCUMENT_TOO_LARGE: 'This document exceeds the current working-memory allowance. Stored bytes and the current canvas are preserved.',
+    SKETCH_ARCHIVE_TOO_LARGE: locale === 'en'
+      ? 'Native Sketch mode supports files up to 64 MiB. Use “Open large JSON / Sketch…” in the editor’s file menu to open this file on demand.'
+      : '原生 Sketch 模式仅支持不超过 64 MiB 的文件。请在编辑器的文件菜单中选择「打开大型 JSON / Sketch…」，按需打开此文件。',
     TOO_LARGE: 'The document exceeds the available working-memory allowance. Close other documents or use a machine with more memory.',
     RECOVERY_LIMIT:
       'The recovery store is full. Recover and save an earlier snapshot to free space, or save this design manually.',

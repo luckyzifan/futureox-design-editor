@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import {serveSourceBitmap} from '../src/source-bitmap.mjs'
+import { Worker } from 'node:worker_threads'
+import {closeSourceBitmapSampler,serveSourceBitmap} from '../src/source-bitmap.mjs'
 test('native source reads are owner-scoped; sparse samples preserve original texels and edge neighbours',async()=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'source-texels-')),owner='sample-1',key='a'.repeat(64)+'-4x3',dir=path.join(root,'large-documents',owner,'bitmaps')
  try{
@@ -23,7 +24,7 @@ test('native source reads are owner-scoped; sparse samples preserve original tex
  }finally{await rm(root,{recursive:true,force:true})}
 })
 
-test('concurrent sampler overload >=8 returns HTTP 503 instead of throwing an unmapped error (#2686)', async () => {
+test('the ninth pending sampler request returns HTTP 503 and the queue recovers after draining', { timeout: 10_000 }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'source-busy-'))
   const owner = 'sample-busy', key = 'b'.repeat(64) + '-4x3'
   const dir = path.join(root, 'large-documents', owner, 'bitmaps')
@@ -32,15 +33,35 @@ test('concurrent sampler overload >=8 returns HTTP 503 instead of throwing an un
     await writeFile(path.join(dir, key + '.rgba'), Buffer.alloc(48, 7))
     const url = `design-app://app/source-image/${owner}/${key}.png?samples=1&span=1`
     const active = id => id === owner
-    const responses = await Promise.all(
-      Array.from({ length: 12 }, () =>
-        serveSourceBitmap(new Request(url, { method: 'POST', body: new Uint32Array([0, 0, 2, 2]) }), active, root),
-      ),
-    )
-    const statuses = responses.map(r => r.status)
-    assert.ok(statuses.every(s => s === 200 || s === 503), `expected only 200/503, got ${statuses.join(',')}`)
-    assert.ok(statuses.includes(503), 'expected concurrency >=8 to return HTTP 503')
+    const sample = () => serveSourceBitmap(
+      new Request(url, { method: 'POST', body: new Uint32Array([0, 0, 2, 2]) }), active, root)
+    const allQueued = Promise.withResolvers()
+    const postMessage = Worker.prototype.postMessage
+    const held = []
+    // Hold worker messages only after the real handler admits them, independently of file I/O timing.
+    const hold = t.mock.method(Worker.prototype, 'postMessage', function (message, ...args) {
+      if (held.length === 8 || !message?.file?.endsWith(`${key}.rgba`)) {
+        return postMessage.call(this, message, ...args)
+      }
+      held.push(() => postMessage.call(this, message, ...args))
+      if (held.length === 8) allQueued.resolve()
+    })
+    const pending = Array.from({ length: 8 }, sample)
+    try {
+      await Promise.race([allQueued.promise, ...pending.map(response =>
+        response.then(({ status }) => assert.fail(`request completed before all eight were admitted: ${status}`)))])
+      assert.equal((await sample()).status, 503)
+    } finally {
+      hold.mock.restore()
+      for (const send of held) send()
+      await Promise.allSettled(pending)
+    }
+    assert.deepEqual((await Promise.all(pending)).map(response => response.status), Array(8).fill(200))
+    const recovered = await sample()
+    assert.equal(recovered.status, 200)
+    assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), Buffer.alloc(16, 7))
   } finally {
+    await closeSourceBitmapSampler()
     await rm(root, { recursive: true, force: true })
   }
 })

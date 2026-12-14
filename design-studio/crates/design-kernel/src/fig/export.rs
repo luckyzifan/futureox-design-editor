@@ -2364,7 +2364,10 @@ impl<'a> FigExporter<'a> {
                 .join(", ");
         }
         m.insert("name".into(), json!(exported_name));
-        m.insert("visible".into(), json!(n.visible));
+        m.insert(
+            "visible".into(),
+            json!(n.visible || fig_hidden_sketch_outline(n)),
+        );
         m.insert("locked".into(), json!(n.locked));
         m.insert("opacity".into(), json!(n.opacity.clamp(0., 1.)));
         m.insert("blendMode".into(), json!(blend_enum(&n.blend)));
@@ -4883,6 +4886,31 @@ struct FigFiles {
     omitted_preset_formats: BTreeSet<String>,
 }
 
+fn fig_hidden_sketch_outline(node: &Node) -> bool {
+    // A hidden Sketch shape mask still clips, without drawing its underpaint.
+    // A visible FIG outline also clips without drawing the paint. Only convert
+    // leaf shapes where the fill supplies exactly the same geometry.
+    node.mask
+        && node.mask_type.as_deref() == Some("shape")
+        && !node.visible
+        && node.opacity == 1.
+        && node.children.is_empty()
+        && node.boolean_operation.is_none()
+        && node.component.is_none()
+        && !node.component_set
+        && node.instance.is_none()
+        && matches!(
+            node.kind.as_str(),
+            "rectangle" | "ellipse" | "vector" | "polygon" | "star"
+        )
+        && node.fills.iter().any(|p| p.visible && p.opacity > 0.)
+        && node
+            .strokes
+            .iter()
+            .all(|s| !s.visible || s.width <= 0. || !s.paint.visible || s.paint.opacity <= 0.)
+        && node.effects.iter().all(|e| !e.visible)
+}
+
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     doc.validate().map_err(Error::Unsupported)?;
     if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
@@ -4902,6 +4930,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if doc.nodes.values().any(|n| {
         n.mask
             && n.mask_type.as_deref() == Some("shape")
+            && !fig_hidden_sketch_outline(n)
             && (!n.visible
                 || n.fills.iter().any(|p| p.visible && p.opacity > 0.)
                 || n.strokes

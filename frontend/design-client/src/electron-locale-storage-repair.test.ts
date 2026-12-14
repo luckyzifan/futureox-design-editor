@@ -7,6 +7,18 @@ import { createInterfacePreference, INTERFACE_PREFERENCE_KEY } from './interface
 const cleanup: (() => void)[] = []
 afterEach(() => { cleanup.splice(0).reverse().forEach(stop => stop()); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+test('renderer starts in the native language until an explicit local preference overrides it', () => {
+  const from = (value: string | null) => () => ({ getItem: () => value, setItem() {} })
+  for (const value of [null, '{', '{"uiMode":"sketch"}', '{"locale":"de"}']) {
+    const preference = createInterfacePreference(from(value), 'en')
+    expect(preference.getSnapshot().locale).toBe('en')
+    expect(preference.hasSavedLocale()).toBe(false)
+  }
+  const saved = createInterfacePreference(from('{"locale":"zh-CN"}'), 'en')
+  expect(saved.getSnapshot().locale).toBe('zh-CN')
+  expect(saved.hasSavedLocale()).toBe(true)
+})
+
 function fixture() {
   const dom = new JSDOM('', { url: 'https://design.invalid/' })
   cleanup.push(() => dom.window.close())

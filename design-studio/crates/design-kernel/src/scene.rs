@@ -1,5 +1,5 @@
 use crate::{
-    math::{Point, Transform},
+    math::{Point, Rect, Transform},
     path::{Command, Path, area},
 };
 use serde::{Deserialize, Serialize};
@@ -1133,15 +1133,34 @@ impl Effect {
         }
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
-        // Native uniform step exports at 1× and 2× need the wider Gaussian.
-        // The progressive kernel retains its admitted units; its optical
-        // plate schedule converts these to the measured native filter radius.
-        let uniform = self.radius * scale * std::f64::consts::SQRT_2;
+        let sigma = self.radius * scale;
+        // Sketch's frosted glass uses the authored radius as sigma. Its
+        // ordinary background blur still uses the wider uniform kernel.
         if self.sketch_ramp().is_some() {
-            uniform * 0.75
+            sigma * std::f64::consts::SQRT_2 * 0.75
+        } else if self.kind == "glass" {
+            sigma
         } else {
-            uniform
+            sigma * std::f64::consts::SQRT_2
         }
+    }
+
+    /// Sketch clamps frost at the lens aperture. An integral axis-aligned
+    /// capture shares its device lattice with the subsequent optical pass.
+    pub fn sketch_frost_aperture(&self, matrix: Transform, bounds: [f64; 4]) -> Option<Rect> {
+        if !self.sketch_backdrop
+            || self.kind != "glass"
+            || self.radius <= 0.
+            || self.glass.is_none()
+            || self.gradient_blur.is_some()
+            || matrix.0[1] != 0.
+            || matrix.0[2] != 0.
+            || !bounds.iter().all(|value| value.fract() == 0.)
+        {
+            return None;
+        }
+        let [x, y, width, height] = bounds;
+        (width > 0. && height > 0.).then(|| Rect::new(x as i32, y as i32, width as u32, height as u32))
     }
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {

@@ -2,6 +2,7 @@
 pub(crate) use crate::sketch_file::InspectRequest;
 use crate::sketch_file::load_session;
 use crate::sketch_preview::{Preview, preview};
+use crate::{BackendError, Result};
 use futureox_design_kernel::sketch::{Layer, Owner};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +20,9 @@ pub(crate) struct Inspection {
 fn count(layer: &Layer) -> usize {
     1 + layer.children().iter().map(count).sum::<usize>()
 }
-pub(crate) fn inspect(request: InspectRequest, cancel: &AtomicBool) -> Result<Inspection, String> {
-    let session = load_session(request, cancel)?;
+pub(crate) fn inspect(request: InspectRequest, cancel: &AtomicBool) -> Result<Inspection> {
+    const FAILURE: &str = "SKETCH_ADMISSION_FAILED";
+    let session = load_session(request, cancel, FAILURE)?;
     let page_count = session.document().pages().len();
     let layer_count = session
         .document()
@@ -30,7 +32,7 @@ pub(crate) fn inspect(request: InspectRequest, cancel: &AtomicBool) -> Result<In
         .sum();
     let preview = preview(&session, session.document().pages()[0].root().id());
     if cancel.load(Ordering::Acquire) {
-        return Err("Sketch inspection cancelled".into());
+        return Err(BackendError::new(FAILURE, "Sketch inspection cancelled"));
     }
     Ok(Inspection {
         owner: session.owner().clone(),
