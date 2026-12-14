@@ -1779,20 +1779,46 @@ impl Engine {
         } else {
             None
         };
-        let mut damage = if retained_paint
+        let material_only = retained_paint
             .as_ref()
-            .is_some_and(|(dirty, _)| dirty.is_empty())
-        {
+            .is_some_and(|(dirty, _)| dirty.is_empty());
+        // Proofs of absence let the derivation skip the gates that have nothing
+        // to find. They are read from the documents being damaged, so they
+        // cannot go stale; the authored scan is narrowed by what the patch installs.
+        let mut damage = if material_only {
             // Certify once from resolved placement. The exact material proof
             // preserves geometry, effect support and optical isolation.
-            crate::dirty_region::resolved_material_damage(
-                self.doc.as_ref().unwrap(),
+            let resolved = self.doc.as_ref().unwrap();
+            crate::dirty_region::resolved_material_damage_indexed(
+                resolved,
                 patch,
                 &self.fonts,
+                crate::dirty_region::DamageFacts::of_document(resolved),
             )
         } else {
-            crate::dirty_region::patch_damage_with_fonts(source, next, patch, &self.fonts)
+            crate::dirty_region::patch_damage_indexed(
+                source,
+                next,
+                patch,
+                &self.fonts,
+                crate::dirty_region::DamageFacts::of_document(source).admitting_patch(patch),
+            )
         };
+        // The proofs must never change an answer: every patch test is a
+        // differential test of the certified derivation against the full one.
+        #[cfg(test)]
+        {
+            let full = if material_only {
+                crate::dirty_region::resolved_material_damage(
+                    self.doc.as_ref().unwrap(),
+                    patch,
+                    &self.fonts,
+                )
+            } else {
+                crate::dirty_region::patch_damage_with_fonts(source, next, patch, &self.fonts)
+            };
+            assert_eq!(damage, full, "damage facts changed the patch damage");
+        }
         let in_sketch_mask_chain = patch.nodes.iter().any(|(id, node)| {
             self.render_index
                 .as_ref()
