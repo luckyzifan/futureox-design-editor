@@ -119,7 +119,7 @@ import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSou
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName } from './model'
-import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
+import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
@@ -4708,7 +4708,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (d.parameter === 'cornerRadius') {
         const inverseMatrix = inverse(d.matrices[d.node.id])
         const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
-        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y) } }); return
+        const limit = regularShapeCornerRadiusLimit(d.node.width, d.node.height, d.node.points,
+          d.node.kind === 'star' ? 'star' : 'polygon', d.node.innerRadius, d.node.smoothing)
+        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y, limit) } }); return
       }
       if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
           d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {

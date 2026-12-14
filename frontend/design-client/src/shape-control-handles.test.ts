@@ -81,9 +81,9 @@ function onEllipse(width: number, height: number, degrees: number) {
 }
 
 test('#2619 a downward polygon-corner drag grows the radius instead of sticking at zero', () => {
-  expect(cornerRadiusAfterDrag(8, 10)).toBe(18)
-  expect(cornerRadiusAfterDrag(8, -20)).toBe(0)
-  expect(cornerRadiusAfterDrag(8, Number.NaN)).toBe(8)
+  expect(cornerRadiusAfterDrag(8, 10, 100)).toBe(18)
+  expect(cornerRadiusAfterDrag(8, -20, 100)).toBe(0)
+  expect(cornerRadiusAfterDrag(8, Number.NaN, 100)).toBe(8)
 })
 
 test('#2619 closed ellipse sweep opens clockwise and crosses 180° without folding back', () => {
