@@ -57,8 +57,8 @@ test('the 3D pivot accepts independent percentages and retains its value through
   }
   await act(async () => root.render(<Settings />))
   const x = input('原点 X'), y = input('原点 Y')
-  expect(x.value).toBe('50%')
-  expect(y.value).toBe('50%')
+  expect(x.value).toBe('50')
+  expect(y.value).toBe('50')
   await type(x, '20%'); await key(x, 'Enter')
   await type(y, '30%'); await key(y, 'Enter')
   const origin = () => editor.authoredDocument.nodes[id].spatial?.pose?.origin
@@ -176,14 +176,14 @@ test('mixed input commits all selected targets atomically, invalid draft stays u
   await act(async () => editor.undo()); expect(ids.map(id => editor.state.doc.nodes[id].width)).toEqual([100, 50])
 })
 test('native color authors separately from paint alpha and layer opacity; undo restores', async () => {
-  function Paint() { const s = useSyncExternalStore(editor.subscribe, editor.snapshot), n = s.doc.nodes[id]; return <PendingEditContext.Provider value={editor}><ColorInput label="Fill" value={n.fills[0].color!} onChange={color => editor.updateProperties([id], n => { n.fills[0].color = color })} /><NumberField label="不透明度 %" value={n.fills[0].opacity * 100} min={0} max={100} onChange={v => editor.updateProperties([id], n => { n.fills[0].opacity = v / 100 })} /><NumberField label="透明度 %" value={n.opacity * 100} min={0} max={100} onChange={v => editor.updateProperties([id], n => { n.opacity = v / 100 })} /></PendingEditContext.Provider> }
+  function Paint() { const s = useSyncExternalStore(editor.subscribe, editor.snapshot), n = s.doc.nodes[id]; return <PendingEditContext.Provider value={editor}><ColorInput editableHex label="Fill" value={n.fills[0].color!} onChange={color => editor.updateProperties([id], n => { n.fills[0].color = color })} /><NumberField label="不透明度 %" value={n.fills[0].opacity * 100} min={0} max={100} onChange={v => editor.updateProperties([id], n => { n.fills[0].opacity = v / 100 })} /><NumberField label="透明度 %" value={n.opacity * 100} min={0} max={100} onChange={v => editor.updateProperties([id], n => { n.opacity = v / 100 })} /></PendingEditContext.Provider> }
   await act(async () => root.render(<Paint />))
   await type(input('不透明度 %'), '25'); await key(input('不透明度 %'), 'Enter')
   expect(editor.state.doc.nodes[id].fills[0].opacity).toBe(.25); expect(editor.state.doc.nodes[id].opacity).toBe(1)
   await type(input('透明度 %'), '50'); await key(input('透明度 %'), 'Enter')
   expect(editor.state.doc.nodes[id].opacity).toBe(.5); expect(editor.state.doc.nodes[id].fills[0].opacity).toBe(.25)
   const original = editor.state.doc.nodes[id].fills[0].color
-  await type(input('Fill'), '#123456'); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  await type(input('Fill'), '#123456'); await key(input('Fill'), 'Enter'); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
   expect(JSON.stringify(completed())).not.toContain('#123456')
   await act(async () => editor.undo()); expect(editor.state.doc.nodes[id].fills[0].color).toBe(original)
 })

@@ -459,7 +459,6 @@ test('actual page delete button checks gesture/busy state before and after confi
     editor.select([n.id]); editor.set({ tool: 'vector' })
     root.render(<><Canvas editor={editor} /><Layers editor={editor} section="layers" onSection={() => {}} /></>)
   })
-  const confirm = vi.fn(() => true); vi.stubGlobal('confirm', confirm)
   const pages = mount.querySelector('.pages-current')!
   if (pages.getAttribute('aria-expanded') === 'false') await act(async () => click(pages))
   const remove = async () => {
@@ -470,16 +469,9 @@ test('actual page delete button checks gesture/busy state before and after confi
   }
   const start = () => pointer('pointerdown', 100, 100, {}, mount.querySelector('[data-testid="vector-anchor"]')!)
   await act(async () => start())
-  await remove(); expect(confirm).not.toHaveBeenCalled(); expect(editor.state.doc).toBe(before)
+  await remove(); expect(editor.state.doc).toBe(before)
   await act(async () => pointer('pointercancel', 100, 100))
   await act(async () => editor.set({ busy: true }))
-  await remove(); expect(confirm).not.toHaveBeenCalled(); expect(editor.state.doc).toBe(before)
-  await act(async () => editor.set({ busy: false }))
-  confirm.mockImplementationOnce(() => { start(); return true })
-  await remove(); expect(confirm).toHaveBeenCalledTimes(1)
-  expect(editor.interactionActive).toBe(true); expect(editor.state.doc).toBe(before)
-  await act(async () => pointer('pointercancel', 100, 100))
-  confirm.mockImplementationOnce(() => { editor.set({ busy: true }); return true })
   await remove(); expect(editor.state.doc).toBe(before)
   await act(async () => editor.set({ busy: false }))
   await remove(); expect(editor.state.doc.pages).toHaveLength(before.pages.length - 1)

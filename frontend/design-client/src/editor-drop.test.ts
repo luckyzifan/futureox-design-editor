@@ -17,14 +17,14 @@ test('home drop of images asks for a canvas and a single design still opens with
 
 test('an open canvas imports images, tracks skipped unsupported files, and rejects unsupported or multiple-design drops', () => {
   expect(classifyEditorDrop(names('a.png', 'b.gif'), false)).toEqual({ kind: 'import-layers', indexes: [0, 1] })
-  expect(classifyEditorDrop(names('a.png', 'b.heic'), false)).toEqual({ kind: 'import-layers', indexes: [0], skippedIndexes: [1] })
+  expect(classifyEditorDrop(names('a.png', 'b.heic'), false)).toEqual({ kind: 'import-layers', indexes: [0, 1] })
   expect(classifyEditorDrop(names('a.fd', 'b.pdf'), false)).toEqual({ kind: 'reject', reason: 'multiple-design' })
   expect(classifyEditorDrop(names('one.sketch'), false)).toEqual({ kind: 'open-design', index: 0 })
   expect(classifyEditorDrop(names('a.fig', 'b.png'), false)).toEqual({ kind: 'open-design', index: 0, skippedIndexes: [1] })
   expect(classifyEditorDrop(names('notes.txt'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
   expect(classifyEditorDrop(names('board.jam'), false)).toEqual({ kind: 'open-design', index: 0 })
   expect(classifyEditorDrop(names('deck.deck'), true)).toEqual({ kind: 'open-design', index: 0 })
-  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'photo.heic', 'pic.avif', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
+  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'pic.avif', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
   expect(classifyEditorDrop([], false)).toEqual({ kind: 'ignore' })
 })
 

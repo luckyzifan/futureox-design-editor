@@ -796,12 +796,13 @@ describe('#2799 Topbar, tabs, inspector & context menu interactions', () => {
     const details = mount.querySelector<HTMLDetailsElement>('details.view-menu')!
     const summary = details.querySelector<HTMLElement>('summary')!
     const menuBody = details.querySelector<HTMLElement>('.view-menu-body')!
-    expect(menuBody.getAttribute('role')).toBe('menu')
+    expect(menuBody.getAttribute('role')).toBeNull()
 
     act(() => {
       details.open = true
       details.dispatchEvent(new dom.window.Event('toggle'))
     })
+    expect(menuBody.getAttribute('role')).toBe('menu')
     summary.focus()
     act(() => {
       summary.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))

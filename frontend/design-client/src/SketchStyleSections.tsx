@@ -668,6 +668,7 @@ export function SketchStyleSections({
                   styleDescription={styleDescription}
                   openOnCreate={fx.id === blurToOpen}
                   onOpened={() => setBlurToOpen(null)}
+                  editing={blurEffectIndex === index}
                   readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
                   onEdit={onEditBlur && (enable => onEditBlur(enable ? index : null))}
                   onChange={(label, apply) => update((target, document) => {

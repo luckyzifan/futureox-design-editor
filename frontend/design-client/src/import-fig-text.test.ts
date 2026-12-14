@@ -166,8 +166,8 @@ test('FIG list lines become ordered or bullet text and checklist stays a named g
     hangingList: true,
   }, linkWarnings)
   expect(linked.textRuns?.[0].link).toBe('https://example.com/spec')
+  expect(linked.textStyle?.hangingList).toBe(true)
   expect([...linkWarnings].some(message => message.includes('maxLines=1'))).toBe(true)
-  expect([...linkWarnings].some(message => message.includes('hangingList'))).toBe(true)
 })
 
 test('base textDecoration is inherited by un-overridden runs and gaps while explicit NONE clears it', () => {

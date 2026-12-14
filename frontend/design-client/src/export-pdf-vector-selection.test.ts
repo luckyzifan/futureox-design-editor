@@ -496,7 +496,7 @@ test('selection SVG, PNG, bitmap PDF and ordinary sRGB presets stay real files',
   const png = await exportImage(doc, pageId, 'png', 1, undefined, undefined, target)
   const decoded = decodePng(new Uint8Array(await png.blob.arrayBuffer()))
   expect(decoded.srgb).toBe(true)
-  expect(decoded.iccp).toBe(true)
+  expect(decoded.iccp).toBe(false)
   expect(decoded.width).toBe(png.width)
   expect(decoded.height).toBe(png.height)
   expect(decoded.bitDepth).toBe(8)

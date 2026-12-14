@@ -215,9 +215,9 @@ import { ensureKernelLayoutEngine, initializePicking, releaseResidentComponentBa
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { releaseRetainedHomeMemory, scheduleRetainedRelease } from './retained-release'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
-import { Canvas } from './Canvas'
+import { MemoizedCanvas } from './Canvas'
 import { ErrorBoundary } from './ErrorBoundary'
-import { Layers, type LayerDisclosures } from './Layers'
+import { MemoizedLayers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import type { AnimationSample } from './animation'
@@ -2218,7 +2218,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       else {
         const command = resolveDesktopEditorCommand(name)
-        if (command && figmaDev && ['delete', 'cut', 'paste', 'duplicate', 'group', 'ungroup', 'frame-selection'].includes(command)) {
+        if (command && ['delete', 'cut', 'paste', 'duplicate', 'group', 'ungroup', 'frame-selection'].includes(command) && figmaDev) {
           editor.notify('开发模式只能查看，不能修改文档')
           return
         }
@@ -3619,7 +3619,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <Layers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
@@ -3630,7 +3630,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
-          {!showHome&&!uiMinimized&&!figmaChromeHidden&&uiMode==='sketch'&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
+          {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
             <button type="button" ref={leftPanelToggle} className="canvas-panel-toggle left"
               title={`${showLayers?panelText.collapse:panelText.expand} · ${panelText.left}`} aria-label={panelText.left}
               aria-expanded={showLayers} onClick={() => togglePanel('left')}>
@@ -3644,7 +3644,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             animation={showAnimation ? liveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}

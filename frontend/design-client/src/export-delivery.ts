@@ -13,7 +13,7 @@ export type MultiExportDelivery =
   | { status: 'cancelled'; saved: false; cancelled: true }
   | { status: 'error'; saved: false; message: string }
 
-export type SaveExportOptions = { title?: string; locale?: 'zh-CN' | 'en' } | 'zh-CN' | 'en'
+export type SaveExportOptions = { title?: string; locale?: 'zh-CN' | 'en'; objectUrl?: string } | 'zh-CN' | 'en'
 
 const FILTER_LABELS: Record<string, readonly [string, string]> = {
   png: ['PNG 图像', 'PNG Image'],
@@ -89,7 +89,15 @@ export async function saveSingleExport(
       return { status: 'error', saved: false, message: error instanceof Error ? error.message : String(error) }
     }
   }
-  download(defaultName, blob)
+  const existingUrl = typeof options === 'object' ? options?.objectUrl : undefined
+  if (existingUrl && typeof document !== 'undefined') {
+    const a = document.createElement('a')
+    a.href = existingUrl
+    a.download = defaultName
+    a.click()
+  } else {
+    download(defaultName, blob)
+  }
   return { status: 'ok', saved: true, displayName: defaultName, usedNativeDialog: false }
 }
 

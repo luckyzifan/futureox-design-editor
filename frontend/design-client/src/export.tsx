@@ -386,6 +386,7 @@ function paintBounds(doc: DesignDocument, pageId: string, padding: number, vecto
 type PageSceneIndex = {
   spatialDoc: DesignDocument
   entries: SceneEntry[]
+  byId: Map<string, SceneEntry>
   bySourceId: Map<string, SceneEntry[]>
   strokeBounds: Map<string, Bounds>
 }
@@ -395,14 +396,16 @@ const immutablePageScenes = new WeakMap<DesignDocument, { epoch: object; pages: 
 function buildPageSceneIndex(doc: DesignDocument, pageId: string): PageSceneIndex {
   const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
   const entries = scene(spatialDoc, pageId)
+  const byId = new Map<string, SceneEntry>()
   const bySourceId = new Map<string, SceneEntry[]>()
   for (const entry of entries) {
+    byId.set(entry.id, entry)
     const sourceId = repeatSourceId(spatialDoc, entry.id)
     const bucket = bySourceId.get(sourceId)
     if (bucket) bucket.push(entry)
     else bySourceId.set(sourceId, [entry])
   }
-  return { spatialDoc, entries, bySourceId, strokeBounds: new Map() }
+  return { spatialDoc, entries, byId, bySourceId, strokeBounds: new Map() }
 }
 
 function effectMargin(doc: DesignDocument, node: DesignNode, matrix: Matrix): number {
@@ -431,12 +434,21 @@ function strokeMargin(node: DesignNode, matrix: Matrix): number {
  * full-page exporter already does. */
 const grow = (bounds: Bounds, margin: number): Bounds => ({ x: bounds.x - margin, y: bounds.y - margin, width: bounds.width + margin * 2, height: bounds.height + margin * 2 })
 
-function nodeInkBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix, cache: Map<string, Bounds>): Bounds {
+function nodeInkBounds(
+  doc: DesignDocument,
+  node: DesignNode,
+  matrix: Matrix,
+  cache: Map<string, Bounds>,
+  byId?: ReadonlyMap<string, SceneEntry>,
+  entryBounds?: Bounds,
+): Bounds {
   const cached = cache.get(node.id)
   if (cached) return cached
-  let value = pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((point) => apply(matrix, point)))
   const hasStrokeInk = node.strokes.some(s => s.visible && s.paint.visible &&
     (individualStrokeWeights(node, s)?.some(w => w > 0) ?? s.width > 0))
+  const baseBounds = entryBounds ?? byId?.get(node.id)?.bounds
+  let value = baseBounds
+    ?? pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((point) => apply(matrix, point)))
   if (hasStrokeInk && !container(node)) {
     const paths = kernelStrokeContours(node)
     const points = paths.flatMap((segments, index) =>
@@ -452,17 +464,32 @@ function nodeInkBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix, ca
     for (const childId of node.children) {
       const child = doc.nodes[childId]
       if (!child?.visible) continue
-      value = unionBounds([value, nodeInkBounds(doc, child, multiply(matrix, child.transform), cache)])
+      const childEntry = byId?.get(childId)
+      if (byId && !childEntry) continue
+      const childBounds = nodeInkBounds(
+        doc,
+        child,
+        childEntry?.matrix ?? multiply(matrix, child.transform),
+        cache,
+        byId,
+        childEntry?.bounds,
+      )
+      value = unionBounds([value, childBounds])
     }
   }
   cache.set(node.id, value)
   return value
 }
 
-function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache?: Map<string, Bounds>): Bounds {
+function entryStrokeExpandedBounds(
+  doc: DesignDocument,
+  entry: SceneEntry,
+  cache?: Map<string, Bounds>,
+  byId?: ReadonlyMap<string, SceneEntry>,
+): Bounds {
   const cached = cache?.get(entry.id)
   if (cached) return cached
-  const value = nodeInkBounds(doc, doc.nodes[entry.id], entry.matrix, new Map())
+  const value = nodeInkBounds(doc, doc.nodes[entry.id], entry.matrix, new Map(), byId, entry.bounds)
   cache?.set(entry.id, value)
   return value
 }
@@ -510,7 +537,7 @@ function targetBoundsWithCache(
     }
   }
   if (index) {
-    const { spatialDoc, bySourceId, strokeBounds } = index
+    const { spatialDoc, byId, bySourceId, strokeBounds } = index
     for (const id of ids) {
       if (!bySourceId.get(id)?.length) throw new Error('请选择当前页面的 1–1000 个可见图层')
     }
@@ -525,11 +552,13 @@ function targetBoundsWithCache(
     return unionBounds(
       matched
         .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
-        .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry, strokeBounds)),
+        .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry, strokeBounds, byId)),
     )
   }
   const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
-  const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
+  const allEntries = scene(spatialDoc, pageId)
+  const byId = new Map(allEntries.map((entry) => [entry.id, entry]))
+  const entries = allEntries.filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
   if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
     throw new Error('请选择当前页面的 1–1000 个可见图层')
   if (target.bounds) return checkedExportRegion(target.bounds)
@@ -540,7 +569,7 @@ function targetBoundsWithCache(
   return unionBounds(
     entries
       .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
-      .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry)),
+      .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry, undefined, byId)),
   )
 }
 
@@ -1090,7 +1119,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // keeps the authored scale and trims the raster without refitting.
     const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
     const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
-    const requestedDepth = pngDepth ?? colorOutput?.bitDepth
+    const requestedDepth = pngDepth ?? colorOutput?.bitDepth ?? (clipboardPng ? 8 : undefined)
     const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []

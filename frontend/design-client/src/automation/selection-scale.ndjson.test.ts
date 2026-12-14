@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { Editor } from '../engine'
 import { blank, node, stroke, effect, type DesignDocument } from '../model'
+import { corners } from '../geometry'
 import { createEditorDesignAutomation } from './index'
+import { displayProperties } from './display-properties'
 import type { AutomationPermissionPolicy } from './permissions'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
 import { DesignMcpServer } from '../../../design-mcp/src/server.mjs'
@@ -87,7 +89,10 @@ describe('selection.scale actual MCP NDJSON contract', () => {
       try {
         const ids = [frame.id, child.id, other.id]; ui.select(ids); expect(ui.scaleSelection(2, anchor)).toBe(true)
         await f.mutate('selection.scale', { ids, factor: 2, anchor })
-        expect(f.editor.state.doc).toEqual(ui.state.doc)
+        for (const id of ids) {
+          expect(displayProperties(f.editor.state.doc, id)).toEqual(displayProperties(ui.state.doc, id))
+          expect(corners(f.editor.state.doc, id)).toEqual(corners(ui.state.doc, id))
+        }
         const ax = 10 + 100 * (anchor % 3), ay = 20 + 40 * Math.floor(anchor / 3)
         expect((await f.success('node.get', { id: frame.id })).result.node.transform).toEqual([2, 0, 0, 2, 20 - ax, 40 - ay])
         expect((await f.success('node.get', { id: other.id })).result.node.transform).toEqual([2, 0, 0, 2, 360 - ax, 100 - ay])

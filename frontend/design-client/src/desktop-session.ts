@@ -1821,6 +1821,7 @@ export class DesktopSession {
     this.warning = undefined
     this.error = undefined
     this.conflict = false; this.conflictSource = undefined
+    this.workspaceWriteBlocked = false
     // A tab switch reloads the SQLite working copy. It is not evidence that
     // the bound disk file was written, so source dirtiness and the last disk
     // snapshot survive adoption unless an explicit disk open/save/revert clears

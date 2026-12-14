@@ -28,7 +28,10 @@ vi.mock('./module', async original => {
 })
 vi.mock('./canvas-effect-sampling', async original => {
   const actual = await original<any>()
-  return { pageHasFilteredContent: (...args: any[]) => state.real ? actual.pageHasFilteredContent(...args) : true }
+  return {
+    pageHasFilteredContent: (...args: any[]) => state.real ? actual.pageHasFilteredContent(...args) : true,
+    pageHasSketchBackdrop: (...args: any[]) => state.real ? actual.pageHasSketchBackdrop(...args) : false,
+  }
 })
 vi.mock('./tile-plan-aligned', async original => {
   const actual = await original<any>()

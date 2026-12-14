@@ -1,6 +1,6 @@
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { ProgressiveSurface } from './ProgressiveSurface'
-import { retainedPressureError } from './navigation-coverage'
+import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
@@ -471,7 +471,7 @@ export function ReferenceSurface(
             if (pending.current) continue
             const previous = displayedRef.current
             if (previous?.request.document === request.document && previous.request.options.pageId === request.options.pageId) {
-              setStatus('当前视口精修受限，已保留缓存画面')
+              setStatus(retainedPreviewStatus(message))
               continue
             }
           }

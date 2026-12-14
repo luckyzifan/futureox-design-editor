@@ -217,7 +217,7 @@ test('scrubbing across locales retains the semantic history label and one undo b
   await pointer('pointermove', 110)
   await locale('zh-CN')
   expect(mount.querySelector('.number-scrub[aria-label="拖动调整 旋转 °"]')).toBe(handle)
-  expect(document.activeElement).toBe(handle)
+  expect(document.activeElement).toBe(input('旋转 °'))
   await pointer('pointerup', 110)
   expect(editor.state.doc).not.toBe(before)
   expect(editor.state.message).toBe('调整 旋转 °')

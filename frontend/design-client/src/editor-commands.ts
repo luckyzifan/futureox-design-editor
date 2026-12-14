@@ -1507,6 +1507,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             }, '移除蒙版')
             break
           }
+          const crossParent = roots.some(id => parents.get(id) !== plan.parent)
           const group = node('group', 0, 0, plan.width, plan.height)
           configureSelectionWrapper(group, plan)
           group.name = interfacePreference.getSnapshot().locale === 'en' ? 'Mask group' : '蒙版组'
@@ -1518,7 +1519,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             mask.maskChain = 'start'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
             applySelectionWrap(draft, plan, group)
-          }, plan.ids)
+          }, crossParent ? [group.id] : plan.ids)
           break
         }
         const targetId = selection[0]

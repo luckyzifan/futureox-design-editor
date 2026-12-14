@@ -48,7 +48,7 @@ function walkFiles(root, relDir) {
 function listTrackedFiles(root) {
   try {
     const out = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-    return out.split('\n').filter(Boolean)
+    return out.split(/\r?\n/).filter(Boolean)
   } catch {
     return null
   }
@@ -224,13 +224,13 @@ export function checkRepoContracts(repoRoot) {
   const studioManifest = 'design-studio/Cargo.toml'
   const kernelManifest = 'design-studio/crates/design-kernel/Cargo.toml'
   if (existsSync(path.join(root, studioManifest))) {
-    const workspace = readFileSync(path.join(root, studioManifest), 'utf8').split(/^\[/m)
+    const workspace = readFileSync(path.join(root, studioManifest), 'utf8').replace(/\r\n/g, '\n').split(/^\[/m)
       .find(section => section.startsWith('workspace.dependencies]'))
     const moxcms = workspace?.match(/^moxcms\s*=\s*\{([^}]*)\}/m)?.[1]
     const vendorManifest = path.join(root, 'vendor/moxcms/Cargo.toml')
     if (!moxcms || !/(?:^|,)\s*path\s*=\s*"\.\.\/vendor\/moxcms"\s*(?:,|$)/.test(moxcms) || !existsSync(vendorManifest))
       add('vendored-icc-dependency', studioManifest, 'moxcms must directly resolve to the local vendor/moxcms package')
-    const kernel = existsSync(path.join(root, kernelManifest)) ? readFileSync(path.join(root, kernelManifest), 'utf8') : ''
+    const kernel = existsSync(path.join(root, kernelManifest)) ? readFileSync(path.join(root, kernelManifest), 'utf8').replace(/\r\n/g, '\n') : ''
     const dependencies = kernel.split(/^\[/m).find(section => section.startsWith('dependencies]')) ?? ''
     if (!/^moxcms\.workspace\s*=\s*true\s*(?:#.*)?$/m.test(dependencies))
       add('vendored-icc-dependency', kernelManifest, 'The kernel must inherit the workspace moxcms path')
@@ -241,7 +241,7 @@ export function checkRepoContracts(repoRoot) {
     if (existsSync(path.join(root, lockFile)) && existsSync(vendorManifest)) {
       const lock = readFileSync(path.join(root, lockFile), 'utf8').replace(/\r\n/g, '\n')
       const packages = [...lock.matchAll(/\[\[package\]\]\nname = "moxcms"\nversion = "([^"]+)"([\s\S]*?)(?=\n\[\[package\]\]|\s*$)/g)]
-      const vendorVersion = readFileSync(vendorManifest, 'utf8').match(/^version = "([^"]+)"/m)?.[1]
+      const vendorVersion = readFileSync(vendorManifest, 'utf8').replace(/\r\n/g, '\n').match(/^version = "([^"]+)"/m)?.[1]
       if (packages.length !== 1 || packages[0][2].includes('source = "registry+'))
         add('vendored-icc-dependency', lockFile, 'Cargo.lock must resolve exactly one path moxcms, never a registry copy')
       else if (vendorVersion && packages[0][1] !== vendorVersion)

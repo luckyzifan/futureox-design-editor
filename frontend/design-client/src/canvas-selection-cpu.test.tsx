@@ -269,9 +269,9 @@ test('Alt duplication refreshes parent bases, toggles back without drift, and pr
   const committed = editor.state.doc
   editor.undo(); expect(editor.state.doc).toEqual(before)
   editor.redo(); expect(editor.state.doc).toEqual(committed)
-  // copyGraph and duplicateGraph still each calculate one uncached source
-  // world matrix per root. The Canvas refresh adds no implicit scan of its own.
-  expect(implicitScans).toBe(2 * ids.length)
+  // duplicateGraph calculates one uncached source world matrix per root;
+  // copyGraph reuses indexed parent lookups and Canvas adds no implicit scan.
+  expect(implicitScans).toBe(ids.length)
   expect(explicitScans).toBeLessThanOrEqual(6)
   expect(offScans.implicitScans).toBe(0); expect(offScans.explicitScans).toBeLessThanOrEqual(6)
   expect(reusedScans.implicitScans).toBe(0); expect(reusedScans.explicitScans).toBeLessThanOrEqual(6)

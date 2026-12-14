@@ -61,7 +61,7 @@ function harness(context: unknown = null) {
 function find(tree: any, predicate: (value: any) => boolean): any {
   if (!tree || typeof tree !== 'object') return
   if (predicate(tree)) return tree
-  for (const child of [tree.props?.children].flat(Infinity)) { const value = find(child, predicate); if (value) return value }
+  for (const child of [tree.props?.children, tree.props?.heading, tree.props?.rail].flat(Infinity)) { const value = find(child, predicate); if (value) return value }
 }
 function fixture() {
   const document = blank(), text = node('text'); text.text = 'Saved text'
@@ -350,7 +350,7 @@ describe('browser startup and switching fences', () => {
       target: { closest: (selector: string) => selector === '.local-home,.settings-backdrop' }, preventDefault, stopPropagation })
     expect(preventDefault).not.toHaveBeenCalled(); expect(stopPropagation).not.toHaveBeenCalled()
     h.effects((fn) => String(fn).includes('Promise.all'))
-    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onChange({ target: { value: 'Early edit' } })
+    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onCommit('Early edit')
     resolve({ document: blank('Recovered late'), revision: 1, updatedAt: Date.now() })
     await settle(); tree = h.render(() => App())
     expect(find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.value).toBe('Early edit')
@@ -370,7 +370,7 @@ describe('browser startup and switching fences', () => {
     const create = find(tree, (el) => el.type === 'button' && [el.props.children].flat().includes('新建设计'))
     create.props.onClick(); create.props.onClick(); await settle()
     expect(open).toHaveBeenCalledTimes(2) // one startup read, one accepted switch
-    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onChange({ target: { value: 'Edit while opening' } })
+    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onCommit('Edit while opening')
     resolve(null); await settle(); tree = h.render(() => App())
     expect(find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.value).toBe('Edit while opening')
     h.unmount()
@@ -442,13 +442,16 @@ test('native open does not accept a file handle when editor load vetoes', async 
 
 test('document title IME participates in the same pending commit veto', () => {
   vi.stubGlobal('window', { innerWidth: 1440 })
-  const h = harness(), tree = h.render(() => App()); cleanups.push(h.unmount)
+  const h = harness(), tree = h.render(() => App()), titleHarness = harness()
+  cleanups.push(h.unmount, titleHarness.unmount)
   h.effects((fn) => String(fn).includes('registerPendingEdit'))
-  const title = find(tree, (el) => el.props?.['aria-label'] === '文档名称')
-  const editor = find(tree, (el) => el.type === Canvas).props.editor
+  const titleElement = find(tree, (el) => el.props?.['aria-label'] === '文档名称')
+  const title = titleHarness.render(() => DraftInput(titleElement.props))
+  titleHarness.effects()
+  const editor = find(tree, (el) => el.type === Canvas || el.type?.type === Canvas).props.editor
   title.props.onCompositionStart()
   expect(hasPendingEdits(editor)).toBe(true); expect(commitPendingEdits(editor)).toBe(false)
-  title.props.onCompositionEnd()
+  title.props.onCompositionEnd({ currentTarget: { value: titleElement.props.value } })
   expect(commitPendingEdits(editor)).toBe(true)
 })
 

@@ -43,7 +43,7 @@ async function fixture(kind: 'rectangle' | 'frame' | 'section' = 'rectangle') {
 for (const kind of ['rectangle', 'frame', 'section'] as const) for (const uiMode of ['figma', 'sketch'] as const) test(`real NDJSON duplicate places a ${kind} consistently in ${uiMode} layout`, async () => {
   interfacePreference.set({ uiMode })
   const f = await fixture(kind), before = f.editor.state.doc, [copy] = await f.duplicate([f.item.id])
-  const placed = kind !== 'rectangle' && uiMode === 'figma' ? [1, 0, 0, 1, 150, 20] : [1, 0, 0, 1, 20, 30]
+  const placed = kind === 'rectangle' ? [1, 0, 0, 1, 10, 20] : uiMode === 'figma' ? [1, 0, 0, 1, 150, 20] : [1, 0, 0, 1, 20, 30]
   expect(worldMatrix(f.editor.state.doc, copy)).toEqual(placed)
   expect(f.editor.state.selection).toEqual([copy]); expect(f.editor.state.version).toBe(1)
   const after = f.editor.state.doc
@@ -58,8 +58,8 @@ test('real NDJSON and UI share the same trusted repeat chain', async () => {
   interfacePreference.set({ uiMode: 'figma' })
   const f = await fixture(); f.editor.select([f.item.id]); f.editor.duplicate(); f.editor.transformSelection(translate(30, 5))
   const current = f.editor.state.selection[0], [copy] = await f.duplicate([current])
-  expect(worldMatrix(f.editor.state.doc, copy)).toEqual([1, 0, 0, 1, 90, 50])
-  f.editor.duplicate(); expect(worldMatrix(f.editor.state.doc, f.editor.state.selection[0])).toEqual([1, 0, 0, 1, 130, 65])
+  expect(worldMatrix(f.editor.state.doc, copy)).toEqual([1, 0, 0, 1, 70, 30])
+  f.editor.duplicate(); expect(worldMatrix(f.editor.state.doc, f.editor.state.selection[0])).toEqual([1, 0, 0, 1, 100, 35])
 })
 test('real NDJSON exact retry neither duplicates twice nor resets newer repeat facts', async () => {
   interfacePreference.set({ uiMode: 'figma' })
@@ -70,7 +70,7 @@ test('real NDJSON exact retry neither duplicates twice nor resets newer repeat f
   expect(replay.isError).toBe(false); expect(replay.structuredContent.result.receipt.replayed).toBe(true)
   expect(f.editor.state).toBe(before); expect(f.editor.duplicationRepeat()).toEqual(repeat)
   const [copy] = await f.duplicate(f.editor.state.selection)
-  expect(worldMatrix(f.editor.state.doc, copy)).toEqual([1, 0, 0, 1, 90, 40])
+  expect(worldMatrix(f.editor.state.doc, copy)).toEqual([1, 0, 0, 1, 70, 20])
 })
 test('real NDJSON same-ID load during duplicate reports old commit and cannot seed the new owner', async () => {
   const f = await fixture(), owner = f.owner(); let loaded = false, adopted: Editor['state'] | undefined

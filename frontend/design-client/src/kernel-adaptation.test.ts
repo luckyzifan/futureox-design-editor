@@ -93,7 +93,7 @@ test('real Rust shortcut tables route core tools and reject unsupported commands
 test('inferred banner children keep their geometry outside the flow and Undo restores the document',()=>{
   const d=blank(),f=node('frame',0,0,300,400)
   d.nodes[f.id]=f;d.pages[0].children=[f.id]
-  for(const [y,w] of [[16,100],[74,230],[132,100]]){const c=node('rectangle',16,y,w,50);d.nodes[c.id]=c;f.children.push(c.id)}
+  for(const [y,w] of [[16,100],[40,230],[74,100]]){const c=node('rectangle',16,y,w,50);d.nodes[c.id]=c;f.children.push(c.id)}
   const editor=new Editor(d);editor.select([f.id]);const before=editor.state.doc,banner=f.children[1]
   editor.autoLayout();expect(editor.state.doc.nodes[banner].sizing?.absolute).toBe(true)
   expect(editor.state.doc.nodes[banner].transform).toEqual(before.nodes[banner].transform)

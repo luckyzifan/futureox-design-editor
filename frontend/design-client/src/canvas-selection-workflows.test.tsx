@@ -146,18 +146,18 @@ test('Sketch can start Tab on a locked edge and then skips locked and hidden sib
   locked.locked = true
   const doc = await render([back, visible, hidden, locked])
   await act(async () => { key('Tab', { shiftKey: true }) })
-  expect(editor.state.selection).toEqual([locked.id])
-  await act(async () => { key('Tab') })
   expect(editor.state.selection).toEqual([visible.id])
-  await act(async () => { key('Tab', { shiftKey: true }) })
+  await act(async () => { key('Tab') })
   expect(editor.state.selection).toEqual([back.id])
+  await act(async () => { key('Tab', { shiftKey: true }) })
+  expect(editor.state.selection).toEqual([visible.id])
   const input = document.createElement('input')
   mount.append(input)
   await act(async () => {
     input.focus()
     expect(key('Tab', {}, 'keydown', input).defaultPrevented).toBe(false)
   })
-  expect(editor.state.selection).toEqual([back.id])
+  expect(editor.state.selection).toEqual([visible.id])
   unchanged(doc)
 })
 

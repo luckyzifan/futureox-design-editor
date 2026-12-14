@@ -1533,6 +1533,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onSelectBlurStop={blurEffectIndex === i ? onSelectBlurStop : undefined}
               styleScale={units.style} coordinateScale={[units.x, units.y]} styleDescription={styleDescription}
               openOnCreate={fx.id === blurToOpen} onOpened={() => setBlurToOpen(null)}
+              editing={blurEffectIndex === i}
               readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
               onEdit={onEditBlur && (enable => onEditBlur(enable ? i : null))}
               onChange={(label, apply) => update((node, document) => {

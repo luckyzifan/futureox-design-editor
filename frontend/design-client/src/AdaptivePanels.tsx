@@ -47,6 +47,7 @@ export function useAdaptivePanels(macDesktop = false) {
     }
   }, [sketchDark, figmaDark])
   useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
     const root = document.documentElement
     const scale = preferences.interfaceScale ?? 1
     root.style.setProperty('--workspace-ui-scale', String(scale))

@@ -171,11 +171,11 @@ export function importDesignDependencies(
   const system = (target.designSystem ??= emptySystem()),
     sameDocument = target.id === source.id,
     collectionIds = result.collections
-  const mapIds = (ids: Set<string>, existing: object, map: Map<string, string>) => {
+  const mapIds = <T>(ids: Set<string>, existing: Record<string, T>, sourceCatalog: Record<string, T>, map: Map<string, string>) => {
     const reserved = new Set([...Object.keys(existing), ...ids])
     for (const id of ids) {
       let local = id
-      if (!sameDocument && Object.hasOwn(existing, id)) {
+      if (Object.hasOwn(existing, id) && !(sameDocument && equalValue(existing[id], sourceCatalog[id]))) {
         do {
           local = uid()
         } while (reserved.has(local))
@@ -184,16 +184,16 @@ export function importDesignDependencies(
       map.set(id, local)
     }
   }
-  mapIds(collections, system.collections, collectionIds)
-  mapIds(variables, system.variables, result.variables)
-  mapIds(styles, system.styles, result.styles)
+  mapIds(collections, system.collections, incoming.collections, collectionIds)
+  mapIds(variables, system.variables, incoming.variables, result.variables)
+  mapIds(styles, system.styles, incoming.styles, result.styles)
   for (const [id, local] of collectionIds) {
-    if (sameDocument && system.collections[local]) continue
+    if (local === id && sameDocument && system.collections[local]) continue
     system.collections[local] = cloneValue(incoming.collections[id])
     system.activeModes[local] = incoming.activeModes[id] ?? incoming.collections[id].defaultMode
   }
   for (const [id, local] of result.variables) {
-    if (sameDocument && system.variables[local]) continue
+    if (local === id && sameDocument && system.variables[local]) continue
     const variable = cloneValue(incoming.variables[id])
     variable.collection = collectionIds.get(variable.collection)!
     for (const [mode, value] of Object.entries(variable.values))
@@ -202,7 +202,7 @@ export function importDesignDependencies(
     system.variables[local] = variable
   }
   for (const [id, local] of result.styles) {
-    if (sameDocument && system.styles[local]) continue
+    if (local === id && sameDocument && system.styles[local]) continue
     system.styles[local] = cloneValue(incoming.styles[id])
   }
   // Authored (not yet resolved) text styles may be the only font reference.

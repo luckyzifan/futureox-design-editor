@@ -21,7 +21,7 @@ function download(name: string, bytes: BlobPart, type: string) {
 // Compatibility entry: callers keep the same public button component while
 // App imports its lightweight launcher without loading this optional dialog.
 export { AutomationPanel } from './AutomationPanelLauncher'
-export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Editor;desktop:DesktopBridge|null|undefined;onClose:()=>void;onHistory?:()=>void}) {
+export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:{editor:Editor;desktop:DesktopBridge|null|undefined;onClose:()=>void;onHistory?:()=>void;returnFocus?:HTMLElement|null}) {
   const { locale } = useInterfacePreferences()
   const text = automationText[locale]
   const sep = locale === 'en' ? ': ' : ''
@@ -37,7 +37,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
   const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null)
   const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
   const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialogRef, closeRef)
+  useModalOwnership(dialogRef, closeRef, returnFocus)
   const bridge=desktop?.automation
   const methods=api.methods().filter(m=>m.name.includes(filter)||m.description.toLowerCase().includes(filter.toLowerCase()))
   useEffect(()=>{

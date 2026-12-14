@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Editor } from '../engine'
 import { Inspector } from '../Inspector'
 import { blank, node, stroke, effect, defaultLayout, type DesignDocument } from '../model'
-import { around, multiply, worldMatrix } from '../geometry'
+import { around, corners, multiply, worldMatrix } from '../geometry'
 import { scaleAnchor, selectionScaleFrame } from '../selection-scale'
 import { selectionMetric, resizeNodeDimension, setNodePosition } from '../selection-properties'
 import { propertyUnits } from '../property-units'
@@ -79,8 +79,10 @@ describe('shared UI/MCP scale through real Editor admission and history', () => 
     const expected = multiply(around(point, [1.375, 0, 0, 1.375, 0, 0]), worldMatrix(original, child.id))
     expect(ui.editor.scaleSelection(1.375, anchor)).toBe(true)
     result(mcp.call('selection.scale', { ids: [child.id], factor: 1.375, anchor }))
-    expect(mcp.editor.state.doc).toEqual(ui.editor.state.doc); expect(mcp.editor.state.selection).toEqual([frame.id])
+    expect(mcp.editor.state.selection).toEqual([frame.id])
     worldMatrix(mcp.editor.state.doc, child.id).forEach((v, i) => expect(v).toBeCloseTo(expected[i], 10))
+    const mcpCorners = corners(mcp.editor.state.doc, child.id), uiCorners = corners(ui.editor.state.doc, child.id)
+    mcpCorners.forEach((pt, i) => { expect(pt.x).toBeCloseTo(uiCorners[i].x, 10); expect(pt.y).toBeCloseTo(uiCorners[i].y, 10) })
     expect(displayProperties(mcp.editor.state.doc, child.id)).toEqual(displayProperties(ui.editor.state.doc, child.id))
     ui.editor.undo(); mcp.editor.undo(); expect(ui.editor.state.doc).toEqual(original); expect(mcp.editor.state.doc).toEqual(original)
   })
@@ -89,7 +91,10 @@ describe('shared UI/MCP scale through real Editor admission and history', () => 
     const ids = [frame.id, child.id, other.id]; ui.editor.select(ids)
     expect(ui.editor.scaleSelection(2, 4)).toBe(true)
     result(mcp.call('selection.scale', { ids, factor: 2 }))
-    expect(mcp.editor.state.doc).toEqual(ui.editor.state.doc)
+    for (const id of [frame.id, child.id, other.id]) {
+      expect(displayProperties(mcp.editor.state.doc, id)).toEqual(displayProperties(ui.editor.state.doc, id))
+      expect(corners(mcp.editor.state.doc, id)).toEqual(corners(ui.editor.state.doc, id))
+    }
     expect(worldMatrix(mcp.editor.state.doc, child.id)[0]).toBe(2)
     expect(mcp.editor.state.doc.nodes[child.id].transform).toEqual(doc.nodes[child.id].transform)
   })

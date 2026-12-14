@@ -409,21 +409,18 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     if (uiMode === 'sketch') {
       const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="Blur type"]')]
       expect(types.map(select => select.value)).toEqual(['zoom-blur', 'motion-blur'])
-      const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
-      expect(triggers).toHaveLength(2)
-      for (const [index, label] of ['Blur', 'Angle'].entries()) {
-        await act(async () => triggers[index].click())
-        const panel = document.querySelector<HTMLElement>('.blur-settings-popover:not([hidden])')
-        expect(panel?.querySelector(`input[aria-label="${label}"]`)).toBeTruthy()
-        await act(async () => triggers[index].click())
-      }
-    } else {
-      expect(document.querySelector('input[aria-label="Zoom blur amount"]')).not.toBeNull()
-      expect(document.querySelector('input[aria-label="Direction °"]')).not.toBeNull()
+    }
+    const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
+    expect(triggers).toHaveLength(2)
+    for (const [index, label] of ['Blur', 'Angle'].entries()) {
+      await act(async () => triggers[index].click())
+      const panel = document.querySelector<HTMLElement>('.blur-settings-popover:not([hidden])')
+      expect(panel?.querySelector(`input[aria-label="${label}"]`)).toBeTruthy()
+      await act(async () => triggers[index].click())
     }
     expect(document.body.textContent).toContain('◇ Create component from selection')
     expect(document.body.textContent).toContain('Click to insert, or drag onto the canvas')
-    expect(document.body.textContent).toContain(`${uiMode === 'figma' ? '❖' : '◇'} Frame A`)
+    expect(document.body.textContent).toContain('❖ Frame A')
     expect(document.body.textContent).toContain('Large')
     expect(document.body.textContent).not.toContain('搜索组件')
     expect(document.body.textContent).not.toContain('噪声图片预设')
@@ -438,20 +435,17 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       expect(types[0].selectedOptions[0].textContent).toBe('缩放模糊')
       const adjustments = document.querySelector('section[aria-label="色彩调整"]')
       expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="启用色彩调整"]')?.checked).toBe(false)
-      const [zoom, motion] = document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')
-      await act(async () => zoom.click())
-      expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="模糊"]')).not.toBeNull()
-      await act(async () => zoom.click())
-      await act(async () => motion.click())
-      expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="角度"]')).not.toBeNull()
-      await act(async () => motion.click())
-    } else {
-      expect(document.querySelector('input[aria-label="缩放模糊强度"]')).not.toBeNull()
-      expect(document.querySelector('input[aria-label="方向 °"]')).not.toBeNull()
     }
+    const [zoom, motion] = document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')
+    await act(async () => zoom.click())
+    expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="模糊"]')).not.toBeNull()
+    await act(async () => zoom.click())
+    await act(async () => motion.click())
+    expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="角度"]')).not.toBeNull()
+    await act(async () => motion.click())
     expect(document.querySelector('input[aria-label="搜索组件"]')).toBe(search)
     expect(document.body.textContent).toContain('◇ 从选择创建组件')
-    expect(document.body.textContent).toContain(`${uiMode === 'figma' ? '❖' : '◇'} Frame A`)
+    expect(document.body.textContent).toContain('❖ Frame A')
     expect(document.body.textContent).toContain('Large')
     expect(editor.state.doc.nodes[shape.id].name).toBe('Frame A')
     expect(editor.state.doc.name).toBe('未命名设计')

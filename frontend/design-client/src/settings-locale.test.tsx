@@ -173,7 +173,8 @@ test.each(['zh-CN', 'en'] as const)('localized view menu keeps zoom/fit/display 
   expect(editor.state.view.zoom).toBeGreaterThan(1)
   await act(async () => [...mount.querySelectorAll('button')].find(button => button.textContent?.includes(text.fitSelection))!.click())
   expect(fit).toHaveBeenLastCalledWith(true); expect(menu.open).toBe(false)
-  await act(async () => [...mount.querySelectorAll('label')].find(label => label.textContent === text.snap)!.querySelector<HTMLInputElement>('input')!.click())
+  const snapLabel = locale === 'en' ? 'Snap to geometry' : '吸附几何图形'
+  await act(async () => [...mount.querySelectorAll('label')].find(label => label.textContent === text.snap || label.textContent === snapLabel)!.querySelector<HTMLInputElement>('input')!.click())
   expect(editor.state.snap).toBe(false)
   expect(editor.state.doc).toBe(doc); expect(editor.state.version).toBe(version); expect(editor.canUndo).toBe(false)
 })

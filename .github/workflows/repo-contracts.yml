@@ -254,11 +254,12 @@ jobs:
         run: |
           bun install --cwd frontend/design-desktop --frozen-lockfile
           bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Check Electron host sources and Swift font outline helper
+      - name: Check Electron host sources and macOS CoreText/IOSurface C bridges
         run: |
           npm --prefix frontend/design-desktop run build:host
-          xcrun swiftc -O design-studio/crates/design-kernel/native/sketch_font_outline.swift -o "$RUNNER_TEMP/futureox-sketch-font-outlines"
-          rm -f "$RUNNER_TEMP/futureox-sketch-font-outlines"
+          xcrun clang -std=c11 -O3 -I design-studio/crates/design-native-accel/csrc -c design-studio/crates/design-native-accel/csrc/coretext_outline.c -o "$RUNNER_TEMP/futureox-coretext-outline.o"
+          xcrun clang -std=c11 -O3 -I design-studio/crates/design-native-accel/csrc -c design-studio/crates/design-native-accel/csrc/apple_iosurface.c -o "$RUNNER_TEMP/futureox-apple-iosurface.o"
+          rm -f "$RUNNER_TEMP/futureox-coretext-outline.o" "$RUNNER_TEMP/futureox-apple-iosurface.o"
       - name: Run macOS-specific desktop host unit suites
         working-directory: frontend/design-desktop
         run: node --test test/build-inputs.test.mjs test/build-runner.test.mjs test/main.test.mjs test/preload.test.mjs test/resident-document-codec.test.mjs test/window-state.test.mjs test/settings-entry.test.mjs test/sketch-menubar-1264.test.mjs test/figma-menubar-1527.test.mjs test/app-identity.test.mjs test/memory-cleanup.test.mjs test/async-error-hardening.test.mjs

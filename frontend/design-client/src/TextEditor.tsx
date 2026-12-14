@@ -1184,8 +1184,9 @@ export function CanvasTextEditor({
         onCompositionStart={(e) => {
           diagnostic.start(); diagnostic.event(InputPhase.compositionStart)
           composing.current = true
-          compositionRange.current = beforeInputRange.current ?? [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
-          setCompositionText(e.currentTarget.value)
+          const target = e?.currentTarget
+          compositionRange.current = beforeInputRange.current ?? (target ? [target.selectionStart, target.selectionEnd] : [latest.current.text.length, latest.current.text.length])
+          setCompositionText(target ? target.value : latest.current.text)
           pendingEditsChanged(editor)
         }}
         onCompositionEnd={(e) => {
@@ -1196,7 +1197,7 @@ export function CanvasTextEditor({
             beforeInputRange.current = compositionRange.current
             compositionRange.current = null
           }
-          const committedValue = e.currentTarget.value
+          const committedValue = e?.currentTarget ? e.currentTarget.value : latest.current.text
           if (committedValue !== latest.current.text) {
             change(committedValue)
           } else {

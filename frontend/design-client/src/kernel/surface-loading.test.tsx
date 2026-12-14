@@ -55,7 +55,7 @@ test.each([0, 1] as const)('cold surface has noninteractive opaque UI, honest lo
   expect(tree.props.style.pointerEvents).toBe('none')
   const backdrop = byClass(tree, 'kernel-workspace-backdrop')
   expect(backdrop.props['aria-hidden']).toBe('true')
-  expect(backdrop.props.style).toMatchObject({ inset: 0, backgroundColor: '#f5f5f5', pointerEvents: 'none' })
+  expect(backdrop.props.style).toMatchObject({ inset: 0, backgroundColor: 'var(--workspace-canvas, #f5f5f5)', pointerEvents: 'none' })
   expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
   expect(child(tree, pixelPreview ? ReferenceSurface : ProgressiveSurface)).toBeDefined()
 })
@@ -66,7 +66,7 @@ test('transparent authored background remains untouched while workspace chrome s
   props.document.pages[0].background = '#00000000'
   const before = JSON.stringify(props.document), render = harness()
   let tree = render(props)
-  expect(byClass(tree, 'kernel-workspace-backdrop').props.style.backgroundColor).toBe('#f5f5f5')
+  expect(byClass(tree, 'kernel-workspace-backdrop').props.style.backgroundColor).toBe('var(--workspace-canvas, #f5f5f5)')
   expect(child(tree, ProgressiveSurface).props.document).toBe(props.document)
   child(tree, ProgressiveSurface).props.onPresentation(exact(props))
   tree = render(props)

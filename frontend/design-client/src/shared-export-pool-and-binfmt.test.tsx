@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
+import { crc32, deflateSync } from 'node:zlib'
 import { afterEach, expect, test, vi } from 'vitest'
 import { planAllAssets } from './all-assets-plan'
 import { encodeAllAssetTask, runAllAssets, sha256Hex } from './all-assets-run'
@@ -355,9 +356,29 @@ test('WASM .fd binary codec round-trips multi-MiB Base64 assets losslessly with 
   await initializePicking({ wasm: bundledWasmBytes, font: bundledFontBytes })
   const doc = blank('LargeBase64Fd')
   doc.schemaVersion = 10
-  // Two 2 MiB Base64 PNG data URLs, with the first shared across two nodes.
-  const sharedBase64 = `data:image/png;base64,${'iVBORw0K'.repeat(262_144)}`
-  const uniqueBase64 = `data:image/png;base64,${'QUJDREVG'.repeat(262_144)}`
+  // Two 2 MiB spec-valid Base64 PNG data URLs, with the first shared across two nodes.
+  const makeLargePngDataUrl = (fillChar: string) => {
+    const chunk = (type: string, data: Buffer) => {
+      const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0)
+      const typeAndData = Buffer.concat([Buffer.from(type, 'ascii'), data])
+      const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(typeAndData) >>> 0, 0)
+      return Buffer.concat([len, typeAndData, crc])
+    }
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 6
+    const textPayload = Buffer.concat([Buffer.from('comment\0', 'ascii'), Buffer.alloc(1_572_864, fillChar.charCodeAt(0))])
+    const idat = deflateSync(Buffer.from([0, 255, 0, 0, 255]))
+    const png = Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('tEXt', textPayload),
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+    return `data:image/png;base64,${png.toString('base64')}`
+  }
+  const sharedBase64 = makeLargePngDataUrl('A')
+  const uniqueBase64 = makeLargePngDataUrl('B')
 
   const first = node('rectangle', 0, 0, 100, 100)
   first.fills = [{ ...paint('#ffffff', 'image'), image: sharedBase64 }]

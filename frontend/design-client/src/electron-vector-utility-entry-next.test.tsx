@@ -330,8 +330,9 @@ test('set-tool-scale: actual corner handle preserves opposite anchor, native loc
   await act(async () => pointer('pointerdown', 200, 180, {}, corner()))
   await act(async () => pointer('pointerup', 300, 260))
   const result = editor.state.doc.nodes[n.id]
-  expect(result.transform).toEqual([2, 0, 0, 2, 100, 100])
-  expect(result.width).toBe(100); expect(result.height).toBe(80); expect(result.strokes).toEqual(before.nodes[n.id].strokes)
+  expect(result.transform).toEqual([1, 0, 0, 1, 100, 100])
+  expect(result.width).toBe(200); expect(result.height).toBe(160)
+  expect(result.strokes).toEqual([{ ...before.nodes[n.id].strokes[0], width: before.nodes[n.id].strokes[0].width * 2 }])
   expect(apply(worldMatrix(editor.state.doc, n.id), { x: 0, y: 0 })).toEqual({ x: 100, y: 100 })
   await history(before)
 })

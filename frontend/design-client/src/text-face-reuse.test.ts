@@ -39,7 +39,7 @@ test('real WASM forty-weight rich text preserves pinned baseline geometry and ou
   withEngine((engine) => {
     const value = engine.text_layout(JSON.stringify(pressureNode()))
     expect(createHash('sha256').update(value).digest('hex')).toBe(
-      '5ea0e9e19b71b82493ce2feda0096e29aaae7221df82ae23dca395bd752ee1f2',
+      '769247908b2805b016fb202ca78b615cfb584df9b041a0940acdf4b1d15ddfd9',
     )
     const result = JSON.parse(value)
     expect([result.width, result.height, result.lines.length, result.glyphs.length]).toEqual([

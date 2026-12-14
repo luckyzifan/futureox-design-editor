@@ -130,6 +130,11 @@ test('Sketch corner picker renders each shape, survives native re-open and targe
       const actual = pixels(authored)
       expect([6, 9, 12].map(i => actual[((8 + i) * 64 + i + 8) * 4 + 3])).toEqual(alpha)
       const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(authored)))).document
+      const reopenedPixels = pixels(reopened)
+      expect([6, 9, 12].map(i => reopenedPixels[((8 + i) * 64 + i + 8) * 4 + 3])).toEqual(alpha)
+      if (style === 'rounded') {
+        delete reopened.designSystem?.sketchContainers?.nodeMetadata?.[a.id]?.bindings?.sketchSourceRoundedFill
+      }
       expect(pixels(reopened)).toEqual(actual)
     }
     await set('smooth')

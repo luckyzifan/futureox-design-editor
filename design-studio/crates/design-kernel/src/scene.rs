@@ -77,7 +77,11 @@ pub struct Document {
 pub struct Page {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<RulerGuide>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "variableModes")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        rename = "variableModes"
+    )]
     pub variable_modes: BTreeMap<String, String>,
     pub id: String,
     pub name: String,
@@ -551,7 +555,11 @@ pub struct Paint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<std::sync::Arc<str>>,
     /// Playback settings for video fills (autoplay, loop, muted, trim, poster time).
-    #[serde(default, rename = "videoSettings", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "videoSettings",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub video_settings: Option<VideoPlaybackSettings>,
     #[serde(default = "cover")]
     pub fit: String,
@@ -646,7 +654,10 @@ impl Paint {
             return Err("Invalid local WebM or MP4 fill data".into());
         }
         if let Some(vs) = &self.video_settings {
-            for t in [vs.trim_start, vs.trim_end, vs.poster_time].into_iter().flatten() {
+            for t in [vs.trim_start, vs.trim_end, vs.poster_time]
+                .into_iter()
+                .flatten()
+            {
                 if !t.is_finite() || !(0. ..=1e6).contains(&t) {
                     return Err("Invalid video playback time".into());
                 }
@@ -1970,9 +1981,8 @@ impl Network {
                                 .collect();
                             ref_key.sort_unstable();
                             ref_key.dedup();
-                            let is_filled = filled_set
-                                .as_ref()
-                                .is_none_or(|set| set.contains(&ref_key));
+                            let is_filled =
+                                filled_set.as_ref().is_none_or(|set| set.contains(&ref_key));
                             if let Some(out) = faces.as_deref_mut() {
                                 let key: Vec<String> =
                                     ref_key.into_iter().map(str::to_owned).collect();
@@ -2049,7 +2059,8 @@ impl Network {
                 // Sketch stores some filled outlines with isClosed false and a
                 // repeated final anchor. The chain is not a graph cycle, so the
                 // face walk emits no fill, but the outline still encloses ink.
-                fill.commands.extend_from_slice(&stroke.commands[stroke_start..]);
+                fill.commands
+                    .extend_from_slice(&stroke.commands[stroke_start..]);
                 fill.commands.push(Command::Close);
             }
         }
@@ -2093,7 +2104,11 @@ fn cubic_exceeds_default_flatten_precision(commands: &[Command]) -> bool {
             }
             Command::Quad(a, b) => {
                 has_curve = true;
-                extent = extent.max(a.x.abs()).max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
+                extent = extent
+                    .max(a.x.abs())
+                    .max(a.y.abs())
+                    .max(b.x.abs())
+                    .max(b.y.abs());
             }
             Command::Cubic(a, b, c) => {
                 has_curve = true;
@@ -2277,7 +2292,11 @@ impl Node {
                     })
                     .collect::<Vec<_>>();
                 let radii = vec![self.corner_radius; ps.len()];
-                crate::authoring_shapes::rounded_polygon_radii_smoothed(&ps, &radii, self.smoothing)?
+                crate::authoring_shapes::rounded_polygon_radii_smoothed(
+                    &ps,
+                    &radii,
+                    self.smoothing,
+                )?
             }
             // A vector without a network or derived path carries no drawable
             // geometry — Sketch zero-extent layers imported with a minimum
@@ -2826,7 +2845,9 @@ impl Document {
                 || !n.opacity.is_finite()
                 || n.opacity < 0.
                 || n.opacity > 1.
-                || n.radii.iter().any(|v| !v.is_finite() || !(0. ..=1e7).contains(v))
+                || n.radii
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0. ..=1e7).contains(v))
                 || !n.smoothing.is_finite()
                 || !(0. ..=1.).contains(&n.smoothing)
                 || !n.inner_radius.is_finite()
@@ -2845,9 +2866,12 @@ impl Document {
                     || g.vertices
                         .iter()
                         .any(|v| !v.point().finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
-                    || g.edges
-                        .iter()
-                        .any(|e| [e.c1, e.c2].into_iter().flatten().any(|p| !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7))
+                    || g.edges.iter().any(|e| {
+                        [e.c1, e.c2]
+                            .into_iter()
+                            .flatten()
+                            .any(|p| !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7)
+                    })
                 {
                     return Err(format!(
                         "Invalid vector network ({} vertices, {} edges; finite coordinates within the admitted range are required)",
@@ -3326,24 +3350,32 @@ impl Document {
         crate::reviews::validate(self)?;
         crate::connectors::validate(self)?;
         if self.schema_version < 9 {
-            let has_gradient = self
-                .nodes
-                .values()
-                .any(|n| n.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
-                || self
-                    .animations
+            let has_gradient = self.nodes.values().any(|n| {
+                n.effects
                     .iter()
-                    .flat_map(|c| &c.tracks)
-                    .flat_map(|t| &t.keyframes)
-                    .any(|k| k.value.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
+                    .any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some())
+            }) || self
+                .animations
+                .iter()
+                .flat_map(|c| &c.tracks)
+                .flat_map(|t| &t.keyframes)
+                .any(|k| {
+                    k.value
+                        .effects
+                        .iter()
+                        .any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some())
+                })
                 || self.nodes.values().any(|n| {
                     n.instance.as_ref().is_some_and(|i| {
                         i.overrides.values().any(|o| {
                             o.get("effects")
                                 .and_then(|v| v.as_array())
                                 .is_some_and(|es| {
-                                    es.iter()
-                                        .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
+                                    es.iter().any(|e| {
+                                        ["gradientBlur", "inactiveGradientBlur"]
+                                            .iter()
+                                            .any(|key| e.get(*key).is_some_and(|g| !g.is_null()))
+                                    })
                                 })
                         })
                     })
@@ -3352,8 +3384,11 @@ impl Document {
                     d.styles.values().any(|s| {
                         s.kind == "effect"
                             && s.value.as_array().is_some_and(|es| {
-                                es.iter()
-                                    .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
+                                es.iter().any(|e| {
+                                    ["gradientBlur", "inactiveGradientBlur"]
+                                        .iter()
+                                        .any(|key| e.get(*key).is_some_and(|g| !g.is_null()))
+                                })
                             })
                     })
                 });
@@ -3532,7 +3567,7 @@ pub(crate) fn validate_embedded_image_bytes(
 
 fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), String> {
     use base64::Engine;
-    if uri.starts_with("source-bitmap://") {
+    if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
     if uri.len() > 12 * 1024 * 1024 {

@@ -52,9 +52,11 @@ export function ViewControls({
   const pixelId = useId()
   const pixelTrigger = useRef<HTMLButtonElement>(null)
   const pixelList = useRef<HTMLDivElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [pixelOpen, setPixelOpen] = useState(false)
   const closeMenu = (restoreFocus = false) => {
     if (menu.current) menu.current.open = false
+    setMenuOpen(false)
     setPixelOpen(false)
     if (restoreFocus) menu.current?.querySelector('summary')?.focus({ preventScroll: true })
   }
@@ -229,11 +231,12 @@ export function ViewControls({
       </button>}
       <details ref={menu} className="view-menu" onToggle={event => {
         if (event.target !== event.currentTarget) return
+        setMenuOpen(event.currentTarget.open)
         if (!event.currentTarget.open) setPixelOpen(false)
         else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
       }}>
         <summary aria-label={text.zoomView} aria-haspopup="menu" data-testid="zoom-readout">{zoomPercentage}%</summary>
-        <div className="view-menu-body" role="menu" aria-label={text.zoomView}>
+        <div className="view-menu-body" role={menuOpen ? 'menu' : undefined} aria-label={text.zoomView}>
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
@@ -247,7 +250,9 @@ export function ViewControls({
               // Enter applies the zoom, dismisses the dropdown and hands the
               // keyboard back to the canvas (single-key tools keep working).
               closeMenu()
-              requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }))
+              const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCanvas)
+              else setTimeout(focusCanvas, 0)
             }}
           /></PendingEditContext.Provider>
           {!sketch && zoomSteps}

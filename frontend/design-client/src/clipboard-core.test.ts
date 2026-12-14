@@ -75,7 +75,7 @@ test('matching document ID does not resolve a source variable to target contents
  expect(binding).not.toBe('brand');expect(plan.candidate.designSystem!.variables[binding].values.Light).toBe('#abcdef');expect(target.designSystem!.variables.brand.values.Light).toBe('#000000')
 })
 test('actual style payload multiplied across distinct targets fails before applying',()=>{
- const source=fixture();source.a.fills=[{...paint('#ffffff'),kind:'image',image:'data:image/png;base64,'+'A'.repeat(1024*1024)}]
+ const source=fixture();source.a.fills=[{...paint('#ffffff'),kind:'image',image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'+'A'.repeat(1024*1024)}]
  const packet=serializePropertyPacket(source.document,[source.a.id]),target=blank(),targets:string[]=[]
  for(let i=0;i<33;i++){const n=node('rectangle',i,0,1,1);target.nodes[n.id]=n;target.pages[0].children.push(n.id);targets.push(n.id)}
  const before=JSON.stringify(target);expect(()=>planPropertyPaste(target,packet,targets)).toThrow(/expansion/);expect(JSON.stringify(target)).toBe(before)

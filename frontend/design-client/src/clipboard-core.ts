@@ -196,7 +196,7 @@ function canonical(value:unknown):string {if(Array.isArray(value))return '['+val
  * carrier fields and unreferenced dictionaries instead of merely ignoring them. */
 export function parsePropertyPacket(serialized:string){
   bounded(serialized);if(!serialized.startsWith(PROPERTY_PREFIX))throw Error('Expected property packet')
-  const value=json(serialized.slice(PROPERTY_PREFIX.length));keys(value,['format','version','kind','document'])
+  const value=json(serialized.slice(PROPERTY_PREFIX.length));keys(value,['format','version','kind','document','selective'])
   const packet=readProperties(serialized),reprojected=readProperties(copyProperties(packet.document,packet.node.id,packet.kind))
   const normalized=cloneValue(reprojected.document),original=packet.document,root=packet.node.id
   const projectedId=reprojected.node.id;normalized.id=original.id;normalized.pages[0].id=original.pages[0].id

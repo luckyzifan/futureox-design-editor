@@ -403,14 +403,16 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     doc.pages[0].children = [shape.id, headline.id, strokedFrame.id]
     const editor = makeEditor(doc)
 
-    // 1. Cmd+D offsets ordinary layers by (+10, +10) and repeats (+10, +10).
+    // 1. Cmd+D duplicates ordinary layers in place (0, 0) and repeats explicit moves.
     editor.select([shape.id])
     await dispatchEditorShortcut(editor, keyEvent('d', { code: 'KeyD', metaKey: true }), figmaMac)
     const copy1 = editor.state.selection[0]
-    expect(worldMatrix(editor.state.doc, copy1).slice(4)).toEqual([40, 50])
+    expect(worldMatrix(editor.state.doc, copy1).slice(4)).toEqual([30, 40])
+    editor.transformSelection([1, 0, 0, 1, 10, 10])
     await dispatchEditorShortcut(editor, keyEvent('d', { code: 'KeyD', metaKey: true }), figmaMac)
     const copy2 = editor.state.selection[0]
     expect(worldMatrix(editor.state.doc, copy2).slice(4)).toEqual([50, 60])
+    editor.undo()
     editor.undo()
     editor.undo()
 
@@ -440,7 +442,7 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')
 
-    await dispatchEditorShortcut(editor, keyEvent('ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)
+    await dispatchEditorShortcut(editor, keyEvent('O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)
     expect(editor.state.doc.nodes[headline.id].kind).toBe('vector')
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')

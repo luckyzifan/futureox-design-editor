@@ -588,12 +588,12 @@ describe('#2762 Sketch Smart Layout & Shift+A Inferred Layout', () => {
     await act(async () => {
       nativeValueSetter.call(minInput, '180')
       minInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-      minInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      minInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await act(async () => {
       nativeValueSetter.call(maxInput, '360')
       maxInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-      maxInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      maxInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     expect(readSketchSmartLayoutLimits(editor.authoredDocument, editor.authoredDocument.nodes[group.id])).toEqual({
       minSize: 180,
@@ -1107,7 +1107,7 @@ describe('#2764 Text-on-Path, Repeat Transforms, and Reviews Panel', () => {
 
     // Click Resolve while showResolved is unchecked -> selection clears and reply textarea disappears!
     const resolveBtn = Array.from(mount.querySelectorAll('button')).find((b) =>
-      /resolve|已解决/i.test(b.textContent || ''),
+      /mark as resolved|标为已解决/i.test(b.textContent || ''),
     )!
     expect(resolveBtn).toBeTruthy()
     await act(async () => {

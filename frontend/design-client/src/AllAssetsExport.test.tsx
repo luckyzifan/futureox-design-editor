@@ -218,9 +218,9 @@ test('removing layer export settings clears the previous preview count and links
     const render = () => act(async () => { root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[frame.id]} figmaMode />) })
     await render()
     await act(async () => {
-      [...document.querySelectorAll('button')].find(button => button.textContent === 'Preview and export this layer')!.click()
+      [...document.querySelectorAll('button')].find(button => button.textContent === `Export ${frame.name}`)!.click()
     })
-    await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toContain('Generated 2 files'))
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toContain('Saved 2 files'))
     expect(document.querySelectorAll('.node-export-preview a')).toHaveLength(2)
     expect(rendered).toHaveBeenCalledTimes(2)
 
@@ -232,7 +232,7 @@ test('removing layer export settings clears the previous preview count and links
     expect(editor.state.doc.nodes[frame.id].exportSettings).toEqual([])
     expect(document.querySelector('.node-export-panel [role="status"]')).toBeNull()
     expect(document.querySelectorAll('.node-export-preview a')).toHaveLength(0)
-    expect(document.body.textContent).not.toContain('Generated 2 files')
+    expect(document.body.textContent).not.toContain('Saved 2 files')
   } finally {
     await act(async () => root.unmount())
     editor.dispose()

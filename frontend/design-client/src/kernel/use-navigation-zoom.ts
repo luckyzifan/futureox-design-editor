@@ -15,16 +15,25 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
   enabled = enabled && visible
   const state = useRef(new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })), owner = useRef(identity),
     translationOwner = useRef(includeTranslation), schedulingOwner = useRef(sampleOnFrame), quietOwner = useRef(adaptiveQuiet),
-    maximumZoomOwner = useRef(settleAtMaximumZoom)
+    maximumZoomOwner = useRef(settleAtMaximumZoom), wasEnabled = useRef(enabled)
   const [published, setPublished] = useState<NavigationZoomSample>(state.current.sample)
   useLayoutEffect(() => {
-    if (owner.current !== identity || translationOwner.current !== includeTranslation ||
+    if (!enabled) {
+      wasEnabled.current = false
+      if (published.active) {
+        state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })
+        setPublished(state.current.sample)
+      }
+      return
+    }
+    if (!wasEnabled.current || owner.current !== identity || translationOwner.current !== includeTranslation ||
         schedulingOwner.current !== sampleOnFrame || quietOwner.current !== adaptiveQuiet ||
-        maximumZoomOwner.current !== settleAtMaximumZoom || !enabled) {
+        maximumZoomOwner.current !== settleAtMaximumZoom) {
       state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom }); owner.current = identity
       translationOwner.current = includeTranslation; schedulingOwner.current = sampleOnFrame; quietOwner.current = adaptiveQuiet
       maximumZoomOwner.current = settleAtMaximumZoom
     }
+    wasEnabled.current = true
     const current = state.current
     let live = true
     const owns = () => live && state.current === current && owner.current === identity &&

@@ -116,8 +116,8 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   if (frame.kind === 'text') return !frame.textPath
   if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false
   const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
-  // Figma hugs only auto layout containers; a free frame keeps its bounds.
-  if (!sketch && !stack) return false
+  // Figma hugs only auto layout containers; a free frame keeps its bounds (except Sketch graphic frames).
+  if (!sketch && !stack && !frame.graphic) return false
   return frame.children.some(id => {
     const child = doc.nodes[id]
     return child?.visible && (!stack || !child.sizing?.absolute)
