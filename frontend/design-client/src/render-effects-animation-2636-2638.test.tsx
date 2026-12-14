@@ -54,16 +54,19 @@ vi.mock('./kernel/client', () => ({
   },
 }))
 
-const mockEncode = vi.fn(async (_req: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[] }) => ({
-  status: 'ok' as const,
-  mime: 'video/mp4',
-  bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]),
+const { mockEncode, mockVideo } = vi.hoisted(() => ({
+  mockEncode: vi.fn(async (_req: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[] }) => ({
+    status: 'ok' as const,
+    mime: 'video/mp4',
+    bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]),
+  })),
+  // interface-preference reads desktopBridge during module initialization.
+  mockVideo: { available: false },
 }))
-let mockVideoAvailable = false
 
 vi.mock('./desktop', () => ({
   desktopBridge: () =>
-    mockVideoAvailable
+    mockVideo.available
       ? {
           version: 1,
           videoEncode: {
@@ -90,7 +93,7 @@ afterEach(() => {
   while (cleanupCallbacks.length) cleanupCallbacks.pop()?.()
   mockRender.mockClear()
   mockEncode.mockClear()
-  mockVideoAvailable = false
+  mockVideo.available = false
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
 })
 
@@ -161,7 +164,7 @@ describe('#2636 Animation timeline, scrubber, and video export regressions', () 
     recordKeyframe(doc, clip, [rect.id], 1000, { kind: 'linear' })
     doc.animations = [clip]
 
-    mockVideoAvailable = true
+    mockVideo.available = true
 
     const { host } = mountElement(
       <AnimationPreview document={doc} clip={clip} onClose={() => {}} />,
@@ -223,7 +226,7 @@ describe('#2636 Animation timeline, scrubber, and video export regressions', () 
     clipB.repeat = 'alternate'
     doc.animations = [clipA, clipB]
 
-    mockVideoAvailable = true
+    mockVideo.available = true
     const origCreateObjectURL = URL.createObjectURL
     const origRevokeObjectURL = URL.revokeObjectURL
     URL.createObjectURL = vi.fn(() => 'blob:mock-motion')
