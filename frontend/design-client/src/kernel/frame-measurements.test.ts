@@ -12,8 +12,37 @@ test('RAF cadence, long frames and stalls are distinct from idle submissions',()
  expect(JSON.stringify(f.rows)).not.toMatch(/failure|displayFps|x"|y"/)
 })
 test('worker timestamp cadence and input age ignore main IPC arrival delay; deduplicate same input',()=>{
- const f=fixture();f.m.request(1,view,{inputSequence:3,inputAt:5,inputTimeOrigin:10000});f.at(100);f.m.submit(1,view,2,10025);f.at(900);f.m.submit(1,view,2,10041);f.at(1000);f.m.tick()
- expect(f.rows[0]).toMatchObject({softwareSubmits:2,inputPresentCount:1,inputPresentMaxMs:20,submitIntervalMaxMs:16,sameCameraSubmits:1,transformMismatch:0})
+  const f=fixture();f.m.input(3,10005);f.m.request(1,view,{inputSequence:3,inputAt:5,inputTimeOrigin:10000});f.at(100);f.m.submit(1,view,2,10025);f.at(900);f.m.submit(1,view,2,10041);f.at(1000);f.m.tick()
+  expect(f.rows[0]).toMatchObject({softwareSubmits:2,acceptedNavigationInputs:1,inputLinkedRequests:1,inputToSubmitCount:1,inputToSubmitMaxMs:20,inputPresentCount:1,inputPresentMaxMs:20,submitIntervalMaxMs:16,sameCameraSubmits:1,transformMismatch:0})
+})
+test.each([[1000 / 144, 6.95], [1000 / 120, 8.34], [1000 / 90, 11.12], [1000 / 60, 16.67]])(
+  'high-refresh interval %sms keeps a versioned upper bound of %sms', (period, upperBound) => {
+    const f = fixture()
+    f.m.raf(0)
+    f.m.raf(period)
+    f.m.submit(1, view, 2, 10000)
+    f.m.submit(2, view, 2, 10000 + period)
+    f.m.tick(1000)
+    expect(f.rows[0]).toMatchObject({
+      frameStatsVersion: 2, uiIntervalCount: 1, uiIntervalP95Ms: upperBound, submitIntervalP95Ms: upperBound,
+      inputToSubmitCount: 0,
+    })
+    expect(f.rows[0]).not.toHaveProperty('inputToSubmitP95Ms')
+  },
+)
+test('an accepted input without proven request and camera identity is not timed as a submission', () => {
+  const f = fixture()
+  f.m.input(1, 10001)
+  f.m.request(1, view, { inputSequence: 1, inputAt: 1, inputTimeOrigin: 10000 })
+  f.m.submit(1, { ...view, x: 0 }, 2, 10010)
+  f.m.request(2, view) // Numeric camera equality alone does not link an input.
+  f.m.submit(2, view, 2, 10020)
+  f.m.tick(1000)
+  expect(f.rows[0]).toMatchObject({
+    acceptedNavigationInputs: 1, inputLinkedRequests: 1, inputToSubmitCount: 0,
+    softwareSubmits: 2, transformMismatch: 1,
+  })
+  expect(f.rows[0]).not.toHaveProperty('inputToSubmitP95Ms')
 })
 test('ordering, mismatch and phase indicators do not claim visual jitter',()=>{
  const f=fixture();f.m.request(1,view);f.m.request(2,view);f.m.submit(2,view,2,10010);f.m.submit(1,{...view,x:1.75},2,10020);f.at(1000);f.m.tick()
@@ -55,9 +84,10 @@ test('grid sampler batches bounded kinds and strips arbitrary content',()=>{
  expect(rows).toHaveLength(0);vi.advanceTimersByTime(1000);expect(rows).toEqual([{event:'grid-state',gridKind:2,gridVisible:1}]);sampler.close();vi.useRealTimers()
 })
 test('production shared schema retains every frame scalar and rejects content keys',async()=>{
- const {sanitizeRecord}=await import('../../../design-desktop/src/render-terminal-diagnostics.mjs')
- const f=fixture();f.m.raf(0);f.at(1000);f.m.tick();const raw={v:1,session:1,source:'main',seq:1,at:1000,...f.rows[0]}
- expect(sanitizeRecord(raw)).toEqual(raw)
+  const {sanitizeRecord}=await import('../../../design-desktop/src/render-terminal-diagnostics.mjs')
+  const f=fixture();f.m.raf(0);f.m.input(1,10001);f.m.request(1,view,{inputSequence:1,inputAt:1,inputTimeOrigin:10000})
+  f.m.submit(1,view,2,10021);f.at(1000);f.m.tick();const raw={v:1,session:1,source:'main',seq:1,at:1000,...f.rows[0]}
+  expect(sanitizeRecord(raw)).toEqual(raw)
  expect(sanitizeRecord({...raw,document:'private',author:'private',geometry:[1,2]})).toEqual(raw)
 })
 test('batched or delayed IPC cannot inflate software submission cadence',()=>{

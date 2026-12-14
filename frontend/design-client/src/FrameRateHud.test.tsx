@@ -34,15 +34,22 @@ test('shows only bounded cadence numbers when the host diagnostics switch is on'
   ;(window as unknown as { coreDesktop: unknown }).coreDesktop = { version: 1, renderDiagnostics: true }
   await mount()
   await act(async () => publishFrameHudWindow({
-    uiFps: 59.44, uiIntervalP95Ms: 16.7, inputPresentCount: 2, inputPresentP95Ms: 21.34,
+    uiFrames: 59, uiRafHz: 59.44, uiIntervalCount: 58, uiIntervalP95Ms: 16.67,
+    inputToSubmitCount: 2, inputToSubmitP95Ms: 21.34,
     documentId: 777123, nodeName: 'hidden-layer',
   } as unknown as Record<string, number>))
   const hud = container.querySelector('[data-frame-hud="1"]')
   expect(hud).not.toBeNull()
-  expect(hud!.textContent).toContain('59 fps')
-  expect(hud!.textContent).toContain('16.7 ms')
-  expect(hud!.textContent).toContain('21.3 ms')
+  expect(hud!.textContent).toContain('59 Hz')
+  expect(hud!.textContent).toContain('≤16.67 ms')
+  expect(hud!.textContent).toContain('≤21.34 ms')
+  expect(hud!.textContent).toMatch(/input→submit|输入→提交/)
   // Software cadence is named honestly: never presented as the physical
   // display refresh rate, and no document/node identity is rendered.
-  expect(hud!.textContent).not.toMatch(/hidden|777123|display/i)
+  expect(hud!.textContent).not.toMatch(/hidden|777123|display|present|呈现|fps/i)
+  await act(async () => publishFrameHudWindow({
+    uiFrames: 0, uiRafHz: 0, uiIntervalCount: 0, uiIntervalP95Ms: 0, inputToSubmitCount: 0,
+  }))
+  expect(hud!.textContent).toMatch(/input→submit P95 —|输入→提交 P95 —/)
+  expect(hud!.textContent).not.toMatch(/0 ms|0 Hz/)
 })

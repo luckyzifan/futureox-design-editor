@@ -47,6 +47,13 @@ Object.assign(tileCostLimits, {certifiedTentPasses:1e9,retainedPhaseRejects:1e9,
  backdropRegionBuilds:1e9,backdropRegionSourcePixels:1e12,backdropRegionResultPixels:1e12,
  displayTentRadiusPasses:1e9,displayTentRadiusPixels:1e12})
 const pageCommitLimits={pageCommitStage:3,pageCommitChecks:255,pageCommitReason:10}
+const frameStatsLimits = {
+  frameStatsVersion: 2, acceptedNavigationInputs: 1e9, inputLinkedRequests: 1e9,
+  uiRafHz: 1e9, uiIntervalCount: 1e9, inputToSubmitCount: 1e9, inputToSubmitP95Ms: 120000,
+  inputToSubmitMaxMs: 120000, inputToSubmitCapped: 1,
+}
+Object.assign(scalarLimits, frameStatsLimits)
+for (const key of Object.keys(frameStatsLimits)) fields.add(key)
 tileCostLimits.wideTentPasses=1e9
 for (const key of Object.keys(pageCommitLimits)) fields.add(key)
 Object.assign(tileCostLimits, {refineCohort:4,refineTrace:14,refineBatch:8,refinePriority:3,refineRelease:0})
