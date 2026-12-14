@@ -19,7 +19,7 @@ import {
 } from './canvas-material-handles'
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
 import type { Editor, EditorState } from './engine'
-import { apply, inverse } from './geometry'
+import { apply, inverse, regularShapeCountHandlePoint } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
 import type { DesignDocument, Matrix, Point } from './model'
 import {
@@ -167,7 +167,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
                 history: '拖动调整顶点圆角',
                 title: chromeCopy.cornerRadiusHandle,
               },
-              { field: 'points', point: { x: n.width, y: n.height / 2 }, history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
+              { field: 'points', point: regularShapeCountHandlePoint(n.width, n.height, n.points, n.kind === 'star' ? 'star' : 'polygon', n.innerRadius), history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
               ...(n.kind === 'star'
                 ? [
                     {

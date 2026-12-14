@@ -233,6 +233,50 @@ export function regularShapePoints(width: number, height: number, points: number
       y: height / 2 + Math.sin(angle) * height / 2 * radius }
   })
 }
+
+/** Count handle anchor for a polygon or star: the first authored point
+ * clockwise from the top. The top point belongs to the corner-radius handle,
+ * so the count handle never shares it. Both anchors sit on the contour, which
+ * keeps the selected layer hovered while the pointer walks to them. */
+export function regularShapeCountHandlePoint(
+  width: number, height: number, points: number, kind: 'polygon' | 'star', innerRadius = 0,
+): Point {
+  const vertices = regularShapePoints(width, height, points, kind === 'star' ? innerRadius : undefined)
+  const index = Math.min(vertices.length - 1, kind === 'star' ? 2 : 1)
+  return vertices[index] ?? { x: width / 2, y: 0 }
+}
+
+/** Largest authored polygon/star corner radius that still reaches every
+ * vertex. Mirrors `authoring_shapes::rounded_polygon_with`: a fillet's tangent
+ * runs `radius * (1 + smoothing) / tan(halfAngle)` along each edge, capped at
+ * half the shorter incident edge. Past that limit the drawn radius stops
+ * growing, so an authored value above it would make a drag back to the shape
+ * pass through a dead zone. */
+export function regularShapeCornerRadiusLimit(
+  width: number, height: number, points: number, kind: 'polygon' | 'star', innerRadius = 0, smoothing = 0,
+): number {
+  const vertices = regularShapePoints(width, height, points, kind === 'star' ? innerRadius : undefined)
+  if (vertices.length < 3) return 0
+  const spread = 1 + Math.max(0, Math.min(1, Number.isFinite(smoothing) ? smoothing : 0))
+  let limit = Number.POSITIVE_INFINITY
+  for (let index = 0; index < vertices.length; index++) {
+    const at = vertices[index]
+    const before = vertices[(index + vertices.length - 1) % vertices.length]
+    const after = vertices[(index + 1) % vertices.length]
+    const l1 = Math.hypot(before.x - at.x, before.y - at.y)
+    const l2 = Math.hypot(after.x - at.x, after.y - at.y)
+    if (!(l1 > 1e-12) || !(l2 > 1e-12)) continue
+    const u = { x: (before.x - at.x) / l1, y: (before.y - at.y) / l1 }
+    const v = { x: (after.x - at.x) / l2, y: (after.y - at.y) / l2 }
+    const cosine = Math.max(-1, Math.min(1, u.x * v.x + u.y * v.y))
+    const half = Math.acos(cosine) / 2
+    const tangent = Math.tan(half)
+    if (!(half > 1e-9) || !Number.isFinite(tangent) || !(tangent > 1e-12)) continue
+    const reach = tangent * Math.min(l1, l2) / 2 / spread
+    if (Number.isFinite(reach)) limit = Math.min(limit, reach)
+  }
+  return Number.isFinite(limit) ? Math.max(0, limit) : 0
+}
 function ellipseArcPoints(n: DesignNode): Point[] | undefined {
   const arc = n.arc
   if (!arc) return undefined
