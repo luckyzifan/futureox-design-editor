@@ -1,5 +1,5 @@
 import { zipSync } from 'fflate'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { desktopBridge } from './desktop'
 import { desktopPet } from './desktop-pet'
 import { withDesktopProgress } from './desktop-progress'
@@ -49,6 +49,13 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const abortRef = useRef<AbortController | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  // The PDF render can outlive its dialog. Let Cancel/×/Esc/backdrop abort it
+  // and close; unmount cleanup still ignores any late completion (#3047).
+  const dismiss = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    onClose()
+  }, [onClose])
   const submitButton = useRef<HTMLButtonElement>(null)
   const restoreExportFocus = useRef(false)
   const selectAll = useRef<HTMLButtonElement>(null)
@@ -244,7 +251,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget) dismiss()
       }}
     >
       <section
@@ -253,7 +260,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
         aria-modal="true"
         aria-label={tx('将画框导出为 PDF', 'Export frames to PDF')}
         tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, dismiss)}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -263,9 +270,8 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
             ref={closeButton}
             type="button"
             className="dialog-close-btn"
-            disabled={busy}
             aria-label={tx('关闭多页 PDF 导出', 'Close multi-page PDF export')}
-            onClick={onClose}
+            onClick={dismiss}
           >
             ×
           </button>
@@ -475,7 +481,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
               : status}
           </p>
           <div className="dialog-footer-end">
-            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="dialog-btn" onClick={dismiss}>
               {tx('取消', 'Cancel')}
             </button>
             <button

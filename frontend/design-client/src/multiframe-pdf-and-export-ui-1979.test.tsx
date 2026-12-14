@@ -12,6 +12,7 @@ import {
   exportFramesToPdfBook,
   exportFramesToPdfFiles,
 } from './export-frames-pdf'
+import * as pdfExport from './export-frames-pdf'
 import { interfacePreference } from './interface-preference'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { blank, node, paint } from './model'
@@ -201,6 +202,23 @@ test('ExportFramesPdfDialog exports checked frames into a downloadable multi-pag
   expect(downloads.length).toBe(1)
   expect(downloads[0].name).toMatch(/\.pdf$/)
   expect(downloads[0].blob.size).toBeGreaterThan(200)
+})
+
+test('a pending multi-page PDF export leaves Cancel/×/Esc/backdrop usable (#3047)', async () => {
+  const pending = vi.spyOn(pdfExport, 'exportFramesToPdfBook').mockReturnValue(new Promise(() => {}) as ReturnType<typeof exportFramesToPdfBook>)
+  let closed = 0
+  await act(async () => {
+    root.render(<ExportFramesPdfDialog editor={editor} onClose={() => { closed += 1 }} />)
+  })
+  const submit = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-submit"]')!
+  const cancel = () => [...document.querySelectorAll<HTMLButtonElement>('.dialog-footer button')].find(button => button.textContent?.trim() === 'Cancel')!
+  await act(async () => { submit.click() })
+  expect(pending).toHaveBeenCalledTimes(1)
+  expect(submit.disabled).toBe(true)
+  expect(cancel().disabled).toBe(false)
+  expect(document.querySelector<HTMLButtonElement>('.dialog-close-btn')!.disabled).toBe(false)
+  await act(async () => { cancel().click() })
+  expect(closed).toBe(1)
 })
 
 test('an explicitly cleared frame selection stays empty across page order and scope changes (#2421 #2423)', async () => {
