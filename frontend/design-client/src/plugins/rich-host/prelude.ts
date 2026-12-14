@@ -105,26 +105,30 @@ function pageProxy(id) {
     setRelaunchData: relaunch.setRelaunchData,
   }
 }
-function visit(id, callback, into, state, inInstance) {
+function visit(id, callback, into, state, inInstance, hiddenInstance) {
   const children = host('children', { id: id }).ids
   for (let i = 0; i < children.length; i++) {
     const childId = children[i]
     const node = wrap(childId)
-    if (skipInvisibleInstanceChildren && inInstance && !node.visible) continue
+    const hidden = !!hiddenInstance || !node.visible
+    if (skipInvisibleInstanceChildren && inInstance && hidden) continue
     state.count += 1
     if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
     if (!callback || callback(node)) into.push(node)
-    visit(childId, callback, into, state, inInstance || node.type === 'INSTANCE')
+    // Invisible instance children hide their whole subtree, not only the
+    // directly hidden node.
+    visit(childId, callback, into, state, inInstance || node.type === 'INSTANCE',
+      (inInstance && hidden) || (node.type === 'INSTANCE' && !node.visible))
   }
 }
 function findAll(id, callback, startInInstance) {
   const found = []
-  visit(id, callback, found, { count: 0 }, !!startInInstance)
+  visit(id, callback, found, { count: 0 }, !!startInInstance, false)
   return found
 }
 function findOne(id, callback, startInInstance) {
   const found = []
-  try { visit(id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], { count: 0 }, !!startInInstance) }
+  try { visit(id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], { count: 0 }, !!startInInstance, false) }
   catch (error) { if (error === found) return found[0] ; throw error }
   return null
 }

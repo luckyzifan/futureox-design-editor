@@ -28,7 +28,7 @@ import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { componentChromeNode, componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
-import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
+import { kernelSpatialDocument, kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
@@ -5919,7 +5919,8 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
           document.activeElement.blur()
         }
         const point = world(e)
-        const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)
+        const shown = kernelSpatialDocument(displayedSnapshot.document), parents = editor.parentMap(),
+          shownParents = editor.parentMap(shown)
         const siblingIndex = new Map<string, number>()
         const pageNode = state.doc.pages.find(page => page.id === state.page)
         pageNode?.children.forEach((id, index) => siblingIndex.set(id, index))

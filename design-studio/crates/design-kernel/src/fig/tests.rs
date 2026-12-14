@@ -2094,6 +2094,81 @@ mod conversion_tests {
     // ---------------- transform ----------------
 
     #[test]
+    fn overlay_presets_masks_and_custom_easing_fail_closed() {
+        fn action_mut(doc: &mut crate::scene::Document) -> &mut crate::prototype::Action {
+            doc.prototype
+                .as_mut()
+                .and_then(|prototype| prototype.interactions.get_mut("fig-1-2"))
+                .and_then(|events| events.first_mut())
+                .and_then(|event| event.actions.first_mut())
+                .expect("overlay action")
+        }
+        let mut changes = canvas_only();
+        let mut target = base_change("FRAME", 1, 9);
+        target["size"] = json!({"x": 100, "y": 80});
+        changes.push(target);
+        let mut frame = base_change("FRAME", 1, 2);
+        frame["size"] = json!({"x": 100, "y": 80});
+        frame["prototypeInteractions"] = json!([
+            {"event": {"interactionType": "ON_CLICK"},
+             "actions": [{"transitionNodeID": {"sessionID": 1, "localID": 9},
+                          "navigationType": "OVERLAY", "transitionType": "DISSOLVE",
+                          "transitionDuration": 0.2}]},
+        ]);
+        changes.push(frame);
+        let mut doc = doc_with(changes).unwrap();
+        doc.schema_version = 35;
+        action_mut(&mut doc).kind = "overlay".into();
+        action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
+            origin: "center".into(),
+            x: None,
+            y: None,
+            padding: 0.,
+            background: true,
+            background_color: None,
+            background_opacity: None,
+            close_on_outside_click: None,
+        });
+        assert!(export_fig(&doc).is_err(), "preset overlay placement is unrepresentable");
+        action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
+            origin: "manual".into(),
+            x: Some(4.),
+            y: Some(8.),
+            padding: 12.,
+            background: true,
+            background_color: None,
+            background_opacity: None,
+            close_on_outside_click: Some(true),
+        });
+        assert!(export_fig(&doc).is_err(), "overlay mask/close-outside are unrepresentable");
+        action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
+            origin: "manual".into(),
+            x: Some(4.),
+            y: Some(8.),
+            padding: 0.,
+            background: true,
+            background_color: None,
+            background_opacity: None,
+            close_on_outside_click: None,
+        });
+        action_mut(&mut doc).easing_curve = Some("cubic-bezier(0.2, 0, 0.4, 1)".into());
+        assert!(export_fig(&doc).is_err(), "custom easing has no wire representation");
+        action_mut(&mut doc).easing_curve = Some("ease-out".into());
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let position = reopened
+            .prototype
+            .as_ref()
+            .and_then(|prototype| prototype.interactions.get("fig-1-2"))
+            .and_then(|events| events.first())
+            .and_then(|event| event.actions.first())
+            .and_then(|action| action.overlay_position.as_ref())
+            .expect("manual overlay position");
+        assert_eq!(position.origin, "manual");
+        assert_eq!(position.x, Some(4.));
+        assert_eq!(position.y, Some(8.));
+    }
+
+    #[test]
     fn horizontal_flip_passes_through_the_matrix() {
         let mut changes = canvas_only();
         let mut rect = base_change("RECTANGLE", 1, 2);
@@ -2149,6 +2224,317 @@ mod conversion_tests {
         assert!(n.component.is_some());
         assert_eq!(source_note(&doc, n, "symbolID"), Some("fig-1-2"));
         assert_eq!(n.children, vec!["fig-1-3".to_string()]);
+    }
+
+    #[test]
+    fn instance_override_field_set_round_trips() {
+        let mut changes = canvas_only();
+        let mut symbol = base_change("SYMBOL", 1, 2);
+        symbol["size"] = json!({"x": 200, "y": 100});
+        changes.push(symbol);
+        let mut rect = base_change("RECTANGLE", 1, 3);
+        rect["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+        rect["size"] = json!({"x": 100, "y": 40});
+        changes.push(rect);
+        let mut label = base_change("TEXT", 1, 4);
+        label["parentIndex"] = json!({"guid": guid(1, 2), "position": "\""});
+        label["textData"] = json!({"characters": "Label"});
+        label["fontSize"] = json!(16);
+        changes.push(label);
+        let mut slot = base_change("FRAME", 1, 12);
+        slot["parentIndex"] = json!({"guid": guid(1, 2), "position": "#'"});
+        slot["size"] = json!({"x": 100, "y": 50});
+        changes.push(slot);
+        let mut frame = base_change("FRAME", 1, 6);
+        frame["size"] = json!({"x": 400, "y": 200});
+        frame["stackMode"] = json!("HORIZONTAL");
+        changes.push(frame);
+        let mut instance = base_change("INSTANCE", 1, 5);
+        instance["parentIndex"] = json!({"guid": guid(1, 6), "position": "!"});
+        instance["symbolData"] = json!({
+            "symbolID": {"sessionID": 1, "localID": 2},
+            "symbolOverrides": [
+                {"overrideKey": {"sessionID": 1, "localID": 3},
+                 "fillPaints": [{"type": "SOLID", "color": {"r": 0., "g": 0., "b": 1., "a": 1.}}]},
+            ],
+        });
+        changes.push(instance);
+        let mut doc = doc_with(changes).unwrap();
+        let instance_id = "fig-1-5".to_string();
+        let mut text_style = serde_json::to_value(
+            doc.nodes
+                .get("fig-1-4")
+                .and_then(|node| node.text_style.as_deref())
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .unwrap();
+        text_style["letterSpacing"] = json!(2.5);
+        let overrides = &mut doc
+            .nodes
+            .get_mut(&instance_id)
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides;
+        overrides.entry("$root".into()).or_default().extend([
+            ("width".into(), json!(240.)),
+            ("height".into(), json!(120.)),
+            (
+                "sizing".into(),
+                json!({"width": "fill", "height": "fixed", "minWidth": 0.01,
+                    "minHeight": 0.01, "maxWidth": 1e7, "maxHeight": 1e7,
+                    "absolute": false, "columnSpan": 1, "rowSpan": 1}),
+            ),
+        ]);
+        overrides.entry("fig-1-3".into()).or_default().extend([
+            ("radii".into(), json!([1., 2., 3., 4.])),
+            (
+                "strokes".into(),
+                json!([{"id": "s", "paint": {"kind": "solid", "color": "#ff0000"},
+                    "width": 3.0, "align": "center", "visible": true}]),
+            ),
+            (
+                "effects".into(),
+                json!([{"id": "e", "kind": "shadow", "color": "#000000", "opacity": 0.25,
+                    "x": 2.0, "y": 3.0, "radius": 4.0, "visible": true}]),
+            ),
+            (
+                "exportSettings".into(),
+                json!([{"id": "x", "format": "png", "scale": 2.0, "suffix": ""}]),
+            ),
+        ]);
+        overrides.entry("fig-1-12".into()).or_default().extend([
+            (
+                "layout".into(),
+                json!({"mode": "vertical", "gap": 6.0, "lineGap": 2.0,
+                    "padding": [1.0, 2.0, 3.0, 4.0], "wrap": false,
+                    "justify": "start", "align": "center", "columns": 1,
+                    "fillRows": false}),
+            ),
+            (
+                "constraints".into(),
+                json!({"horizontal": "end", "vertical": "center"}),
+            ),
+        ]);
+        overrides.entry("fig-1-4".into()).or_default().extend([
+            ("fontSize".into(), json!(22.)),
+            ("text".into(), json!("Changed")),
+            ("textStyle".into(), text_style),
+        ]);
+        doc.schema_version = 38;
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let reopened_overrides = reopened.nodes[&instance_id]
+            .instance
+            .as_ref()
+            .expect("instance")
+            .overrides
+            .clone();
+        let root = &reopened_overrides["$root"];
+        assert_eq!(root["width"], json!(240.));
+        assert_eq!(root["height"], json!(120.));
+        assert_eq!(root["sizing"]["width"], json!("fill"));
+        assert_eq!(root["sizing"]["maxWidth"], json!(1e7));
+        let target = &reopened_overrides["fig-1-3"];
+        assert_eq!(target["radii"], json!([1., 2., 3., 4.]));
+        assert_eq!(target["strokes"][0]["width"], json!(3.));
+        assert_eq!(target["strokes"][0]["paint"]["color"], json!("#ff0000"));
+        assert_eq!(target["effects"][0]["kind"], json!("shadow"));
+        assert_eq!(target["exportSettings"][0]["scale"], json!(2.));
+        let layout = &reopened_overrides["fig-1-12"];
+        assert_eq!(layout["layout"]["mode"], json!("vertical"));
+        assert_eq!(layout["layout"]["padding"], json!([1., 2., 3., 4.]));
+        assert_eq!(layout["constraints"]["horizontal"], json!("end"));
+        let text = &reopened_overrides["fig-1-4"];
+        assert_eq!(text["fontSize"], json!(22.));
+        assert_eq!(text["text"], json!("Changed"));
+        assert_eq!(text["textStyle"]["letterSpacing"], json!(2.5));
+    }
+
+    #[test]
+    fn shared_text_style_keeps_its_font_size_across_export() {
+        let changes = canvas_only();
+        let mut doc = doc_with(changes).unwrap();
+        let mut style = crate::font::TextStyle::default();
+        style.letter_spacing = 1.5;
+        doc.design_system = Some(Default::default());
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .styles
+            .insert("style-heading".into(), crate::design_system::SharedStyle {
+                sketch_corners: None,
+                name: "Heading".into(),
+                kind: "text".into(),
+                value: json!({ "fontSize": 28.0, "letterSpacing": 1.5,
+                    "fontId": style.font_id.clone(), "weight": style.weight,
+                    "lineHeight": style.line_height, "align": style.align,
+                    "direction": style.direction }),
+                strokes: Vec::new(),
+                effects: Vec::new(),
+            });
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let reopened_style = reopened
+            .design_system
+            .as_ref()
+            .and_then(|system| system.styles.values().next())
+            .expect("reopened text style");
+        assert_eq!(reopened_style.value["fontSize"], json!(28.));
+        assert_eq!(reopened_style.value["letterSpacing"], json!(1.5));
+    }
+
+    #[test]
+    fn paint_style_linked_to_strokes_exports_through_its_fill_guid() {
+        let mut changes = canvas_only();
+        let mut rect = base_change("RECTANGLE", 1, 2);
+        rect["size"] = json!({"x": 40, "y": 30});
+        changes.push(rect);
+        let mut doc = doc_with(changes).unwrap();
+        doc.design_system = Some(Default::default());
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .styles
+            .insert("style-brand".into(), crate::design_system::SharedStyle {
+                sketch_corners: None,
+                name: "Brand".into(),
+                kind: "paint".into(),
+                value: json!([{ "kind": "solid", "color": "#ff0000", "opacity": 1.0,
+                    "visible": true, "blend": "normal" }]),
+                strokes: Vec::new(),
+                effects: Vec::new(),
+            });
+        doc.nodes.get_mut("fig-1-2").unwrap().style_refs.insert(
+            "strokes".into(),
+            "style-brand".into(),
+        );
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let style_refs = reopened.nodes["fig-1-2"]
+            .style_refs
+            .get("strokes")
+            .expect("stroke style reference");
+        assert!(reopened
+            .design_system
+            .as_ref()
+            .is_some_and(|system| system.styles.contains_key(style_refs)));
+    }
+
+    #[test]
+    fn component_set_property_definitions_reach_each_variant() {
+        use crate::components::{Component, PropertyKind};
+        use crate::scene::Document;
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 38, "id": "set-doc", "name": "set", "rasterProfile": "analytic",
+            "pages": [{"id": "p", "name": "Page", "children": ["set"], "background": "#ffffff"}],
+            "nodes": {
+                "set": {"id": "set", "kind": "frame", "name": "Button", "width": 200, "height": 100,
+                    "children": ["on", "off"], "componentSet": true},
+                "on": {"id": "on", "kind": "frame", "name": "State=On", "width": 100, "height": 100,
+                    "children": ["on-icon"], "component": {}},
+                "off": {"id": "off", "kind": "frame", "name": "State=Off", "width": 100, "height": 100,
+                    "children": ["off-icon"], "component": {}},
+                "on-icon": {"id": "on-icon", "kind": "rectangle", "width": 20, "height": 20, "children": []},
+                "off-icon": {"id": "off-icon", "kind": "rectangle", "width": 20, "height": 20, "children": []},
+            }
+        }))
+        .unwrap();
+        let def = json!({
+            "id": {"sessionID": 2, "localID": 1},
+            "name": "Show Badge",
+            "type": "BOOL",
+            "initialValue": {"boolValue": true},
+        });
+        let mut records = std::collections::BTreeMap::new();
+        records.insert("set".to_string(), json!({
+            "type": "COMPONENT_SET",
+            "componentPropDefs": [def],
+        }));
+        records.insert("on-icon".to_string(), json!({
+            "type": "RECTANGLE",
+            "componentPropRefs": [{
+                "defID": {"sessionID": 2, "localID": 1},
+                "componentPropNodeField": "VISIBLE",
+            }],
+        }));
+        records.insert("off-icon".to_string(), json!({
+            "type": "RECTANGLE",
+            "componentPropRefs": [{
+                "defID": {"sessionID": 2, "localID": 1},
+                "componentPropNodeField": "VISIBLE",
+            }],
+        }));
+        let mut notes = Vec::new();
+        super::components::import_component_set_properties(&mut doc, &records, &mut notes).unwrap();
+        for variant in ["on", "off"] {
+            let component: &Component = doc.nodes[variant].component.as_ref().unwrap();
+            let property = component.properties.get("fig-2-1").expect("set property");
+            assert_eq!(property.kind, PropertyKind::Boolean);
+            assert_eq!(property.default_value, json!(true));
+            assert!(!property.target_key.is_empty());
+        }
+    }
+
+    #[test]
+    fn nested_swap_override_paths_resolve_against_the_swapped_component() {
+        let mut changes = canvas_only();
+        let mut outer = base_change("SYMBOL", 1, 2);
+        outer["size"] = json!({"x": 200, "y": 100});
+        changes.push(outer);
+        let mut inner_a = base_change("SYMBOL", 1, 7);
+        inner_a["size"] = json!({"x": 100, "y": 80});
+        changes.push(inner_a);
+        let mut icon_a = base_change("RECTANGLE", 1, 8);
+        icon_a["parentIndex"] = json!({"guid": guid(1, 7), "position": "!"});
+        icon_a["componentKey"] = json!("icon_key");
+        changes.push(icon_a);
+        let mut inner_b = base_change("SYMBOL", 1, 9);
+        inner_b["size"] = json!({"x": 100, "y": 80});
+        changes.push(inner_b);
+        let mut icon_b = base_change("RECTANGLE", 1, 10);
+        icon_b["parentIndex"] = json!({"guid": guid(1, 9), "position": "!"});
+        icon_b["componentKey"] = json!("icon_key");
+        changes.push(icon_b);
+        let mut nested = base_change("INSTANCE", 1, 11);
+        nested["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+        nested["symbolData"] = json!({"symbolID": {"sessionID": 1, "localID": 7}});
+        changes.push(nested);
+        let mut root = base_change("INSTANCE", 1, 5);
+        root["symbolData"] = json!({"symbolID": {"sessionID": 1, "localID": 2}});
+        changes.push(root);
+        let mut doc = doc_with(changes).unwrap();
+        let overrides = &mut doc
+            .nodes
+            .get_mut("fig-1-5")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides;
+        overrides.entry("fig-1-11".into()).or_default().insert(
+            "swapComponent".into(),
+            json!("fig-1-9"),
+        );
+        overrides.entry("fig-1-11/fig-1-10".into()).or_default().extend([
+            ("width".into(), json!(33.)),
+            ("height".into(), json!(44.)),
+        ]);
+        doc.schema_version = 38;
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let reopened_overrides = &reopened.nodes["fig-1-5"]
+            .instance
+            .as_ref()
+            .expect("instance")
+            .overrides;
+        let nested_fields = reopened_overrides
+            .get("fig-1-11/fig-1-10")
+            .expect("nested path resolves through the swapped component");
+        assert_eq!(nested_fields["width"], json!(33.));
+        assert_eq!(nested_fields["height"], json!(44.));
+        assert_eq!(
+            reopened_overrides["fig-1-11"]["swapComponent"],
+            json!("fig-1-9")
+        );
     }
 
     #[test]

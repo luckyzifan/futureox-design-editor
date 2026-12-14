@@ -1,5 +1,6 @@
 import { allParents, apply, contours, intersects, pointInContours, strokeWalks, walkPoints, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
+import { kernelSpatialDocument } from './kernel/picking'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
 
@@ -177,6 +178,10 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
 export function canvasMarqueeSelection(document: DesignDocument, page: string,
   origin: readonly string[], entries: readonly SceneEntry[], area: Bounds,
   options: MarqueeSelectionOptions, parents: ParentMap = allParents(document)): string[] {
+  // `entries` come from the presented scene, which resolves spatial poses.
+  // Test the same projected geometry: the authored flat primitive is not the
+  // visible 3D quad for a perspective tilt.
+  document = kernelSpatialDocument(document)
   if (options.matching && !options.deep) {
     const matched = matchingMarqueeSelection(document, page, origin, entries, area, options, parents)
     if (matched !== null) return matched

@@ -225,4 +225,44 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
     })
     run.close()
   })
+
+  it('SymbolMaster.fromArtboard converts the artboard in place', async () => {
+    const ed = makeEditor()
+    const run = await openPlugin(
+      ed,
+      sketchBundle(`
+        const sketch = require('sketch')
+        function onRun() {
+          const page = sketch.getSelectedDocument().selectedPage
+          const artboard = new sketch.Artboard({
+            parent: page, name: 'Card', frame: { x: 40, y: 60, width: 240, height: 160 },
+          })
+          new sketch.Text({ parent: artboard, name: 'Title', text: 'Hello' })
+          const master = sketch.SymbolMaster.fromArtboard(artboard)
+          const instance = master.createNewInstance()
+          instance.frame = { x: 400, y: 60, width: 240, height: 160 }
+          const board = page.layers.filter(l => l.type === 'Artboard').length
+          console.log(JSON.stringify({
+            type: master.type,
+            name: master.name,
+            frame: master.frame,
+            children: master.layers.map(l => l.name),
+            board,
+            instanceType: instance.type,
+            instanceParent: instance.parent && instance.parent.id,
+          }))
+        }
+      `),
+    )
+    expect(JSON.parse(run.logs[0])).toEqual({
+      type: 'SymbolMaster',
+      name: 'Card',
+      frame: { x: 40, y: 60, width: 240, height: 160 },
+      children: ['Title'],
+      board: 0,
+      instanceType: 'SymbolInstance',
+      instanceParent: expect.any(String),
+    })
+    run.close()
+  })
 })

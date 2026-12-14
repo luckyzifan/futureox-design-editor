@@ -84,3 +84,28 @@ test('closed curved WASM Scatter certifies station count or rejects unresolved s
   if (editor.state.doc === before) expect(editor.state.message).toContain('seam count is ambiguous')
   else expect(kernelSvgPaths(editor.state.doc.nodes[n.id])!.fill.match(/M/g)?.length).toBe(3)
 })
+test('#2702 compound brush SVG keeps every layer color', async () => {
+  const { editor, n, brush } = fixture()
+  const square = pathNetwork('M-3 -3L3 -3L3 3L-3 3Z')
+  const diamond = pathNetwork('M0 -4L4 0L0 4L-4 0Z')
+  editor.updateProperties([n.id], n => {
+    n.vectorBrush = {
+      ...brush,
+      mode: 'stretch',
+      sourceBounds: [-4, -4, 4, 4],
+      layers: [
+        { source: square, color: '#00ff00', opacity: 1 },
+        { source: diamond, color: '#0000ff', opacity: 0.5 },
+      ],
+    }
+    n.fills = [paint('#ff0000')]
+  }, 'Compound brush')
+  const layers = kernelSvgPaths(editor.state.doc.nodes[n.id])!.layers
+  expect(layers?.map(layer => layer.color)).toEqual(['#00ff00', '#0000ff'])
+  expect(layers?.map(layer => layer.opacity)).toEqual([1, 0.5])
+  const { svgSource } = await import('./export')
+  const { source } = svgSource(editor.state.doc, editor.state.page)
+  expect(source).toContain('#00ff00')
+  expect(source).toContain('#0000ff')
+  expect(source).not.toContain('#ff0000')
+})

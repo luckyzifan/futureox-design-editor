@@ -1307,7 +1307,7 @@ mod wasm {
         }
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
         let outlines =
-            crate::spatial::export_view(&mut doc, &selection, refine_inset_stroke.unwrap_or(false))
+            crate::spatial::export_view(&mut doc, &selection, refine_inset_stroke.unwrap_or(false), None)
                 .map_err(|e| JsValue::from_str(&e))?;
         #[derive(serde::Serialize)]
         struct ExportView<'a> {
@@ -3040,6 +3040,71 @@ mod wasm {
             let paths = crate::export::svg_paths(&node, &self.inner.fonts)
                 .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&paths).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        /// Spatial projections with the resident fonts, so a perspective text
+        /// layer is outlined instead of deferred/flattened.
+        pub fn spatial_projections_with_fonts_json(
+            &self,
+            json: &str,
+            allow_flat_pose: Option<bool>,
+        ) -> Result<String, JsValue> {
+            capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+            let doc: scene::Document =
+                serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            doc.validate().map_err(|e| JsValue::from_str(&e))?;
+            let projections = crate::spatial::projections_with_fonts(&doc, &self.inner.fonts)
+                .map_err(|e| JsValue::from_str(&e))?;
+            if allow_flat_pose == Some(true)
+                && projections.is_empty()
+                && doc.animations.is_empty()
+            {
+                let remaining = capacity::document_byte_limit().saturating_sub(json.len());
+                if !crate::repeat::has_repeats(&doc) {
+                    return Ok(remaining.to_string());
+                }
+                if remaining > 0 {
+                    return Ok(format!("-{remaining}"));
+                }
+            }
+            serde_json::to_string(&projections).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        /// Raster/selection export snapshot where text is projected from the
+        /// resident fonts. Without this entry the fontless path rejects every
+        /// perspective text layer.
+        pub fn spatial_export_document_with_fonts_json(
+            &self,
+            json: &str,
+            selection_json: &str,
+            refine_inset_stroke: Option<bool>,
+        ) -> Result<String, JsValue> {
+            capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+            let mut doc: scene::Document =
+                serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let selection: Vec<String> = serde_json::from_str(selection_json)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            if selection.len() > 1000 || selection.iter().any(|id| !doc.nodes.contains_key(id)) {
+                return Err(JsValue::from_str("Invalid spatial export roots"));
+            }
+            doc.validate().map_err(|e| JsValue::from_str(&e))?;
+            let outlines = crate::spatial::export_view(
+                &mut doc,
+                &selection,
+                refine_inset_stroke.unwrap_or(false),
+                Some(&self.inner.fonts),
+            )
+            .map_err(|e| JsValue::from_str(&e))?;
+            #[derive(serde::Serialize)]
+            struct ExportView<'a> {
+                document: &'a scene::Document,
+                outlines: serde_json::Value,
+            }
+            let output = serde_json::to_string(&ExportView {
+                document: &doc,
+                outlines,
+            })
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            capacity::check_document_bytes(output.len()).map_err(|e| JsValue::from_str(&e))?;
+            Ok(output)
         }
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {

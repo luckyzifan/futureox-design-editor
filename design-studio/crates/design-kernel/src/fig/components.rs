@@ -1144,6 +1144,11 @@ fn apply_layout(
                 object.insert((*key).to_string(), value.clone());
             }
         }
+        // A `$root` override is laid out by the instance's parent, which the
+        // record carries explicitly; the template's own parent is unrelated.
+        if let Some(parent_index) = ov.get("parentIndex") {
+            object.insert("parentIndex".into(), parent_index.clone());
+        }
     }
     let parent = merged
         .get("parentIndex")
@@ -2067,6 +2072,263 @@ fn trim_override_fields(fields: &mut BTreeMap<String, Value>, unsupported: &mut 
     }
 }
 
+/// Figma 126 stores component property definitions on the parent
+/// `COMPONENT_SET`. The importer historically read only `SYMBOL` records, so
+/// set-authored boolean/text/instance-swap/slot properties disappeared. Each
+/// variant resolves the definitions against its own subtree: a target that
+/// only exists in another variant must not add an override path here.
+pub(super) fn import_component_set_properties(
+    doc: &mut Document,
+    records: &BTreeMap<String, Value>,
+    notes: &mut Vec<String>,
+) -> Result<(), Error> {
+    let sets: Vec<String> = records
+        .iter()
+        .filter(|(id, record)| {
+            str_of(record, "type") == Some("COMPONENT_SET") && doc.nodes.contains_key(*id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for set_id in sets {
+        let defs: Vec<Value> = records[&set_id]
+            .get("componentPropDefs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if defs.is_empty() {
+            continue;
+        }
+        let variants: Vec<String> = doc.nodes[&set_id]
+            .children
+            .iter()
+            .filter(|child| doc.nodes.get(*child).is_some_and(|node| node.component.is_some()))
+            .cloned()
+            .collect();
+        if variants.is_empty() {
+            continue;
+        }
+        let mut created = BTreeSet::new();
+        for variant in &variants {
+            let (existing, slots_existing) = {
+                let Some(component) = doc
+                    .nodes
+                    .get(variant)
+                    .and_then(|node| node.component.as_ref())
+                else {
+                    continue;
+                };
+                (
+                    component.properties.keys().cloned().collect::<BTreeSet<String>>(),
+                    component.slots.keys().cloned().collect::<BTreeSet<String>>(),
+                )
+            };
+            let descendants = descendants(doc, variant)?;
+            let mut parent_of = BTreeMap::<String, String>::new();
+            for node in doc.nodes.values() {
+                for child in &node.children {
+                    parent_of.insert(child.clone(), node.id.clone());
+                }
+            }
+            let mut variant_created = BTreeSet::new();
+            for def in &defs {
+                if bool_of(def, "isDeleted").unwrap_or(false) {
+                    continue;
+                }
+                let Some(key) = def.get("id").map(guid_string) else {
+                    return Err(Error::Malformed("component property id missing".into()));
+                };
+                if str_of(def, "type") == Some("SLOT") {
+                    if slots_existing.contains(&key) || variant_created.contains(&key) {
+                        continue;
+                    }
+                    let target = descendants.iter().find(|target| {
+                        let Some(node) = doc.nodes.get(*target) else {
+                            return false;
+                        };
+                        matches!(node.kind.as_str(), "frame" | "group" | "section")
+                            && node.instance.is_none()
+                            && records.get(*target).is_some_and(|record| {
+                                record
+                                    .get("componentPropRefs")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|reference| {
+                                        !bool_of(reference, "isDeleted").unwrap_or(false)
+                                            && reference.get("defID").map(guid_string).as_ref()
+                                                == Some(&key)
+                                    })
+                            })
+                    });
+                    let Some(target) = target else { continue };
+                    let target_key = {
+                        let node = &doc.nodes[target];
+                        node.component_key.clone().unwrap_or_else(|| node.id.clone())
+                    };
+                    let name = str_of(def, "name")
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&key)
+                        .chars()
+                        .take(128)
+                        .collect::<String>();
+                    if let Some(component) = doc
+                        .nodes
+                        .get_mut(variant)
+                        .and_then(|node| node.component.as_mut())
+                    {
+                        component
+                            .slots
+                            .entry(key.clone())
+                            .or_insert(crate::components::Slot { name, target_key });
+                        variant_created.insert(key.clone());
+                        created.insert(key);
+                    }
+                    continue;
+                }
+                if existing.contains(&key) || variant_created.contains(&key) {
+                    continue;
+                }
+                let kind = match str_of(def, "type") {
+                    Some("BOOL") => PropertyKind::Boolean,
+                    Some("TEXT") => PropertyKind::Text,
+                    Some("INSTANCE_SWAP") => PropertyKind::InstanceSwap,
+                    Some("VARIANT") => continue,
+                    other => {
+                        notes.push(format!(
+                            "FIG 组件集属性 {} 暂不能执行，组件已保留",
+                            other.unwrap_or("undefined")
+                        ));
+                        continue;
+                    }
+                };
+                let field = match kind {
+                    PropertyKind::Boolean => "VISIBLE",
+                    PropertyKind::Text => "TEXT_DATA",
+                    PropertyKind::InstanceSwap => "OVERRIDDEN_SYMBOL_ID",
+                };
+                let mut targets: Vec<String> = descendants
+                    .iter()
+                    .filter(|target| {
+                        records.get(*target).is_some_and(|record| {
+                            record
+                                .get("componentPropRefs")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .any(|reference| {
+                                    if bool_of(reference, "isDeleted").unwrap_or(false)
+                                        || reference.get("defID").map(guid_string).as_ref()
+                                            != Some(&key)
+                                    {
+                                        return false;
+                                    }
+                                    let referenced = str_of(reference, "componentPropNodeField");
+                                    referenced == Some(field)
+                                        || (field == "TEXT_DATA"
+                                            && referenced == Some("CHARACTERS"))
+                                })
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if targets.is_empty() {
+                    continue;
+                }
+                let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
+                    continue;
+                };
+                let depth = |id: &str| {
+                    let mut at = id.to_string();
+                    let mut depth = 0usize;
+                    while let Some(parent) = parent_of.get(&at) {
+                        at = parent.clone();
+                        depth += 1;
+                        if depth > 64 {
+                            break;
+                        }
+                    }
+                    depth
+                };
+                targets.sort_by_key(|id| depth(id.as_str()));
+                let target_key = {
+                    let primary = &doc.nodes[&targets[0]];
+                    primary
+                        .component_key
+                        .clone()
+                        .unwrap_or_else(|| primary.id.clone())
+                };
+                let also_targets = targets[1..]
+                    .iter()
+                    .map(|id| {
+                        let node = &doc.nodes[id];
+                        node.component_key.clone().unwrap_or_else(|| node.id.clone())
+                    })
+                    .collect();
+                if let Some(component) = doc
+                    .nodes
+                    .get_mut(variant)
+                    .and_then(|node| node.component.as_mut())
+                {
+                    component.properties.insert(
+                        key.clone(),
+                        Property {
+                            name: str_of(def, "name").unwrap_or(&key).into(),
+                            kind,
+                            target_key,
+                            also_targets,
+                            unbound: false,
+                            preferred_values: Vec::new(),
+                            default_value,
+                        },
+                    );
+                    variant_created.insert(key.clone());
+                    created.insert(key);
+                }
+            }
+        }
+        // Definitions with no bound target in any variant still describe the
+        // component set. Keep them on the first variant as unbound properties
+        // so inspectors do not silently lose the authored definition.
+        for def in &defs {
+            if bool_of(def, "isDeleted").unwrap_or(false) {
+                continue;
+            }
+            let Some(key) = def.get("id").map(guid_string) else {
+                continue;
+            };
+            if created.contains(&key) {
+                continue;
+            }
+            let kind = match str_of(def, "type") {
+                Some("BOOL") => PropertyKind::Boolean,
+                Some("TEXT") => PropertyKind::Text,
+                Some("INSTANCE_SWAP") => PropertyKind::InstanceSwap,
+                _ => continue,
+            };
+            let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
+                continue;
+            };
+            if let Some(component) = doc
+                .nodes
+                .get_mut(&variants[0])
+                .and_then(|node| node.component.as_mut())
+            {
+                component.properties.entry(key).or_insert(Property {
+                    name: str_of(def, "name").unwrap_or("Property").into(),
+                    kind,
+                    target_key: String::new(),
+                    also_targets: Vec::new(),
+                    unbound: true,
+                    preferred_values: Vec::new(),
+                    default_value,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn schema_floor(doc: &Document) -> u32 {
     let mut version = 1u32;
     for node in doc.nodes.values() {
@@ -2474,6 +2736,7 @@ pub(super) fn import(
             .into(),
         );
     }
+    import_component_set_properties(doc, records, notes)?;
     let variables = variables_from(records);
     let targets = OverrideTargets::build(doc, records);
     let mut unsupported = BTreeSet::new();
