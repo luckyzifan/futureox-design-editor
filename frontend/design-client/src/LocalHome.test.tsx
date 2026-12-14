@@ -23,7 +23,7 @@ beforeEach(async()=>{
  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
  const {createRoot}=await import('react-dom/client');mount=document.createElement('div');document.body.append(mount);root=createRoot(mount)
  const doc=blank(),a=node('rectangle',10,20,100,75);doc.nodes[a.id]=a;doc.pages[0].children=[a.id];editor=new Editor(doc);editor.select([a.id]);editor.set({view:{x:123,y:456,zoom:2}})
- source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true)};onNew=vi.fn(async()=>true);onOpenFile=vi.fn(async()=> 'pending' as const);settings=vi.fn();mounts=0
+ source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true),openInNewTab:vi.fn(async()=>true)};onNew=vi.fn(async()=>true);onOpenFile=vi.fn(async()=> 'pending' as const);settings=vi.fn();mounts=0
 })
 afterEach(async()=>{await act(async()=>root.unmount());editor.dispose();dom.window.close();vi.unstubAllGlobals()})
 function RetainedEditor(){useState(()=>{mounts++;return 0});return <div data-testid="editor-retained">Canvas retained</div>}
@@ -130,6 +130,19 @@ test('per-entry menu opens from the corner button and from right-click, then ope
  expect(document.querySelector('[role="menu"]')).not.toBeNull()
  await act(async()=>home()!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})))
  expect(document.querySelector('[role="menu"]')).toBeNull();expect(home()).not.toBeNull()
+})
+test('open in new tab uses the tab capability and leaves the replacing open path untouched',async()=>{
+ source={...source,ops:ops()};const openNew=vi.mocked(source.openInNewTab!);await render()
+ await act(async()=>entryMenu('Alpha').click())
+ await act(async()=>{menuItem('在新标签页中打开').click();await Promise.resolve();await Promise.resolve();await Promise.resolve()})
+ expect(openNew).toHaveBeenCalledExactlyOnceWith('a','Alpha')
+ expect(source.open).not.toHaveBeenCalled()
+ expect(home()).not.toBeNull()
+ expect(document.querySelector('[role="status"]')?.textContent).toContain('已在新标签页中打开“Alpha”')
+ await act(async()=>entryMenu('Alpha').click())
+ await act(async()=>menuItem('打开').click())
+ expect(source.open).toHaveBeenCalledWith('a')
+ expect(home()).toBeNull()
 })
 test('the Home search shortcut focuses search and Escape clears the filter before resuming',async()=>{
  const before=editor.state
@@ -246,7 +259,7 @@ test('sort toggle reorders by name while staying on Home; entries without ops hi
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha'])
  source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true)};await act(async()=>root.render(<Harness/>))
  await act(async()=>entryMenu('Alpha').click())
- expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','在新标签页中打开','添加星标'])
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','添加星标'])
  expect(document.querySelector('[role="menuitem"]')?.textContent).not.toBe('重命名')
 })
 test('desktop workspace Home transitions from loading status to ready without alert banners',async()=>{

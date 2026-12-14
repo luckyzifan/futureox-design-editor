@@ -477,7 +477,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>
      {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{text.openDesignEntry}</button>}
-     {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="open-new-tab" onClick={()=>{setMenu(null);void run(()=>latest.current.open(entry.id))}}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
+     {!entry.deleted&&latest.current.openInNewTab&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="open-new-tab" onClick={()=>{
+      setMenu(null)
+      void operate(async()=>{
+        const ok=await latest.current.openInNewTab?.(entry.id,entry.name)
+        if(ok)setNotice(locale==='en'?`Opened “${entry.name}” in a new tab`:`已在新标签页中打开“${entry.name}”`)
+        return ok??false
+      })
+     }}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
      {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
      {ops?.duplicate&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.duplicate!(entry.id))}}>{text.duplicateDesignEntry}</button>}

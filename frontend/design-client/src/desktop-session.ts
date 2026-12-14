@@ -130,6 +130,19 @@ export class DesktopSession {
     if (this.active) { this.pendingTab = request; return Promise.resolve(false) }
     return this.openWorkspaceRequest(request)
   }
+  /** Add a document from Home as an inactive tab without adopting it into the
+   * canvas, or reuse the tab the document already owns. The caller supplies a
+   * listing entry; the host still owns whether the document can open later. */
+  addWorkspaceTab(id: string, name: string) {
+    if (this.disposed || this.closeSnapshot !== undefined || this.active) return false
+    if (id === this.currentDocument.id || this.tabsValue.some(tab => tab.id === id)) return true
+    if (!this.bridge.workspace) return false
+    const label = name.trim()
+    if (!label) return false
+    this.tabsValue = [...this.tabsValue, { id, name: label.slice(0, 200), persisted: true }]
+    this.tabListeners.forEach(listener => listener())
+    return true
+  }
   async closeWorkspaceTab(id: string) {
     let discardDraft = false
     if (id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
