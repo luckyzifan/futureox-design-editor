@@ -188,7 +188,7 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   const before = editor!.authoredDocument, version = editor!.state.version
   expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('false')
-  expect(document.querySelector('[aria-label="图层面板"]')).toBeNull()
+  expect(document.querySelector('button[aria-label="图层面板"]')?.getAttribute('aria-expanded')).toBe('true')
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="收起界面"]')!.click())
   expect(shell().classList.contains('chrome-hidden')).toBe(true)
 
