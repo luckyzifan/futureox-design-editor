@@ -52,6 +52,7 @@
 .nomi-settings-backdrop,
 .nomi-settings-modal,
 .nomi-model-popover,
+.nomi-slash-palette,
 .nomi-ctx-ring-tip {
   /* Nomi design tokens mapped cleanly to Futureox light/dark theme */
   --cd-radius-xs: 4px;
@@ -617,12 +618,16 @@
 .nomi-send-btn:hover:not(:disabled) { background: var(--cd-color-accent-hover); }
 .nomi-send-btn.is-stop { background: var(--cd-color-danger); }
 
+/* `/` and `@` completion palettes live in a <body> portal with fixed viewport
+ * coordinates supplied by ComposerPalette: `.design-agent-composer` is a
+ * `max-height: 48%` scroll container, so an absolutely positioned palette was
+ * clipped by that ancestor (issue #3092). 960 stays above the floating assistant
+ * dock (80) and canvas popovers (≤920) but below the model picker / ring tip
+ * (970) and dialogs (1200+). */
 .nomi-slash-palette {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  z-index: 60;
+  position: fixed;
+  z-index: 960;
+  box-sizing: border-box;
   max-height: 260px;
   overflow-y: auto;
   padding: 6px;
