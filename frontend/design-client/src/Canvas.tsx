@@ -6731,6 +6731,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 chromeDocument={chromeDocument}
                 dragRef={drag}
                 hover={hover}
+                armedShapeId={justCreatedPrimitive && chromeDocument.nodes[selected[0].id]?.kind === state.tool ? selected[0].id : undefined}
                 zoom={zoom}
                 selectionColor={selectionColor}
                 chromeCopy={chromeCopy}
