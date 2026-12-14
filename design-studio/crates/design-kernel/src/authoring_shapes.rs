@@ -164,9 +164,10 @@ pub fn validate(
 ) -> Result<(), String> {
     if !corner.is_finite()
         || !(0. ..=1e7).contains(&corner)
-        // Figma's arc ring also exposes a corner radius. Preserve it instead
-        // of rejecting an otherwise valid ellipse arc document.
-        || (corner != 0. && (!matches!(kind, "polygon" | "star" | "ellipse") || network))
+        // Only polygon and star have rounded geometry. A Figma arc ring exposes
+        // a corner radius, but no rounded arc geometry exists here, so the
+        // value is rejected instead of being accepted and silently ignored.
+        || (corner != 0. && (!matches!(kind, "polygon" | "star") || network))
     {
         return Err("Invalid polygon corner radius".into());
     }

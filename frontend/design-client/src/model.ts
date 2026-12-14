@@ -1605,7 +1605,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw new Error('参数化图形和比例锁定需要设计文件版本 7')
     if (n?.constrainProportions !== undefined && typeof n.constrainProportions !== 'boolean')
       throw new Error('比例锁定属性无效')
-    if (!finite(n?.cornerRadius ?? 0, 0) || ((n?.cornerRadius ?? 0) !== 0 && (!['polygon', 'star', 'ellipse'].includes(n.kind) || n.network != null)))
+    if (!finite(n?.cornerRadius ?? 0, 0) || ((n?.cornerRadius ?? 0) !== 0 && (!['polygon', 'star'].includes(n.kind) || n.network != null)))
       throw new Error('多边形圆角无效')
     if (n?.arc != null && (!isObject(n.arc) || n.kind !== 'ellipse' || n.network != null ||
       !finite(n.arc.startAngle) || !finite(n.arc.sweepAngle, -Math.PI * 2, Math.PI * 2) ||

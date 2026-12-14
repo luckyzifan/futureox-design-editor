@@ -205,6 +205,36 @@ fn schema_and_invalid_parameters_fail_instead_of_silently_dropping_geometry() {
 }
 
 #[test]
+fn arc_ring_renders_and_ellipse_corner_radius_fails_closed() {
+    // Positive: a semicircular ring paints its band and leaves the hole open.
+    let mut d = fixture("ellipse");
+    d.nodes.get_mut("n").unwrap().arc = Some(EllipseArc {
+        start_angle: 0.,
+        sweep_angle: PI,
+        inner_radius: 0.5,
+    });
+    d.validate().unwrap();
+    let mut a = Engine::new();
+    a.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
+    let pixels = a.render(&options()).unwrap();
+    let alpha = |x: usize, y: usize| pixels[(y * 128 + x) * 4 + 3];
+    assert!(pixels.chunks_exact(4).any(|p| p[3] == 255), "the ring paints");
+    // The node is 80x64 at (16.125, 12.375); the hole is the inner
+    // semi-ellipse below the diameter and the band lies outside it.
+    for (x, y) in [(56, 54), (46, 54), (66, 54)] {
+        assert_eq!(alpha(x, y), 0, "hole sample {x},{y}");
+    }
+    assert_eq!(alpha(56, 70), 255, "band sample 56,70");
+    // No rounded arc geometry exists, so a corner radius on an ellipse arc is
+    // rejected instead of being accepted and silently ignored.
+    d.nodes.get_mut("n").unwrap().corner_radius = 3.;
+    assert_eq!(d.validate().unwrap_err(), "Invalid polygon corner radius");
+    // Control: a smooth full ellipse has no corner to round either.
+    d.nodes.get_mut("n").unwrap().arc = None;
+    assert_eq!(d.validate().unwrap_err(), "Invalid polygon corner radius");
+}
+
+#[test]
 fn animation_preserves_arc_parameters_at_endpoints_and_interpolates_without_frame_drift() {
     use futureox_design_kernel::animation::{
         self, Clip, Easing, Keyframe, Pose, Repeat, Sample, Track,
