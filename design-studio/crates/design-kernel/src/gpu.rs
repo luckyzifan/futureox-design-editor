@@ -2522,9 +2522,14 @@ impl Compiler<'_> {
                 // Interactive display only. A path whose eight-row analytic
                 // interval program is over budget still fits the same
                 // four-correlated-sample program the export profile uses.
-                // Exports keep failing closed; the display keeps its frame.
-                Err(error) if !self.compatible
-                    && error == "Analytic scanline interval budget exceeded" =>
+                // Exports and exact full-frame HDR readbacks keep failing closed.
+                Err(error)
+                    if !self.compatible
+                        && !self.profile.is_export()
+                        && (self.doc.color_management.is_none()
+                            || self.interactive_effects
+                            || self.analytic_foreground_tile)
+                        && error == "Analytic scanline interval budget exceeded" =>
                     crate::area_program::AreaProgram::compile_crop(contours,crop,even_odd,true)?,
                 Err(error) => return Err(error),
             };

@@ -1192,7 +1192,7 @@ impl Compositor<'_, '_, '_> {
                 let next=self.spatial_blur(layer,n,fx,false)?;
                 if next.id!=layer.id {self.frame.release(&[layer]);} layer=next;
             } else if fx.kind == "blur" {
-                if fx.blur_radius() > 0. {
+                if fx.blur_radius() > 0. || fx.gradient_blur.is_some() {
                     silhouette_blurred = true;
                 }
                 let next = if fx.gradient_blur.is_some() {
@@ -1215,24 +1215,39 @@ impl Compositor<'_, '_, '_> {
                 // keeps clipped frames, translucent fills and stroked shapes
                 // at the CPU's full-strength outer shadow.
                 let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
-                let cast = if geometric { self.mask(&n.fill, 4)? } else { basis };
+                let fill_mask = if geometric {
+                    Some(self.mask(&n.fill, 4)?)
+                } else {
+                    None
+                };
+                let cast = if let Some(mask) = fill_mask {
+                    if mask.rect == n.rect {
+                        mask
+                    } else {
+                        self.copy(mask, n.rect)?
+                    }
+                } else {
+                    basis
+                };
                 let blurred = self.filtered_shadow_alpha(cast, n, fx, spread_path, sc)?;
                 let color = rgb(self.scene, &fx.color)?;
-                let shape = if geometric {
-                    cast
-                } else if inner || fx.shadow_knockout {
+                let shape = if inner || fx.shadow_knockout {
                     basis
                 } else {
                     layer
                 };
                 let offset = n.matrix.shadow_offset(fx.x, fx.y);
-                let shadow = self.frame.run(6., n.rect, &[shape, blurred], |u| {
+                let mut shadow_inputs = vec![shape, blurred];
+                if let Some(mask) = fill_mask {
+                    shadow_inputs.push(mask);
+                }
+                let shadow = self.frame.run(6., n.rect, &shadow_inputs, |u| {
                     u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
                     u[32] =
                         fx.opacity as f32 * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
                     if geometric {
-                        // Coverage input is already the knockout silhouette.
-                        u[41] = 1.;
+                        // Knock out with max(fill_mask, basis.a) over (1 - basis.a).
+                        u[42] = 1.;
                     } else if fx.shadow_knockout {
                         u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
                     }
@@ -1243,7 +1258,11 @@ impl Compositor<'_, '_, '_> {
                         f32::from(inner),
                     ]);
                 })?;
-                self.release_except([blurred], &[layer, basis]);
+                if let Some(mask) = fill_mask {
+                    self.release_except([cast, blurred], &[layer, basis, mask]);
+                } else {
+                    self.release_except([blurred], &[layer, basis]);
+                }
                 if inner {
                     let next = self.compose(shadow, layer, fx.effective_blend(), 1., None)?;
                     self.release_except([layer, shadow], shadow_basis.as_slice());
@@ -4167,8 +4186,13 @@ impl Compositor<'_, '_, '_> {
                 let offset = n.matrix.shadow_offset(fx.x, fx.y);
                 let (dx, dy) = (offset.x, offset.y);
                 let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
-                let knockout_coverage = if geometric {
-                    Some(self.mask(&n.fill, 4)?)
+                let knockout_masks = if geometric {
+                    Some([
+                        self.mask(&n.fill, 0)?,
+                        self.mask(&n.fill, 1)?,
+                        self.mask(&n.fill, 2)?,
+                        self.mask(&n.fill, 3)?,
+                    ])
                 } else {
                     None
                 };
@@ -4182,15 +4206,13 @@ impl Compositor<'_, '_, '_> {
                 // materialize a mean when a filter or explicit spread plan needs it.
                 let mut filtered = None;
                 if !pointwise || spread_path.is_some() || !sc.is_finite() {
-                    let resolved = if let Some(coverage) = knockout_coverage {
-                        coverage
+                    let resolved = if let Some(masks) = &knockout_masks {
+                        self.frame.run(23., n.rect, masks, |_| {})?
                     } else {
                         self.frame.run(23., n.rect, basis, |_| {})?
                     };
                     let blurred = self.filtered_shadow_alpha(resolved, n, fx, spread_path, sc)?;
-                    if knockout_coverage.is_none() {
-                        self.release_except([resolved], &[blurred]);
-                    }
+                    self.release_except([resolved], &[blurred]);
                     if pointwise {
                         self.frame.release(&[blurred]);
                     } else {
@@ -4200,26 +4222,33 @@ impl Compositor<'_, '_, '_> {
                 let color = rgb(self.scene, &fx.color)?;
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
-                for (plane, shape) in planes.iter().zip(basis) {
-                    let key = (plane.id, shape.id);
+                for (i, (plane, shape)) in planes.iter().zip(basis).enumerate() {
+                    let shape_input = if inner || fx.shadow_knockout { *shape } else { *plane };
+                    let geo_mask = knockout_masks.map(|masks| masks[i]);
+                    let sample_input = filtered.or(geo_mask).unwrap_or(*shape);
+                    let key = (
+                        plane.id,
+                        shape_input.id,
+                        sample_input.id,
+                        geo_mask.map(|m| m.id),
+                    );
                     let next = if let Some(next) = shared.get(&key) {
                         *next
                     } else {
-                        let shape_input = knockout_coverage
-                            .unwrap_or(if inner || fx.shadow_knockout { *shape } else { *plane });
+                        let mut shadow_inputs = vec![shape_input, sample_input];
+                        if let Some(mask) = geo_mask {
+                            shadow_inputs.push(mask);
+                        }
                         let shadow = self.frame.run(
                             6.,
                             n.rect,
-                            &[
-                                shape_input,
-                                filtered.or(knockout_coverage).unwrap_or(*shape),
-                            ],
+                            &shadow_inputs,
                             |u| {
                                 u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
                                 u[32] = fx.opacity as f32
                                     * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
                                 if geometric {
-                                    u[41] = 1.;
+                                    u[42] = 1.;
                                 } else if fx.shadow_knockout {
                                     u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
                                 }

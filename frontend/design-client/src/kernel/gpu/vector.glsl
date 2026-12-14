@@ -613,7 +613,11 @@ ColorTaps softwareSpatialTaps(highp sampler2D tex,vec2 p,vec4 r){
  uvec4 d=softwareEncodeBytes(at(tex,p+vec2(1,1),r));
  return ColorTaps(uvec4[4](a,b,c,d));
 }
+bool softwareBinaryTap(uvec4 p){return (p.x==0u||p.x==255u)&&(p.y==0u||p.y==255u)&&(p.z==0u||p.z==255u)&&(p.w==0u||p.w==255u);}
 vec4 softwareSpatialSample(ColorTaps taps){
+ if(softwareBinaryTap(taps.colors[0])&&softwareBinaryTap(taps.colors[1])&&softwareBinaryTap(taps.colors[2])&&softwareBinaryTap(taps.colors[3])){
+  return softwareByteValue((taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]+uvec4(2u))/4u);
+ }
  return softwareByteValue(softwareSampleBytes(taps.colors[0],taps.colors[1],taps.colors[2],taps.colors[3],128u,128u));
 }
 // The coverage proof uses just these sixteen taps. Other pixels and effects

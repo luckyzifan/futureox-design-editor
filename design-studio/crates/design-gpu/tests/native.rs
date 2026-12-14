@@ -2262,6 +2262,37 @@ async fn geometric_shadow_knockout_matches_cpu_for_clipped_translucent_frames() 
         })).unwrap();
         assert_parity(&mut gpu, &document, &options);
     }
+
+    // Rotated fractional-edge rounded frame with two back-to-back knockout
+    // shadows (sharp + blurred): verifies per-subpixel 4-plane knockout masks
+    // and proves cached fill masks survive across multiple shadows without
+    // premature pool release.
+    let rotated = doc(
+        json!({"frame": {
+            "id": "frame", "kind": "frame",
+            "transform": [0.96, 0.28, -0.28, 0.96, 24.375, 10.625],
+            "width": 46.5, "height": 34.25, "radii": [8, 8, 8, 8], "clip": true,
+            "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+            "effects": [
+                {
+                    "kind": "shadow", "color": "#ff0000", "radius": 0, "x": 0, "y": 14,
+                    "showShadowBehindNode": false
+                },
+                {
+                    "kind": "shadow", "color": "#0055ff", "radius": 2.5, "x": 6, "y": 10,
+                    "showShadowBehindNode": false
+                }
+            ]
+        }}),
+        json!(["frame"]),
+    );
+    for profile in ["analytic", "figmaSubpixel", "figma", "figmaSoftware"] {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 113, "height": 89, "transparent": true,
+            "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
+        })).unwrap();
+        assert_parity(&mut gpu, &rotated, &options);
+    }
 }
 
 /// #2839: authored image adjustments are baked into the decoded texture in the
@@ -2283,12 +2314,12 @@ async fn image_adjust_bakes_into_native_texture_uploads() {
         base64::engine::general_purpose::STANDARD.encode(&pixels)
     );
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    let document = doc(
+    let mut doc_val: Value = serde_json::from_str(&doc(
         json!({"image": {
             "id": "image", "kind": "rectangle", "transform": [1, 0, 0, 1, 12, 8],
             "width": 40, "height": 40,
             "fills": [{
-                "kind": "image", "image": uri, "fit": "stretch",
+                "kind": "image", "color": "#ffffff", "image": uri, "fit": "stretch",
                 "adjust": {
                     "exposure": 0.8, "contrast": 0.3, "temperature": 0.2,
                     "tint": 0, "highlights": 0, "shadows": 0, "color": 0.4
@@ -2296,7 +2327,10 @@ async fn image_adjust_bakes_into_native_texture_uploads() {
             }]
         }}),
         json!(["image"]),
-    );
+    ))
+    .unwrap();
+    doc_val["schemaVersion"] = json!(13);
+    let document = doc_val.to_string();
     for profile in ["analytic", "figmaSubpixel", "figma", "figmaSoftware"] {
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId": "p", "width": 97, "height": 73, "transparent": true,

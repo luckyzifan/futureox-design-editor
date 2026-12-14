@@ -239,7 +239,7 @@ export function checkRepoContracts(repoRoot) {
     // change. Prove the committed lock has exactly one moxcms: the path copy.
     const lockFile = 'design-studio/Cargo.lock'
     if (existsSync(path.join(root, lockFile)) && existsSync(vendorManifest)) {
-      const lock = readFileSync(path.join(root, lockFile), 'utf8')
+      const lock = readFileSync(path.join(root, lockFile), 'utf8').replace(/\r\n/g, '\n')
       const packages = [...lock.matchAll(/\[\[package\]\]\nname = "moxcms"\nversion = "([^"]+)"([\s\S]*?)(?=\n\[\[package\]\]|\s*$)/g)]
       const vendorVersion = readFileSync(vendorManifest, 'utf8').match(/^version = "([^"]+)"/m)?.[1]
       if (packages.length !== 1 || packages[0][2].includes('source = "registry+'))
