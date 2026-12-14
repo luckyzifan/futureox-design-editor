@@ -312,9 +312,16 @@
     border: 0; border-radius: 14px; background: #f8f8f8;
   }
   .sketch-constraint-box .edge-center { background: #767679; color: white; }
+  /* The Sketch size row adds a scale button beside the W/H fields. Two 30px
+     buttons and three 10px gaps left each 11.5px value input about 30px, so a
+     six-character width such as 223.86 stopped at the decimal point (#2951).
+     The icon buttons only need the 22px touch floor, and the shared 4px field
+     padding keeps the full two-decimal value visible at 240px even when a
+     classic Linux scrollbar consumes 15px. */
   .inspector .geometry-dimensions:not(.geometry-multiple-dimensions) {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) 30px 30px; gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 22px 22px; gap: 4px;
   }
+  .inspector .geometry-dimensions .number-field { padding-inline: 4px; }
   .inspector .geometry-dimensions .geometry-proportion { width: auto; }
   .layout-section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .layout-section-heading .layout-heading-actions { display: flex; align-items: center; gap: 6px; }
@@ -362,6 +369,14 @@
   .sketch-style-disclosure { border-radius: 4px; transition: color 120ms ease, background-color 120ms ease; }
   .sketch-style-disclosure:hover { color: var(--workspace-text); background: var(--workspace-hover); }
   .sketch-style-disclosure > svg { transition: transform 120ms ease; }
+  /* A CJK heading may break between any two characters. The blur header also
+     carries a leading visibility switch and an add select, so the shrinkable
+     disclosure button dropped its second glyph once the row ran out of space
+     (#2937). Keep the title on one line; the action group yields instead. */
+  .sketch-style-section-heading .sketch-style-disclosure { flex: none; white-space: nowrap; }
+  .sketch-style-section-heading .sketch-style-section-actions {
+    display: flex; align-items: center; gap: 4px; min-width: 0;
+  }
   .inspector .paint-options .field-grid,
   .inspector details .field-grid {
     grid-template-columns: minmax(0, 1fr);
