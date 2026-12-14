@@ -21,7 +21,3 @@
 .sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
 .sketch-dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
 @media (max-width: 520px) { .frame-preset-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-
-/* An inline color picker opened from a preset sheet paints above the sheet
-   backdrop; without this the backdrop swallows every picker pointer event. */
-body:has(.frame-preset-backdrop) .property-color-popover { z-index: 1300 !important; }

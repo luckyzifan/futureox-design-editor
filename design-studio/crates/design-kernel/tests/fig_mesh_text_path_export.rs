@@ -20,11 +20,11 @@ fn base_doc() -> Document {
         name: "Mesh and text path export".into(),
         pages: vec![Page {
             guides: Vec::new(),
+            variable_modes: BTreeMap::new(),
             id: "page-1".into(),
             name: "Main Page".into(),
             children: Vec::new(),
             background: "#ffffff".into(),
-            variable_modes: Default::default(),
         }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),

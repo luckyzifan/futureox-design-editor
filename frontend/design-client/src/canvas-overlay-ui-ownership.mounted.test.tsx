@@ -210,7 +210,7 @@ test('an angle change keeps the acknowledged outline until its pixels are replac
   await present()
   expect(outline()).toBe('0')
 
-  await act(async () => key(' ', { code: 'Space' }))
+  await act(async () => editor.set({ tool: 'hand' }))
   expect(boundary.props.overlay.selectionIdentity).not.toBe(before.selectionIdentity)
   expect(outline()).toBe('1')
 })

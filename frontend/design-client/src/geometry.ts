@@ -566,6 +566,12 @@ export function lockedInHierarchy(doc: DesignDocument, id: string, parents: Pare
   }
   return false
 }
+export function corners(d: DesignDocument, id: string, parents?: ParentMap): Point[] {
+  const n = d.nodes[id]
+  if (!n) return []
+  const m = worldMatrix(d, id, parents)
+  return boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(m, p))
+}
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
   let node = d.nodes[id]
   if (!node) return identity()

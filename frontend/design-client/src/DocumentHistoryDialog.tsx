@@ -696,13 +696,13 @@ function VisualRevisionCompare({
         <div>
           <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Base r${from}` : `基线 r${from}`}</p>
           <div style={{ width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
-            <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} />
+            <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder />
           </div>
         </div>
         <div>
           <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Target r${to}` : `目标 r${to}`}</p>
           <div style={{ width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
-            <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} />
+            <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder />
           </div>
         </div>
       </div>
@@ -725,10 +725,10 @@ function VisualRevisionCompare({
       </label>
       <div style={{ position: 'relative', width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
         <div style={{ position: 'absolute', inset: 0 }}>
-          <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} />
+          <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder />
         </div>
         <div style={{ position: 'absolute', inset: 0, clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}>
-          <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} />
+          <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder />
         </div>
       </div>
     </div>

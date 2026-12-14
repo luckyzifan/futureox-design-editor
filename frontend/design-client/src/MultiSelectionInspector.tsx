@@ -448,7 +448,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </fieldset>
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
-        <fieldset className="sketch-locked-fieldset" disabled={anyLocked || sketchLocked}>
+        <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
         <LayerVariableModes editor={editor} ids={ids} />
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
@@ -520,7 +520,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           </button>
         </div>}
       </section>
-      <fieldset className="sketch-locked-fieldset" disabled={anyLocked || sketchLocked}>
+      <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}

@@ -4083,6 +4083,22 @@ impl<'a> FigExporter<'a> {
                     return Err(unsupported("textStyle"));
                 }
                 self.encode_text_fields(&scratch, &mut ov)?;
+                let scratch_style = scratch.text_style.as_deref().cloned().unwrap_or_default();
+                let target_style = target.text_style.as_deref().cloned().unwrap_or_default();
+                if scratch_style.wrap_style != target_style.wrap_style
+                    && !ov.contains_key("textWrapStyle")
+                {
+                    ov.insert("textWrapStyle".into(), json!("AUTO"));
+                }
+                if scratch_style.text_case != target_style.text_case && !ov.contains_key("textCase")
+                {
+                    ov.insert("textCase".into(), json!("ORIGINAL"));
+                }
+                if scratch_style.truncation != target_style.truncation
+                    && !ov.contains_key("textTruncation")
+                {
+                    ov.insert("textTruncation".into(), json!("DISABLED"));
+                }
             }
             if has_layout {
                 // Root sizing/positioning depends on the instance's real parent

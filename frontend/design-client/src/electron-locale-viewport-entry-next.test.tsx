@@ -158,12 +158,12 @@ test('L01 real dirty Inspector remains recoverable within compact viewport throu
  const committed=editor!.state.doc;expect(committed.nodes[h.id].width).toBe(120);expect(committed.nodes[h.id].height).toBe(50);expect(committed.nodes[h.other]).toEqual(h.before.nodes[h.other]);expect(editor!.state.version).toBe(version+1);expect(hasPendingEdits(editor!)).toBe(false);await act(async()=>f.focus());await press(f,'Enter');expect(editor!.state.doc).toBe(committed);expect(editor!.state.version).toBe(version+1);await viewport(1200);expect(interfacePreference.getSnapshot().leftOpen).toBe(prefs.leftOpen);expect(interfacePreference.getSnapshot().rightOpen).toBe(prefs.rightOpen);await undo();expect(editor!.state.doc).toEqual(h.before);await redo();expect(editor!.state.doc).toEqual(committed)
 })
 test('L02 actual color composition retains session through compact resize and external locale then cancel preserves redo',async()=>{
- const h=await start();await inputWidth('120');await fieldKey('Enter');const redone=editor!.state.doc;await undo();expect(editor!.state.doc).toEqual(h.before);expect(editor!.canRedo).toBe(true);const before=editor!.state.doc,version=editor!.state.version;await openColor();const f=field('填充颜色值'),panel=document.querySelector('.property-color-popover')!;await act(async()=>f.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));await typeField(f,'#abcdef');await viewport(560,420);await externalLocale('en');await viewport(1200,800);expect(field('Fill color value')).toBe(f);expect(document.querySelector('.property-color-popover')).toBe(panel);expect(document.activeElement).toBe(f);expect(f.value).toBe('#abcdef');await press(f,'Enter');await press(f,'Escape');expect(document.querySelector('.property-color-popover')).toBe(panel);expect(editor!.authoredDocument).toBe(before);expect(editor!.state.version).toBe(version);await act(async()=>f.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));await press(f,'Escape');expect(document.querySelector('.property-color-popover')).toBeNull();expect(editor!.state.doc).toEqual(before);expect(editor!.canRedo).toBe(true);await redo();expect(editor!.state.doc).toEqual(redone)
+ const h=await start();await inputWidth('120');await fieldKey('Enter');const redone=editor!.state.doc;await undo();expect(editor!.state.doc).toEqual(h.before);expect(editor!.canRedo).toBe(true);const before=editor!.state.doc,version=editor!.state.version;await openColor();const f=field('填充颜色值'),panel=document.querySelector('.property-color-popover')!;await act(async()=>f.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));await typeField(f,'蓝色');await viewport(560,420);await externalLocale('en');await viewport(1200,800);expect(field('Fill color value')).toBe(f);expect(document.querySelector('.property-color-popover')).toBe(panel);expect(document.activeElement).toBe(f);expect(f.value).toBe('蓝色');await press(f,'Enter');await press(f,'Escape');expect(document.querySelector('.property-color-popover')).toBe(panel);expect(editor!.authoredDocument).toBe(before);expect(editor!.state.version).toBe(version);await act(async()=>f.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));await press(f,'Escape');expect(document.querySelector('.property-color-popover')).toBeNull();expect(editor!.state.doc).toEqual(before);expect(editor!.canRedo).toBe(true);await redo();expect(editor!.state.doc).toEqual(redone)
 })
 test('L03 Canvas context menu dismisses on resize and reopens translated without stale command history', async () => {
   const h = await start()
   const version = editor!.state.version
-  const menu = () => document.querySelector<HTMLElement>('[role="menu"]')!
+  const menu = () => document.querySelector<HTMLElement>('.canvas-context-menu[role="menu"]')!
   const lock = (label: string) => menu().querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
   canvas().focus()
   await key('ContextMenu')
@@ -205,7 +205,7 @@ test('L05 an invalid compact Inspector edit blocks layer navigation and the tran
  expect(await pointerActivate(a)).toBe(true)
  expect(new Set(editor!.state.selection)).toEqual(new Set([h.id,h.other]))
  await viewport(1200)
- const assets = [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail button')].find(button => button.textContent === 'Assets')!
+ const assets = [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail button, .layer-tabs button')].find(button => button.textContent === 'Assets' || button.textContent === 'Components' || button.getAttribute('aria-label') === 'Assets')!
  expect(assets).toBeDefined()
  expect(await pointerActivate(assets)).toBe(true)
  expect(assets.getAttribute('aria-pressed')).toBe('false')

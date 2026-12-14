@@ -60,7 +60,9 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
   { pruneClippedRoots = false, allowOversize = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean } = {}): string | undefined {
   const indexed=index?.document===doc.id&&index.page===page?index:createCanvasDropIndexLegacy(doc,page)
   const moving=new Set(roots),parents=indexed.parents
-  const sketchRoots = interfacePreference.getSnapshot().uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const sketchRoots = uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
+  const figmaSections = uiMode === 'figma' && roots.some(id => doc.nodes[id]?.kind === 'section')
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
@@ -77,6 +79,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
+    if (figmaSections && n.kind !== 'section') continue
     const path=interactivePath(doc,page,n.id,false,parents)
     if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))continue
     const world=worldMatrix(doc,n.id,parents),inv=inverse(world),local=apply(inv,point)

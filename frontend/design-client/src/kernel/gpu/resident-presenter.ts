@@ -1658,10 +1658,18 @@ export class ResidentPresenter {
       ]))
       if(linear)this.transformData.set(drawCount,[0,0,width,height,0,0,1,1,width,height,0,0])
       const uniformSlots = shadeDirty ? rows.length + dirty!.length : drawCount + (linear ? 1 : 0)
-      uploadBytes = this.transformData.upload(
-        (offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data),
-        import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS === '0' ? uniformSlots : undefined,
-      )
+      if (typeof this.transformData.upload === 'function') {
+        uploadBytes = this.transformData.upload(
+          (offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data),
+          import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS === '0' ? uniformSlots : undefined,
+        )
+      } else {
+        const legacy = (this.transformData as unknown as { changed?: () => Float32Array | undefined }).changed?.()
+        if (legacy) {
+          this.device.queue.writeBuffer(this.uniforms, 0, legacy)
+          uploadBytes = legacy.byteLength
+        }
+      }
     }
     // Motion-preview affine rows carry their own 80-byte uniforms (box/uv plus
     // the 2x3 content matrix). They are written to a dedicated buffer so the

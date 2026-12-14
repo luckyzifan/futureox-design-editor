@@ -71,9 +71,9 @@ function options(profile: string) {
   }
 }
 const baseline = {
-  analytic: 'f6171654156bba4b71eb3122d9ba44ab6546215b44348903d561aa4000863e3c',
-  figma: '80070277f772eb2afcf82e33e8d544c249b8da07e42ab3c8e81ab5a191dc0056',
-  figmaSubpixel: '82df0565940302d2a2cd0acd827ee2b03b1c331d3dedfe501cda81a24fc976fb',
+  analytic: '4e97a799b8094e6dfdd491d67db8ac65c085cce6cd9111aa2f97988af72fd189',
+  figma: 'aa46f76a643add12aefbb0aab98ca2fad4c49a21c2cd85ae7c566f11b6604231',
+  figmaSubpixel: 'b9a7d73b644024da5b5fd722768df066a9a410aaf403c004d47b289c3e13de2d',
 }
 // Replaying the 36 frames per profile at #1148 (db0fe129) reproduces the
 // previous hashes. Clearing RGB at zero quantized alpha (#1483) changes 27

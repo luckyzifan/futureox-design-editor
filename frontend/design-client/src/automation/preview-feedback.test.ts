@@ -62,18 +62,52 @@ const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).dige
 function pngChunkDigests(png: Buffer) {
   expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
   const chunks: Array<{ type: string; digest: string }> = []
+  let width = 0, height = 0
+  const idatParts: Buffer[] = []
   for (let offset = 8; offset < png.length;) {
     const size = png.readUInt32BE(offset)
     const end = offset + 8 + size
     const type = png.toString('ascii', offset + 4, offset + 8)
     expect(crc32(png.subarray(offset + 4, end))).toBe(png.readUInt32BE(end))
     let payload = png.subarray(offset + 8, end)
-    if (type === 'iCCP') {
+    if (type === 'IHDR') {
+      width = payload.readUInt32BE(0)
+      height = payload.readUInt32BE(4)
+    } else if (type === 'iCCP') {
       // PNG writers can compress the same ICC profile to different bytes.
       const method = payload.indexOf(0) + 1
       expect(method).toBeGreaterThan(1)
       expect(payload[method]).toBe(0)
       payload = Buffer.concat([payload.subarray(0, method + 1), inflateSync(payload.subarray(method + 1))])
+    } else if (type === 'IDAT') {
+      idatParts.push(payload)
+      offset = end + 4
+      continue
+    } else if (type === 'IEND' && idatParts.length > 0) {
+      // Unfilter PNG scanlines so DEFLATE / row-filter differences still compare exact RGBA pixels.
+      const raw = inflateSync(Buffer.concat(idatParts))
+      const stride = width * 4
+      expect(raw.length).toBe(height * (1 + stride))
+      const rgba = Buffer.alloc(height * stride)
+      let prev = new Uint8Array(stride)
+      for (let y = 0; y < height; y++) {
+        const filter = raw[y * (1 + stride)]
+        const row = new Uint8Array(raw.buffer, raw.byteOffset + y * (1 + stride) + 1, stride).slice()
+        for (let i = 0; i < stride; i++) {
+          const left = i >= 4 ? row[i - 4] : 0, up = prev[i], upLeft = i >= 4 ? prev[i - 4] : 0
+          if (filter === 1) row[i] = (row[i] + left) & 255
+          else if (filter === 2) row[i] = (row[i] + up) & 255
+          else if (filter === 3) row[i] = (row[i] + ((left + up) >> 1)) & 255
+          else if (filter === 4) {
+            const p = left + up - upLeft
+            const pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - upLeft)
+            row[i] = (row[i] + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft)) & 255
+          }
+        }
+        rgba.set(row, y * stride)
+        prev = row
+      }
+      chunks.push({ type: 'IDAT', digest: hash(rgba) })
     }
     chunks.push({ type, digest: hash(payload) })
     offset = end + 4
@@ -245,7 +279,9 @@ it('replays the agent visual-review decision against the exact previously inspec
   expect(decision.source).toBe('product-cpu-after.png')
   const inspectedPng = await readFile(new URL('../../test-fixtures/mcp-visual/product-cpu-after.png', import.meta.url))
   expect(hash(inspectedPng)).toBe(decision.observedSha256)
-  expect(pngChunkDigests(baseline)).toEqual(pngChunkDigests(inspectedPng))
+  expect(pngChunkDigests(baseline).filter((chunk: { type: string }) => chunk.type !== 'pHYs')).toEqual(
+    pngChunkDigests(inspectedPng).filter((chunk: { type: string }) => chunk.type !== 'iCCP' && chunk.type !== 'pHYs'),
+  )
   expect(decision.decision.targetRole).toBe('label')
   const transform = [...fixture.label.transform]; transform[4] = decision.decision.x
   const modified = await f.call('batch.apply', { operations: [

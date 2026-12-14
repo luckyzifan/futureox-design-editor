@@ -134,7 +134,8 @@ test('F01 actual New menu settles valid Inspector draft; cancelling leave preser
   await unchangedHistory(h.before);expect(editor!.state.doc).toEqual(committed)
 })
 test('F02 actual New menu cannot discard invalid field; Escape then explicit discard creates new blank without saving',async()=>{
-  const h=await start();await inputWidth('invalid');await menu('新建设计');await settle(()=>editor!.state.message.includes('输入'))
+  const h=await start();await inputWidth('invalid');await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click());await settle(()=>editor!.state.message.includes('输入'))
+  expect(document.querySelector('.file-menu')).toBeNull()
   expect(dialog()).toBeNull();expect(editor!.state.doc).toBe(h.before);expect(width().value).toBe('invalid');expect(editor!.canUndo).toBe(false)
   await fieldKey('Escape');await menu('新建设计');await settle(()=>!!dialog());await decide('不保存');await settle(()=>editor!.state.doc.id!==h.before.id)
   expect(Object.keys(editor!.state.doc.nodes)).toHaveLength(0);expect(editor!.canUndo).toBe(false);expect(h.bridge.saveDocument).not.toHaveBeenCalled();expect(h.bridge.acceptDocument).not.toHaveBeenCalled()

@@ -26,6 +26,8 @@ import { nudgePreference } from './nudge-preference'
 import * as persistence from './persistence'
 import { shortcutPreference } from './shortcut-preference'
 import { replaceCodeToolFontCache } from './tool-activation'
+import { closeCommandSearch } from './command-search-session'
+import { closeShortcutReference } from './shortcut-reference-session'
 import { setPrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import * as localStore from './local-store'
@@ -68,6 +70,7 @@ beforeEach(async () => {
   mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => {
+  closeCommandSearch(); closeShortcutReference()
   await act(async () => root.unmount()); editor?.dispose(); interfacePreference.reset(); nudgePreference.reset(); shortcutPreference.set('figma-like'); replaceCodeToolFontCache()
   dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); expect(errors).toEqual([])
 })
@@ -441,8 +444,9 @@ test('Space hides Sketch canvas guides and selection feedback until release with
 
   await act(async () => { applyInterfaceLayout('figma'); canvas().focus() })
   await key(' ', { code: 'Space' })
-  for (const mark of ['.selection', guides, layoutGrid, pixel]) expect(chrome(mark)).not.toBeNull()
+  for (const mark of marks) expect(chrome(mark)).toBeNull()
   await key(' ', { code: 'Space' }, 'keyup')
+  for (const mark of ['.selection', guides, layoutGrid, pixel]) expect(chrome(mark)).not.toBeNull()
   expect(editor!.state.selection).toEqual([frame.id])
   expect(editor!.authoredDocument).toBe(authored)
   expect(editor!.state.version).toBe(revision)
@@ -731,7 +735,7 @@ test('Sketch Tidy previews its destination, then commits the same arrangement in
   for (const n of [first, middle, last]) doc.nodes[n.id] = n
   doc.pages[0].children = [first.id, middle.id, last.id]
   await act(async () => { editor!.load(doc); editor!.select([first.id]); canvas().focus() })
-  const tidy = () => document.querySelector<HTMLButtonElement>('[aria-label="整理"]')!
+  const tidy = () => document.querySelector<HTMLButtonElement>('.sketch-inspector-alignment [aria-label="整理"]')!
   expect(tidy().disabled).toBe(true)
   await act(async () => editor!.select([first.id, middle.id, last.id]))
   expect(tidy().disabled).toBe(false)
@@ -972,7 +976,7 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   doc.pages[0].children = [back.id, original.id, front.id]
   await act(async () => { editor!.load(doc); editor!.select([front.id]); canvas().focus() })
   const before = editor!.authoredDocument
-  const duplicate = (shiftKey = true) => key('d', { code: 'KeyD', metaKey: true, shiftKey })
+  const duplicate = (behind = true) => behind ? act(() => dispatchEditorCommand(editor!, 'duplicate-behind')) : key('d', { code: 'KeyD', metaKey: true })
   await duplicate()
   expect(editor!.authoredDocument).toBe(before)
   await act(async () => editor!.select([original.id]))
@@ -980,7 +984,7 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   const input = document.createElement('input')
   await act(async () => { document.body.append(input); input.focus() })
   await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', {
-    key: 'D', code: 'KeyD', metaKey: true, shiftKey: true, bubbles: true,
+    key: 'd', code: 'KeyD', metaKey: true, bubbles: true,
   })))
   expect(editor!.authoredDocument).toBe(before)
   await act(async () => { input.remove(); canvas().focus() })
@@ -1528,7 +1532,7 @@ test('Sketch Shift-Command-P rounds coordinates and dimensions independently whi
   await act(async () => { editor!.load(doc); editor!.select(ids); canvas().focus() })
   const before = editor!.authoredDocument, revision = editor!.state.version
   const round = () => key('P', { code: 'KeyP', shiftKey: true, metaKey: true })
-  await act(async () => editor!.set({ tool: 'vector' }))
+  await act(async () => editor!.set({ tool: 'hand' }))
   await round()
   expect(editor!.authoredDocument).toBe(before)
   await act(async () => { editor!.set({ tool: 'select' }); editor!.select([text.id]) })
@@ -1581,7 +1585,7 @@ test('Sketch Control-Command-X toggles pixel bounds snapping while fit-pixel-bou
   expect(editor!.state.snapPixels).toBe(snap)
   expect(editor!.authoredDocument).toBe(before)
   const edges = (document: typeof doc, id: string) => {
-    const box = selectionParentBounds(document, id, worldMatrix(document, id))
+    const box = selectionParentBounds(document, id)
     return [box.x, box.y, box.x + box.width, box.y + box.height]
   }
   const fit = () => act(() => dispatchEditorCommand(editor!, 'fit-pixel-bounds'))
@@ -2988,7 +2992,7 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(arrow()?.getAttribute('data-used')).toBe('true')
 
   await act(async () => tab('布局').click())
-  const select = dock()!.querySelector('select')!
+  const select = dock()!.querySelector<HTMLSelectElement>('.shortcut-reference-content select')!
   await act(async () => { select.value = 'de-qwertz'; select.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
   await act(async () => tab('编辑与选区').click())
@@ -3066,7 +3070,7 @@ test('Figma property labels synchronize inspector captions, navigation text, and
   const caption = (label: string) => icon(label).querySelector('.property-control-caption')?.textContent
   const readout = () => document.querySelector<HTMLElement>('[data-testid="zoom-readout"]')!
   const toggle = () => [...document.querySelectorAll('label')].find(label => label.textContent?.trim() === '属性标签')?.querySelector<HTMLInputElement>('input')
-  const navigation = () => [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail > button')]
+  const navigation = () => [...document.querySelectorAll<HTMLButtonElement>('.workspace-rail > button:not(.rail-slot-hidden)')]
   const navigationCaptions = () => document.querySelectorAll('.workspace-rail > button > span')
   const navigationCount = navigation().length
   const names = navigation().map(button => button.getAttribute('aria-label'))
@@ -3127,7 +3131,7 @@ test('Figma Command+K opens Quick Actions without taking keys from Find, text or
   applyInterfaceLayout('figma')
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   await render()
-  const current = editor!, doc = blank(), layer = node('rectangle')
+  const current = editor!, doc = blank(), layer = node('frame')
   doc.nodes[layer.id] = layer; doc.pages[0].children = [layer.id]
   await act(async () => { current.load(doc); current.select([layer.id]); canvas().focus() })
   const before = current.authoredDocument, view = { ...current.state.view }

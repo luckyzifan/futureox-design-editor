@@ -31,7 +31,7 @@ test('a Figma marquee takes a touched layer, skips a miss, and Shift adds withou
   expect(marqueeReleasePlan({
     sketch: false, shift: true, alt: true, deep: false, multiselect: false,
     startedAdditive: false, passedThreshold: true,
-  })).toMatchObject({ apply: true, additive: true, toggle: false, contained: false })
+  })).toMatchObject({ apply: true, additive: true, toggle: true, contained: false })
   expect(marqueeReleasePlan({
     sketch: false, shift: false, alt: false, deep: false, multiselect: false,
     startedAdditive: false, passedThreshold: false,

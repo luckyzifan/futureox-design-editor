@@ -133,7 +133,7 @@ test('#2665-1 & #2665-2: non-frame component options, Sketch locked Unlock outsi
       <MultiSelectionInspector editor={editor!} nodes={[editor!.state.doc.nodes[r1.id], editor!.state.doc.nodes[r2.id]]} />
     </PendingEditContext.Provider>,
   ))
-  const unlockSwitch = document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="解锁所选图层"]')!
+  const unlockSwitch = document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="所选图层锁定状态"]')!
   expect(unlockSwitch).toBeTruthy()
   expect(unlockSwitch.checked).toBe(true)
   expect(unlockSwitch.disabled).toBe(false)

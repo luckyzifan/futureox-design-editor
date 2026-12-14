@@ -6,7 +6,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { automationText } from './automation-interface-messages'
 
 type PanelProps = { editor: Editor; desktop: DesktopBridge | null | undefined; onHistory?: () => void }
-type DialogComponent = ComponentType<PanelProps & { onClose: () => void }>
+type DialogComponent = ComponentType<PanelProps & { onClose: () => void; returnFocus?: HTMLElement | null }>
 
 /** Keep the always-visible launcher cheap. Desktop MCP registration is owned
  * independently by App and never waits for this optional dialog import. */
@@ -37,11 +37,11 @@ function Launcher({ onDismiss, ...props }: PanelProps & { onDismiss?: () => void
   }, [open, Dialog, attempt])
   const close = () => {
     setOpen(false)
-    if (onDismiss) onDismiss(); else trigger.current?.focus()
+    if (onDismiss) onDismiss(); else if (!Dialog) trigger.current?.focus()
   }
   return <div className={onDismiss ? undefined : 'automation-launcher'}>
     {!onDismiss && <button ref={trigger} type="button" onClick={() => { if (!open) { setError(''); setOpen(true) } }}>{text.open}</button>}
-    {open && (Dialog ? <Dialog {...props} onClose={close} /> :
+    {open && (Dialog ? <Dialog {...props} returnFocus={trigger.current} onClose={close} /> :
       <div className="modal-backdrop">
         <section ref={loadingDialog} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title}
           onKeyDown={event => modalKeyDown(event, close)}>

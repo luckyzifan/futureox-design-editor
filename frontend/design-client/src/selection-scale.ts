@@ -309,6 +309,7 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
     let at: string | undefined = id, nested = false
     while (at && doc.nodes[at]) {
       const n = doc.nodes[at]
+      if (!n.visible) rejectScale('invalid_selection', 'Hidden scale targets or hidden ancestors are not supported; show the full selection first')
       if (n.locked) rejectScale('locked_node', 'Selection or an ancestor is locked')
       if (n.instanceOrigin || (at !== id && n.instance)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
       if (!state.fresh && at !== id && (n.booleanOperation || n.instance || n.component || n.kind === 'text' || n.textPath || n.layout))

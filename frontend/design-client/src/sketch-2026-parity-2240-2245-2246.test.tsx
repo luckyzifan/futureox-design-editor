@@ -228,7 +228,7 @@ describe('Issue #2240: Sketch 2026.4.1 In-App Agents, ⌃J/⌘J, and layer:<ID> 
     await act(async () => { insertBtn.click() })
     const input = document.querySelector<HTMLTextAreaElement>('textarea')!
     expect(input.value).toContain(`[CTA Button](layer:${cta.id})`)
-    const pillBar = document.querySelector('.nomi-layer-pill-bar')
+    const pillBar = document.querySelector('.nomi-layer-pill-bar:not(.nomi-context-pill-bar)')
     expect(pillBar?.textContent).toContain('CTA Button')
 
     // Click composer pill focuses and selects/reveals layer on canvas
@@ -263,7 +263,7 @@ describe('Issue #2240: Sketch 2026.4.1 In-App Agents, ⌃J/⌘J, and layer:<ID> 
       })
     })
     await act(async () => {
-      const missingBtn = document.querySelector<HTMLButtonElement>('.nomi-layer-pill-bar .nomi-layer-pill')!
+      const missingBtn = document.querySelector<HTMLButtonElement>('.nomi-layer-pill-bar:not(.nomi-context-pill-bar) .nomi-layer-pill')!
       expect(missingBtn.classList.contains('is-missing')).toBe(true)
       missingBtn.click()
     })

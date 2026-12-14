@@ -1277,9 +1277,10 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // line-height ratios in RAW units, and writes the inverted FIG transform
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
   // The mask chain's `Ignore underlying mask` flag now rides the standard
-  // `maskChain: BREAK` field instead of being stripped.
+  // `maskChain: BREAK` field instead of being stripped, and vector endpoint
+  // arrowheads emit native FIG vertex strokeCap styles (#2865).
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('b45c411ec6def04786fb160936dadac9ee3bedea773a99ece0c70f1b6035d622')
+    .toBe('4666a189457d7cdc36b9204eecf965b21874a99c5fdaa8b6368c67a692b8681e')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)

@@ -256,7 +256,8 @@ export class InteractionRenderer {
   private layersFit(plan: InteractionPlan, viewZoom: number, dpr: number) {
     if (allowsReducedSampling(viewZoom)) return true
     const scale = viewZoom * dpr
-    const totalLimit = 12_582_912
+    const hasSplit = plan.layers.some(layer => layer.interval || layer.nestedSplit)
+    const totalLimit = hasSplit ? 12_582_912 : 8_388_608
     let total = 0
     for (const layer of plan.layers) {
       const w = layer.bounds.width * scale, h = layer.bounds.height * scale
@@ -1593,7 +1594,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       try {
         // Up to 12M pixels total across intervals (max 8M per layer); this lets
         // Retina 3-layer splits keep full viewport Below + compact Moving/Above.
-        const pixelsPerLayer = Math.min(8_388_608, 12_582_912 / Math.max(1, plan.layers.length))
+        const hasSplit = plan.layers.some(layer => layer.interval || layer.nestedSplit)
+        const pixelsPerLayer = Math.min(8_388_608, (hasSplit ? 12_582_912 : 8_388_608) / Math.max(1, plan.layers.length))
         for (const [index, layer] of plan.layers.entries()) {
           if (!current()) return
           const b = layer.bounds

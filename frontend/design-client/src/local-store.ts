@@ -168,6 +168,11 @@ async function pruneRevisions(
   documentId: string,
   keep = LOCAL_REVISION_RETENTION,
 ) {
+  if (typeof store.openCursor !== 'function') {
+    const keys = (await request(store.getAllKeys(revisionRange(documentId)))) as IDBValidKey[]
+    for (const stale of keys.slice(0, Math.max(0, keys.length - keep))) store.delete(stale)
+    return
+  }
   const autoKeys: IDBValidKey[] = []
   await new Promise<void>((resolve, reject) => {
     const cursor = store.openCursor(revisionRange(documentId), 'next')
@@ -176,7 +181,9 @@ async function pruneRevisions(
       const row = cursor.result
       if (!row) { resolve(); return }
       const rec = row.value as LocalRevisionRecord
-      if (!rec.isMilestone && !rec.milestoneTitle) autoKeys.push(row.primaryKey)
+      if (!rec.isMilestone && !rec.milestoneTitle) {
+        autoKeys.push(row.primaryKey ?? [rec.documentId, rec.revision])
+      }
       row.continue()
     }
   })

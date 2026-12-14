@@ -105,7 +105,8 @@ test('Figma keeps its original detach behavior and does not register Sketch keys
   await dispatchEditorCommand(editor,'sketch-detach-all-contents')
   expect(state()).toBe(old)
   await dispatchEditorCommand(editor,'detach-instance')
-  expect(state().nodes[nested].instance).toBeUndefined()
+  expect(state().nodes[nested].instance?.componentId).toBe(ids.iconA)
+  expect(state().nodes[nested].instanceOrigin).toBeUndefined()
   expect(state().nodes[ids.a].instance).toBeUndefined()
 })
 

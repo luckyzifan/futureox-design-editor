@@ -120,6 +120,7 @@ pub(super) struct WorldEntries {
 impl WorldEntries {
     const NAME_BUCKET_BYTES: usize = size_of::<(String, u32)>() + 32;
 
+    #[allow(dead_code)]
     pub(super) fn with_capacity(entries: usize) -> Self {
         let by_id = HashMap::with_capacity(entries);
         Self {
@@ -278,10 +279,20 @@ mod tests {
             let copied = store.get(&key).unwrap();
             assert_eq!(copied.own_halo.to_bits(), expected.own_halo.to_bits());
             assert_eq!(copied.path_halo.to_bits(), expected.path_halo.to_bits());
-            assert_eq!((copied.depth, copied.max_depth, copied.own_fixed, copied.fixed_path), (3, 9, 6, 12));
+            assert_eq!(
+                (
+                    copied.depth,
+                    copied.max_depth,
+                    copied.own_fixed,
+                    copied.fixed_path
+                ),
+                (3, 9, 6, 12)
+            );
             match (bounds, copied.bounds) {
                 (Bounds::Unknown, Bounds::Unknown) | (Bounds::Empty, Bounds::Empty) => {}
-                (Bounds::Box(a), Bounds::Box(b)) => assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits)),
+                (Bounds::Box(a), Bounds::Box(b)) => {
+                    assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits))
+                }
                 _ => panic!("support lane changed its bound kind"),
             }
         }
@@ -290,7 +301,10 @@ mod tests {
         let live_bytes = store.bytes();
         store.retire("2");
         assert!(store.get("2").is_none());
-        assert!(matches!(store.project("2", Transform::default()), Bounds::Unknown));
+        assert!(matches!(
+            store.project("2", Transform::default()),
+            Bounds::Unknown
+        ));
         assert!(store.bytes() >= live_bytes);
         assert!(matches!(store.get("1").unwrap().bounds, Bounds::Empty));
     }

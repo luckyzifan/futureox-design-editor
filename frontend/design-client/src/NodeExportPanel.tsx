@@ -364,25 +364,29 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' && !(figmaMode && (format === 'svg' || format === 'pdf-vector')) ? setting : { ...setting, scale: 1 }
         const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const url=URL.createObjectURL(blob);urls.current.push(url)
+        if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
+        next.push({name,url,blob,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!rawAsset.fallback,tiff:format==='tiff',heic:format==='heic'})
         if(save === 'single'){
-          const saved = await saveSingleExport(name, blob, { title: en ? 'Export layer' : '导出图层' })
+          const saved = await saveSingleExport(name, blob, { title: en ? 'Export layer' : '导出图层', objectUrl: url })
           if (saved.status === 'cancelled') {
+            release()
             setMessage(en ? 'Export cancelled' : '导出已取消')
             return
           }
           if (saved.status !== 'ok') throw new Error(saved.message)
-          setRevealToken(saved.revealToken ?? null)
-          desktopPet.event('export')
-          setMessage(format === 'pdf-vector' && rawAsset.fallback
-            ? (en ? 'Saved as bitmap PDF to preserve this layer’s appearance.' : '已保存为位图 PDF，以保留图层外观。')
-            : saved.usedNativeDialog
-              ? (en ? `Saved ${saved.displayName}` : `已保存 ${saved.displayName}`)
-              : '已保存 1 个文件')
+          if (request.isCurrent()) {
+            setPreviews(next)
+            setRevealToken(saved.revealToken ?? null)
+            desktopPet.event('export')
+            setMessage(format === 'pdf-vector' && rawAsset.fallback
+              ? (en ? 'Saved as bitmap PDF to preserve this layer’s appearance.' : '已保存为位图 PDF，以保留图层外观。')
+              : saved.usedNativeDialog
+                ? (en ? `Saved ${saved.displayName}` : `已保存 ${saved.displayName}`)
+                : '已保存 1 个文件')
+          }
           return
         }
-        const url=URL.createObjectURL(blob);urls.current.push(url)
-        if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
-        next.push({name,url,blob,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!rawAsset.fallback,tiff:format==='tiff',heic:format==='heic'})
       }
       if(request.isCurrent()){
         desktopPet.event('export')
@@ -398,7 +402,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             setMessage(saved.message)
           } else {
             setRevealToken(saved.revealToken ?? null)
-            setMessage(en ? `Saved ${saved.savedCount} files to ${saved.directoryName}` : `已保存 ${saved.savedCount} 个文件到 ${saved.directoryName}`)
+            setMessage(saved.directoryName
+              ? (en ? `Saved ${saved.savedCount} files to ${saved.directoryName}` : `已保存 ${saved.savedCount} 个文件到 ${saved.directoryName}`)
+              : `已保存 ${saved.savedCount} 个文件`)
           }
         } else if (webpFallback) {
           setMessage(en ? `Generated ${next.length} files (lossy WebP unavailable; fell back to lossless)` : `已生成 ${next.length} 个文件（当前环境不支持有损 WebP，已回退为无损编码）`)

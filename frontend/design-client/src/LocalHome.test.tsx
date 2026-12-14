@@ -122,7 +122,7 @@ test('per-entry menu opens from the corner button and from right-click, then ope
  source={...source,ops:ops()};await render()
  await act(async()=>entryMenu('Alpha').click())
  expect(document.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe('文档操作 · Alpha')
- expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','重命名','创建副本','添加星标','移入回收站'])
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','在新标签页中打开','重命名','创建副本','添加星标','移入回收站'])
  await act(async()=>menuItem('打开').click())
  expect(source.open).toHaveBeenCalledWith('a');expect(home()).toBeNull()
  await act(async()=>root.render(<Harness/>));await act(async()=>button('首页').click());expect(home()).not.toBeNull()
@@ -165,6 +165,8 @@ test('the recent document menu focuses its first action, skips unavailable actio
  const press=async(key:string)=>act(async()=>document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{
   key,bubbles:true,cancelable:true,
  })))
+ await press('ArrowDown')
+ expect(document.activeElement).toBe(menuItem('在新标签页中打开'))
  await press('ArrowDown')
  expect(document.activeElement).toBe(menuItem('创建副本'))
  await press('End')
@@ -244,7 +246,7 @@ test('sort toggle reorders by name while staying on Home; entries without ops hi
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha'])
  source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true)};await act(async()=>root.render(<Harness/>))
  await act(async()=>entryMenu('Alpha').click())
- expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','添加星标'])
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','在新标签页中打开','添加星标'])
  expect(document.querySelector('[role="menuitem"]')?.textContent).not.toBe('重命名')
 })
 test('desktop workspace Home transitions from loading status to ready without alert banners',async()=>{

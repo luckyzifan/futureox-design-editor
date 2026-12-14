@@ -11,7 +11,7 @@ export async function recoverFailedTileRenderer(error:unknown, renderer:FailedRe
   const message=String(error)
   const lost=renderer?.driver.lost||/device lost|GPU device|has been lost|设备已丢失/i.test(message)
   if (!lost && isCompilerSpatialBudget(error)) return true
-  const allocation=/^(?:Error: )?(?:GPU 表面内存预算超限|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
+  const allocation=/^(?:Error: )?(?:GPU (?:表面内存预算超限|浮点图片内存预算超限)|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
   if(hasResidentDisplay&&renderer?.driver.abortFrameAndReleaseFilterScratch&&!lost&&allocation){
     try {await renderer.driver.abortFrameAndReleaseFilterScratch();return true}
     catch(abortError){invalidate();renderer.dispose();throw new Error('Resident GPU frame recovery failed',{cause:abortError})}

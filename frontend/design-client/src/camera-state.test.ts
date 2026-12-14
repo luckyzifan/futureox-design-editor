@@ -20,7 +20,7 @@ test('normalizes old camera hints to the supported zoom range', () => {
   expect(savedCamera(view)).toEqual(view)
   for (const value of [null, {}, { ...view, zoom: 0 }, { ...view, zoom: Infinity }, { ...view, x: NaN }, { ...view, y: '0' }]) expect(savedCamera(value)).toBeUndefined()
   expect(savedCamera({ ...view, zoom: 100 })?.zoom).toBe(100)
-  expect(savedCamera({ ...view, zoom: 0.0001 })?.zoom).toBe(.02)
+  expect(savedCamera({ ...view, zoom: 0.0001 })?.zoom).toBe(.01)
   expect(savedCamera({ ...view, zoom: 1000 })?.zoom).toBe(256)
 })
 test('a parked zoom does not open the editing graph', () => {

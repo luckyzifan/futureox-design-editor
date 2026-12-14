@@ -587,5 +587,5 @@ test('#2810.4 DesktopLeaveDialog, BatchRenameDialog, SketchDistributionDialog CS
   })
   const closeReviewBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Close comments"]')!
   await act(async () => { closeReviewBtn.click() })
-  expect(notifySpy).toHaveBeenCalledWith('Save or cancel the comment draft first.')
+  expect(notifySpy).toHaveBeenCalledWith('Save or cancel the comment draft first')
 })

@@ -251,15 +251,17 @@ test('instance appended after a later open page mask chain breaks the chain and 
 
   // Now create an open sibling mask chain at (10, 55) on page.children AFTER mainId.
   const maskShape = node('rectangle', 10, 55, 80, 30)
+  maskShape.mask = true
+  maskShape.maskType = 'alpha'
+  maskShape.maskChain = 'start'
   const maskedShape = node('rectangle', 10, 55, 160, 30)
   maskedShape.fills = [paint('#ef4444')]
   editor.change('添加页面蒙版对', (d) => {
+    d.schemaVersion = Math.max(d.schemaVersion, 4) as typeof d.schemaVersion
     d.nodes[maskShape.id] = maskShape
     d.nodes[maskedShape.id] = maskedShape
     d.pages[0].children.push(maskShape.id, maskedShape.id)
   })
-  editor.select([maskShape.id, maskedShape.id])
-  await dispatchEditorCommand(editor, 'mask-selection')
 
   // Insert an instance of mainId onto page.children at (122, 102):
   // mainId has maskChain === undefined, so the instance itself must carry and retain maskChain: 'break'.

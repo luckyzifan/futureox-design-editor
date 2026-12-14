@@ -73,8 +73,8 @@ test('pasting a video fill preserves original local media and promotes the desti
   source.schemaVersion = 34
   original.fills = [{
     ...paint('#112233', 'image'),
-    video: 'data:video/webm;base64,GkXfowAAAAAA',
-    image: 'data:image/png;base64,iVBORw0KGgo=',
+    video: 'data:video/webm;base64,GkXfo59Cggh3ZWJt',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   }]
   source.nodes[original.id] = original
   source.pages[0].children.push(original.id)

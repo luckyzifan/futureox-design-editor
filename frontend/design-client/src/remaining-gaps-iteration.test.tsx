@@ -190,8 +190,9 @@ describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
       expect(bakedGroup.kind).toBe('group')
       expect(bakedGroup.children).toHaveLength(4)
       expect(bakedGroup.children.every(cid => editor.state.doc.nodes[cid].repeat === undefined)).toBe(true)
-      expect(editor.state.doc.nodes[bakedGroup.children[0]].transform[4]).toBeCloseTo(10, 5)
-      expect(editor.state.doc.nodes[bakedGroup.children[3]].transform[4]).toBeCloseTo(10 + 32 * 3, 5)
+      expect(bakedGroup.transform[4]).toBeCloseTo(10, 5)
+      expect(editor.state.doc.nodes[bakedGroup.children[0]].transform[4]).toBeCloseTo(0, 5)
+      expect(editor.state.doc.nodes[bakedGroup.children[3]].transform[4]).toBeCloseTo(32 * 3, 5)
 
       // Once baked, .sketch export succeeds!
       const sketchBytes = export_sketch_json(JSON.stringify(editor.state.doc))

@@ -162,7 +162,7 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const chinese = itemLabels(await openInsert())
   expect(chinese).toEqual([
     '画框', '图形', '分区', '切片', '交互', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
-    '图片…', '设备与尺寸预设…',
+    '图片…', '批量置入图片… (⇧⌘K)', '设备与尺寸预设…',
   ])
   const pencil = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => entry.textContent === '铅笔')!
   expect(pencil.getAttribute('aria-checked')).toBe('false')
@@ -172,9 +172,9 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
   const width = document.querySelector<HTMLInputElement>('.pencil-controls [aria-label="笔宽"]')
-  const color = document.querySelector<HTMLInputElement>('.pencil-controls [aria-label="画笔颜色"]')
+  const color = document.querySelector<HTMLElement>('.pencil-controls [aria-label="画笔颜色"]')
   expect(width?.getAttribute('aria-valuenow')).toBe('3.5')
-  expect(color?.value).toBe('#112233')
+  expect(color?.dataset.color).toBe('#112233')
   await act(async () => {
     width!.focus()
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(width, '6')
@@ -236,7 +236,7 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const english = itemLabels(englishMenu!)
   expect(english).toEqual([
     'Frame', 'Graphic', 'Section', 'Slice', 'Interaction', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Line', 'Arrow', 'Polygon', 'Star', 'Pen', 'Pencil', 'Text',
-    'Image…', 'Device and size presets…',
+    'Image…', 'Place images… (⇧⌘K)', 'Device and size presets…',
   ])
   const pencilEn = [...englishMenu!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => entry.textContent === 'Pencil')!
   await act(async () => pencilEn.click())

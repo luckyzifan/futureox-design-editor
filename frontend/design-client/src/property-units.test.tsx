@@ -18,7 +18,9 @@ function fixture() {
   lens.effects = [{ ...effect('glass'), radius: 1.5, glass: { depth: 8, refraction: .5, dispersion: .2, lightAngle: 45, lightIntensity: .5 } }]
   frame.children = [lens.id]; doc.nodes = { [frame.id]: frame, [lens.id]: lens }; doc.pages[0].children = [frame.id]
   doc.schemaVersion = 5; validateDocument(doc)
-  const editor = new Editor(doc); editors.push(editor); editor.select([frame.id]); expect(editor.scaleSelection(2)).toBe(true); editor.select([lens.id])
+  const editor = new Editor(doc); editors.push(editor)
+  editor.updateProperties([frame.id], n => { n.transform = [2, 0, 0, 2, 5704, 96] })
+  editor.select([lens.id])
   return { editor, frame, lens }
 }
 test('live Figma child X/Y/W/H/radii/glass numbers are displayed without changing native fields', () => {

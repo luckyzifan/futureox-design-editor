@@ -325,8 +325,7 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.value).toBe('1x')
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.disabled).toBe(true)
 
-  // Exported SVG has 139x110 intrinsic dimensions and filename without @2x.
-  const previewBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '预览并导出此图层')!
+  const previewBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '导出 QA Slice')!
   await act(async () => {
     previewBtn.click()
   })
@@ -334,7 +333,8 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
     await vi.waitFor(() => expect(blobs).toHaveLength(1))
   })
   const svg = await blobs[0].text()
-  expect(svg).toMatch(/width="139" height="110" viewBox="10 20 139 110"/)
+  expect(svg).toMatch(/width="139" height="110" viewBox="0 0 139 110"/)
+  expect(svg).toContain('transform="translate(-10 -20)"')
   expect(svg).not.toContain('width="278"')
   expect(document.querySelector<HTMLAnchorElement>('.node-export-preview a')?.download).toBe('QA Slice.svg')
 

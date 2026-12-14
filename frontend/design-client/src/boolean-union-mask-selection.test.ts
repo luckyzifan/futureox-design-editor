@@ -73,7 +73,8 @@ test('#1461: Figma mask-selection clips upper red boolean union by lower gray el
     await dispatchEditorCommand(editor, 'mask-selection')
     const afterMask = editor.authoredDocument
     expect(editor.state.message).toBe('用作蒙版')
-    expect(afterMask.pages[0].children).toEqual([maskEllipse.id, unionId])
+    expect(afterMask.pages[0].children).toHaveLength(1)
+    expect(afterMask.nodes[afterMask.pages[0].children[0]].children).toEqual([maskEllipse.id, unionId])
     expect(afterMask.nodes[maskEllipse.id]).toMatchObject({
       mask: true,
       maskType: 'alpha',
@@ -130,7 +131,8 @@ test('#1461: Figma bottom-up rule uses lower boolean union as alpha mask when gr
 
     await dispatchEditorCommand(editor, 'mask-selection')
     const afterMask = editor.authoredDocument
-    expect(afterMask.pages[0].children).toEqual([unionId, upperEllipse.id])
+    expect(afterMask.pages[0].children).toHaveLength(1)
+    expect(afterMask.nodes[afterMask.pages[0].children[0]].children).toEqual([unionId, upperEllipse.id])
     expect(afterMask.nodes[unionId]).toMatchObject({
       booleanOperation: 'union',
       mask: true,

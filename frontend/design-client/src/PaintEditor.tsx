@@ -694,8 +694,9 @@ export function PaintEditor({
             title={GIF_FIRST_FRAME_RULE}
             hidden
             onChange={async (e) => {
-              const f = e.currentTarget.files?.[0]
-              e.currentTarget.value = ''
+              const input = e?.currentTarget ?? (e as { target?: HTMLInputElement } | undefined)?.target
+              const f = input?.files?.[0]
+              if (input) input.value = ''
               if (f) {
                 setImageError('')
                 const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page

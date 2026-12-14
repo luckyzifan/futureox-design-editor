@@ -1866,8 +1866,8 @@ fieldset.dialog-card > legend + * {
 .alignment-more > div {
   z-index: 43;
 }
-/* Top-Layer popovers beyond the base list, including the Nomi settings sheet. */
-body:has(:is(.modal-backdrop, .feature-backdrop, .settings-backdrop, .frame-preset-backdrop, .sketch-grid-backdrop, .nomi-settings-backdrop)) :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-context-menu, .figma-shared-style-popover, .page-menu) {
+/* Body-portaled popovers and floating menus stay above modal backdrops without document-wide body:has(...) recalc. */
+body > :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-context-menu, .figma-shared-style-popover, .page-menu) {
   z-index: 1600;
 }
 

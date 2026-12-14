@@ -83,7 +83,7 @@ test('existing ViewControls and unified dialog share values bidirectionally and 
   expect(zoomed.zoom).toBeLessThan(editor.state.view.zoom)
   expect(JSON.parse(localStorage.getItem(SETTINGS_PREFERENCE_KEY)!)).not.toHaveProperty('scrollWheelZoom')
   await act(async () => button('完成').click())
-  const smartSnap = [...mount.querySelectorAll('label')].find(item => item.textContent?.trim() === '智能吸附')!.querySelector<HTMLInputElement>('input')!
+  const smartSnap = [...mount.querySelectorAll('label')].find(item => ['智能吸附', '吸附几何图形'].includes(item.textContent?.trim() ?? ''))!.querySelector<HTMLInputElement>('input')!
   await act(async () => smartSnap.click())
   await act(async () => mount.querySelector<HTMLInputElement>('input[aria-label="滚轮围绕鼠标缩放"]')!.click())
   expect(editor.state.snap).toBe(false); expect(editor.state.scrollWheelZoom).toBe(false)

@@ -21,6 +21,7 @@ type Props = {
   styleDescription?: string
   openOnCreate: boolean
   onOpened: () => void
+  editing?: boolean
   readout?: LiveBlur
   onEdit?: (editing: boolean) => void
   onChange: (label: string, apply: (effect: Effect) => void) => void
@@ -30,7 +31,7 @@ type Props = {
 
 export function BlurEffectPanel({
   effect, layer, label, sketchModes, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
-  onOpened, readout, onEdit, onChange, actions, fillNotice,
+  onOpened, editing, readout, onEdit, onChange, actions, fillNotice,
 }: Props) {
   const { tr, locale } = usePropertyText()
   const id = useId()
@@ -45,6 +46,17 @@ export function BlurEffectPanel({
   const gradient = effect.gradientBlur
   const hasHandles = effect.visible && !!(gradient || zoom)
   const hadHandles = useRef(false)
+  const wasEditing = useRef(false)
+
+  useEffect(() => {
+    if (editing) {
+      wasEditing.current = true
+    } else if (wasEditing.current) {
+      wasEditing.current = false
+      hadHandles.current = false
+      if (hasHandles) setOpen(false)
+    }
+  }, [editing, hasHandles])
 
   useEffect(() => () => {
     if (hadHandles.current) edit.current?.(false)
@@ -60,6 +72,7 @@ export function BlurEffectPanel({
   useEffect(() => {
     if (hadHandles.current !== (open && hasHandles)) {
       hadHandles.current = open && hasHandles
+      if (!hadHandles.current) wasEditing.current = false
       edit.current?.(hadHandles.current)
     }
   }, [open, hasHandles])

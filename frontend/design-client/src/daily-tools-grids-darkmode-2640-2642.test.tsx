@@ -228,7 +228,7 @@ describe('#2640: Batch Rename, Eyedropper, and Zoom Tool', () => {
     // English locale: no Chinese status or notification leakage
     interfacePreference.set({ locale: 'en' })
     const enPick = pickSelectionColor(editor)
-    expect(editor.state.message).toMatch(/Click canvas to sample color/)
+    expect(editor.state.message).toMatch(/Click (?:or drag )?canvas to sample color/)
     expect(editor.state.message).not.toMatch(/[\u4e00-\u9fff]/)
     acceptCanvasColor(editor, '#ff0055')
     await enPick

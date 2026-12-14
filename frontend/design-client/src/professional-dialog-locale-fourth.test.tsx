@@ -78,7 +78,7 @@ test('preset validation error switches presentation but never creates or clears 
 })
 
 test('preset default authored name stays unchanged and close restores external focus across locale',async()=>{
-  await act(async()=>root.render(<FramePresetPanel editor={editor} onClose={close}/>));const name=field('自定义画板名称')!;await locale('en');expect(field('Custom frame name')).toBe(name);expect(name.value).toBe('自定义画板');await locale('zh-CN');expect(field('自定义画板名称')).toBe(name);await act(async()=>root.render(null));expect(document.activeElement).toBe(document.getElementById('trigger'));expect(document.getElementById('mount')!.hasAttribute('inert')).toBe(false);
+  await act(async()=>root.render(<FramePresetPanel editor={editor} onClose={close}/>));const name=field('自定义画板名称')!;await locale('en');expect(field('Custom frame name')).toBe(name);expect(name.value).toBe('Custom frame');await locale('zh-CN');expect(field('自定义画板名称')).toBe(name);expect(name.value).toBe('自定义画板');await act(async()=>root.render(null));expect(document.activeElement).toBe(document.getElementById('trigger'));expect(document.getElementById('mount')!.hasAttribute('inert')).toBe(false);
 })
 
 

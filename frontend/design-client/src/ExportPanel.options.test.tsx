@@ -37,7 +37,7 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
     expect(document.querySelector('a')?.download).toMatch(/\.svgz$/)
     expect(document.querySelector('[role="status"]')?.textContent).toContain('有损舍入')
     const rows = canvasActions(editor).snapshot().rows.filter(row => row.actionCode === CanvasAction.export && row.actionPhase === 2)
-    expect(rows.at(-1)).toMatchObject({ commandCode: 355, actionOutcome: ActionOutcome.observed, committedChanged: 0 })
+    expect(rows.at(-1)).toMatchObject({ commandCode: 356, actionOutcome: ActionOutcome.observed, committedChanged: 0 })
     expect(JSON.stringify(rows)).not.toContain(shape.text)
   } finally { await act(async () => root.unmount()); editor.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); dom.window.close() }
 })

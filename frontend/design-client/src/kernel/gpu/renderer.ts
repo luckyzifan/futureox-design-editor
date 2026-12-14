@@ -940,7 +940,7 @@ export class GpuRenderer {
           }catch(error){
             // An optional preflight cannot buy more residency. Ordinary
             // rendering still owns budget failure and invalid-source errors.
-            if(!(error instanceof Error)||!/^GPU (?:表面内存预算超限|浮点图片内存预算超限)/.test(error.message))throw error
+            if(!(error instanceof Error)||!(/^GPU (?:表面内存预算超限|浮点图片内存预算超限)|^Decoded image budget exceeded|^Invalid PNG row upload dimensions/.test(error.message)))throw error
           }
         }
       }
@@ -2368,7 +2368,8 @@ export class GpuRenderer {
   private sourceSrgbImage(p: GpuPaint, level: number): Surface | undefined { return imageAtlasOps.sourceSrgbImage.call(this as unknown as GpuRendererHost, p, level) }
   private sourceBitmapGrid(n: GpuNode, p: GpuPaint, windowAxes?: { values: Float32Array; key: unknown[] }) { return imageAtlasOps.sourceBitmapGrid.call(this as unknown as GpuRendererHost, n, p, windowAxes) }
   private pngSparseGrid(n: GpuNode, p: GpuPaint, dims: [number, number], axes: Float32Array, windowKey: unknown[]) { return imageAtlasOps.pngSparseGrid.call(this as unknown as GpuRendererHost, n, p, dims, axes, windowKey) }
-  private sourceImagePaint(n: GpuNode, p: GpuPaint) { return imageAtlasOps.sourceImagePaint.call(this as unknown as GpuRendererHost, n, p) }
+  private canFallbackFromWholeImage(error: unknown): boolean { return imageAtlasOps.canFallbackFromWholeImage.call(this as unknown as GpuRendererHost, error) }
+  private sourceImagePaint(n: GpuNode, p: GpuPaint, deferPressure = false) { return imageAtlasOps.sourceImagePaint.call(this as unknown as GpuRendererHost, n, p, deferPressure) }
   private currentImageResidency(scene: GpuScene) {
     // Image ownership is independent of the filter implementation. A regional
     // packet can omit an immutable document image and need it again on the next
@@ -2961,9 +2962,10 @@ export class GpuRenderer {
     const originFor = (): [number, number] =>
       intoAtlas ? (this.imageOrigins.get(this.imageKey(uri, level, true, p.adjust)) ?? [0, 0]) : [0, 0]
     const raw = this.driver.managed && !intoAtlas ? this.sourceSrgbImage(p, level) : undefined
+    const deferPressure = Boolean(this.driver.checkpoint)
     let window: ReturnType<GpuRenderer['sourceImagePaint']>
     if (!raw && this.driver.managed && !intoAtlas) {
-      try { window = this.sourceImagePaint(n, p) }
+      try { window = this.sourceImagePaint(n, p, deferPressure) }
       catch (error) {
         if (!(error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
           throw error
@@ -2972,7 +2974,7 @@ export class GpuRenderer {
         const neededBytes = renderBudgetDiagnostic(error)?.requestedBytes ?? 256 * 1024 * 1024
         return this.reclaimScratch(Math.min(this.frameBudget, Math.max(64 * 1024 * 1024, neededBytes))).then(() => {
           this.checkFrameCurrent()
-          const retried = this.sourceImagePaint(n, p)
+          const retried = this.sourceImagePaint(n, p, false)
           if (retried) return this.paint(n, p, mask, retried.image, true, retried.field)
           const sample = this.sampleIndex ?? 4
           if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
@@ -3009,8 +3011,20 @@ export class GpuRenderer {
       return this.paintImageFieldRegions(n, p, mask, image, level, origin)
     }
     if (raw) return finishBounded(raw)
-    const admitted = this.admitImageFor(uri, level, intoAtlas, p.adjust, [mask])
-    return admitted instanceof Promise ? admitted.then(finishBounded) : finishBounded(admitted)
+    const recoverFromAdmitBudget = (error: unknown) => {
+      if (!deferPressure || !this.driver.managed || intoAtlas || !this.canFallbackFromWholeImage(error)) throw error
+      const fallback = this.sourceImagePaint(n, p, false)
+      if (fallback) return this.paint(n, p, mask, fallback.image, true, fallback.field)
+      throw error
+    }
+    try {
+      const admitted = this.admitImageFor(uri, level, intoAtlas, p.adjust, [mask])
+      return admitted instanceof Promise
+        ? admitted.then(finishBounded, recoverFromAdmitBudget)
+        : finishBounded(admitted)
+    } catch (error) {
+      return recoverFromAdmitBudget(error)
+    }
   }
   private async paintWithCooperativeGradient(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface> {
     const sample=this.sampleIndex??4,source=n.previewSource||n
@@ -3292,9 +3306,10 @@ export class GpuRenderer {
       imageLevel = this.imageLevel(n, p)
       const external=material?undefined:this.sourceBitmapGrid(n,p)
       const raw=material||external?.image||this.sourceSrgbImage(p,imageLevel)
+      const deferPressure = Boolean(admit && this.driver.checkpoint)
       let window: ReturnType<GpuRenderer['sourceImagePaint']>
       if (!raw) {
-        try { window = this.sourceImagePaint(n, p) }
+        try { window = this.sourceImagePaint(n, p, deferPressure) }
         catch (error) {
           if (!(admit && error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
             throw error
@@ -3303,7 +3318,7 @@ export class GpuRenderer {
           const neededBytes = renderBudgetDiagnostic(error)?.requestedBytes ?? 256 * 1024 * 1024
           return this.reclaimScratch(Math.min(this.frameBudget, Math.max(64 * 1024 * 1024, neededBytes))).then(() => {
             this.checkFrameCurrent()
-            const retried = this.sourceImagePaint(n, p)
+            const retried = this.sourceImagePaint(n, p, false)
             windowedImage = !!(material || external || retried)
             if (external) parameterField = external.field
             if (retried) parameterField = retried.field
@@ -3321,8 +3336,24 @@ export class GpuRenderer {
       const immediate = raw || window?.image
       if (immediate) return completePaint(immediate)
       if (admit) {
-        const admitted = this.admitImageFor(uri, imageLevel, intoAtlas, p.adjust, [mask])
-        return admitted instanceof Promise ? admitted.then(completePaint) : completePaint(admitted)
+        const recoverFromAdmitBudget = (error: unknown) => {
+          if (!deferPressure || !this.canFallbackFromWholeImage(error)) throw error
+          const fallback = this.sourceImagePaint(n, p, false)
+          if (fallback) {
+            windowedImage = true
+            parameterField = fallback.field
+            return completePaint(fallback.image)
+          }
+          throw error
+        }
+        try {
+          const admitted = this.admitImageFor(uri, imageLevel, intoAtlas, p.adjust, [mask])
+          return admitted instanceof Promise
+            ? admitted.then(completePaint, recoverFromAdmitBudget)
+            : completePaint(admitted)
+        } catch (error) {
+          return recoverFromAdmitBudget(error)
+        }
       }
       return completePaint(this.imageFor(uri, imageLevel, intoAtlas, p.adjust))
     }
@@ -5839,7 +5870,12 @@ export class GpuRenderer {
     const paint = { ...fills[0] }, node = { ...n, rect: region, fills: [paint] }
     this.sampleIndex = sample
     const level = this.imageLevel(node, paint), intoAtlas = this.imageAtlas
-    const image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     // Atlas partial writes deliberately carry no whole-texture finite proof.
     // Nonfinite or unknown uploads must keep integerSample's NaN-neighbour path.
     if (image.texture.finitePixels !== true || !exactBlendLattice([image.rect])) return
@@ -5873,7 +5909,12 @@ export class GpuRenderer {
         !this.filterSourceSupported(n) || !fullSampleCoverage(n.fill, this.scene.curves, input)) return
     const fills = n.fills.filter(p => p.visible), paint = fills[0]
     if (fills.length !== 1 || paint.kind !== 'image' || paint.blend !== 'normal' || paint.opacity !== 1) return
-    const image = this.imageFor(paint.image || '', 0, this.imageAtlas, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image || '', 0, this.imageAtlas, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     if (image.texture.finitePixels !== true || !exactBlendLattice([input, output, image.rect])) return
     const origin = this.imageAtlas
       ? this.imageOrigins.get(this.imageKey(paint.image || '', 0, true, paint.adjust)) ?? [0, 0]
@@ -5917,7 +5958,13 @@ export class GpuRenderer {
         !fullSampleCoverage(n.fill,this.scene.curves,input))return
     const fills=n.fills.filter(p=>p.visible),paint=fills[0]
     if(fills.length!==1 || paint.kind!=='image' || paint.blend!=='normal' || paint.opacity!==1)return
-    const image=this.imageFor(paint.image||'',0,this.imageAtlas,paint.adjust),range=this.driver.imageTableRange(image.texture)
+    let image: Surface
+    try { image = this.imageFor(paint.image||'',0,this.imageAtlas,paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
+    const range=this.driver.imageTableRange(image.texture)
     // The narrow display sampler uses the original four coordinate phases.
     // Do not build the exact interpolation table only to bypass it afterwards.
     if (this.driver.usesDisplayImageSource?.(image.texture)) return
@@ -6135,7 +6182,12 @@ export class GpuRenderer {
     // The sampled image owns a complete upload certificate. Four positive
     // coverage/opacity samples remain bounded; HDR and unknown uploads keep
     // the original operator rather than borrow this SDR prefix arithmetic.
-    const image=this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     const range=this.driver.immutableImageRange(image.texture)
     if(!range?.unitAlpha||range.maximum.length!==4||
       !range.maximum.every(v=>Number.isInteger(v)&&v>=0&&v<=127))return
@@ -8455,7 +8507,7 @@ export class GpuRenderer {
         // immutable uploads; complete source keys still decide every reuse.
         cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message===KERNEL_ERROR_CODES.PREVIEW_CANCELLED
       }
-      if (scene.sequentialDisplay && isRecoverablePreviewBudget(error, this.driver.lost))
+      if (scene.sequentialDisplay && (isRecoverablePreviewBudget(error, this.driver.lost) || this.canFallbackFromWholeImage(error)))
         throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED, { cause: error })
       throw error
     } finally {

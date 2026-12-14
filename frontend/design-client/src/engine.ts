@@ -2364,7 +2364,6 @@ export class Editor {
     const live = (id: string) => !liveParents || !!interactivePath(this.state.doc, this.state.page, repeatSourceId(d, id), false, liveParents).length
     // Exclusions depend on the query point and density; topology and world
     // matrices depend only on the immutable document, not the camera.
-    const excluded = new Map<string, boolean>()
     const context = this.pickContext(d), {parents} = context
     const rendered = context.parents.hasSketchMasks ? (context.maskScene ??= sketchMaskScene(d)) : d
     const {parents: renderParents, matrices} = this.pickContext(rendered)
@@ -2379,45 +2378,61 @@ export class Editor {
       matrices.set(id, matrix)
       return matrix
     }
-    const blocks = (id: string): boolean => {
-      const cached = excluded.get(id)
+    const clippedCache = new Map<string, boolean>()
+    const maskedCache = new Map<string, boolean>()
+    // Group/text constraints retain their existing bounding-shape proxy here;
+    // full text/group mask alpha requires a separate compositing contract.
+    const legacyShape = (n: DesignNode) => !n.network && (n.kind === 'group' || n.kind === 'text')
+    const clipsDescendants = (id: string): boolean => {
+      const cached = clippedCache.get(id)
       if (cached !== undefined) return cached
       const a = rendered.nodes[id]
-      const parentId = renderParents.get(id)
-      const parent = parentId ? rendered.nodes[parentId] : undefined
-      const mask = parent ? maskChild(rendered, parent) : undefined
-      // Group/text constraints retain their existing bounding-shape proxy here;
-      // full text/group mask alpha requires a separate compositing contract.
-      const legacyShape = (n: DesignNode) => !n.network && (n.kind === 'group' || n.kind === 'text')
       const clipped =
-        a.clip &&
+        !!a?.clip &&
         (legacyShape(a)
           ? !contains(
               { x: 0, y: 0, width: a.width, height: a.height },
               apply(inverse(matrixFor(id)), p),
             )
           : !kernelFillWorld(a, p, matrixFor(id), viewZoom))
+      clippedCache.set(id, clipped)
+      return clipped
+    }
+    const maskedBySibling = (id: string): boolean => {
+      const cached = maskedCache.get(id)
+      if (cached !== undefined) return cached
+      const parentId = renderParents.get(id)
+      const parent = parentId ? rendered.nodes[parentId] : undefined
+      const mask = parent ? maskChild(rendered, parent) : undefined
       // A mask owns only the siblings above it until `Ignore Underlying Mask`.
       // The old whole-container test also clipped siblings below the mask.
-      const maskedByParent = (() => {
-        if (!parent || !mask) return false
-        const at = parent.children.indexOf(id), maskAt = parent.children.indexOf(mask.id)
-        if (at <= maskAt) return false
-        const breakAt = parent.children.findIndex((child, index) =>
-          index > maskAt && rendered.nodes[child]?.maskChain === 'break')
-        return breakAt < 0 || at < breakAt
-      })()
+      if (!parent || !mask) {
+        maskedCache.set(id, false)
+        return false
+      }
+      const at = parent.children.indexOf(id), maskAt = parent.children.indexOf(mask.id)
+      if (at < maskAt) {
+        maskedCache.set(id, false)
+        return false
+      }
+      if (at === maskAt) {
+        const emptySelf = (deep || mask.locked || !!mask.instanceOrigin || mask.maskChain !== undefined) &&
+          (mask.opacity <= 0 || isEmptyLeafAlphaMask(mask))
+        maskedCache.set(id, emptySelf)
+        return emptySelf
+      }
+      const breakAt = parent.children.findIndex((child, index) =>
+        index > maskAt && rendered.nodes[child]?.maskChain === 'break')
+      const maskedByParent = breakAt < 0 || at < breakAt
       const masked =
-        !clipped &&
         maskedByParent &&
-        (mask!.opacity <= 0 ||
-          isEmptyLeafAlphaMask(mask!) ||
-          (legacyShape(mask!)
-            ? !pointInContours(apply(inverse(matrixFor(mask!.id)), p), contours(mask!))
-            : !kernelFillWorld(mask!, p, matrixFor(mask!.id), viewZoom)))
-      const result = clipped || masked
-      excluded.set(id, result)
-      return result
+        (mask.opacity <= 0 ||
+          isEmptyLeafAlphaMask(mask) ||
+          (legacyShape(mask)
+            ? !pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
+            : !kernelFillWorld(mask, p, matrixFor(mask.id), viewZoom)))
+      maskedCache.set(id, masked)
+      return masked
     }
     let hovered: SceneEntry | undefined, hoverOwner: string | undefined
     const owner = (entry: SceneEntry) => entry.ancestors.find(id => d.nodes[id].kind === 'frame') ||
@@ -2436,14 +2451,16 @@ export class Editor {
         if (!e.ancestors.includes(hovered.id) && area(e) >= area(hovered)) continue
       }
       if (rendered === d) {
-        if (e.ancestors.some(blocks)) continue
+        if (maskedBySibling(e.id) || e.ancestors.some(a => clipsDescendants(a) || maskedBySibling(a))) continue
       } else {
+        if (maskedBySibling(e.id)) continue
         let ancestor = renderParents.get(e.id)
-        while (ancestor && rendered.nodes[ancestor] && !blocks(ancestor)) ancestor = renderParents.get(ancestor)
+        while (ancestor && rendered.nodes[ancestor] && !clipsDescendants(ancestor) && !maskedBySibling(ancestor))
+          ancestor = renderParents.get(ancestor)
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && n.mask && !n.locked && n.maskChain === undefined &&
+      if (!onTarget && !deep && n.mask && !n.locked && !n.instanceOrigin && n.maskChain === undefined &&
           (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
         // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
         // its mask group must stay reselectable from the canvas after a
@@ -3086,7 +3103,12 @@ export class Editor {
     if (result.status !== 'committed') return false
     if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === p.id)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
     this.set({ page: p.id })
-    return ownsDocument() && this.state.page === p.id
+    if (ownsDocument() && this.state.page === p.id) {
+      const entry = this.undoStack.at(-1)
+      if (entry) entry.afterPage = p.id
+      return true
+    }
+    return false
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3138,7 +3160,12 @@ export class Editor {
     if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === copied.id) ||
         !this.state.doc.pages.some(page => page.id === target)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
     if (this.state.page !== target) this.set({ page: target })
-    return ownsDocument() && this.state.page === target
+    if (ownsDocument() && this.state.page === target) {
+      const entry = this.undoStack.at(-1)
+      if (entry) entry.afterPage = target
+      return true
+    }
+    return false
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3167,7 +3194,14 @@ export class Editor {
     )
     if (result.status !== 'committed') return false
     if (!ownsDocument()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    if (this.state.page === page) this.set({ page: userPages(this.state.doc)[0].id })
+    if (this.state.page === page) {
+      const nextPage = userPages(this.state.doc)[0].id
+      this.set({ page: nextPage })
+      if (ownsDocument() && this.state.page === nextPage) {
+        const entry = this.undoStack.at(-1)
+        if (entry) entry.afterPage = nextPage
+      }
+    }
     return ownsDocument()
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
@@ -3641,7 +3675,9 @@ export class Editor {
       const n = before.nodes[id]
       return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id)
     })
-    const multiFrames = !replace && !selectedContainers ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
+    const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id))
+    const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
+      ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
     const targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
       : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
     if(!targets.length){

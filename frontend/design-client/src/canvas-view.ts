@@ -47,7 +47,7 @@ export function sameLiveGeometry(a: LiveGeometry | null, b: LiveGeometry | null)
   if (keys.length !== Object.keys(b.patches).length) return false
   return keys.every(id => {
     const x = a.patches[id], y = b.patches[id]
-    if (!x) return false
+    if (!x || !y) return false
     return (x.transform === y.transform ||
         (!!x.transform && !!y.transform && x.transform.every((value, index) => value === y.transform![index]))) &&
       x.width === y.width && x.height === y.height

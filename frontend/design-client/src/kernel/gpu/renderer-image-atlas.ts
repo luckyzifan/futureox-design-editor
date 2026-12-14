@@ -3,6 +3,7 @@ import { sourceBitmap } from '../../source-bitmap'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import type { ImageAdjust } from '../../model'
 import { pngSourceDimensions, sourceBitmapDimensions } from '../image-row-source'
+import { isFloatImageBudgetError } from './display-budget'
 import { gpuDiagnosticsEnabled, recordGpuDiagnostic } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { SurfaceAllocationSite, surfaceAllocationTag } from '../../../../design-desktop/src/render-surface-ledger.mjs'
 import { exactFilterKey } from './horizontal-filter-cache'
@@ -11,7 +12,7 @@ import { linearImageDimensionsSupported } from './linear-image-rows'
 import { compactSourceAxes, hostedDenseByteFrame, readDenseSourceGrid, readDenseSourceGridBytes, readSourceGrid, readSourceWindow } from './source-bitmap-grid'
 import { copySourceWindow, sourceImageWindow } from './source-image-window'
 import {ATLAS_MAX_IMAGE, ATLAS_PAD, ATLAS_SIDE, mipLevelsFor, type AtlasPage, type Surface, type GpuRendererHost } from './renderer-surface-math'
-import { rect, type GpuNode, type GpuPaint, type Texture } from './types'
+import { rect, type GpuNode, type GpuPaint, type Rect, type Texture } from './types'
 export function staticImageSourceDescriptor(this: GpuRendererHost, uri: string, level: number, intoAtlas: boolean, adjust?: ImageAdjust) {
     if (import.meta.env.VITE_DESIGN_STATIC_IMAGE_BLUR_CACHE !== '1' || level !== 0 || intoAtlas ||
       this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.displayMath) return
@@ -377,76 +378,142 @@ export function pngSparseGrid(this: GpuRendererHost, n:GpuNode,p:GpuPaint,dims:[
     this.imageAxes.set(field.texture,true)
     return {image,field}
   }
-export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint) {
+export function canFallbackFromWholeImage(this: GpuRendererHost, error: unknown): boolean {
+    if (isFloatImageBudgetError(error)) return true
+    if (this.driver.name !== 'webgpu' || this.outputFrame?.present !== true || this.outputFrame.readback || this.scene?.softwareRaster)
+      return false
+    const message = error instanceof Error ? error.message : String(error)
+    return /^Decoded image budget exceeded|^Invalid PNG row upload dimensions/.test(message)
+  }
+export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,deferPressure=false) {
     if(!this.driver.managed||this.driver.hdr||this.driver.displayMath||
         !p.image||!this.managedImageLoader||!this.driver.uploadParameters||!this.driver.uploadLinear||
         this.scene.compactImageFields===false||this.imageAtlas)return
-    const uri=p.image,fullKey=this.imageKey(uri,0,false,p.adjust)
+    const uri=p.image
     const coherentWindow=this.scene.coherentSamples&&!this.filterImageFields&&this.sampleIndex!==undefined&&this.sampleIndex<=3
     const displayWindow=this.driver.name==='webgpu'&&this.outputFrame?.present===true&&!this.outputFrame.readback&&
       !this.scene.softwareRaster
     const sourceRef=displayWindow?sourceBitmap(uri):undefined
-    const sizeHint:[number,number]|undefined=!coherentWindow&&displayWindow
-      ? sourceRef?[sourceRef.width,sourceRef.height]:pngSourceDimensions(uri) : undefined
+    const isStreamablePng=!!sourceRef||uri.startsWith('data:image/png;base64,')
     const limit=this.driver.sourceImageLimit||16384
-    const needsWindow=(width:number,height:number)=>width*height*16>this.frameBudget||width>limit||height>limit||
-      (displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))&&!linearImageDimensionsSupported(width,height))
-    if((!coherentWindow&&(!sizeHint||!needsWindow(...sizeHint)))||this.imageLevel(n,p)!==0)return
-    if(this.images.has(fullKey)&&this.bytes<this.frameBudget/2)return
+    const mipDims=(width:number,height:number,steps:number):[number,number]=>{
+      for(let step=0;step<steps&&(width>1||height>1);step++){width=(width+1)>>1;height=(height+1)>>1}
+      return [Math.max(1,width),Math.max(1,height)]
+    }
+    const level=this.imageLevel(n,p)
+    if(level!==0&&!displayWindow)return
+    const sizeHint:[number,number]|undefined=!coherentWindow&&displayWindow
+      ? (this.imageDims.get(uri)??(sourceRef?[sourceRef.width,sourceRef.height]:(sourceBitmapDimensions(uri)??pngSourceDimensions(uri)))) : undefined
+    const canStreamNativeWindow=level===0&&displayWindow&&!!sourceRef?.samples&&
+      (!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
+    // Display only. When a full float upload at the geometric mip level does
+    // not fit the remaining host budget (or its base exceeds whole-image decode
+    // limits), sample the exact visible texels without raising frameBudget.
+    // Readback and export keep original full-image admission and the same budget.
+    const classifyDims=(width:number,height:number)=>{
+      const [mw,mh]=mipDims(width,height,level),mipBytes=mw*mh*16
+      const baseCannotMip=displayWindow&&level>0&&(width*height>16_777_216||width>limit||height>limit||
+        (isStreamablePng&&!linearImageDimensionsSupported(width,height)))
+      const oversize=baseCannotMip||mipBytes>this.frameBudget||mw>limit||mh>limit||
+        (level===0&&displayWindow&&isStreamablePng&&!linearImageDimensionsSupported(width,height))
+      const dominantNative=canStreamNativeWindow&&mipBytes*2>this.frameBudget
+      const pressure=dominantNative||(!deferPressure&&displayWindow&&this.workingBytes+mipBytes>this.frameBudget)
+      return {oversize,pressure,dominantNative,baseCannotMip,mipWidth:mw,mipHeight:mh,mipBytes}
+    }
+    if(!coherentWindow){
+      if(!sizeHint)return
+      const check=classifyDims(...sizeHint)
+      if(!check.oversize&&!check.pressure)return
+    }
     const dims=this.baseDims(uri),source=n.previewSource||n,b=source.rect
-    const oversize=needsWindow(...dims)
-    if(!coherentWindow&&!oversize)return
-    if(!this.scene.sourceDetailTile&&!oversize)return
-    if((dims[0]*dims[1]<1024*1024&&!oversize)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
+    const state=classifyDims(...dims)
+    const levelFullKey=this.imageKey(uri,level,false,p.adjust)
+    if(!state.oversize&&this.images.has(levelFullKey)&&(!this.scene.sourceDetailTile||this.bytes<this.frameBudget/2))return
+    let pressure=state.pressure
+    if(pressure&&!state.oversize&&!state.dominantNative&&(this.images.size||this.free.size)){
+      // Only treat the image as under display budget pressure if its full mip
+      // still cannot fit after evicting stale, unpinned cached resources.
+      pressure=this.overBudget(state.mipBytes,state.mipWidth,state.mipHeight)
+      this.lastBudgetFailure=undefined
+    }
+    const wide=state.oversize||pressure
+    if(level!==0&&!wide)return
+    if(!coherentWindow&&!wide)return
+    if(!this.scene.sourceDetailTile&&!wide)return
+    if((dims[0]*dims[1]<1024*1024&&!wide)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
     // The analytic display may sample at the centre without a coherent AA
     // pass. Use the same phase as imageGridExact and retain all bilinear taps.
     const sample=this.sampleIndex??4
     const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile,paintProjection:p.paintProjection})
-    const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-      new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
-    const useBoundedPng=oversize&&displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))
-    const pngWindowBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
-    const window=useBoundedPng
-      ? (sourceImageWindow(axes,b,dims[0],dims[1],256,pngWindowBudget,limit)
-        ??sourceImageWindow(axes,b,dims[0],dims[1],1,pngWindowBudget,limit))
-      : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(2_097_152,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
-    if(!window){
-      // At overview scales the required taps can be scattered across too
-      // many rows for a contiguous window. The owner-checked native grid
-      // reads only those same integer taps, with the original fractions.
-      if(useBoundedPng&&sourceRef?.samples&&axes.length){
+    const baseMaxPixels=wide?Math.min(2_097_152,Math.floor(this.frameBudget/32)):524288
+    const evictable=this.hasEvictableImage()
+    const maxWindowPixels=wide&&!evictable
+      ?Math.min(baseMaxPixels,Math.max(0,Math.floor((this.frameBudget-this.workingBytes)/16)))
+      :baseMaxPixels
+    const pickWindow=(axesVals:Float32Array,width:number,height:number,boundedPng:boolean)=>{
+      if(boundedPng){
+        const pngBudget=Math.min(2_097_152,maxWindowPixels)
+        return sourceImageWindow(axesVals,b,width,height,256,pngBudget,limit)
+          ??sourceImageWindow(axesVals,b,width,height,1,pngBudget,limit)
+      }
+      const aligned=sourceImageWindow(axesVals,b,width,height,256,maxWindowPixels,wide?limit:undefined)
+      if(aligned&&(!wide||evictable||this.workingBytes+aligned.w*aligned.h*16<=this.frameBudget))
+        return aligned
+      return wide?(sourceImageWindow(axesVals,b,width,height,1,maxWindowPixels,limit)??aligned):aligned
+    }
+    let windowLevel=0,windowDims:[number,number]=dims
+    let axes:Float32Array=new Float32Array(0),window:Rect|undefined
+    // Never substitute raw level-0 bilinear texels when a box-filtered mip
+    // level > 0 is selected and its base can produce that mip chain.
+    const tryBaseWindow=level===0||state.baseCannotMip
+    const useBoundedPng=state.oversize&&displayWindow&&isStreamablePng
+    if(tryBaseWindow){
+      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
+        new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      window=pickWindow(axes,dims[0],dims[1],useBoundedPng)
+      if(!window&&displayWindow&&sourceRef?.samples&&axes.length&&(useBoundedPng||wide)){
         this.requireImageResidencyCurrent()
         const sparse=this.sourceBitmapGrid(n,p,{values:axes,key:[paint,sketchBitmap,motionAxis]})
         if(sparse)return sparse
       }
-      if(useBoundedPng&&!sourceRef?.samples&&this.managedImageLoader?.sampleGrid&&axes.length){
+      if(!window&&useBoundedPng&&!sourceRef?.samples&&this.managedImageLoader?.sampleGrid&&axes.length){
         this.requireImageResidencyCurrent()
         const sparse=this.pngSparseGrid(n,p,dims,axes,[paint,sketchBitmap,motionAxis])
         if(sparse)return sparse
       }
+    }
+    if(!window&&level>0&&!state.baseCannotMip){
+      windowLevel=level
+      windowDims=[state.mipWidth,state.mipHeight]
+      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
+        new Uint32Array(dims),paint,sample,level,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      window=pickWindow(axes,windowDims[0],windowDims[1],false)
+    }
+    if(!window){
       // An exact separable footprint can fit after spatial subdivision.
       // Unsupported mappings retain their original image-admission path.
       if(useBoundedPng&&axes.length)throw Error('GPU 表面内存预算超限 (PNG source window)')
       return
     }
     this.requireImageResidencyCurrent()
-    const {x,y,w,h}=window,local=[imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
+    const windowFullKey=this.imageKey(uri,windowLevel,false,p.adjust)
+    const {x,y,w,h}=window,local=[windowLevel?`L${windowLevel}`:'',imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
     let keys=this.sourceWindowKeys.get(uri)
     if(!keys){keys=new Map();this.sourceWindowKeys.set(uri,keys)}
     let key=keys.get(local)
     if(!key){
       if(keys.size>=64)keys.delete(keys.keys().next().value!)
-      key=fullKey+'#window/'+local;keys.set(local,key)
+      key=windowFullKey+'#window/'+local;keys.set(local,key)
     }
     let image=this.images.get(key)
     if(!image){
       if(this.overBudget(w*h*16,w,h))throw this.budgetError('GPU 浮点图片内存预算超限',4)
-      const full=this.images.get(fullKey)
+      const full=this.images.get(windowFullKey)
       let texture:Texture
-      if(full && full.rect.x===0 && full.rect.y===0 && full.texture.width===dims[0] && full.texture.height===dims[1] &&
-          this.driver.copyRegion && full.texture.bytes===dims[0]*dims[1]*16){
+      if(full && full.rect.x===0 && full.rect.y===0 && full.texture.width===windowDims[0] && full.texture.height===windowDims[1] &&
+          this.driver.copyRegion && full.texture.bytes===windowDims[0]*windowDims[1]*16){
         texture=this.driver.create(w,h)
         try{this.driver.copyRegion(texture,full.texture,window,[0,0])}
         catch(e){this.driver.destroy(texture);throw e}
@@ -455,12 +522,12 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint) {
         // A native source publishes a seekable grid only for verified
         // straight sRGB bytes. Reuse it instead of inflating the full PNG
         // again for each displayed window. Other profiles keep the decoder.
-        const nativeWindow=displayWindow&&sourceRef?.samples&&(!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
+        const nativeWindow=windowLevel===0&&displayWindow&&sourceRef?.samples&&(!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
           ?readSourceWindow(uri,window,this.straightSourceTransfer()):undefined
-        const pixels=nativeWindow??(this.managedImageLoader.sampleWindow?this.managedImageLoader.sampleWindow(uri,dims,window):(()=>{
-        const decoded=this.managedImageLoader!(uri,false,0)
+        const pixels=nativeWindow??(windowLevel===0&&this.managedImageLoader.sampleWindow?this.managedImageLoader.sampleWindow(uri,dims,window):(()=>{
+        const decoded=this.managedImageLoader!(uri,false,windowLevel)
         try{
-          if(decoded.width!==dims[0]||decoded.height!==dims[1])throw Error('Source image dimensions changed')
+          if(decoded.width!==windowDims[0]||decoded.height!==windowDims[1])throw Error('Source image dimensions changed')
           return copySourceWindow(decoded,window)
         }finally{decoded.dispose?.()}
         })())
@@ -474,7 +541,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint) {
     const span=Math.max(b.w,b.h)
     for(let i=0;i<b.w;i++)axes[4*i]-=x
     for(let i=0;i<b.h;i++)axes[4*(span+i)]-=y
-    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,paint,sample,sketchBitmap,motionAxis,x,y],
+    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,windowLevel,paint,sample,sketchBitmap,motionAxis,x,y],
       rect(n.rect.x,n.rect.y,span,2),()=>axes,this.driver.uploadParameters)
     return {image,field}
   }

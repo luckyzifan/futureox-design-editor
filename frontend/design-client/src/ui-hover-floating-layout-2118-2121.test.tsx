@@ -247,7 +247,7 @@ test('WorkspaceTabs exposes full document name tooltips in both tab strip and si
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
     expect(buttons.map(b => b.getAttribute('title'))).toEqual([
       'A Very Long Design Specification Name 2026',
-      'Secondary Prototype',
+      'Secondary Prototype (有未保存更改)',
     ])
   }
 })

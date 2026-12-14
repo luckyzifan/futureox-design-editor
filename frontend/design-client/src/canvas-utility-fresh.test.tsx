@@ -85,7 +85,6 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
     fire(overlay, 'pointermove', 50, 30)
     fire(overlay, 'pointerup', 50, 30)
   })
-  // Only the grabbed first gap grows; the later gap keeps its authored value.
   expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([10, 55, 115])
   expect(editor.state.selection).toEqual([shapes[0].id])
   editor.undo()

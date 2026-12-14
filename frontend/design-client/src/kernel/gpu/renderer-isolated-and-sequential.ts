@@ -293,7 +293,13 @@ export async function resolveDisplayMaterial(this: GpuRendererHost, n: GpuNode, 
     const paint = n.fills.filter(p => p.visible)[0]
     if (!paint?.image) { this.sequentialRejected(611, input); return }
     if (!fullSampleCoverage(n.fill, this.scene.curves, input)) { this.sequentialRejected(604, input); return }
-    const image = this.imageFor(paint.image, 0, false, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image, 0, false, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      this.sequentialRejected(605, input)
+      return
+    }
     const range = this.driver.imageTableRange(image.texture)
     const plan = planDisplayMaterialSource(this.scene, n, input, image.rect.w, image.rect.h, range)
     if (!plan) {
@@ -439,7 +445,8 @@ export async function sequentialViewport(this: GpuRendererHost, scene: GpuScene,
     // A node ID is not a range proof. Bind admission to this driver's actual
     // immutable level-zero uploads, just as the material source path does.
     // Mip/atlas policies keep their original sampling-dependent fallback.
-    if (!this.imageMips && !this.imageAtlas && this.driver.imageTableRange) {
+    if (candidates.size <= 1 && !this.imageMips && !this.imageAtlas && this.driver.imageTableRange) {
+      let abortedImages = false
       for (const n of Object.values(scene.nodes)) {
         const paints = n.fills.filter(paint => paint.visible && paint.kind === 'image')
         const region = intersect(n.rect, output)
@@ -456,7 +463,13 @@ export async function sequentialViewport(this: GpuRendererHost, scene: GpuScene,
                 !this.images.has(this.imageKey(paint.image, 0, false, paint.adjust)))
               return false
           }
-          const image = this.imageFor(paint.image, 0, false, paint.adjust)
+          let image: Surface
+          try { image = this.imageFor(paint.image, 0, false, paint.adjust) }
+          catch (error) {
+            if (!this.canFallbackFromWholeImage(error)) throw error
+            abortedImages = true
+            return false
+          }
           const range = this.driver.imageTableRange!(image.texture)
           const proven = !!range && range.pixels === image.rect.w * image.rect.h && range.opaqueAlpha === true &&
             range.nonnegativeRgb === true && range.maximum.length === 4 &&
@@ -466,6 +479,7 @@ export async function sequentialViewport(this: GpuRendererHost, scene: GpuScene,
           if (proven) this.sequentialImagePins.add(image.texture)
           return proven
         })
+        if (abortedImages) break
         if (admitted) preparedImages.add(n.id)
       }
     }
@@ -475,8 +489,13 @@ export async function sequentialViewport(this: GpuRendererHost, scene: GpuScene,
       onReject: code => { planRejection = code } })
     if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED) }
       for (const id of candidates)
-        for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image)
-          this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture)
+        for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image) {
+          try { this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture) }
+          catch (error) {
+            if (!this.canFallbackFromWholeImage(error)) throw error
+            throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED, { cause: error })
+          }
+        }
       frame = this.acquire(output, false, false, SurfaceAllocationSite.sequentialFrame)
       this.driver.clear(frame.texture)
       // The frame stays resident. Bounded bands avoid four full-frame planes

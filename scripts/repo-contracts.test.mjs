@@ -123,6 +123,8 @@ test('ICC lock gate rejects a registry moxcms and a vendor/lock version drift', 
   })
   const violations = () => checkRepoContracts(dir).violations.filter(row => row.rule === 'vendored-icc-dependency')
   assert.deepEqual(violations(), [])
+  await writeFile(path.join(dir, lock), '[[package]]\r\nname = "moxcms"\r\nversion = "0.8.1"\r\n')
+  assert.deepEqual(violations(), [])
   await writeFile(path.join(dir, lock), '[[package]]\nname = "moxcms"\nversion = "0.9.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "x"\n')
   assert.deepEqual(violations().map(row => row.file), [lock])
   await writeFile(path.join(dir, lock), '[[package]]\nname = "moxcms"\nversion = "0.9.1"\n')

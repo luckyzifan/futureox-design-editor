@@ -888,7 +888,19 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "缩放随机范围 %": "Scale variance %",
   "法线散布范围": "Normal scatter",
   "倾角旋转影响 °": "Tilt angle influence °",
-  "倾角粗细影响 %": "Tilt scale influence %"
+  "倾角粗细影响 %": "Tilt scale influence %",
+  "交换起点终点箭头": "Swap start and end arrows",
+  "固定宽度": "Fix width",
+  "固定高度": "Fix height",
+  "混合字体": "Mixed fonts",
+  "倍率预设": "Scale presets",
+  "自动播放": "Autoplay",
+  "循环播放": "Loop",
+  "开始 (s)": "Start (s)",
+  "结束 (s)": "End (s)",
+  "封面帧 (s)": "Poster frame (s)",
+  "按比例扩图…": "Expand image by ratio…",
+  "位图转可编辑矢量…": "Trace bitmap to vector…"
 })
 
 /** Figma UI3 labels that differ from the shared English catalog. */

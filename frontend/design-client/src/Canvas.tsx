@@ -186,7 +186,7 @@ import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
 import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 
-export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
   sketchPrototype?: boolean
   renderPaused?: boolean
   releaseRetainedSource?: boolean
@@ -958,7 +958,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
       // The replacement document owns its own transaction. Retire only the
       // obsolete pointer/preview owner, never cancel the new editor state.
-      cancelQueuedMove(); if (previous.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
@@ -1398,7 +1398,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     // old snapshot over that new document. A same-session page switch cancels it.
     if (previous.session === editor.sessionGeneration) editor.cancel()
     finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.staleSession)
-    if (previous.gestureCursor && host.current) host.current.style.cursor = ''
+    if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''
     drag.current = null
     setActiveTransformKind(null)
     dropGestureFollow()
@@ -2798,7 +2798,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         editor.cancel()
         if (blurEditActive.current) exitBlurEditor.current?.()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
-        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
+        if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
         drag.current = null
         if (cancelledDraft) { dropGestureFollow(); restoreGpuOverlays() }
         setActiveTransformKind(null)
@@ -2899,7 +2899,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
           tabTarget === host.current ||
           tabTarget === document.body ||
           tabTarget === document.documentElement ||
-          (tabTarget instanceof Element &&
+          (typeof Element !== 'undefined' && tabTarget instanceof Element &&
             !tabTarget.closest('input, textarea, select, button, a[href], summary, [contenteditable], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]') &&
             !!tabTarget.closest('.layer-row'))
         )
@@ -3135,7 +3135,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       setSpaceHeld(false); setPanning(false)
       editor.cancel()
       finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.sessionEnd)
-      if (drag.current?.gestureCursor && host.current) host.current.style.cursor = ''
+      if (drag.current?.gestureCursor && host.current?.style) host.current.style.cursor = ''
       drag.current = null
       setRubber(null)
       hoverPoint.current = null
@@ -3835,7 +3835,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       kind: dragKind,
       moveFromAnywhere,
       cropFrame: explicitCrop ? croppable : undefined,
-      commandCropFrame: commandCrop && croppable ? croppable : undefined,
+      commandCropFrame: commandCrop ? (croppable ?? null) : undefined,
       creationTool: s.tool,
       start: p,
       screen,
@@ -3905,11 +3905,11 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       const grabbed = handle ?? 0
       const cursor = dragKind === 'rotate' ? transformHandles[grabbed]?.rotateCursor
         : grabbed >= 4 ? transformHandles[grabbed - 4]?.edgeCursor : transformHandles[grabbed]?.resizeCursor
-      if (cursor && host.current) {
+      if (cursor && host.current?.style) {
         drag.current.gestureCursor = cursor
         host.current.style.cursor = cursor
         // Option is not a duplicate gesture on a transform handle.
-        host.current.classList.remove('canvas-alt-duplicate')
+        host.current.classList?.remove('canvas-alt-duplicate')
       }
     }
     if (dragKind === 'create') {
@@ -3994,7 +3994,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     const cursor = transformCursorFor(d, transform, p)
     if (cursor === d.gestureCursor) return
     d.gestureCursor = cursor
-    if (host.current) host.current.style.cursor = cursor
+    if (host.current?.style) host.current.style.cursor = cursor
   }
   function publishRotation(d: Drag, transform: Matrix) {
     const parents = editor.parentMap()
@@ -4459,14 +4459,14 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
   }
   function moveImpl(e: CanvasPointerInput) {
     editInputAt.current = queuedInputAt.current || performance.now()
-    if (!drag.current && !pencil.current && !utility.active() && e.target instanceof Element &&
+    if (!drag.current && !pencil.current && !utility.active() && typeof Element !== 'undefined' && e.target instanceof Element &&
       (!host.current?.contains(e.target) || e.target.closest(canvasChromeSelector))) {
       hoverPoint.current = null; editor.pointerLocation = null; editor.pointerScreen = null; editor.hoverLayer(null, 'canvas'); return
     }
     const pointerScreen = screenPoint(e)
     // Frame titles are authored chrome, not node geometry; hit the owning
     // frame directly so the title lights up and the hover outline tracks it.
-    const titleEl = e.target instanceof Element ? e.target.closest('[data-frame-title]') : null
+    const titleEl = typeof Element !== 'undefined' && e.target instanceof Element ? e.target.closest('[data-frame-title]') : null
     if (titleEl && !drag.current && !pencil.current && !pendingSourceDrag.current && !utility.active()) {
       const title = frameTitleHit(state.doc, state.page, titleEl.getAttribute('data-frame-title'))
       if (title) {
@@ -4994,7 +4994,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       allowOversize:uiMode==='figma'&&!d.duplicating}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     const retainsParents = !placement || movePreview!.retainsParents
-    const deferReparent = import.meta.env.VITE_DESIGN_DEFER_DRAG_REPARENT !== '0' &&
+    const deferReparent = import.meta.env.VITE_DESIGN_DEFER_DRAG_REPARENT === '1' &&
       d.kind === 'move' && !d.cropFrame && !d.duplicating && !duplicateMove &&
       !placement?.force && editor.state.doc === d.sourceDocument &&
       !!gpuMove.current && !gpuMove.current.previewFailure?.()
@@ -5089,7 +5089,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     flushView()
     editor.cancel()
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
-    if (draft.gestureCursor && host.current) host.current.style.cursor = ''
+    if (draft.gestureCursor && host.current?.style) host.current.style.cursor = ''
     drag.current = null
     dropGestureFollow()
     restoreGpuOverlays()
@@ -5196,7 +5196,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     if (e.pointerId !== d.pointerId) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
-      cancelQueuedMove(); if (d.gestureCursor && host.current) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
@@ -5248,7 +5248,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
     // Coalesced camera writes land synchronously before the gesture unwinds.
     flushView()
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
-    if (d.gestureCursor && host.current) host.current.style.cursor = ''
+    if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''
     drag.current = null
     setActiveTransformKind(null)
     setPanning(false)
@@ -5863,9 +5863,9 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         // chrome or ownership check on the canvas surface. Chrome keeps its own
         // input so a finger can still work the panels.
         if ((e.pointerType === 'pen' || e.pointerType === 'touch') &&
-            e.target instanceof Element && !e.target.closest(canvasChromeSelector) &&
+            typeof Element !== 'undefined' && e.target instanceof Element && !e.target.closest(canvasChromeSelector) &&
             gesturePointerDown(e)) { e.stopPropagation(); return }
-        if (keyboardBox.current && e.target instanceof Node && host.current?.contains(e.target)) {
+        if (keyboardBox.current && typeof Node !== 'undefined' && e.target instanceof Node && host.current?.contains(e.target)) {
           closeKeyboardBox()
           e.preventDefault(); e.stopPropagation()
           return
@@ -5874,7 +5874,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         // move an existing selection. Canvas controls keep their own input.
         if ((!marqueeHeld.current && editor.state.tool !== 'marquee') || uiMode !== 'sketch' ||
             drag.current || pencil.current || utility.active() || space.current || editor.state.tool === 'hand' ||
-            e.button !== 0 || !(e.target instanceof Element) || !host.current?.contains(e.target) ||
+            e.button !== 0 || typeof Element === 'undefined' || !(e.target instanceof Element) || !host.current?.contains(e.target) ||
             e.target.closest(canvasChromeSelector) || shortcutTargetOwnsKeyboard(e.target)) return
         marqueeTapCommand.current = null
         cancelQueuedMove(); start(e, 'marquee'); e.stopPropagation()
@@ -5889,7 +5889,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         if ((e.target as Element).closest('[data-frame-adjacent]')) return
         // Scrollbar gestures stop propagation. Clear a previous canvas
         // target before that boundary, including any queued hover sample.
-        if (!drag.current && !pencil.current && !utility.active() && e.target instanceof Element && e.target.closest(canvasChromeSelector)) {
+        if (!drag.current && !pencil.current && !utility.active() && typeof Element !== 'undefined' && e.target instanceof Element && e.target.closest(canvasChromeSelector)) {
           cancelQueuedMove(); hoverPoint.current = null; editor.pointerLocation = null; editor.pointerScreen = null; editor.hoverLayer(null, 'canvas')
         }
       }}
@@ -5922,7 +5922,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         const cancelledDraft = drag.current
         editor.cancel()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.pointerCancel)
-        if (cancelledDraft?.gestureCursor && host.current) host.current.style.cursor = ''
+        if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
         hoverPoint.current = null
         editor.pointerLocation = null
         editor.pointerScreen = null
@@ -5970,7 +5970,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
           setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
           return
         }
-        if (document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
+        if (typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
           document.activeElement.blur()
         }
         const point = world(e)
@@ -6056,7 +6056,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       }}
       onDoubleClick={(e) => {
         if(nativeSource||openingSource){
-          if(e.target instanceof Element&&e.target.closest(canvasChromeSelector))return
+          if(typeof Element !== 'undefined' && e.target instanceof Element&&e.target.closest(canvasChromeSelector))return
           if(e.button===0){
             const pt=screenToWorld(editor.flushPendingView(),{x:e.clientX-e.currentTarget.getBoundingClientRect().left,y:e.clientY-e.currentTarget.getBoundingClientRect().top})
             if(onInteractSourcePoint&&editor.state.tool!=='hand'&&!space.current){
@@ -6079,7 +6079,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         if (!devInspect && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
             ['select', 'multiselect', 'scale'].includes(editor.state.tool) && !space.current && !penRef.current &&
             !drag.current && !editor.interactionActive && !editor.state.busy && host.current?.contains(e.target as Node)) {
-          const directTitleId = e.target instanceof Element ? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
+          const directTitleId = typeof Element !== 'undefined' && e.target instanceof Element ? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
           const pt = screenPoint(e)
           const tapTitleId = tTap?.paired && tTap.session === editor.sessionGeneration && tTap.page === editor.state.page &&
             tTap.revision === editor.state.version && Math.abs(tTap.screen.x - pt.x) < 4 && Math.abs(tTap.screen.y - pt.y) < 4
@@ -7033,4 +7033,5 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>
   )
-})
+}
+export const MemoizedCanvas = memo(Canvas)
