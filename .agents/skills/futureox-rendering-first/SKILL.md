@@ -1,15 +1,25 @@
 ---
 name: futureox-rendering-first
-description: Rendering-first domain judgment for Futureox Design Core canvas, kernel policy, and diagnostic changes in the pure-local desktop client.
+description: Use for Futureox canvas correctness, frame pacing and latency, CPU or GPU optimizations, exact output, resource ownership and render diagnostics.
 ---
 
-# Futureox Design: Rendering-First Judgment
+# Futureox rendering checks
 
-Mechanical invariants are enforced by `render-flag-policy.ts` and `scripts/check-repo-contracts.mjs`. When making engineering tradeoffs:
+## Keep the output contract
 
-- **Pure-local desktop scope**: The desktop renderer serves the local Electron client only; never introduce network collaboration overlays (`CursorChat`, peer camera following, cloud sync state) into the canvas render loop.
-- **Exact output over display speed**: Interactive display optimizations must never alter PNG, readback, export, HDR, or software-reference rendering.
-- **Strict opt-in experiments**: Gate experimental render changes behind strict opt-in flags, keep default behavior unchanged, and test the default-off negative control.
-- **Host-owned budgets & clean cancellation**: Never derive execution policy or GPU budgets from document content; discard superseded or cancelled work cleanly so stale requests cannot corrupt current state.
-- **Privacy-safe diagnostics**: Keep telemetry opt-in, bounded, immutable to callers, and strictly free of document/node IDs, paths, payloads, or raw exception strings.
-- **Honest evidence**: Separate unit/contract verification from real-GPU Electron claims.
+- Preserve PNG, export, readback, HDR, settled frames and software-reference results. Keep interactive experiments strictly host opt-in, test default-off and retain a control. Check `frontend/design-client/src/kernel/render-flag-policy.ts` for existing switches.
+- The host owns refresh, power, execution and memory policy. Documents, renderer storage and caller fields cannot select or widen budgets. Drop stale work before publishing. Retire resources only after the owning submission completes. Never silently replace rejected work with a lower quality result.
+- Keep the desktop renderer local. Keep diagnostics disabled by default, bounded and immutable to callers. Restrict output to aggregates without identifiers, paths, content, coordinates or raw exceptions.
+
+## Investigate a frame complaint
+
+1. Trace the active path through `ProgressiveSurface.tsx`, `tile-scheduler.ts`, `navigation-refinement.ts` and `gpu/raster-queue-pacer.ts`. Where present, verify the display and power bridge for startup and cross-display moves. A budget only gates subsequent work. Visible work, one slow tile and pending GPU work can outlast it.
+2. Separate UI rAF intervals, worker queue submissions, changed-camera submissions, input-to-submit and release-to-exact latency. Read `frame-measurements.ts` for timestamps and histogram limits. Report bucketed P95 as an upper bound. Never label software observations as physical FPS. Missing samples are unavailable.
+3. Use an isolated Electron profile and a known fixture. Record revision, build profile, actual backend, adapter, resolution, DPR, refresh, power and flags. Check that the camera moves, the final detail frame arrives, and the process exits. Report CPU, browser, Electron and device results separately.
+4. Compare the same input and viewport in alternating order. Separate cold start from steady motion. Include a negative workload, such as solid fills for an image change. Compare every expected output byte outside the timed interval. Track P50/P95, stalls, peak bytes and failures. Keep diagnostics overhead visible.
+
+## Review likely costs
+
+Inspect repeated image admission, long cache keys, mip selection, field generation, uploads and readback separately. Keep resource identity, color domain, image adjustments and authorization intact. Preserve nonzero mip levels and file-backed resolution when reusing a base image. Include scalar, SIMD, WASM and GPU parity tests for the paths touched.
+
+See the [measurement plan](../../../doc/futureox-next-steps.zh-CN.md) for the current baseline and open work.

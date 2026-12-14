@@ -13,6 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
   <a href="docs/ROADMAP.md#english"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="Core: Rust" /></a>
+  <a href="design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="Native acceleration in C11 and C++17" /></a>
   <a href="https://github.com/luckyzifan/futureox-design-editor/releases/tag/v0.0.0.1"><img src="https://img.shields.io/badge/release-v0.0.0.1-3459D4?style=flat-square" alt="Release v0.0.0.1" /></a>
 </p>
 
@@ -58,6 +59,8 @@ Futureox Design is an open-source **Rust vector editor** and **UI design tool** 
 
 A **Rust kernel** owns the document, geometry, layout, history, and file meaning. **WebAssembly** brings that kernel to the shared **React** renderer. Electron adds the local window, files, and SQLite workspace. The canvas can render through **WebGPU or a CPU path**. A local **Model Context Protocol (MCP)** adapter calls the same editing transactions the interface uses.
 
+In the [native acceleration layer](design-studio/crates/design-native-accel/build.rs), **C11** handles byte scanning and platform interfaces. **C++17** accelerates [pixel compositing](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp) and [GPU buffer comparisons](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp). The WebAssembly build uses separate Rust paths. See the [cross-platform and frame pacing plan](doc/futureox-next-steps.zh-CN.md) for tested configurations, mobile bindings and remaining work.
+
 ## What you can explore
 
 | Area | What is in the tree today | Read next |
@@ -100,6 +103,8 @@ real hardware by this change.
 ## Quick start
 
 Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 24+, and Python 3.
+
+Native builds also need the platform toolchain. Use Xcode Command Line Tools on macOS, MSVC with the Windows SDK on Windows, or GCC/Clang with development headers on Linux. Native builds require C++17 support. Zig is optional for cross-compilation checks.
 
 ```bash
 git clone https://github.com/luckyzifan/futureox-design-editor.git
@@ -149,7 +154,7 @@ frontend/
 └── design-mcp/                     Local MCP protocol adapter
 design-studio/
 ├── crates/design-foundation/       Canonical error codes, math, sampling, cancellation, memory ledgers
-├── crates/design-native-accel/     Audited C11 SIMD byte scanners and macOS CoreText glyph-outline FFI
+├── crates/design-native-accel/     C11 byte scans, platform bridges and C++17 SIMD for pixels and GPU buffers
 ├── crates/design-noise/            Compressed numerical LUTs, clip weights, Gabor displacement fields
 ├── crates/design-geometry/         2D paths, Boolean curves, analytic segments, snapping, tile planning
 ├── crates/design-color/            Linear/P3/HDR color, premultiplied blend, ICC/cICP, image planes

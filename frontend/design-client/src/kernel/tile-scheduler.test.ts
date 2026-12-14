@@ -124,20 +124,15 @@ describe('viewport-distance priority', () => {
 })
 
 describe('frame budget', () => {
-  test('tracks per-frame reset, overspend and exemption', () => {
+  test('charges the full visible batch and resets both limits on a new frame', () => {
     const c = clock(100)
     const budget = new TileFrameBudget({ now: c.now })
     budget.beginFrame()
     expect(budget.tileRendersRemainingInFrame()).toBe(2)
     expect(budget.permitsMoreWork()).toBe(true)
     // On-screen tiles may overspend the frame's rasterization budget.
-    budget.recordTileWasRendered()
-    budget.recordTileWasRendered()
-    budget.recordTileWasRendered()
-    expect(budget.permitsMoreWork()).toBe(false)
-    budget.permitWorkAfterBudgetExceeded()
-    expect(budget.permitsMoreWork()).toBe(true)
-    budget.forbidWorkAfterBudgetExceeded()
+    budget.recordBatch([tile(0, 0), tile(500, 0), tile(0, 500)])
+    expect(budget.tileRendersRemainingInFrame()).toBe(-1)
     expect(budget.permitsMoreWork()).toBe(false)
     // A fresh frame restores both budget arms.
     c.advance(5)
@@ -157,6 +152,31 @@ describe('frame budget', () => {
 })
 
 describe('tile fill scheduling', () => {
+  test.each([0, 16])('visible work taking %i ms leaves only the remaining budget for prefetch', async elapsed => {
+    const manual = manualDriver()
+    const c = clock()
+    const visible = tile(0, 0)
+    const rim = [rimTile(2000, 0), rimTile(3000, 0)]
+    const submitted: RasterTile[] = []
+    const scheduler = new TileFillScheduler({
+      viewport,
+      driver: manual.driver,
+      budget: { now: c.now, timeBudgetMs: 16, tileRenderBudget: 2 },
+      submit(batch) {
+        submitted.push(...batch)
+        if (batch.includes(visible)) c.advance(elapsed)
+      },
+    })
+    const done = scheduler.fill([...rim, visible])
+    await settleMicrotasks()
+    expect(submitted).toEqual(elapsed === 0 ? [visible, rim[0]] : [visible])
+    expect(manual.pendingFrames()).toBe(1)
+    manual.flush()
+    await done
+    expect(submitted).toEqual([visible, ...rim])
+    expect(scheduler.counters.frames).toBe(2)
+  })
+
   test('on-screen tiles are exempt from the budget; off-screen defer frame by frame', async () => {
     const manual = manualDriver()
     const c = clock()

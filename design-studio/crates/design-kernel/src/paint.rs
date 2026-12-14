@@ -2443,12 +2443,14 @@ impl Sampler {
                     && !images.mips_enabled()
                     && images.settings.is_none()
                     && level == 1;
-                Ok((
-                    Some(SampleImage::Surface(
-                        images.image_at_selected_level(uri, level)?,
-                    )),
-                    first_sketch_mip,
-                ))
+                // Level zero is the admitted base we already hold. Only reuse inline
+                // data here so file-backed assets still go through source resolution.
+                let selected = if level == 0 && uri.starts_with("data:") {
+                    base
+                } else {
+                    images.image_at_selected_level(uri, level)?
+                };
+                Ok((Some(SampleImage::Surface(selected)), first_sketch_mip))
             };
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -3657,6 +3659,38 @@ mod tests {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(buffer)
         )
+    }
+
+    #[test]
+    fn inline_sampler_keeps_the_admitted_base_and_selects_real_mips() {
+        let uri = png_uri(8, 8);
+        let mut images = Images::default();
+        let base = images.image(&uri).unwrap();
+        for (side, mips, level) in [(2, false, 0), (8, true, 0), (2, true, 2), (8, false, 0)] {
+            images.set_mip_enabled(mips);
+            let node: Node = serde_json::from_value(serde_json::json!({
+                "id": "rect", "kind": "rectangle", "width": side, "height": side,
+                "fills": [{"kind": "image", "fit": "stretch", "color": "#000000", "image": uri}]
+            }))
+            .unwrap();
+            let sampler = Sampler::new(
+                &node.fills[0],
+                &node,
+                Transform::default(),
+                Rect::new(0, 0, side, side),
+                &mut images,
+            )
+            .unwrap();
+            let Some(SampleImage::Surface(chosen)) = sampler.image else {
+                panic!("inline images must use a decoded surface");
+            };
+            if level == 0 {
+                assert!(Arc::ptr_eq(&chosen, &base));
+            } else {
+                assert_eq!(images.resident_pixels(), 64 + 16 + 4);
+                assert!(Arc::ptr_eq(&chosen, &images.image_at(&uri, level).unwrap()));
+            }
+        }
     }
 
     #[test]

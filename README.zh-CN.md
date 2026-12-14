@@ -13,6 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
   <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="阶段：开发者 Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="核心：Rust" /></a>
+  <a href="design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="原生加速使用 C11 与 C++17" /></a>
   <a href="https://github.com/luckyzifan/futureox-design-editor/releases/tag/v0.0.0.1"><img src="https://img.shields.io/badge/release-v0.0.0.1-3459D4?style=flat-square" alt="Release v0.0.0.1" /></a>
 </p>
 
@@ -58,6 +59,8 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 **Rust 内核**负责文档、几何、布局、历史和文件含义。**WebAssembly** 把内核接到共享的 **React** 渲染器。Electron 补上本地窗口、文件和 SQLite 工作区。画布可以走 **WebGPU 或 CPU 路径**。本地 **Model Context Protocol（MCP）** 适配器调用的是界面使用的同一套编辑事务。
 
+[原生加速层](design-studio/crates/design-native-accel/build.rs)使用 **C11** 扫描字节并接入平台接口，使用 **C++17 SIMD** 加速[像素合成](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp)和 [GPU 缓冲区差异检测](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp)。WebAssembly 构建走独立的 Rust 路径。已测平台、帧调度和移动端绑定进度见[下一步计划](doc/futureox-next-steps.zh-CN.md)。
+
 ## 可以从这里开始看
 
 | 方向 | 仓库里已经有的基础 | 继续阅读 |
@@ -93,6 +96,8 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 ## 快速开始
 
 准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 24+ 和 Python 3。
+
+原生构建还需平台编译工具。macOS 使用 Xcode Command Line Tools，Windows 使用 MSVC 和 Windows SDK，Linux 使用 GCC 或 Clang 及开发头文件。原生构建需要支持 C++17 的编译器，Zig 用于可选的交叉编译检查。
 
 ```bash
 git clone https://github.com/luckyzifan/futureox-design-editor.git
@@ -139,7 +144,7 @@ frontend/
 └── design-mcp/                     本地 MCP 协议适配
 design-studio/
 ├── crates/design-foundation/       统一错误码、基础数学、采样、取消令牌与内存账本
-├── crates/design-native-accel/     受审计的 C11 SIMD 字节扫描与 macOS CoreText 字形轮廓 FFI
+├── crates/design-native-accel/     C11 字节扫描、平台接口及 C++17 SIMD 像素与 GPU 缓冲区运算
 ├── crates/design-noise/            压缩数值查找表（LUT）、裁剪权重与 Gabor 位移场
 ├── crates/design-geometry/         2D 矢量路径、布尔运算、解析线段、吸附与瓦片规划
 ├── crates/design-color/            线性/P3/HDR 色彩、预乘混合、ICC/cICP 与图像平面

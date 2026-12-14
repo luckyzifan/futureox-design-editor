@@ -9,6 +9,10 @@ Mechanical checks live in `node scripts/check-repo-contracts.mjs` and package te
 5. **Content-free, bounded diagnostics**: Keep local telemetry/diagnostics disabled by default, memory-bounded, and free of document/node identifiers, paths, payloads, or raw error text.
 6. **Honest verification scope**: State exactly what ran; never extrapolate unit or synthetic runs into real-GPU Electron acceptance.
 
+## Project workflows
+
+Check the revision before using a benchmark or a build recipe. Follow the [development skill](.agents/skills/futureox-design-development/SKILL.md) for shared operations and platform boundaries, the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md) for frame timing and exact output, and the [test runner](.agents/skills/futureox-incremental-test-runner/SKILL.md) for focused checks. Keep UI callback rate, worker submission rate and physical presentation separate.
+
 ## Verification Commands
 
 - `node scripts/check-repo-contracts.mjs`

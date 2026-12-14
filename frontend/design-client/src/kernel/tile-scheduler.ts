@@ -3,11 +3,8 @@ import type { RasterTile } from './tile-cache'
 
 /** Default scheduling window per frame, in milliseconds. */
 export const DEFAULT_TILE_FRAME_TIME_BUDGET_MS = 16
-/** Default number of off-screen tile rasterizations per frame. */
+/** Visible tiles consume this allowance first and may exceed it. */
 export const DEFAULT_TILE_FRAME_TILE_RENDER_BUDGET = 2
-/** Reserved render-target switch budget. The worker path has no per-frame
- * render-target switch counter, so this budget is never consulted. */
-export const TILE_FRAME_RENDER_TARGET_SWITCH_BUDGET = 250
 
 export type ViewportRect = { x: number; y: number; width: number; height: number }
 
@@ -90,7 +87,6 @@ export class TileFrameBudget {
   private readonly now: () => number
   private frameStartMs = 0
   private tileRendersRemaining = 0
-  private overrideBudget = false
 
   constructor(options: TileFrameBudgetOptions = {}) {
     this.timeBudgetMs = options.timeBudgetMs ?? DEFAULT_TILE_FRAME_TIME_BUDGET_MS
@@ -108,23 +104,11 @@ export class TileFrameBudget {
   }
 
   permitsMoreWork() {
-    return (
-      this.overrideBudget ||
-      (this.tileRendersRemaining > 0 && this.now() - this.frameStartMs < this.timeBudgetMs)
-    )
+    return this.tileRendersRemaining > 0 && this.now() - this.frameStartMs < this.timeBudgetMs
   }
 
-  recordTileWasRendered() {
-    this.tileRendersRemaining--
-  }
-
-  /** On-screen exemption: work continues past every budget. */
-  permitWorkAfterBudgetExceeded() {
-    this.overrideBudget = true
-  }
-
-  forbidWorkAfterBudgetExceeded() {
-    this.overrideBudget = false
+  recordBatch(tiles: readonly RasterTile[]) {
+    this.tileRendersRemaining -= tiles.length
   }
 
   pastTimeBudgetMs() {
@@ -248,18 +232,13 @@ export class TileFillScheduler {
     this.budget.beginFrame()
     this.counters.frames++
     try {
-      // Phase 1 — on-screen tiles: budget-exempt, full completion.
+      // Always submit visible work. Only the off-screen loop checks the balance.
       if (this.onScreen.length) {
         const chunk = this.onScreen
         this.onScreen = []
-        this.budget.permitWorkAfterBudgetExceeded()
-        try {
-          for (let i = 0; i < chunk.length; i++) this.budget.recordTileWasRendered()
-          this.counters.onScreenSubmitted += chunk.length
-          await this.config.submit(chunk)
-        } finally {
-          this.budget.forbidWorkAfterBudgetExceeded()
-        }
+        this.budget.recordBatch(chunk)
+        this.counters.onScreenSubmitted += chunk.length
+        await this.config.submit(chunk)
         if (this.cancelled) {
           this.settle?.()
           return
@@ -268,9 +247,10 @@ export class TileFillScheduler {
       while (!this.cancelled && this.offScreen.length && this.budget.permitsMoreWork()) {
         const next = this.offScreen.shift()
         if (!next) break
-        this.budget.recordTileWasRendered()
+        const chunk = [next]
+        this.budget.recordBatch(chunk)
         this.counters.offScreenSubmitted++
-        await this.config.submit([next])
+        await this.config.submit(chunk)
       }
       if (this.cancelled) {
         this.settle?.()
