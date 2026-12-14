@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { RASTER_MIME_ACCEPT } from './embedded-raster'
 import { imageData } from './image-import'
 import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import {
   analyzeImageSizeReduction,
   applyImageSizeReduction,
@@ -135,146 +137,155 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
         }}
       />
 
-      {reduceState && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onClick={() => setReduceState(null)}
-          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setReduceState(null) } }}
-        >
-          <div
-            className="modal-card"
-            role="dialog"
-            aria-modal="true"
-            data-testid="sketch-reduce-size-dialog"
-            aria-label={reduceState.scope === 'document'
-              ? (en ? 'Reduce File Size' : '缩减文件大小')
-              : (en ? 'Reduce Image Size' : '减少图像大小')}
-            onClick={e => e.stopPropagation()}
-          >
-            <h3>
-              {reduceState.scope === 'document'
-                ? (en ? 'Reduce File Size' : '缩减文件大小')
-                : (en ? 'Reduce Image Size' : '减少图像大小')}
-            </h3>
-            {reduceState.loading ? (
+      {reduceState && <ReduceSizeSheet state={reduceState} editor={editor} close={() => setReduceState(null)} />}
+      {bgState && <RemoveBackgroundSheet state={bgState} close={() => { bgAbort.current?.abort(); setBgState(null) }} />}
+    </>
+  )
+}
+
+type ReduceState = {
+  scope: 'selection' | 'document'
+  loading: boolean
+  plan?: ImageReductionPlan
+  error?: string
+  doc: Editor['state']['doc']
+  epoch: number
+  version: number
+  targetNodeIds?: string[]
+}
+
+/** The two sheets are Sketch panels at body level, like the other Sketch
+ * dialogs: a titled header, an inset body and an action row, with their own
+ * card styling. They take keyboard ownership, so focus enters them and Esc
+ * and Tab stay inside. */
+function ReduceSizeSheet({ state, editor, close }: { state: ReduceState; editor: Editor; close: () => void }) {
+  const en = useInterfacePreferences().locale === 'en'
+  const dialog = useRef<HTMLElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, cancel)
+  const title = state.scope === 'document'
+    ? (en ? 'Reduce File Size' : '缩减文件大小')
+    : (en ? 'Reduce Image Size' : '减少图像大小')
+  const canReduce = !state.loading && !!state.plan && state.plan.totalSavedBytes > 0
+  return createPortal(
+    <div className="frame-preset-backdrop" onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) close() }}>
+      <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog" aria-modal="true"
+        data-testid="sketch-reduce-size-dialog" aria-label={title} onKeyDown={event => modalKeyDown(event, close)}>
+        <header><strong>{title}</strong></header>
+        <div className="sketch-replacement-body">
+          {state.loading ? (
+            <p>
+              {en
+                ? 'Calculating how much space can be saved by scaling down images in the document. Please wait…'
+                : '正在计算通过缩减图像尺寸可节省的文件空间，请稍候…'}
+            </p>
+          ) : state.error ? (
+            <p role="alert">{state.error}</p>
+          ) : state.plan && state.plan.totalSavedBytes > 0 ? (
+            <>
               <p>
                 {en
-                  ? 'Calculating how much space can be saved by scaling down images in the document. Please wait…'
-                  : '正在计算通过缩减图像尺寸可节省的文件空间，请稍候…'}
+                  ? `File size will be reduced by about ${formatBytes(state.plan.totalSavedBytes, 'en')} across ${state.plan.items.length} image(s).`
+                  : `文件大小将减少约 ${formatBytes(state.plan.totalSavedBytes, 'zh-CN')}（共 ${state.plan.items.length} 张图像）。`}
               </p>
-            ) : reduceState.error ? (
-              <p role="alert">{reduceState.error}</p>
-            ) : reduceState.plan && reduceState.plan.totalSavedBytes > 0 ? (
-              <>
-                <p>
-                  {en
-                    ? `File size will be reduced by about ${formatBytes(reduceState.plan.totalSavedBytes, 'en')} across ${reduceState.plan.items.length} image(s).`
-                    : `文件大小将减少约 ${formatBytes(reduceState.plan.totalSavedBytes, 'zh-CN')}（共 ${reduceState.plan.items.length} 张图像）。`}
-                </p>
-                <ul className="sketch-reduce-size-list">
-                  {reduceState.plan.items.slice(0, 8).map((item, idx) => (
-                    <li key={idx}>
-                      <span>{item.layerNames[0] || (en ? 'Image' : '图像')}</span>
-                      <span>{item.naturalWidth}×{item.naturalHeight} → {item.targetWidth}×{item.targetHeight}</span>
-                      <span>−{formatBytes(item.savedBytes, locale)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <p>{en ? 'Images are already at optimal size.' : '图像已处于最佳大小。'}</p>
-            )}
-            <div className="modal-actions">
-              <button type="button" onClick={() => setReduceState(null)}>
-                {en ? 'Cancel' : '取消'}
-              </button>
-              {!reduceState.loading && reduceState.plan && reduceState.plan.totalSavedBytes > 0 && (
-                <button
-                  type="button"
-                  data-testid="sketch-reduce-size-confirm"
-                  onClick={() => {
-                    const saved = reduceState.plan!.totalSavedBytes
-                    const ok = applyImageSizeReduction(
-                      editor,
-                      reduceState.plan!,
-                      reduceState.doc,
-                      reduceState.epoch,
-                      reduceState.version,
-                      reduceState.targetNodeIds,
-                    )
-                    setReduceState(null)
-                    if (ok) {
-                      editor.notify(
-                        en
-                          ? `Reduced image size by ${formatBytes(saved, 'en')}.`
-                          : `已缩减图像体积约 ${formatBytes(saved, 'zh-CN')}。`,
-                      )
-                    } else {
-                      editor.notify(
-                        en
-                          ? 'Document changed before reduction could be applied.'
-                          : '应用缩减前文档已变化，未修改图像。',
-                      )
-                    }
-                  }}
-                >
-                  {en ? 'Reduce' : '缩减'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {bgState && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              bgAbort.current?.abort()
-              setBgState(null)
-            }
-          }}
-        >
-          <div
-            className="modal-card"
-            role="dialog"
-            aria-modal="true"
-            data-testid="sketch-remove-bg-sheet"
-            aria-label={en ? 'Remove Background' : '移除背景'}
-            onClick={e => e.stopPropagation()}
-          >
-            <h3>{en ? 'Remove Background' : '移除背景'}</h3>
-            {bgState.running ? (
-              <>
-                <p>{bgState.statusText}</p>
-                <progress
-                  aria-label={en ? 'Remove Background progress' : '移除背景进度'}
-                  value={bgState.progress}
-                  max={100}
-                />
-              </>
-            ) : (
-              <p role="alert">{bgState.error}</p>
-            )}
-            <div className="modal-actions">
+              <ul className="sketch-reduce-size-list">
+                {state.plan.items.slice(0, 8).map((item, idx) => (
+                  <li key={idx}>
+                    <span>{item.layerNames[0] || (en ? 'Image' : '图像')}</span>
+                    <span>{item.naturalWidth}×{item.naturalHeight} → {item.targetWidth}×{item.targetHeight}</span>
+                    <span>−{formatBytes(item.savedBytes, en ? 'en' : 'zh-CN')}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>{en ? 'Images are already at optimal size.' : '图像已处于最佳大小。'}</p>
+          )}
+          <div className="sketch-dialog-actions">
+            <button ref={cancel} type="button" className="dialog-btn" onClick={close}>
+              {en ? 'Cancel' : '取消'}
+            </button>
+            {canReduce && (
               <button
                 type="button"
-                data-testid="sketch-remove-bg-cancel"
+                className="dialog-btn primary"
+                data-testid="sketch-reduce-size-confirm"
                 onClick={() => {
-                  bgAbort.current?.abort()
-                  setBgState(null)
+                  const saved = state.plan!.totalSavedBytes
+                  const ok = applyImageSizeReduction(
+                    editor,
+                    state.plan!,
+                    state.doc,
+                    state.epoch,
+                    state.version,
+                    state.targetNodeIds,
+                  )
+                  close()
+                  if (ok) {
+                    editor.notify(
+                      en
+                        ? `Reduced image size by ${formatBytes(saved, 'en')}.`
+                        : `已缩减图像体积约 ${formatBytes(saved, 'zh-CN')}。`,
+                    )
+                  } else {
+                    editor.notify(
+                      en
+                        ? 'Document changed before reduction could be applied.'
+                        : '应用缩减前文档已变化，未修改图像。',
+                    )
+                  }
                 }}
               >
-                {bgState.running ? (en ? 'Cancel' : '取消') : (en ? 'Close' : '关闭')}
+                {en ? 'Reduce' : '缩减'}
               </button>
-            </div>
+            )}
           </div>
         </div>
-      )}
-    </>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+type BgState = {
+  mode: BackgroundRemovalMode
+  running: boolean
+  progress: number
+  statusText: string
+  error?: string
+}
+
+function RemoveBackgroundSheet({ state, close }: { state: BgState; close: () => void }) {
+  const en = useInterfacePreferences().locale === 'en'
+  const dialog = useRef<HTMLElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, cancel)
+  return createPortal(
+    <div className="frame-preset-backdrop" onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) close() }}>
+      <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog" aria-modal="true"
+        data-testid="sketch-remove-bg-sheet" aria-label={en ? 'Remove Background' : '移除背景'} onKeyDown={event => modalKeyDown(event, close)}>
+        <header><strong>{en ? 'Remove Background' : '移除背景'}</strong></header>
+        <div className="sketch-replacement-body">
+          {state.running ? (
+            <>
+              <p>{state.statusText}</p>
+              <progress
+                aria-label={en ? 'Remove Background progress' : '移除背景进度'}
+                value={state.progress}
+                max={100}
+              />
+            </>
+          ) : (
+            <p role="alert">{state.error}</p>
+          )}
+          <div className="sketch-dialog-actions">
+            <button ref={cancel} type="button" className="dialog-btn" data-testid="sketch-remove-bg-cancel" onClick={close}>
+              {state.running ? (en ? 'Cancel' : '取消') : (en ? 'Close' : '关闭')}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>,
+    document.body,
   )
 }

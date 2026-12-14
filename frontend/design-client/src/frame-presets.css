@@ -21,6 +21,11 @@
 .sketch-replacement-panel form label:not(.dialog-field) { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
 .sketch-replacement-panel form label.sketch-check-row { justify-content: flex-start; gap: 8px; }
 .sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
+/* Reduce File Size rows: name, sizes, saving on one line each. */
+.sketch-reduce-size-list { display: grid; gap: 4px; margin: 0; padding: 8px 10px; list-style: none; border: 1px solid var(--workspace-border, #e6e6e6); border-radius: 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.sketch-reduce-size-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; }
+.sketch-reduce-size-list > li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-reduce-size-list > li > span:nth-child(2) { color: var(--workspace-muted); }
 /* Four non-wrapping buttons overflow the 378px panel in English; wrap instead of clipping. */
 .sketch-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; row-gap: 6px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
 @media (max-width: 520px) { .frame-preset-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
