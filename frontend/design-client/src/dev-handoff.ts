@@ -454,7 +454,7 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
   if (syntax === 'css') {
     try {
       const targetDoc = applyAncestorScaleForDevCss(document, nodes.map(node => node.id), parents)
-      let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes }).css
+      let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }).css
       if (unit !== 'px') {
         css = css.replace(/(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (_match, raw) => formatDevCssLength(Number(raw), unit))
       }
