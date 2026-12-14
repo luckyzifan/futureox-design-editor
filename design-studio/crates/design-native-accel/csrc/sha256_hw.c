@@ -107,7 +107,11 @@ static void sha256_blocks_scalar(uint32_t state[8], const uint8_t* data, size_t 
 }
 
 #if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__clang__)
 __attribute__((target("crypto")))
+#else
+__attribute__((target("+crypto")))
+#endif
 static void sha256_blocks_arm64(uint32_t state[8], const uint8_t* data, size_t num_blocks) {
     uint32x4_t abcd = vld1q_u32(state + 0);
     uint32x4_t efgh = vld1q_u32(state + 4);

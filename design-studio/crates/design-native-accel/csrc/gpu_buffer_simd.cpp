@@ -1,7 +1,5 @@
 #if defined(__clang__)
 #pragma clang fp contract(off)
-#elif defined(__GNUC__)
-#pragma GCC optimize("no-fp-contract")
 #endif
 
 #include "gpu_buffer_simd.hpp"
