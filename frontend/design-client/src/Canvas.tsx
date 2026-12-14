@@ -2280,6 +2280,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     setPen(null)
     pendingEditsChanged(editor)
     if (p.session !== editor.sessionGeneration || p.page !== editor.state.page) return
+    // Figma fills a closed pen path. Sketch 2026.4 gives a new path a border
+    // and no fill, so Swap Fills and Borders (⇧X) starts from the authored side.
+    const closedPathTakesFill = p.closed && uiMode !== 'sketch'
     let created: string | undefined
     if (p.network.edges.length) {
       if (p.id) {
@@ -2317,7 +2320,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             delete n.vectorGeometry
             delete n.arc
             delete n.cornerRadius
-            if (p.closed && !n.fills.some(fill => fill.visible)) n.fills = [paint()]
+            if (closedPathTakesFill && !n.fills.some(fill => fill.visible)) n.fills = [paint()]
           }, '编辑矢量网络')
         created = p.id
       } else {
@@ -2338,7 +2341,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         })
         const createdNode = node('vector', b.x, b.y, Math.max(b.width, 1), Math.max(b.height, 1))
         createdNode.network = g
-        if (p.closed) createdNode.fills = [paint()]
+        if (closedPathTakesFill) createdNode.fills = [paint()]
         editor.change(`创建${createdNode.name}`, (document) => {
           document.nodes[createdNode.id] = createdNode
           const page = document.pages.find(page => page.id === editor.state.page)!

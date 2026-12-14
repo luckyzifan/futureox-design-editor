@@ -196,6 +196,36 @@ test('set-tool-pen: clicking the starting anchor closes, commits, exits pen, and
   expect(editor.state.doc.nodes[closed.id].network!.vertices).toHaveLength(3)
   expect(editor.state.doc.nodes[closed.id].network!.edges).toHaveLength(3)
 })
+test('issue #3041: a Sketch pen path closes with a border and no fill', async () => {
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  await render([])
+  await activate('set-tool-pen')
+  await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
+  const closed = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(closed.network!.edges).toHaveLength(3)
+  expect(closed.fills.some(fill => fill.visible)).toBe(false)
+  expect(closed.strokes.some(item => item.visible)).toBe(true)
+})
+test('issue #3041: continuing an unfilled Sketch vector and closing it adds no fill', async () => {
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  const line = node('vector', 10, 10, 100, 1)
+  line.fills = []
+  line.network = { fillRule: 'evenodd', vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }], edges: [{ id: 'ab', from: 'a', to: 'b' }] }
+  await render([line]); await act(async () => editor.select([line.id]))
+  await activate('set-tool-pen')
+  await clickPoint(110, 10); await clickPoint(110, 80); await clickPoint(60, 60); await clickPoint(110, 10)
+  expect(editor.state.doc.nodes[line.id].network!.edges).toHaveLength(4)
+  expect(editor.state.doc.nodes[line.id].fills.some(fill => fill.visible)).toBe(false)
+})
+test('issue #3041 control: a Figma pen path still closes with a fill', async () => {
+  interfacePreference.reset()
+  await render([])
+  await activate('set-tool-pen')
+  await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
+  const closed = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(closed.network!.edges).toHaveLength(3)
+  expect(closed.fills.some(fill => fill.visible && fill.color === '#818cf8')).toBe(true)
+})
 test('set-tool-pen: dragging the closing anchor shapes the closing curve and commits cleanly on release (#2291)', async () => {
   interfacePreference.reset()
   await render([])
