@@ -39,6 +39,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
       const fraction = frozen?.range ? Math.max(0, Math.min(1, (-view[key] / view.zoom - frozen.minimum) / frozen.range)) : 0
       const axis = frozen ? { ...frozen, fraction, offset: fraction * frozen.travel } : axes[key], horizontal = key === 'x'
       return <div key={key} className={`canvas-scrollbar ${horizontal ? 'horizontal' : 'vertical'}`}
+        data-scrollable={String(axis.scrollable)}
         role="scrollbar" aria-label={tr(horizontal ? '水平画布滚动条' : '垂直画布滚动条')} aria-orientation={horizontal ? 'horizontal' : 'vertical'}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(axis.fraction * 100)} aria-controls="design-canvas-view" tabIndex={0}
         onPointerDown={e => {
