@@ -269,3 +269,8 @@ test('rotatedResizeCursor follows the transformed axis and flips diagonal semant
   expect(rotatedResizeCursor(1, 0, [1, 1, -1, 1, 0, 0] as const)).toBe('nwse-resize')
   expect(rotatedResizeCursor(0, 0, [1, 0, 0, 1, 0, 0] as const)).toBe('default')
 })
+
+test('Figma floating toolbar keeps overflow:visible so above-toolbar zoom controls are never clipped', () => {
+  expect(css.figma).toMatch(/\.figma-workspace-tools\.floating-toolbar\s*\{\s*flex-wrap:\s*nowrap;\s*overflow:\s*visible;/)
+  expect(css.figma).toMatch(/\.figma-workspace-tools\.floating-toolbar\s*>\s*\.tool-group\s*\{[^}]*overflow-x:\s*auto;/)
+})

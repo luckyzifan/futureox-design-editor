@@ -594,18 +594,22 @@
   box-shadow: var(--workspace-shadow);
 }
 /* At 1024×700 the draw toolbelt must stay one scrollable row rather than
-   folding into a two-row 66px block over the canvas. */
+   folding into a two-row 66px block over the canvas, while keeping the outer
+   floating-toolbar overflow:visible so above-toolbar floating controls
+   (.figma-view-tools, zoom-readout, creation-tool-hint, draw-pencil-tools)
+   are never clipped into a scroll container. */
 @media (min-width: 901px) {
   .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
+    flex-wrap: nowrap;
+    overflow: visible;
+  }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar > .tool-group {
     flex-wrap: nowrap;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: none;
   }
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar > .tool-group {
-    flex-wrap: nowrap;
-  }
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar::-webkit-scrollbar {
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar > .tool-group::-webkit-scrollbar {
     display: none;
   }
 }
