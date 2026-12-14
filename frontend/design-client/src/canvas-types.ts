@@ -78,6 +78,9 @@ export type Drag = {
   basis?: Matrix
   localBox?: Bounds
   handle?: number
+  /** Sketch rotation hotspot: a release below the drag threshold selects the
+   * layer under the pointer instead of committing a rotation. */
+  rotateHotspotClickThrough?: boolean
   node?: DesignNode
   sizes?: Record<
     string,
