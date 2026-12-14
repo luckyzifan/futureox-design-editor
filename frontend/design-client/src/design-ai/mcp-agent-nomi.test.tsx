@@ -202,6 +202,102 @@ test('runStreamingAgentTurn executes multi-step read -> permission-gated write -
   expect(editor.state.doc.nodes[titleId].kind === 'text' ? editor.state.doc.nodes[titleId].text : '').toBe('Streamed Title')
 })
 
+test('stopping a desktop stream keeps its partial text and releases the turn before IPC settles', async () => {
+  const { editor } = sampleEditor()
+  const controller = new AbortController()
+  let started!: (streamId: string) => void
+  const streamStarted = new Promise<string>(resolve => { started = resolve })
+  let finishIpc!: (result: { status: 'ok' }) => void
+  const ipc = new Promise<{ status: 'ok' }>(resolve => { finishIpc = resolve })
+  const onDelta = vi.fn()
+  const abortStream = vi.fn(async () => ({ status: 'ok' as const }))
+  let listener: ((message: { streamId: string; event: Record<string, unknown> }) => void) | undefined
+  const desktop = {
+    version: 1,
+    designAgent: {
+      abortStream,
+      onStreamEvent(callback: NonNullable<typeof listener>) {
+        listener = callback
+        return () => { listener = undefined }
+      },
+      stream({ streamId }: { streamId: string }) {
+        listener?.({ streamId, event: { type: 'delta', text: '已生成' } })
+        started(streamId)
+        return ipc
+      },
+    },
+  } as unknown as DesktopBridge
+  let settled: Awaited<ReturnType<typeof runStreamingAgentTurn>> | undefined
+  const turn = runStreamingAgentTurn({
+    desktop,
+    sessionId: 'stopped-turn',
+    targetPageId: editor.state.page,
+    priorMessages: [],
+    userMessage: '检查标题',
+    bridge: new DesignMcpBridge(editor),
+    gate: new DesignToolGate(),
+    permissionMode: 'plan',
+    signal: controller.signal,
+    callbacks: { onDelta },
+  }).then(result => { settled = result })
+  try {
+    const streamId = await streamStarted
+    controller.abort()
+    listener?.({ streamId, event: { type: 'delta', text: '停止后迟到的内容' } })
+    listener?.({ streamId, event: { type: 'done', text: '停止后迟到的终止事件' } })
+
+    await vi.waitFor(() => expect(settled).toMatchObject({ ok: false, cancelled: true, text: '已生成' }))
+    expect(abortStream).toHaveBeenCalledExactlyOnceWith({ streamId })
+    expect(onDelta.mock.calls).toEqual([['已生成']])
+    expect(listener).toBeUndefined()
+  } finally {
+    finishIpc({ status: 'ok' })
+    await turn
+  }
+})
+
+test('a desktop stream without a done event cannot execute its buffered tool calls', async () => {
+  const { editor } = sampleEditor()
+  const bridge = new DesignMcpBridge(editor)
+  const execute = vi.spyOn(bridge, 'executeTool')
+  let listener: ((message: { streamId: string; event: Record<string, unknown> }) => void) | undefined
+  let requests = 0
+  const desktop = {
+    version: 1,
+    designAgent: {
+      onStreamEvent(callback: NonNullable<typeof listener>) {
+        listener = callback
+        return () => { listener = undefined }
+      },
+      async stream({ streamId }: { streamId: string }) {
+        if (++requests === 1) {
+          listener?.({ streamId, event: { type: 'delta', text: '正在读取' } })
+          listener?.({ streamId, event: { type: 'tool_call', id: 'read', name: 'get_selection', arguments: {} } })
+        } else {
+          listener?.({ streamId, event: { type: 'done', text: '不应开始第二轮' } })
+        }
+        return { status: 'ok' as const }
+      },
+    },
+  } as unknown as DesktopBridge
+  const result = await runStreamingAgentTurn({
+    desktop,
+    sessionId: 'incomplete-turn',
+    targetPageId: editor.state.page,
+    priorMessages: [],
+    userMessage: '读取选区',
+    bridge,
+    gate: new DesignToolGate(),
+    permissionMode: 'plan',
+    signal: new AbortController().signal,
+    callbacks: {},
+  })
+
+  expect(result).toMatchObject({ ok: false, text: '正在读取', error: { code: 'stream_incomplete' } })
+  expect(execute).not.toHaveBeenCalled()
+  expect(requests).toBe(1)
+})
+
 test('DesignAgentPanel executes slash commands locally without invoking the model', async () => {
   expect(parseSlashInput('/mode ask')).toEqual({ command: 'mode', args: 'ask', raw: '/mode ask' })
   expect(filterSlashCommands('/m').map(c => c.name)).toEqual(expect.arrayContaining(['mcp', 'model', 'mode']))

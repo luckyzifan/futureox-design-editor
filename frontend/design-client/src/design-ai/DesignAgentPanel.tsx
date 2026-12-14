@@ -1132,7 +1132,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [activeProvider, autoCompactTokens, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
 
   const stopGeneration = useCallback(() => {
-    abortRef.current?.abort()
+    const streaming = abortRef.current
+    streaming?.abort()
     if (permResolverRef.current) {
       permResolverRef.current('deny')
       permResolverRef.current = null
@@ -1144,7 +1145,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setLocalWritePrompt(null)
     }
     setPendingQueue([])
-    void cancelTurn(desktop, endpoint, session.current)
+    if (!streaming) void cancelTurn(desktop, endpoint, session.current)
   }, [desktop, endpoint])
 
   const canUseStreamingMcp = useCallback((useLocalRules?: boolean) => {

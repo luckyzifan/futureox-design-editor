@@ -65,6 +65,79 @@ async function expectBounded(run) {
 
 const bin = builtAgent()
 
+test('stream cancellation during agent startup never opens a provider request', { timeout: 15_000 }, async () => {
+  const checkingHealth = Promise.withResolvers()
+  const releaseHealth = Promise.withResolvers()
+  const events = []
+  let streamRequests = 0
+  const host = createDesignAgentHost({
+    bin, port: nextPort(), env: agentEnv(),
+    async fetchImpl(url, options) {
+      if (new URL(url).pathname === '/health') {
+        checkingHealth.resolve()
+        await releaseHealth.promise
+      }
+      if (new URL(url).pathname === '/v1/chat/stream') streamRequests++
+      return fetch(url, options)
+    },
+  })
+  try {
+    const turn = host.stream({ streamId: 'cold-stop' }, event => events.push(event))
+    await checkingHealth.promise
+    host.abortStream('cold-stop')
+    releaseHealth.resolve()
+
+    assert.equal((await turn).status, 'ok')
+    assert.equal(streamRequests, 0)
+    assert.deepEqual(events.map(event => event.code), ['cancelled'])
+  } finally {
+    releaseHealth.resolve()
+    host.dispose()
+  }
+})
+
+test('a cancelled stream cannot deliver late text or release a replacement stream', { timeout: 15_000 }, async () => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const reachedFirst = Promise.withResolvers()
+  const reachedSecond = Promise.withResolvers()
+  let requests = 0
+  const events = []
+  const lateData = () => new Response('data: {"type":"delta","text":"late"}\n\n')
+  const host = createDesignAgentHost({
+    bin, port: nextPort(), env: agentEnv(),
+    fetchImpl(url, options) {
+      if (new URL(url).pathname !== '/v1/chat/stream') return fetch(url, options)
+      if (requests++ === 0) {
+        reachedFirst.resolve()
+        return first.promise
+      }
+      reachedSecond.resolve(options.signal)
+      return second.promise
+    },
+  })
+  try {
+    const old = host.stream({ streamId: 'retry-id' }, event => events.push(event))
+    await reachedFirst.promise
+    host.abortStream('retry-id')
+    const replacement = host.stream({ streamId: 'retry-id' }, event => events.push(event))
+    const replacementSignal = await reachedSecond.promise
+    first.resolve(lateData())
+    assert.equal((await old).status, 'ok')
+    assert.deepEqual(events, [])
+
+    host.abortStream('retry-id')
+    assert.equal(replacementSignal.aborted, true)
+    second.resolve(lateData())
+    assert.equal((await replacement).status, 'ok')
+    assert.deepEqual(events.map(event => event.code), ['cancelled'])
+  } finally {
+    first.resolve(lateData())
+    second.resolve(lateData())
+    host.dispose()
+  }
+})
+
 test('desktop host stores an API and a token plan, switches them, and reads CC Switch without echoing secrets', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-'))
   const db = path.join(dir, 'cc-switch.db')
