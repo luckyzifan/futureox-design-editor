@@ -152,7 +152,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         submenu: [
           { label: 'Make Bigger', click: () => sendCommand('interface-scale-in') },
           { label: 'Make Smaller', click: () => sendCommand('interface-scale-out') },
-          { label: 'Reset to Default', click: () => sendCommand('interface-scale-reset') },
+          { id: 'interface-scale-reset', label: 'Reset to Default', click: () => sendCommand('interface-scale-reset') },
         ],
       },
       { type: 'separator' },

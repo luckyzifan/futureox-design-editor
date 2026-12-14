@@ -66,7 +66,7 @@ const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
   'Reopen Closed Tab': '重新打开已关闭的标签页',
-  'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'Reset to Default': '重置界面缩放',
+  'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面',
   'Move Tab to New Window': '将标签页移至新窗口', 'Merge All Windows': '合并所有窗口',
   'Open Pending Finder File': '打开等待中的访达文件',
   'Open Pending Explorer File': '打开等待中的文件资源管理器文件',
@@ -215,7 +215,8 @@ export function localizeNativeMenu(template, locale) {
     const copy = { ...item }
     const preserveLabel = copy.preserveLabel === true
     delete copy.preserveLabel
-    if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, item.label))
+    if (!preserveLabel && locale === 'zh-CN' && item.id === 'interface-scale-reset') copy.label = '重置界面缩放'
+    else if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, item.label))
       copy.label = locale === 'zh-CN' ? menuLabels[item.label] : item.label === 'Settings… / 设置' ? 'Settings…' : item.label
     else if (!item.label && Object.hasOwn(roles, item.role)) copy.label = roles[item.role][locale === 'zh-CN' ? 0 : 1]
     if (Array.isArray(item.submenu)) copy.submenu = localizeNativeMenu(item.submenu, locale)
