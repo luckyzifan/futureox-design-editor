@@ -12,7 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describePackage, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { packageSourceFilter } from './package-source.mjs'
-import { assessColorFixtures, inventoryFromPackageBytes, locateElectronPackage, readOpenTypeVersion, verifyPackageByteInventory } from './release-package-bytes.mjs'
+import { assessColorFixtures, buildThirdPartyNoticesTrace, inventoryFromPackageBytes, locateDesktopBundle, locateElectronPackage, readOpenTypeVersion, stagedDesktopBundleLayout, verifyBundleComponentTraceability, verifyPackageByteInventory } from './release-package-bytes.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
@@ -236,8 +236,12 @@ function shippedCargoNotices(root, crate) {
   ))
 }
 
+function isFirstPartyCrate(crate) {
+  return crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph' || crate.name === 'design-display-probe'
+}
+
 function crateNotices(root, crate) {
-  if (crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph') {
+  if (isFirstPartyCrate(crate)) {
     return [noticeRecord(root, 'LICENSE')]
   }
   // The release package copies third-party-notices, not the vendor tree.
@@ -269,7 +273,7 @@ function buildRust(root, nativeTargets) {
   const crates = [...merged.values()].sort((a, b) => a.id.localeCompare(b.id)).map(crate => {
     const locked = lockById.get(crate.id)
     const notices = crateNotices(root, crate)
-    const thirdParty = !crate.name.startsWith('futureox-design-')
+    const thirdParty = !isFirstPartyCrate(crate)
     const traceable = Boolean(crate.license && notices.length && locked)
     return {
       id: crate.id,
@@ -906,12 +910,14 @@ export function verifyPublishedRuntime(packageReport, verification, installerPat
 export function buildComponentInventory({
   root = repo,
   releaseDir = path.join(desktop, 'release'),
+  bundleDir = null,
   electronDist = process.env.FUTUREOX_ELECTRON_DIST || null,
   skipCargo = false,
   releaseVerification = null,
   installerPath = null,
 } = {}) {
   if (installerPath && !releaseVerification) throw new Error('--installer requires --release-verification')
+  const inspectDir = bundleDir ?? releaseDir
   const nativeTargets = releaseVerification ? publishedNativeTargets(root, releaseVerification) : null
   const licenseInventory = JSON.parse(readFileSync(path.join(root, UI_LICENSE_INVENTORY), 'utf8'))
   const notices = licenseInventory.packages.map(item => {
@@ -955,12 +961,13 @@ export function buildComponentInventory({
   for (const component of [...assets.fonts, ...assets.icons, ...hostFiles, ...mcpFiles, ...assets.unresolvedPackageInputs]) remember(component)
   remember(ffmpeg)
   for (const source of ffmpeg.correspondingSource ?? []) knownHashes.set(source.sha256, source.path)
-  const release = classifyRelease(root, releaseDir, knownHashes)
-  const described = release.present ? describePackage(releaseDir) : null
+  const release = classifyRelease(root, inspectDir, knownHashes)
+  const described = release.present ? describePackage(inspectDir) : null
   const nativeBinaries = NATIVE_BINARIES.map(binary => {
     const candidates = [
+      bundleDir ? path.join(bundleDir, binary.path) : null,
       path.join(root, 'frontend/design-desktop/dist', binary.path),
-      releaseDir ? path.join(releaseDir, 'resources', binary.path) : null,
+      inspectDir ? path.join(inspectDir, 'resources', binary.path) : null,
     ].filter(Boolean)
     const present = candidates.find(candidate => existsSync(candidate))
     return {
@@ -970,7 +977,9 @@ export function buildComponentInventory({
       traceable: false,
     }
   })
-  const located = locateElectronPackage(releaseDir)
+  const located = bundleDir
+    ? locateDesktopBundle(bundleDir, { root, electronDist })
+    : locateElectronPackage(releaseDir)
   const fromPackage = located?.packageDir
     ? inventoryFromPackageBytes({
       root,
@@ -1009,21 +1018,37 @@ export function buildComponentInventory({
     { kind: 'signed_release', id: 'formal-installer', gap: 'not_supplied' },
     electronDistReport?.traceable ? null : { kind: 'electron', id: electronVersion, gap: electronDist ? 'electron_dist_untraceable' : 'chromium_binary_not_in_checkout' },
   ].filter(Boolean)
+  const producedFrom = fromPackage?.producedFrom === 'release_package_bytes'
+    ? 'release_package_bytes'
+    : fromPackage?.producedFrom === 'staged_bundle_bytes'
+      ? 'staged_bundle_bytes'
+      : (fromPackage?.producedFrom ?? 'packaging_inputs')
+  const scope = producedFrom === 'release_package_bytes'
+    ? 'unsigned_release_package_bytes'
+    : producedFrom === 'staged_bundle_bytes'
+      ? 'staged_desktop_bundle_bytes_not_a_signed_installer'
+      : (release.present ? 'release_directory_hashed_not_a_signed_installer' : 'packaging_inputs_not_a_signed_release')
+  const thirdPartyNoticesDocument = buildThirdPartyNoticesTrace(root)
   return {
     schema: 3,
     issue: 88,
     classification: 'release_prep',
     confirmedRuntimeFault: false,
-    producedFrom: fromPackage?.producedFrom === 'release_package_bytes' ? 'release_package_bytes' : (fromPackage?.producedFrom ?? 'packaging_inputs'),
-    scope: fromPackage?.producedFrom === 'release_package_bytes'
-      ? 'unsigned_release_package_bytes'
-      : (release.present ? 'release_directory_hashed_not_a_signed_installer' : 'packaging_inputs_not_a_signed_release'),
+    producedFrom,
+    scope,
     fromPackage,
+    thirdPartyNoticesDocument: {
+      path: thirdPartyNoticesDocument.path,
+      present: thirdPartyNoticesDocument.present,
+      sha256: thirdPartyNoticesDocument.sha256,
+      bytes: thirdPartyNoticesDocument.bytes,
+      sections: thirdPartyNoticesDocument.sections,
+    },
     ...(releaseVerification ? { publishedRuntime: verifyPublishedRuntime(fromPackage, releaseVerification, installerPath) } : {}),
     releaseAcceptance: 'not_closed',
     formalSignedPackage: 'not_supplied',
     macElectronMetal: 'not_run',
-    releaseDirectory: release.present ? path.relative(root, releaseDir) : null,
+    releaseDirectory: release.present ? path.relative(root, inspectDir) : null,
     notDistribution: {
       cargoLockNameEntries: rust.lockfilePackages,
       note: 'Cargo.lock name entries are build inputs. They are not the files inside a release package.',
@@ -1097,14 +1122,16 @@ export function buildComponentInventory({
 }
 
 export function supplementalNoticeProblems(packageReport) {
-  if (!packageReport || packageReport.producedFrom !== 'release_package_bytes') return ['inventory was not produced from package bytes']
+  if (!packageReport || (packageReport.producedFrom !== 'release_package_bytes' && packageReport.producedFrom !== 'staged_bundle_bytes')) {
+    return ['inventory was not produced from package bytes']
+  }
   const problems = []
   const crates = [...(packageReport.rust?.distributed ?? []), ...(packageReport.rust?.buildOnly ?? [])]
   for (const crate of crates) {
     const marker = `/cargo/${crate.name}/${crate.version}/source.json`
     const listed = (packageReport.census?.files ?? []).find(file => file.path.includes(marker))
     if (!listed) continue
-    const full = path.join(packageReport.packageDir, listed.path)
+    const full = listed.diskPath ?? path.join(packageReport.packageDir, listed.path)
     if (!existsSync(full)) {
       problems.push(`${crate.id} source.json missing on disk`)
       continue
@@ -1127,14 +1154,20 @@ export function supplementalNoticeProblems(packageReport) {
   return problems
 }
 
-export function auditReleasePackageProblems(report, { releaseVerification = null } = {}) {
+export function auditReleasePackageProblems(report, { releaseVerification = null, allowStagedBundle = false, root = null } = {}) {
   const packageProblems = []
-  if (report?.producedFrom !== 'release_package_bytes') {
+  const validSource = report?.producedFrom === 'release_package_bytes' ||
+    (allowStagedBundle && report?.producedFrom === 'staged_bundle_bytes')
+  if (!validSource) {
     packageProblems.push('inventory was not read from release package bytes')
     return packageProblems
   }
   const verified = verifyPackageByteInventory(report.fromPackage, openAsar)
   if (!verified.ok) packageProblems.push(`package byte verification failed (${verified.mismatches?.length ?? 0})`)
+  const traceability = verifyBundleComponentTraceability(report.fromPackage, openAsar, { root })
+  if (!traceability.ok) {
+    packageProblems.push(`component notice traceability failed (${traceability.problems.length}): ${traceability.problems.slice(0, 8).map(item => `${item.id}:${item.reason}`).join('; ')}`)
+  }
   const supplemental = supplementalNoticeProblems(report.fromPackage)
   if (supplemental.length) packageProblems.push(`supplemental license record mismatch: ${supplemental.slice(0, 8).join('; ')}`)
   if (releaseVerification) {
@@ -1168,15 +1201,18 @@ export function auditReleasePackageProblems(report, { releaseVerification = null
   return packageProblems
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-if (invoked) {
+export { buildThirdPartyNoticesTrace, locateDesktopBundle, stagedDesktopBundleLayout, verifyBundleComponentTraceability }
+
+export function runComponentInventoryCli(argv = process.argv) {
   const option = name => {
     const prefix = `${name}=`
-    const value = process.argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
+    const value = argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
     if (value === '') throw new Error(`Missing path for ${name}`)
     return value
   }
   const root = path.resolve(option('--source-root') ?? repo)
+  const bundleDirOpt = option('--bundle-dir')
+  const releaseDirOpt = option('--release-dir')
   const verificationPath = option('--release-verification')
   const installerPath = option('--installer')
   const verificationBytes = verificationPath ? readFileSync(verificationPath) : null
@@ -1184,7 +1220,7 @@ if (invoked) {
   if (verificationPath && (!releaseVerification || typeof releaseVerification !== 'object' || Array.isArray(releaseVerification))) {
     throw new Error('Expected a release verification record object')
   }
-  if (process.argv.includes('--write-notices')) {
+  if (argv.includes('--write-notices')) {
     if (verificationPath || installerPath) throw new Error('Cannot write notices during published release verification')
     const result = materializeCargoNotices(root)
     console.log(JSON.stringify({ wrote: result.written.length, errors: result.errors }, null, 2))
@@ -1192,7 +1228,8 @@ if (invoked) {
   }
   const report = buildComponentInventory({
     root,
-    releaseDir: option('--release-dir') ?? path.join(root, 'frontend/design-desktop/release'),
+    bundleDir: bundleDirOpt ? path.resolve(bundleDirOpt) : null,
+    releaseDir: releaseDirOpt ? path.resolve(releaseDirOpt) : path.join(root, 'frontend/design-desktop/release'),
     electronDist: option('--electron-dist') ?? process.env.FUTUREOX_ELECTRON_DIST ?? null,
     releaseVerification,
     installerPath,
@@ -1203,9 +1240,11 @@ if (invoked) {
   const writeReport = option('--write-report')
   if (writeReport) writeFileSync(writeReport, `${JSON.stringify(report, null, 2)}\n`)
   const broken = [...report.notices, ...(report.referenceNotices ?? [])].filter(item => !item.matchesInventory)
-  const requirePackage = process.argv.includes('--require-package')
-  const packageProblems = requirePackage ? auditReleasePackageProblems(report, { releaseVerification }) : []
-  console.log(JSON.stringify({
+  const requirePackage = argv.includes('--require-package') || argv.includes('--require-bundle')
+  const packageProblems = requirePackage
+    ? auditReleasePackageProblems(report, { releaseVerification, allowStagedBundle: Boolean(bundleDirOpt), root })
+    : []
+  const output = {
     producedFrom: report.producedFrom,
     scope: report.scope,
     releaseAcceptance: report.releaseAcceptance,
@@ -1213,6 +1252,7 @@ if (invoked) {
     publishedRuntime: report.publishedRuntime,
     macElectronMetal: report.macElectronMetal,
     signature: report.fromPackage?.signature ?? 'not_run',
+    thirdPartyNoticesDocument: report.thirdPartyNoticesDocument,
     otherPlatformBinaries: report.fromPackage?.otherPlatformBinaries ?? null,
     measurement: report.measurement,
     fromPackage: report.fromPackage?.summary ?? null,
@@ -1235,6 +1275,13 @@ if (invoked) {
     })),
     gaps: report.fromPackage?.gaps?.length ?? report.gaps.length,
     packageProblems,
-  }, null, 2))
-  process.exit(broken.length || packageProblems.length ? 1 : 0)
+  }
+  console.log(JSON.stringify(output, null, 2))
+  return { exitCode: broken.length || packageProblems.length ? 1 : 0, report, output }
+}
+
+const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (invoked) {
+  const { exitCode } = runComponentInventoryCli(process.argv)
+  process.exit(exitCode)
 }

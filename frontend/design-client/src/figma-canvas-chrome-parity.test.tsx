@@ -188,7 +188,7 @@ test('Sketch Shift+secondary click previews overlapping layers and selects only 
   await act(async () => editor.select([elsewhere.id]))
   const before = editor.authoredDocument, revision = editor.state.version
   const context = (shiftKey: boolean) => act(async () => pointer('contextmenu', 160, 160, { button: 2, shiftKey }))
-  const menu = () => document.querySelector<HTMLElement>('[role="menu"]')!
+  const menu = () => document.querySelector<HTMLElement>('.canvas-context-menu[role="menu"]')!
   const rows = () => [...menu().querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
   const hover = () => host().querySelector('[data-testid="canvas-hover-outline"]')?.getAttribute('data-node-id')
 

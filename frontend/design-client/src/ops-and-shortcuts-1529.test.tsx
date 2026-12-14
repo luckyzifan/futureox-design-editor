@@ -403,14 +403,34 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     doc.pages[0].children = [shape.id, headline.id, strokedFrame.id]
     const editor = makeEditor(doc)
 
-    // 1. Cmd+D offsets ordinary layers by (+10, +10) and repeats (+10, +10).
+    // 1. Figma 126 Cmd+D duplicates top-level ordinary layers in place, repeats an Alt-drag offset, and offsets nested layers (+10, +10).
     editor.select([shape.id])
     await dispatchEditorShortcut(editor, keyEvent('d', { code: 'KeyD', metaKey: true }), figmaMac)
     const copy1 = editor.state.selection[0]
-    expect(worldMatrix(editor.state.doc, copy1).slice(4)).toEqual([40, 50])
+    expect(copy1).not.toBe(shape.id)
+    expect(worldMatrix(editor.state.doc, copy1).slice(4)).toEqual([30, 40])
+    editor.undo()
+    editor.select([shape.id])
+    editor.begin('drag copy')
+    const [dragCopy] = editor.moveDuplication(true, [shape.id])
+    const reference = worldMatrix(editor.state.doc, dragCopy)
+    editor.preview({ [dragCopy]: { transform: [1, 0, 0, 1, 50, 55] } })
+    const dragCommit = editor.commit()
+    expect(editor.rememberDuplication(dragCommit, [dragCopy], new Map([[dragCopy, reference]]))).toBe(true)
     await dispatchEditorShortcut(editor, keyEvent('d', { code: 'KeyD', metaKey: true }), figmaMac)
     const copy2 = editor.state.selection[0]
-    expect(worldMatrix(editor.state.doc, copy2).slice(4)).toEqual([50, 60])
+    expect(worldMatrix(editor.state.doc, copy2).slice(4)).toEqual([70, 70])
+    editor.undo()
+    editor.undo()
+    const nestedChild = node('rectangle', 10, 15, 40, 30)
+    editor.change('Add nested child', draft => {
+      draft.nodes[nestedChild.id] = nestedChild
+      draft.nodes[strokedFrame.id].children = [nestedChild.id]
+    })
+    editor.select([nestedChild.id])
+    await dispatchEditorShortcut(editor, keyEvent('d', { code: 'KeyD', metaKey: true }), figmaMac)
+    const nestedCopy = editor.state.selection[0]
+    expect(editor.state.doc.nodes[nestedCopy].transform.slice(4)).toEqual([20, 25])
     editor.undo()
     editor.undo()
 
@@ -428,7 +448,7 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo(); editor.undo(); editor.undo()
     expect(editor.state.doc).toEqual(beforeRot)
 
-    // 3. Figma shows outlines with ⇧⌘O and converts strokes with ⌥⌘O.
+    // 3. Figma shows outlines with ⇧⌘O and converts strokes with ⌥⌘O; Sketch 2026 Convert to Outlines uses ⇧⌘O.
     editor.select([headline.id])
     expect(canvasMenuItems(editor, figmaMac).find(i => i.command === 'outline-stroke')?.disabled).toBe(false)
     const beforeOutlineView = editor.state.doc
@@ -440,7 +460,7 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')
 
-    await dispatchEditorShortcut(editor, keyEvent('ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)
+    await dispatchEditorShortcut(editor, keyEvent('O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)
     expect(editor.state.doc.nodes[headline.id].kind).toBe('vector')
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')

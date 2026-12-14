@@ -102,6 +102,47 @@ function childDirectories(directory) {
   return found
 }
 
+export function stagedDesktopBundleLayout(directory, { root = null, electronDist = null } = {}) {
+  if (!isDirectory(directory)) return null
+  const hasRenderer = isDirectory(path.join(directory, 'renderer'))
+  const hasBuildArtifacts = isFile(path.join(directory, 'build-manifest.json')) ||
+    isDirectory(path.join(directory, 'sidecar')) ||
+    isDirectory(path.join(directory, 'bin'))
+  if (!hasRenderer || !hasBuildArtifacts) return null
+  const defaultElectronDist = root ? path.join(root, 'frontend/design-desktop/node_modules/electron/dist') : null
+  const resolvedElectronDist = electronDist && isDirectory(electronDist)
+    ? electronDist
+    : (defaultElectronDist && isDirectory(defaultElectronDist) ? defaultElectronDist : null)
+  return {
+    packageDir: directory,
+    resourcesRoot: directory,
+    resourcesPrefix: '',
+    style: 'staged-desktop-dist',
+    electronDist: resolvedElectronDist,
+  }
+}
+
+export function locateDesktopBundle(bundleDir, options = {}) {
+  if (!bundleDir || !existsSync(bundleDir)) return null
+  let info
+  try {
+    info = lstatSync(bundleDir)
+  } catch {
+    return null
+  }
+  if (info.isSymbolicLink()) return { rejected: 'symlink' }
+  if (!info.isDirectory()) return null
+  const packaged = locateElectronPackage(bundleDir)
+  if (packaged) return packaged
+  const directStaged = stagedDesktopBundleLayout(bundleDir, options)
+  if (directStaged) return directStaged
+  for (const child of childDirectories(bundleDir)) {
+    const nested = stagedDesktopBundleLayout(child, options)
+    if (nested) return nested
+  }
+  return null
+}
+
 export function locateElectronPackage(releaseDir) {
   if (!releaseDir || !existsSync(releaseDir)) return null
   let info
@@ -164,8 +205,10 @@ function electronRole(relative) {
   if (base === 'version') return 'version'
   if (base === 'LICENSE' || base === 'LICENSES.chromium.html') return 'notice'
   if (base === 'libffmpeg.so' || base === 'ffmpeg.dll' || base === 'libffmpeg.dylib') return 'chromium-ffmpeg'
-  if (base === 'futureox-desgin' || base === 'futureox-desgin.exe' || base === 'futureox-design.exe' || relative.endsWith('/MacOS/futureox-desgin')) return 'binary'
-  if (/^Contents\/Frameworks\/Electron Framework\.framework\/Versions\/[^/]+\/Electron Framework$/.test(relative)) return 'framework-binary'
+  if (base === 'futureox-desgin' || base === 'futureox-desgin.exe' || base === 'futureox-design.exe' ||
+      base === 'electron' || base === 'electron.exe' ||
+      relative.endsWith('/MacOS/futureox-desgin') || relative.endsWith('/MacOS/Electron')) return 'binary'
+  if (/^(?:Electron\.app\/)?Contents\/Frameworks\/Electron Framework\.framework\/Versions\/[^/]+\/Electron Framework$/.test(relative)) return 'framework-binary'
   if (relative.includes('/locales/')) return 'locale'
   if (base === 'Info.plist') return 'bundle-metadata'
   return 'runtime'
@@ -193,7 +236,9 @@ function executableTarget(binary) {
   if (!binary) return null
   const header = binary.prefix(64)
   let triple
-  if (header.length >= 20 && executableFormat(header) === 'elf' && header[4] === 2 && header[5] === 1) {
+  if (header.length >= 12 && executableFormat(header) === 'macho') {
+    return frameworkTarget(binary)
+  } else if (header.length >= 20 && executableFormat(header) === 'elf' && header[4] === 2 && header[5] === 1) {
     const machine = header.readUInt16LE(18)
     triple = machine === 62 ? 'linux-x64' : machine === 183 ? 'linux-arm64' : null
   } else if (header.length >= 64 && executableFormat(header) === 'pe') {
@@ -239,7 +284,7 @@ function fontKind(relative) {
 function classifyApp(relative) {
   const base = path.posix.basename(relative)
   const lower = relative.toLowerCase()
-  if (base === 'resource-list.json' || base === 'package.json' || base === 'manifest.webmanifest' || base === 'inventory.json' || base === 'README.txt') {
+  if (base === 'resource-list.json' || base === 'build-manifest.json' || base === 'package.json' || base === 'manifest.webmanifest' || base === 'inventory.json' || base === 'README.txt') {
     return { kind: 'package-metadata', role: base }
   }
   if (lower.includes('color-fixtures/')) {
@@ -298,6 +343,190 @@ function macFrameworkLink(packageDir, relative) {
     return { path: relative, target, resolved }
   } catch {
     return null
+  }
+}
+
+const STAGED_SKIP_DIRS = new Set(['package-app', 'offline-font-pack'])
+
+function classifyStagedFile(relative) {
+  if (relative.startsWith('electron-runtime/')) {
+    const inner = relative.slice('electron-runtime/'.length)
+    return { kind: 'electron', role: electronRole(inner) }
+  }
+  if (relative.startsWith('sidecar/') || relative.startsWith('bin/') ||
+      relative.startsWith('third-party-notices/') || relative.startsWith('project-license/') ||
+      relative.startsWith('design-mcp/') || relative === 'futureox-noise-luts.v1.bin') {
+    return classifyResource(relative)
+  }
+  return classifyApp(relative)
+}
+
+function makeFileEntry(relative, full, classified, origin = 'file', diskPath = null) {
+  const hashed = hashReadonlyFile(full)
+  return {
+    path: relative,
+    full,
+    ...(diskPath ? { diskPath } : {}),
+    sha256: hashed.sha256,
+    bytes: hashed.size,
+    kind: classified.kind,
+    role: classified.role,
+    origin,
+    text: (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(full, 'utf8'),
+    read: (limit = 32_000_000) => hashed.size > limit ? null : readFileSync(full),
+    prefix: (length = 4, offset = 0) => readPrefix(full, length, offset),
+  }
+}
+
+function walkStagedBundle(layout, root) {
+  const files = []
+  const frameworkLinks = []
+  const rejected = []
+  const seenPaths = new Set()
+  const addTree = (baseDir, prefix, classify, { skipTopDirs = null, origin = 'file', allowFrameworkLinks = false } = {}) => {
+    if (!baseDir || !isDirectory(baseDir)) return
+    const visit = (directory, depth) => {
+      let entries = []
+      try {
+        entries = readdirSync(directory, { withFileTypes: true })
+      } catch (error) {
+        rejected.push({ path: path.relative(baseDir, directory).split(path.sep).join('/'), reason: error.message })
+        return
+      }
+      for (const entry of entries) {
+        if (depth === 0 && skipTopDirs?.has(entry.name)) continue
+        const full = path.join(directory, entry.name)
+        const inner = path.relative(baseDir, full).split(path.sep).join('/')
+        const logical = prefix ? `${prefix}/${inner}` : inner
+        if (seenPaths.has(logical)) continue
+        if (entry.isSymbolicLink()) {
+          const link = allowFrameworkLinks ? macFrameworkLink(baseDir, inner) : null
+          if (link) {
+            frameworkLinks.push({
+              path: logical,
+              target: link.target,
+              resolved: prefix ? `${prefix}/${link.resolved}` : link.resolved,
+              ...(origin !== 'file' ? { diskRoot: baseDir, innerPath: inner } : {}),
+            })
+          } else {
+            rejected.push({ path: logical, reason: 'symlink' })
+          }
+          continue
+        }
+        if (entry.isDirectory()) {
+          visit(full, depth + 1)
+          continue
+        }
+        if (!entry.isFile()) {
+          rejected.push({ path: logical, reason: 'not_a_regular_file' })
+          continue
+        }
+        try {
+          files.push(makeFileEntry(logical, full, classify(logical), origin, origin !== 'file' ? full : null))
+          seenPaths.add(logical)
+        } catch (error) {
+          rejected.push({ path: logical, reason: error.message })
+        }
+      }
+    }
+    visit(baseDir, 0)
+  }
+
+  addTree(layout.packageDir, '', classifyStagedFile, { skipTopDirs: STAGED_SKIP_DIRS, origin: 'file', allowFrameworkLinks: true })
+  if (!seenPaths.has('project-license/LICENSE') && root && isFile(path.join(root, 'LICENSE'))) {
+    const full = path.join(root, 'LICENSE')
+    files.push(makeFileEntry('project-license/LICENSE', full, { kind: 'notice', role: 'license' }, 'staged-input', full))
+    seenPaths.add('project-license/LICENSE')
+  }
+  if (![...seenPaths].some(item => item.startsWith('third-party-notices/cargo/')) && root) {
+    addTree(path.join(root, 'frontend/design-desktop/third-party-notices/cargo'), 'third-party-notices/cargo', classifyStagedFile, { origin: 'staged-input' })
+  }
+  if (![...seenPaths].some(item => item.startsWith('assets/branding/')) && root) {
+    addTree(path.join(root, 'frontend/design-desktop/assets/branding'), 'assets/branding', classifyStagedFile, { origin: 'staged-input' })
+  }
+  if (![...seenPaths].some(item => item.startsWith('design-mcp/')) && root) {
+    const mcpSrc = path.join(root, 'frontend/design-mcp/src')
+    if (isDirectory(mcpSrc)) {
+      for (const entry of readdirSync(mcpSrc, { withFileTypes: true })) {
+        if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.mjs')) continue
+        const full = path.join(mcpSrc, entry.name)
+        const logical = `design-mcp/src/${entry.name}`
+        if (seenPaths.has(logical)) continue
+        files.push(makeFileEntry(logical, full, classifyStagedFile(logical), 'staged-input', full))
+        seenPaths.add(logical)
+      }
+    }
+  }
+  if (![...seenPaths].some(item => item.startsWith('electron-runtime/')) && layout.electronDist) {
+    addTree(layout.electronDist, 'electron-runtime', classifyStagedFile, { origin: 'staged-electron-runtime', allowFrameworkLinks: true })
+  }
+  files.sort((left, right) => left.path.localeCompare(right.path))
+  frameworkLinks.sort((left, right) => left.path.localeCompare(right.path))
+  return { files, rejected, frameworkLinks }
+}
+
+export function buildThirdPartyNoticesTrace(root) {
+  const noticesPath = root ? path.join(root, 'THIRD_PARTY_NOTICES.md') : null
+  if (!noticesPath || !isFile(noticesPath)) {
+    return { present: false, path: 'THIRD_PARTY_NOTICES.md', sha256: null, bytes: 0, sections: [] }
+  }
+  const hashed = hashReadonlyFile(noticesPath)
+  const text = readFileSync(noticesPath, 'utf8')
+  const sections = [...text.matchAll(/^#{1,2}\s+(.+)$/gm)].map(match => match[1].trim())
+  return {
+    present: true,
+    path: 'THIRD_PARTY_NOTICES.md',
+    sha256: hashed.sha256,
+    bytes: hashed.size,
+    sections,
+    text,
+  }
+}
+
+function resolveThirdPartyNoticesSection(component, trace) {
+  if (!trace?.present) {
+    return { path: 'THIRD_PARTY_NOTICES.md', sha256: null, section: null, traceable: false }
+  }
+  const has = heading => trace.sections.includes(heading) ? heading : (trace.sections[0] ?? null)
+  let section = null
+  if (component.kind === 'electron') section = has('Release gates')
+  else if (component.kind === 'javascript') section = has('UI runtime')
+  else if (component.kind === 'wasm') {
+    section = component.name === 'futureox-design-kernel'
+      ? has('Third-party notices and release status')
+      : has('UI runtime')
+  } else if (component.kind === 'rust') {
+    if (component.name === 'moxcms' || component.name === 'flo_curves' || component.name === 'ttf-parser') {
+      section = has('Font and vendored code')
+    } else if (component.name === 'sha2') {
+      section = has('RustCrypto SHA-2')
+    } else {
+      section = has('Release gates')
+    }
+  } else if (component.kind === 'native') {
+    section = has('Release gates')
+  } else if (component.kind === 'font') {
+    const lower = String(component.packagePath ?? component.id ?? '').toLowerCase()
+    section = lower.includes('notosans') ? has('Font and vendored code') : has('UI runtime')
+  } else if (component.kind === 'icon') {
+    section = has('Third-party notices and release status')
+  } else if (component.kind === 'color-fixture') {
+    section = has('Release gates')
+  } else if (component.kind === 'vendor') {
+    section = has('Bundled FFmpeg')
+  } else if (component.kind === 'reference') {
+    const lower = String(component.id ?? component.project ?? '').toLowerCase()
+    section = lower.includes('desigma')
+      ? has('Desigma architecture and FIG geometry reference')
+      : has('Retired Nomi artwork companion and Nomi AI chat/provider patterns')
+  } else {
+    section = has('Third-party notices and release status')
+  }
+  return {
+    path: trace.path,
+    sha256: trace.sha256,
+    section,
+    traceable: Boolean(trace.sha256 && section),
   }
 }
 
@@ -504,7 +733,7 @@ function indexByHash(files) {
 
 function rustNotices(crate, files) {
   const marker = `/cargo/${crate.name}/${crate.version}/`
-  const project = crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph'
+  const project = !crate.thirdParty || crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph' || crate.name === 'design-display-probe'
   const matched = []
   for (const expected of crate.notices ?? []) {
     let packaged
@@ -751,7 +980,9 @@ function mitLicenseText(text) {
 function inventoryElectron(files, declaredVersion, style) {
   const electronFiles = files.filter(file => file.kind === 'electron')
   const versionFile = electronFiles.find(file => file.role === 'version')
-  const framework = style === 'mac-app' ? electronFiles.find(file => file.role === 'framework-binary') : undefined
+  const framework = (style === 'mac-app' || style === 'staged-desktop-dist')
+    ? electronFiles.find(file => file.role === 'framework-binary')
+    : undefined
   const plistPath = framework && path.posix.join(path.posix.dirname(framework.path), 'Resources/Info.plist')
   const plist = plistPath && electronFiles.find(file => file.path === plistPath)
   const packagedVersion = versionFile?.text()?.trim()
@@ -793,14 +1024,18 @@ export function inventoryFromPackageBytes({
   nativeTargets = null,
   supplementalLicenses = [],
 }) {
+  const isStagedBundle = layout.style === 'staged-desktop-dist'
   let host = hostIdentity(layout.packageDir)
   const iconPath = path.join(root, 'frontend/design-desktop/assets/branding/futureox-desgin.icns')
   const brandIcon = isFile(iconPath) ? hashReadonlyFile(iconPath).sha256 : null
-  const walked = walkPackage(layout.packageDir, layout.resourcesPrefix, brandIcon)
+  const walked = isStagedBundle
+    ? walkStagedBundle(layout, root)
+    : walkPackage(layout.packageDir, layout.resourcesPrefix, brandIcon)
   const content = [...walked.files]
-  const runtime = content.find(file => file.kind === 'electron' &&
-    file.role === (layout.style === 'mac-app' ? 'framework-binary' : 'binary'))
-  const binaryHost = layout.style === 'mac-app' ? frameworkTarget(runtime) : executableTarget(runtime)
+  const runtime = content.find(file => file.kind === 'electron' && file.role === 'framework-binary')
+    ?? content.find(file => file.kind === 'electron' && file.role === 'binary')
+    ?? (isStagedBundle ? content.find(file => file.kind === 'native' && file.role === 'binary') : undefined)
+  const binaryHost = runtime?.role === 'framework-binary' ? frameworkTarget(runtime) : executableTarget(runtime)
   const targetMismatch = host.triple && binaryHost && host.triple !== binaryHost.triple
   host = binaryHost ?? host
   if (nativeTargets) {
@@ -858,13 +1093,15 @@ export function inventoryFromPackageBytes({
       })
     }
   }
-  const packagedProjectLicense = content.find(file => file.path === `${layout.resourcesPrefix}/project-license/LICENSE`)
+  const expectedLicensePath = layout.resourcesPrefix ? `${layout.resourcesPrefix}/project-license/LICENSE` : 'project-license/LICENSE'
+  const packagedProjectLicense = content.find(file => file.path === expectedLicensePath)
   const sourceLicense = path.join(root, 'LICENSE')
   const projectLicense = packagedProjectLicense && isFile(sourceLicense) && packagedProjectLicense.sha256 === hashReadonlyFile(sourceLicense).sha256
     ? packagedProjectLicense : null
   const resourceList = content.find(file => file.role === 'resource-list.json')
-  const declaredList = readJson(resourceList)
-  const electron = inventoryElectron(content.filter(file => file.origin === 'file'), declaredElectronVersion, layout.style)
+  const buildManifest = isStagedBundle ? content.find(file => file.role === 'build-manifest.json') : null
+  const declaredList = readJson(resourceList) ?? readJson(buildManifest)
+  const electron = inventoryElectron(content.filter(file => file.origin === 'file' || file.origin === 'staged-electron-runtime'), declaredElectronVersion, layout.style)
   const wasmFiles = content.filter(file => file.kind === 'wasm')
   const kernelWasmFiles = wasmFiles.filter(file => KERNEL_WASM.test(path.posix.basename(file.path)))
   const nativeFiles = content.filter(file => file.kind === 'native' && file.role === 'binary')
@@ -928,7 +1165,27 @@ export function inventoryFromPackageBytes({
   const bundles = content.filter(file => file.kind === 'javascript' && (file.role === 'bundle' || file.role === 'stylesheet' || file.role === 'sourcemap' || file.role === 'mcp' || file.role === 'document'))
   const licenseInventory = JSON.parse(readFileSync(path.join(root, 'frontend/design-client/public/licenses/inventory.json'), 'utf8'))
   const productionIds = new Set(javascript.distributed.map(item => item.package))
-  const { byPackage, invalidMaps, unavailableMaps } = bundleAttribution(content)
+  const rawBundleAttribution = bundleAttribution(content)
+  const byPackage = rawBundleAttribution.byPackage
+  const invalidMaps = rawBundleAttribution.invalidMaps
+  let unavailableMaps = rawBundleAttribution.unavailableMaps
+  if (isStagedBundle && byPackage.size === 0 && invalidMaps.length === 0) {
+    const rendererChunks = content.filter(file =>
+      file.kind === 'javascript' && file.role === 'bundle' && file.path.startsWith('renderer/'))
+    if (rendererChunks.length > 0) {
+      const stagedArtifacts = rendererChunks.map(chunk => ({
+        packagePath: chunk.path,
+        bytes: chunk.bytes,
+        sha256: chunk.sha256,
+        attributionBasis: 'staged_renderer_ast_closure',
+      }))
+      for (const item of javascript.distributed) {
+        if (/wasmfile/i.test(item.package)) continue
+        byPackage.set(item.package, stagedArtifacts)
+      }
+      unavailableMaps = []
+    }
+  }
   const supplementalByPackage = new Map(supplementalLicenses.map(item => [item.package, item]))
   const javascriptPackages = javascript.distributed.map(item => {
     const recorded = licenseInventory.packages.find(entry => entry.package === item.package)
@@ -979,9 +1236,11 @@ export function inventoryFromPackageBytes({
       item.gap ??= 'runtime_artifact_unverified'
     }
   }
+  const thirdPartyNoticesDoc = buildThirdPartyNoticesTrace(root)
   const referenceNotices = (licenseInventory.referenceImplementations ?? []).map(item => {
     const file = content.find(entry => entry.kind === 'notice' && entry.path.endsWith(`/${item.file}`) && entry.sha256 === item.sha256)
-    return {
+    const refRecord = {
+      kind: 'reference',
       id: item.project,
       version: item.commit,
       license: item.license,
@@ -991,6 +1250,7 @@ export function inventoryFromPackageBytes({
       traceable: Boolean(file),
       gap: file ? null : 'reference_notice_not_in_package',
     }
+    return { ...refRecord, thirdPartyNotices: resolveThirdPartyNoticesSection(refRecord, thirdPartyNoticesDoc) }
   })
   const developmentOnly = [...javascript.developmentOnly]
   const leaked = []
@@ -1163,9 +1423,20 @@ export function inventoryFromPackageBytes({
       gap: vendor.gap,
     })
   }
+  for (const item of components) {
+    item.thirdPartyNotices = resolveThirdPartyNoticesSection(item, thirdPartyNoticesDoc)
+  }
+  const producedFrom = isStagedBundle ? 'staged_bundle_bytes' : 'release_package_bytes'
   return {
-    producedFrom: 'release_package_bytes',
+    producedFrom,
     packageDir: layout.packageDir,
+    thirdPartyNoticesDocument: {
+      path: thirdPartyNoticesDoc.path,
+      present: thirdPartyNoticesDoc.present,
+      sha256: thirdPartyNoticesDoc.sha256,
+      bytes: thirdPartyNoticesDoc.bytes,
+      sections: thirdPartyNoticesDoc.sections,
+    },
     packageIdentitySha256: identity.sha256,
     packageIdentityStatus: identity.status,
     style: layout.style,
@@ -1239,7 +1510,15 @@ export function inventoryFromPackageBytes({
       unclassified: unclassified.map(file => ({ path: file.path, sha256: file.sha256, bytes: file.bytes, kind: file.kind, role: file.role })),
       rejected: walked.rejected,
       frameworkLinks: walked.frameworkLinks,
-      files: content.map(file => ({ path: file.path, sha256: file.sha256, bytes: file.bytes, kind: file.kind, role: file.role, origin: file.origin })),
+      files: content.map(file => ({
+        path: file.path,
+        sha256: file.sha256,
+        bytes: file.bytes,
+        kind: file.kind,
+        role: file.role,
+        origin: file.origin,
+        ...(file.diskPath ? { diskPath: file.diskPath } : {}),
+      })),
     },
     gaps,
     summary: {
@@ -1275,13 +1554,20 @@ export function inventoryFromPackageBytes({
 }
 
 export function verifyPackageByteInventory(report, openAsar) {
-  if (!report || report.producedFrom !== 'release_package_bytes') return { ok: false, reason: 'inventory was not produced from package bytes', mismatches: [] }
+  if (!report || (report.producedFrom !== 'release_package_bytes' && report.producedFrom !== 'staged_bundle_bytes')) {
+    return { ok: false, reason: 'inventory was not produced from package bytes', mismatches: [] }
+  }
   const asarCache = new Map()
   const mismatches = []
   const frameworkLinks = report.census?.frameworkLinks ?? []
   for (const link of frameworkLinks) {
-    const actual = macFrameworkLink(report.packageDir, link.path)
-    if (actual?.target !== link.target || actual.resolved !== link.resolved) {
+    const linkRoot = link.diskRoot ?? report.packageDir
+    const linkPath = link.innerPath ?? link.path
+    const actual = macFrameworkLink(linkRoot, linkPath)
+    const actualResolved = actual && link.diskRoot
+      ? `${link.path.slice(0, link.path.length - linkPath.length)}${actual.resolved}`
+      : actual?.resolved
+    if (actual?.target !== link.target || actualResolved !== link.resolved) {
       mismatches.push({ path: link.path, reason: 'framework_link_changed' })
     }
   }
@@ -1308,10 +1594,63 @@ export function verifyPackageByteInventory(report, openAsar) {
         actual = isFile(unpacked) ? hashReadonlyFile(unpacked).sha256 : null
       }
     } else {
-      const full = path.join(report.packageDir, file.path)
+      const full = file.diskPath ?? path.join(report.packageDir, file.path)
       actual = isFile(full) ? hashReadonlyFile(full).sha256 : null
     }
     if (actual !== file.sha256) mismatches.push({ path: file.path, expected: file.sha256, actual })
   }
   return { ok: mismatches.length === 0, checked: (report.census?.files?.length ?? 0) + frameworkLinks.length, mismatches: mismatches.slice(0, 20) }
+}
+
+export function verifyBundleComponentTraceability(packageReport, openAsar, { root = null } = {}) {
+  const bytesVerified = verifyPackageByteInventory(packageReport, openAsar)
+  if (!bytesVerified.ok) {
+    return { ok: false, reason: bytesVerified.reason ?? 'byte_verification_failed', problems: bytesVerified.mismatches }
+  }
+  const problems = []
+  const censusByPath = new Map((packageReport.census?.files ?? []).map(file => [file.path, file]))
+  const expectedNoticesDoc = root ? buildThirdPartyNoticesTrace(root) : null
+  if (expectedNoticesDoc?.present && packageReport.thirdPartyNoticesDocument?.sha256 !== expectedNoticesDoc.sha256) {
+    problems.push({ id: 'THIRD_PARTY_NOTICES.md', reason: 'third_party_notices_doc_hash_mismatch' })
+  }
+  const seenComponentKeys = new Set()
+  for (const component of packageReport.components ?? []) {
+    const key = `${component.kind}:${component.id}`
+    if (seenComponentKeys.has(key)) problems.push({ id: key, reason: 'duplicate_component_entry' })
+    seenComponentKeys.add(key)
+    if (!component.traceable || component.gap) {
+      problems.push({ id: key, reason: component.gap ?? 'component_not_traceable' })
+      continue
+    }
+    if (!component.version || typeof component.version !== 'string') problems.push({ id: key, reason: 'missing_version' })
+    if (!component.source || typeof component.source !== 'string') problems.push({ id: key, reason: 'missing_source' })
+    if (!component.license || typeof component.license !== 'string') problems.push({ id: key, reason: 'missing_spdx_license' })
+    if (!component.sha256 || !/^[0-9a-f]{64}$/.test(component.sha256)) problems.push({ id: key, reason: 'missing_sha256' })
+    if (component.packagePath) {
+      const censusEntry = censusByPath.get(component.packagePath)
+      if (!censusEntry || censusEntry.sha256 !== component.sha256) {
+        problems.push({ id: key, reason: 'component_artifact_hash_not_in_census' })
+      }
+    }
+    if (!Array.isArray(component.notices) || component.notices.length === 0) {
+      problems.push({ id: key, reason: 'missing_license_notices' })
+    } else {
+      for (const notice of component.notices) {
+        const censusNotice = censusByPath.get(notice.packagePath)
+        if (!censusNotice || censusNotice.sha256 !== notice.sha256) {
+          problems.push({ id: key, reason: `notice_hash_mismatch:${notice.packagePath}` })
+        }
+      }
+    }
+    if (!component.thirdPartyNotices?.traceable || !component.thirdPartyNotices?.section ||
+        !/^[0-9a-f]{64}$/.test(component.thirdPartyNotices?.sha256 ?? '')) {
+      problems.push({ id: key, reason: 'missing_third_party_notices_trace' })
+    }
+  }
+  return {
+    ok: problems.length === 0,
+    checkedFiles: bytesVerified.checked,
+    checkedComponents: (packageReport.components ?? []).length,
+    problems,
+  }
 }

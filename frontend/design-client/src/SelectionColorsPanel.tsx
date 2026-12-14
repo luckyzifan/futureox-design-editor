@@ -154,8 +154,8 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             onChange={(color, nextOpacity) => {
               if (!editableIds.length) return
               editor.updateProperties(editableIds, node => {
-                replaceSelectionColor(node, editableUses, color)
                 if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity)
+                replaceSelectionColor(node, editableUses, color)
               }, '修改选区颜色')
             }} />}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>

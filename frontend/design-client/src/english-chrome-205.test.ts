@@ -27,7 +27,7 @@ test('English chrome translates product copy and leaves authored text unchanged'
   expect(translateProfessional('作者保存', 'en')).toBe('作者保存')
   expect(translateProfessional('未命名设计', 'en')).toBe('未命名设计')
   expect(translateProfessional('历史版本', 'en')).toBe('Version history')
-  expect(translateProfessional('请先保存或取消评论草稿', 'en')).toBe('Save or cancel the comment draft first')
+  expect(translateProfessional('请先保存或取消评论草稿', 'en')).toBe('Save or cancel the comment draft first.')
   expect(translateProfessional('设计内核载入失败：TypeError: missing', 'en')).toBe('Design kernel failed to load: TypeError: missing')
   expect(translateProfessional(diagnosis, 'en')).toBe(diagnosis)
   expect(translateProfessional(diagnosis, 'en')).toContain('作者图层 Frame A')
