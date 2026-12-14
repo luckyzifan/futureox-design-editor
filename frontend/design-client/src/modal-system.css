@@ -335,6 +335,29 @@ body:has(:is(
   gap: 8px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
+}
+
+/* The title and its badge shrink together: nothing may paint over the
+   title-bar buttons when a document name is long (#3048). */
+.dialog-header-title > h2,
+.dialog-header-title > strong {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.dialog-header-title > .dialog-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(240px, 50%);
+  overflow: hidden;
+}
+
+.dialog-header-title > .dialog-badge > .dialog-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dialog-header-title h2,
