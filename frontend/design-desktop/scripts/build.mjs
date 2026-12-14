@@ -182,6 +182,8 @@ await Promise.all([
       'futureox-design-agent',
       '-p',
       'design-display-probe',
+      '--bin',
+      'design-display-probe',
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
