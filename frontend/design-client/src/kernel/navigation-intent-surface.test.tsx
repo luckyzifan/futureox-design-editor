@@ -99,12 +99,27 @@ for (const boundary of ['paused','visible','contract','fonts','client'] as const
    expect(oldSignal.aborted).toBe(true)
    expect(worker.messages.filter(message=>message.command==='cancel-request').map(message=>message.requestId)).toContain(first.id)
    await act(async()=>worker.reply({id:first.id,documentSynchronized:true,stateReceipt:null}))
+   // While hidden the surface can run a zero-tile authored synchronization
+   // without an optional navigation signal. Its document ACK releases the
+   // synchronization fence, but the render mailbox still expects completion.
    if(boundary==='paused'||boundary==='visible')await act(async()=>root.render(<ProgressiveSurface key="first" {...props}/>))
-   // Hidden-state work can already have accepted synchronization before resume.
-   // Drain its ACK, not its obsolete presentation, before expecting the successor.
-   if(boundary==='visible')await act(async()=>{for(const request of worker.requests().slice(1))worker.reply({id:request.id,documentSynchronized:true,stateReceipt:null})})
-   await vi.waitFor(()=>expect(render.mock.calls.filter(call=>call[8]&&!call[8]!.aborted)).toHaveLength(1))
-   const currentSignal=render.mock.calls.filter(call=>call[8]&&!call[8]!.aborted).at(-1)![8]!
+   const liveSignals=()=>render.mock.calls.map(call=>call[8]).filter(signal=>signal&&!signal.aborted)
+   const completed=new Set<number>()
+   await vi.waitFor(async()=>{
+    if(boundary==='visible'&&!liveSignals().length) {
+     for(const request of worker.requests()) {
+      if(request.id===first.id||completed.has(request.id)||request.options.renderIntent!=='canvas'||
+        request.options.tileViewport?.length!==0)continue
+      completed.add(request.id)
+      await act(async()=>{
+       worker.reply({id:request.id,documentSynchronized:true,stateReceipt:null})
+       worker.reply({id:request.id,buffer:new ArrayBuffer(0),backend:'cpu',milliseconds:1,stats:{nodes:0}})
+      })
+     }
+    }
+    expect(liveSignals()).toHaveLength(1)
+   })
+   const currentSignal=liveSignals()[0]!
    expect(currentSignal).not.toBe(oldSignal)
    const stale={width:100,height:100,close:vi.fn()}
    await act(async()=>worker.reply({id:first.id,bitmap:stale,buffer:new ArrayBuffer(0),width:100,height:100,backend:'cpu',milliseconds:1,stats:{nodes:0}}))
