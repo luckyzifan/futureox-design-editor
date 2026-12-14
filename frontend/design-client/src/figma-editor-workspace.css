@@ -1667,7 +1667,7 @@
 }
 .figma-type-weight-size {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   margin-top: 5px;
   align-items: center;
@@ -1676,6 +1676,17 @@
   width: 100%;
   min-width: 0;
   height: 28px;
+}
+/* A style name such as "Regular (v2.000)" is wider than half a 241px
+   inspector once the native arrow is reserved. Keep the style and size
+   controls on their own full-width rows so the arrow never covers the
+   style name (#2989). The generic `.inspector .field-grid` rule is more
+   specific, so repeat the Figma selector here. */
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-weight-size {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-weight-size > * {
+  min-width: 0;
 }
 /* Line height and letter spacing each own a unit select. The inspector is
    241px wide (~213px of content), so the shared two-column field grid leaves

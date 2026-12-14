@@ -1153,3 +1153,19 @@
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-1) { display: none; }
 }
+
+/* Sketch text metrics use the shared two-column field grid. At the 241px
+   inspector that leaves the label track shrinkable, so 字间距 ellipsized to
+   字… and a style name such as "Regular (v2.000)" sat under the native select
+   arrow. Give the style/size row and the metrics row their own full-width
+   tracks (#2989, #2990). */
+.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-weight-size {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-metrics {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-weight-size > *,
+.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-metrics > * {
+  min-width: 0;
+}
