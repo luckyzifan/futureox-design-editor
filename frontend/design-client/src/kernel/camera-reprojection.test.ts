@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { CameraReprojection, keepCompleteCameraBacking, nativePanBackingCovers } from './camera-reprojection'
 import { NavigationBacking, NAVIGATION_BACKING_BYTES } from './navigation-backing'
+import { scheduleImmediateHostTask } from './host-yield'
 import { zoomOutBeyondPreview } from './tile-preview'
 const worlds:JSDOM[]=[]
 afterEach(()=>{worlds.splice(0).forEach(dom=>dom.window.close());vi.unstubAllGlobals()})
@@ -273,15 +274,16 @@ test('a 3200% crop cannot replace a covering low-zoom frame, and the covering fr
  expect(keepCompleteCameraBacking(wide,{...crop,preview:true},true)).toBe(true)
 })
 
-test('a scale jump requests the exact frame without ending the gesture hold',()=>{
+test('a scale jump requests the exact frame without ending the gesture hold',async()=>{
  vi.useFakeTimers()
+ const f=fixture(),settled=vi.fn(),projection=new CameraReprojection(f.canvas,f.host,settled)
  try{
-  const f=fixture(),settled=vi.fn(),projection=new CameraReprojection(f.canvas,f.host,settled)
   const high={...f.backing,view:{x:0,y:0,zoom:32}}
   projection.update(high,high.view,100,80,true)
   projection.update(high,{x:10,y:20,zoom:1},100,80,true)
   expect(projection.zooming).toBe(true)
-  vi.advanceTimersByTime(0)
+  expect(settled).not.toHaveBeenCalled()
+  await new Promise<void>(resolve=>scheduleImmediateHostTask(resolve))
   expect(settled).toHaveBeenCalledOnce()
   expect(projection.zooming).toBe(true)
   vi.advanceTimersByTime(79)
@@ -289,8 +291,7 @@ test('a scale jump requests the exact frame without ending the gesture hold',()=
   vi.advanceTimersByTime(1)
   expect(projection.zooming).toBe(false)
   expect(settled).toHaveBeenCalledTimes(2)
-  projection.dispose()
- }finally{vi.useRealTimers()}
+ }finally{projection.dispose();f.projection.dispose();vi.useRealTimers()}
 })
 
 test('an exact frame discarded during a jump is retried when the gesture hold ends',()=>{
@@ -314,13 +315,13 @@ test('an exact frame discarded during a jump is retried when the gesture hold en
  }finally{projection.dispose();f.projection.dispose();vi.useRealTimers()}
 })
 
-test('disposing a jumping camera cancels the delayed presenter retry',()=>{
+test('disposing a jumping camera cancels the delayed presenter retry',async()=>{
  vi.useFakeTimers()
  const f=fixture(),settled=vi.fn(),projection=new CameraReprojection(f.canvas,f.host,settled)
  try{
   projection.update(f.backing,f.backing.view,100,80,true)
   projection.update(f.backing,{x:0,y:0,zoom:8},100,80,true)
-  vi.advanceTimersByTime(0)
+  await new Promise<void>(resolve=>scheduleImmediateHostTask(resolve))
   expect(settled).toHaveBeenCalledOnce()
   projection.dispose()
   vi.advanceTimersByTime(100)
