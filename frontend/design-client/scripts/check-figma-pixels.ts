@@ -202,11 +202,14 @@ const byExporter = args.includes('--by-exporter')
 const directory = await realpath(fileURLToPath(new URL('../public/fidelity', import.meta.url)))
 const local = (await readdir(directory, { withFileTypes: true })).filter(file => file.isDirectory())
   .map(file => file.name).sort()
+const localPacks: Pack[] = local.map(name => ({
+  name, directory: join(directory, name), scope: directory, fixtures: name === 'mcp-2026-10-06',
+}))
 const packs: Pack[] = [{ name: 'root', directory, scope: directory, fixtures: true }]
 if (!rootOnly) {
   if (!local.includes('figma-draw-brushes-2026-11-30'))
     throw Error('Missing figma-draw-brushes-2026-11-30 fidelity reference pack')
-  for (const name of local) packs.push({ name, directory: join(directory, name), scope: directory, fixtures: name === 'mcp-2026-10-06' })
+  packs.push(...localPacks)
   if (process.env.DESIGN_FIGMA_REFERENCES) {
     const requested = resolve(process.env.DESIGN_FIGMA_REFERENCES)
     const external = await realpath(requested).catch(() => requested)
@@ -226,7 +229,9 @@ const lists = []
 const origins = new Map<string, ReferenceExporter>()
 const originalPngs = new Map<string, ReferenceExporter>()
 if (byExporter) {
-  for (const pack of packs) {
+  // Root copies still inherit provenance from their source packs when the
+  // caller limits comparisons to the root manifest.
+  for (const pack of rootOnly ? [...packs, ...localPacks] : packs) {
     const origin = await referenceExporter(pack)
     origins.set(pack.name, origin)
     if (origin === 'unattributed') continue
