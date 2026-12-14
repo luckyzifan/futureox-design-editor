@@ -81,7 +81,7 @@ import { worldGuides } from './ruler-guides'
 import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
-import { useUtilityTools, translateVertices } from './utility-tools'
+import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -765,6 +765,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
   const textCreatedFor = useRef<string | null>(null)
+  // A placed whiteboard object (Figma sticky) edits its text child in place.
+  // The child already has authored placeholder content, so it must not share
+  // the text tool's "remove an empty new layer" contract.
+  const boardTextCreatedFor = useRef<string | null>(null)
   const editSpecification = useRef(onEditSpecification)
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
@@ -802,6 +806,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const entry = textEntryOwner.current
     if (entry && !ownsTextEntry(entry)) setTextEdit(null)
   }, [editor.sessionGeneration, state.page])
+  // Any path that drops the active editor (page switch, session replacement,
+  // undo removing the node) must also drop the "newly placed note" history
+  // amendment, or a later edit of the same note could amend an unrelated undo.
+  useEffect(() => {
+    if (!textEdit) boardTextCreatedFor.current = null
+  }, [textEdit])
   const [geometryReady, setGeometryReady] = useState(false)
   const geometryReadyRef = useRef(false)
   geometryReadyRef.current = geometryReady
@@ -2224,7 +2234,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const cutMatrix = (id: string) => displayedSnapshot?.document === editor.state.doc
     ? getDisplayedScene()?.entry(id)?.matrix ?? null : null
-  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix)
+  // Figma places a sticky note and immediately edits its text. The note root
+  // stays selected so Escape-then-typing still targets the same note.
+  const beginBoardTextEdit = useCallback((placement: BoardPlacement) => {
+    if (placement.tool !== 'sticky') return
+    const note = editor.state.doc.nodes[placement.created.root]
+    const text = note?.children
+      .map(id => editor.state.doc.nodes[id])
+      .find(child => child?.kind === 'text' && !child.locked)
+    if (!text) return
+    boardTextCreatedFor.current = text.id
+    setTextEdit(text.id)
+  }, [editor, setTextEdit])
+  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {
@@ -6416,11 +6438,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (!ownsTextEntry(textEntry)) return
             const ownsFocus = host.current?.querySelector('.rich-text-editor')?.contains(document.activeElement)
             textCreatedFor.current = null
+            boardTextCreatedFor.current = null
             setTextEdit(null)
             if (restoreCanvasFocus && ownsFocus) host.current?.focus({ preventScroll: true })
           }}
           discardIfEmpty={textCreatedFor.current === textEdit}
-          newLayer={textCreatedFor.current === textEdit}
+          newLayer={textCreatedFor.current === textEdit || boardTextCreatedFor.current === textEdit}
         />
       )}
       {keyboardTarget && <div aria-hidden="true" data-testid="keyboard-placement-target" className="keyboard-placement-target"

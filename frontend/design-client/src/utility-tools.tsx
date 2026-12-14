@@ -97,12 +97,18 @@ export function connectorEndpointForLocalPoint(
   }
 }
 
+export type BoardPlacement = {
+  tool: BoardTool
+  created: ReturnType<typeof boardObjects>
+}
+
 export function useUtilityTools(
   editor: Editor,
   tool: Tool,
   hit: (p: Point, deep: boolean, eligible?: (node: DesignNode) => boolean) => string | null,
   displayZoom: number,
   cutMatrix?: (id: string) => Matrix | null,
+  onBoardPlaced?: (placement: BoardPlacement) => void,
 ) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
@@ -492,7 +498,7 @@ export function useUtilityTools(
       }
       if (g.board) {
         const result = g.preview || g.board
-        editor.change(
+        const committed = editor.change(
           `创建${boardToolNames[g.tool as BoardTool]}`,
           (doc) => {
             if(result.fonts){for(const [id,font] of Object.entries(result.fonts)){if(doc.fonts?.[id]&&doc.fonts[id].data!==font.data)throw new Error('等宽字体标识冲突');if(!doc.fonts?.[id])(doc.fonts??={})[id]=font}}
@@ -503,6 +509,8 @@ export function useUtilityTools(
         )
         if (!creationToolStaysArmed(g.tool)) editor.set({ tool: 'select' })
         setPreview(null)
+        if (committed.status === 'committed' && g.tool in boardToolNames)
+          onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
       }
       if (g.tool === 'eraser' && g.eraserEdits?.length) {
         const keep = g.eraserEdits.flatMap(edit => edit.kind === 'update' ? [edit.id] : [])
