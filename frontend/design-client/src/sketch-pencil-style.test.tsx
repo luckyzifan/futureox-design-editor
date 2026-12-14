@@ -265,26 +265,26 @@ test('a hand-set pencil color and width, and a sampled stroke, survive the next 
   expect(editor.state.doc.nodes[source.id].strokes[0]).toMatchObject({ width: 6, cap: 'square', join: 'bevel', paint: { color: '#e11d48' } })
 })
 
-test('figma pencil stays black and round, and an edited sketch color is not replaced by the layout default', async () => {
+test('figma pencil starts at 3px, sketch at 1px, and edited appearance is not replaced by the layout default', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   shortcutPreference.set('figma-like')
   await render([])
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
   const figma = await draw([[20, 20], [80, 20], [140, 20]])
-  expect(styleOf(figma)).toMatchObject({ width: 1, color: '#000000', cap: 'round', join: 'round' })
-  expect(editor.state.pencil).toEqual(defaultPencil())
+  expect(styleOf(figma)).toMatchObject({ width: 3, color: '#000000', cap: 'round', join: 'round' })
+  expect(editor.state.pencil).toMatchObject({ ...defaultPencil(), width: 3 })
   await act(async () => {
     interfacePreference.set({ uiMode: 'sketch' })
     shortcutPreference.set('sketch-like')
   })
-  expect(editor.state.pencil.color).toBe('#979797')
+  expect(editor.state.pencil).toMatchObject({ color: '#979797', width: 1 })
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
-  expect(editor.state.pencil.color).toBe('#000000')
+  expect(editor.state.pencil).toMatchObject({ color: '#000000', width: 3 })
   await act(async () => { editor.set({ pencil: { ...editor.state.pencil, color: '#112233' } }) })
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
-  expect(editor.state.pencil.color).toBe('#112233')
+  expect(editor.state.pencil).toMatchObject({ color: '#112233', width: 3 })
   const kept = await draw([[20, 80], [100, 120], [180, 80]])
-  expect(styleOf(kept)).toMatchObject({ color: '#112233', cap: 'butt', join: 'miter', width: 1 })
+  expect(styleOf(kept)).toMatchObject({ color: '#112233', cap: 'butt', join: 'miter', width: 3 })
 })
 
 test('sketch brush strokes keep their own color and round ends', async () => {

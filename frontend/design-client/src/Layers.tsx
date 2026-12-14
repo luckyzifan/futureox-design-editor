@@ -1487,7 +1487,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
                   onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) } }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
-                    onFocus={(event) => event.currentTarget.select()}
+                    selectOnMount
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name}>

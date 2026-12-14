@@ -69,7 +69,10 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
     seed.clip = true
     seed.fills = []
   }
-  if (kind === 'polygon' || kind === 'star') seed.points = creationPointCount(points ?? (kind === 'polygon' ? 3 : 5), 0)
+  // Sketch's independent Triangle tool passes 3 explicitly. Its Polygon tool
+  // uses the native five-sided default; Figma's Polygon remains a triangle.
+  const defaultPoints = kind === 'polygon' ? (interfacePreference.getSnapshot().uiMode === 'sketch' ? 5 : 3) : 5
+  if (kind === 'polygon' || kind === 'star') seed.points = creationPointCount(points ?? defaultPoints, 0)
   // Sketch's Set as Default Style applies to new shapes, never to frames,
   // sections, slices, or text (which carry their own typography).
   if (interfacePreference.getSnapshot().uiMode === 'sketch' &&
