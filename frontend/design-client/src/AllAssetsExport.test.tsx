@@ -65,6 +65,15 @@ function mountDom() {
   return dom
 }
 
+// #3023: the presets panel is the React.lazy `./AllAssetsExport` chunk behind a
+// Suspense fallback. On a cold single-worker run the first dynamic import can
+// take about a second, so a test can reach the preset list later than the
+// ordinary `waitFor` poll. Resolve the same module up front instead of
+// stretching the poll timeout; production routing and assertions stay as-is.
+async function presetsModuleReady() {
+  await import('./AllAssetsExport')
+}
+
 function issueEditor() {
   const doc = blank('assets')
   doc.schemaVersion = 10
@@ -110,6 +119,7 @@ test('merged selection stays one file while All Assets is a separate preset list
     expect(target).toMatchObject({ kind: 'selection', nodeIds: [rect.id, ellipse.id] })
     const assets = [...document.querySelectorAll('input[name="export-target"]')].find(input => input.parentElement?.textContent?.includes('全部图层预设')) as HTMLInputElement
     expect(assets).toBeTruthy()
+    await presetsModuleReady()
     await act(async () => { assets.click() })
     await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
     expect(raster).toHaveBeenCalledTimes(1)
@@ -132,6 +142,7 @@ test('both layouts can filter, uncheck and export the issue presets without touc
   const closed = vi.fn()
   const before = editor.state.doc
   try {
+    await presetsModuleReady()
     for (const mode of ['figma', 'sketch'] as const) {
       interfacePreference.set({ locale: 'zh-CN', uiMode: mode })
       await act(async () => { root.render(<ExportPanel editor={editor} onClose={closed} initialTarget="assets" />) })
