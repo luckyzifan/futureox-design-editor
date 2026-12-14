@@ -1582,6 +1582,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
+  // Session whose initial-fit request this canvas already evaluated. The
+  // `fitInitialSession` prop stays set for the session Home opened, so the
+  // prop alone cannot distinguish a pending request from one already settled
+  // against an empty document.
+  const settledInitialFit = useRef(-1)
   const lastOpenedSession = useRef(
     (openingSource || nativeSource || editor.initialFitSession === editor.sessionGeneration ||
       (fitInitialSession !== undefined && fitInitialSession === editor.sessionGeneration)) &&
@@ -1593,22 +1598,29 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
     if (renderPaused) return
-    const requested = editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session)
+    const requested = settledInitialFit.current !== session &&
+      (editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session))
     if (lastOpenedSession.current === session && !requested) return
     if (editor.preservedViewSession === session) {
       editor.initialFitSession = -1
+      settledInitialFit.current = session
       lastOpenedSession.current = session
       return
     }
     const currentView = editor.state.view
     if (!(currentView.x === 40 && currentView.y === 40 && currentView.zoom === 1)) {
       editor.initialFitSession = -1
+      settledInitialFit.current = session
       lastOpenedSession.current = session
       return
     }
     const roots = entries.filter((entry) => entry.depth === 0)
     if (!roots.length) {
+      // An empty page has nothing an initial fit could frame. Settle the
+      // request here; leaving it armed would zoom to the first layer the user
+      // draws into this session, which native Sketch/Figma never do.
       editor.initialFitSession = -1
+      settledInitialFit.current = session
       lastOpenedSession.current = session
       return
     }
@@ -1616,6 +1628,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const height = host.current?.clientHeight || size.height
     if (width <= 0 || height <= 0) return
     editor.initialFitSession = -1
+    settledInitialFit.current = session
     lastOpenedSession.current = session
     const box = unionBounds(roots.map((entry) => entry.bounds))
     editor.set({

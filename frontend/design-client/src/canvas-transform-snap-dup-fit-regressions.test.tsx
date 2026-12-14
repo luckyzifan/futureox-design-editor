@@ -876,3 +876,49 @@ test('#2793 Sketch import fits and centers content on first mount (~191%), prese
   })
   expect(editor.state.view).toEqual(saved)
 })
+
+// ---------------------------------------------------------------------------
+// #3008 — the first layer drawn into a new Sketch document keeps the viewport
+// ---------------------------------------------------------------------------
+test('#3008 Home -> New Design: first drawn polygon never zooms/pans; opening a document with content still fits', async () => {
+  viewportWidth = 784
+  viewportHeight = 660
+  interfacePreference.set({ uiMode: 'sketch' })
+  shortcutPreference.set('sketch-like')
+  // Home -> New Design adopts a blank session and asks for an initial fit.
+  // The Canvas mounts when Home closes, but there is nothing to frame yet.
+  await act(async () => {
+    editor.load(blank('Untitled'))
+    editor.set({ view: { x: 40, y: 40, zoom: 1 }, snap: false, snapPixels: false })
+    editor.requestInitialFit()
+    root.render(<Canvas editor={editor} fitInitialSession={editor.sessionGeneration} />)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+
+  // Shape -> Polygon: drag 200x150 from world (244, 211) = screen (284, 251).
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-regular-polygon') })
+  await act(async () => { pointer('pointerdown', 284, 251) })
+  await act(async () => { pointer('pointermove', 484, 401) })
+  await act(async () => { pointer('pointerup', 484, 401) })
+
+  const created = editor.state.selection[0]
+  expect(editor.state.doc.nodes[created]).toMatchObject({
+    kind: 'polygon', width: 200, height: 150, transform: [1, 0, 0, 1, 244, 211],
+  })
+  // Committing the first content must not be mistaken for opened content.
+  expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+
+  // An existing document with content still performs its intended initial fit.
+  const imported = buildSketchImportDoc()
+  const expectedFit = fitSelectedBounds({ x: 24, y: 24, width: 360, height: 136 }, { width: 784, height: 660 }, 'sketch')!
+  await act(async () => {
+    editor.load(imported)
+    editor.requestInitialFit()
+    root.render(<Canvas editor={editor} fitInitialSession={editor.sessionGeneration} />)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  expect(editor.state.view.zoom).toBeCloseTo(expectedFit.zoom, 4)
+  expect(editor.state.view.x).toBeCloseTo(expectedFit.x, 4)
+  expect(editor.state.view.y).toBeCloseTo(expectedFit.y, 4)
+})
