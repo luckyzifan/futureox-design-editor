@@ -162,7 +162,9 @@ fn paint_transforms_angular_diamond_and_luminance() {
         &mut images,
     )
     .unwrap();
-    assert!((sampler.at(Point::new(75., 75.)).0[0] - 0.5).abs() < 1e-5);
+    // A diamond uses the normalized L1 distance from the center (#2637).
+    assert!((sampler.at(Point::new(75., 50.)).0[0] - 0.5).abs() < 1e-5);
+    assert!((sampler.at(Point::new(75., 75.)).0[0] - 1.).abs() < 1e-5);
     assert!(
         (futureox_design_kernel::blend::Pixel([0.5, 0., 0., 0.5]).mask_alpha(true) - 0.1063).abs()
             < 1e-5

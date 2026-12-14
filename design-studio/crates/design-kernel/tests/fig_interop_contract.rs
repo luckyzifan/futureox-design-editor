@@ -624,9 +624,10 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         link_node.text_runs[0].link.as_deref(),
         Some("https://example.com/spec")
     );
+    assert!(link_node.text_style.as_ref().unwrap().hanging_list);
     let link_notes = untranslated(&link, "fig-1-3");
     assert!(
-        link_notes.contains("maxLines=1") && link_notes.contains("hangingList"),
+        link_notes.contains("maxLines=1") && !link_notes.contains("hangingList"),
         "{link_notes}"
     );
     assert!(
@@ -641,6 +642,7 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         reopened_link.nodes["fig-1-3"].text_runs[0].link.as_deref(),
         Some("https://example.com/spec")
     );
+    assert!(reopened_link.nodes["fig-1-3"].text_style.as_ref().unwrap().hanging_list);
     if let Ok(path) = std::env::var("FUTUREOX_WRITE_LIST_FD") {
         std::fs::write(path, futureox_design_kernel::binfmt::encode(&ordered)).unwrap();
     }

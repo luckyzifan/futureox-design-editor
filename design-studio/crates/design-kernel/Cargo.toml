@@ -205,6 +205,12 @@ path = "tests/sketch_archive_admission.rs"
 name = "sketch_import_admission"
 path = "tests/sketch_import_admission.rs"
 
+# The library measurement pins the process-global document capacity. It must
+# start in a fresh test process, before other tests can initialize capacity.
+[[test]]
+name = "sketch_library_gain_measure"
+path = "tests/sketch_library_gain_measure.rs"
+
 [[test]]
 name = "suite_domains_1"
 path = "tests/suite_domains_1.rs"
