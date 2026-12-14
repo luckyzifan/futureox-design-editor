@@ -150,14 +150,10 @@ fn hdr_png_requires_managed_color_and_retains_highlights_when_enabled() {
         let uri = uri("image/png", bytes);
         let mut doc = document(&uri, 4, 4);
         let mut engine = Engine::new();
-        engine.load_document(&doc.to_string()).unwrap();
-        assert!(
-            engine
-                .image_data(&uri)
-                .err()
-                .expect("unmanaged HDR must fail")
-                .contains("color-managed")
-        );
+        let error = engine
+            .load_document(&doc.to_string())
+            .expect_err("unmanaged HDR must be rejected on load");
+        assert!(error.contains("color-managed"), "{error}");
         doc["colorManagement"] = serde_json::to_value(ColorSettings::default()).unwrap();
         engine.load_document(&doc.to_string()).unwrap();
         let decoded = engine.image_data(&uri).unwrap();

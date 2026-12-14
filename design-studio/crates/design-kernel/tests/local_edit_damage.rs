@@ -130,13 +130,13 @@ fn moving_one_painted_sketch_mask_consumer_keeps_other_consumers_unchanged() {
 }
 
 #[test]
-fn page_root_mask_material_edit_keeps_unbounded_sibling_guard(){
+fn page_root_mask_material_edit_reuses_bounded_consumer_damage(){
     let mut before=fixture();before.pages[0].children=vec!["far".into(),"stack".into()];
     before.nodes.get_mut("far").unwrap().mask=true;
     // Keep the mask over the layout output so this control also changes pixels.
     before.nodes.get_mut("far").unwrap().transform.0[4]=20.;
     let mut after=before.clone();after.nodes.get_mut("far").unwrap().opacity=0.5;
-    verify(&before,&after,false);
+    verify(&before,&after,true);
 }
 
 #[test]

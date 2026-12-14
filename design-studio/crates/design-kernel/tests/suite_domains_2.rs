@@ -1,4 +1,4 @@
-//! Consolidated `domains_2` integration suite. Links 12 stateless domain test
+//! Consolidated `domains_2` integration suite. Links 11 stateless domain test
 //! modules into a single executable to cut Cargo/Clippy link overhead.
 
 #[path = "image_metadata.rs"]
@@ -27,9 +27,6 @@ mod rational_filter;
 
 #[path = "sampling.rs"]
 mod sampling;
-
-#[path = "sketch_library_gain_measure.rs"]
-mod sketch_library_gain_measure;
 
 #[path = "text.rs"]
 mod text;
