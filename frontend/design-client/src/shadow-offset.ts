@@ -12,6 +12,14 @@ export function shadowWorldOffset(matrix: Matrix, x: number, y: number): Point {
   return { x: x * scale, y: y * scale }
 }
 
+/** Rotated layer-space offset. Native Sketch rotates an outer shadow's
+ * authored offset with the layer, unlike the canvas-space light direction
+ * above. */
+export function shadowLayerOffset(matrix: Matrix, x: number, y: number): Point {
+  const [a, b, c, d] = matrix
+  return { x: a * x + c * y, y: b * x + d * y }
+}
+
 /** Local-space offset that reproduces `shadowWorldOffset` inside a transformed
  * SVG group. For pure rotations/uniform scales this is the authored offset. */
 export function shadowLocalOffset(matrix: Matrix, x: number, y: number): Point {

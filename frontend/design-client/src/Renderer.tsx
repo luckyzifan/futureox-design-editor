@@ -240,7 +240,10 @@ function Filter({ id, effects, width, height, matrix }: { id: string; effects: E
           stdDeviation={Math.max(0, e.radius) / 2}
           result={`${out}blur`}
         />,
-        <feOffset key={`${i}o`} in={`${out}blur`} dx={shadowLocalOffset(matrix, e.x, e.y).x} dy={shadowLocalOffset(matrix, e.x, e.y).y} result={`${out}offset`} />,
+        <feOffset key={`${i}o`} in={`${out}blur`}
+          dx={e.shadowKnockout ? e.x : shadowLocalOffset(matrix, e.x, e.y).x}
+          dy={e.shadowKnockout ? e.y : shadowLocalOffset(matrix, e.x, e.y).y}
+          result={`${out}offset`} />,
       )
       if (e.kind === 'inner-shadow')
         children.push(

@@ -5,7 +5,7 @@ use crate::device::{Frame, Surface, parameters};
 use futureox_design_kernel::{
     blend::Pixel,
     gpu::{GpuNode, GpuPaint, GpuPath, GpuScene},
-    math::Rect,
+    math::{Point, Rect},
     paint::Images,
     scene::Effect,
     sketch_layer_gaussian::SketchLayerGaussian,
@@ -60,6 +60,15 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     }
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
+}
+/// Native Sketch rotates an outer shadow's authored offset with its layer.
+/// Other sources keep the canvas-space light direction used by the packet.
+fn effect_paint_offset(n: &GpuNode, fx: &Effect) -> Point {
+    if fx.shadow_knockout {
+        n.matrix.point(Point::new(fx.x, fx.y)) - n.matrix.point(Point::default())
+    } else {
+        n.matrix.shadow_offset(fx.x, fx.y)
+    }
 }
 /// True when the outer shadow may be knocked out by authored fill geometry
 /// instead of the rendered layer alpha. Mirrors the CPU `geometric_knockout`
@@ -1317,7 +1326,7 @@ impl Compositor<'_, '_, '_> {
                 } else {
                     layer
                 };
-                let offset = n.matrix.shadow_offset(fx.x, fx.y);
+                let offset = effect_paint_offset(n, fx);
                 let mut shadow_inputs = vec![shape, blurred];
                 if let Some(mask) = fill_mask {
                     shadow_inputs.push(mask);
@@ -4716,7 +4725,7 @@ impl Compositor<'_, '_, '_> {
             } else if shadow_effect {
                 let basis = shadow_basis.as_deref().unwrap_or(&planes);
                 let inner = fx.kind == "inner-shadow";
-                let offset = n.matrix.shadow_offset(fx.x, fx.y);
+                let offset = effect_paint_offset(n, fx);
                 let (dx, dy) = (offset.x, offset.y);
                 let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
                 let knockout_masks = if geometric {

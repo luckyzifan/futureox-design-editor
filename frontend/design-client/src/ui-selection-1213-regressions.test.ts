@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { validate_document_json } from './generated/design-kernel/design_kernel'
 import { blank, node, paint, validateDocument } from './model'
-import { shadowWorldOffset, shadowLocalOffset } from './shadow-offset'
+import { shadowWorldOffset, shadowLocalOffset, shadowLayerOffset } from './shadow-offset'
 import { isLocalVideoData } from './local-video-fill'
 import { bytesToBase64 } from './shared/encoding'
 import { importWebClipperIr, WEB_CLIPPER_IR_VERSION } from './import-web-ir'
@@ -41,6 +41,7 @@ describe('removed-issue regressions (#2830-#2850)', () => {
     expect(shadowWorldOffset(rotation, 0, 20)).toEqual({ x: 0, y: 20 })
     expect(shadowWorldOffset([-1, 0, 0, 1, 50, 0], 20, 0)).toEqual({ x: 20, y: 0 })
     expect(shadowLocalOffset([0, 1, -1, 0, 10, 20], 0, 20)).toEqual({ x: 20, y: 0 })
+    expect(shadowLayerOffset([0, 1, -1, 0, 10, 20], 0, 20)).toEqual({ x: -20, y: 0 })
   })
 
   test('a future schema version reports a version error, not the document memory limit', () => {
