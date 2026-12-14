@@ -5,7 +5,7 @@ import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, comm
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { useModalOwnership } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -191,11 +191,13 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       <header>
         <h2 id={`${listId}-title`}>{text.title}</h2>
         {!inserting && group && <button type="button" className="command-search-parent"
+          tabIndex={interfacePreference.getSnapshot().figmaSimplifyActionsFocus ? -1 : undefined}
           aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
           onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
           ← {text.allCommands}
         </button>}
         {!inserting && <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
+          tabIndex={interfacePreference.getSnapshot().figmaSimplifyActionsFocus ? -1 : undefined}
           aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
           {group ? commandSearchGroupLabel(group, locale) : text.filter}
         </button>}

@@ -221,6 +221,120 @@ export function orderedPageFrames(
   return items.map(({ id, name }) => ({ id, name }))
 }
 
+/** Figma presentation stepping excludes pure overlay targets and, whenever
+ * prototyping connections exist on the page, restricts stepping & frame count
+ * to frames reachable within the active flow (#3151). */
+export function orderedSteppablePreviewFrames(
+  doc: DesignDocument,
+  pageId: string,
+  currentFrameId: string,
+  sketch = false,
+): SteppablePreviewFrame[] {
+  const all = orderedPageFrames(doc, pageId, sketch)
+  if (sketch || all.length <= 1) return all
+
+  const allIds = new Set(all.map(item => item.id))
+  const parents = allParents(doc)
+  const resolveTargetFrame = (targetId: string | undefined): string | undefined => {
+    if (!targetId) return undefined
+    const targetNode = doc.nodes[targetId]
+    if (!targetNode) return undefined
+    if (targetNode.kind === 'section') {
+      return targetNode.children.find(cid => doc.nodes[cid]?.kind === 'frame')
+    }
+    return outerPrototypeFrame(doc, targetId, parents)
+  }
+
+  const overlayOnlyCandidates = new Set<string>()
+  const navigatedTargets = new Set<string>()
+  const navEdges = new Map<string, Set<string>>()
+  const connect = (from: string, to: string) => {
+    let list = navEdges.get(from)
+    if (!list) { list = new Set(); navEdges.set(from, list) }
+    list.add(to)
+  }
+  const visitActions = (sourceFrame: string, actions: ReadonlyArray<any> | undefined) => {
+    if (!actions) return
+    for (const action of actions) {
+      if (!action) continue
+      if (action.kind === 'if') {
+        visitActions(sourceFrame, action.thenActions)
+        visitActions(sourceFrame, action.elseActions)
+        continue
+      }
+      if (action.kind === 'navigate') {
+        const dest = resolveTargetFrame(action.target)
+        if (dest && allIds.has(dest)) {
+          navigatedTargets.add(dest)
+          connect(sourceFrame, dest)
+        }
+      } else if (action.kind === 'overlay' || action.kind === 'swap-overlay') {
+        const dest = resolveTargetFrame(action.target)
+        if (dest && allIds.has(dest)) overlayOnlyCandidates.add(dest)
+      }
+    }
+  }
+
+  const interactions = doc.prototype?.interactions ?? {}
+  for (const [sourceId, list] of Object.entries(interactions)) {
+    const sourceFrame = outerPrototypeFrame(doc, sourceId, parents)
+    if (!sourceFrame || !allIds.has(sourceFrame)) continue
+    for (const event of list) {
+      visitActions(sourceFrame, event.actions)
+      visitActions(sourceFrame, event.endActions)
+    }
+  }
+
+  const flows = prototypeFlowsOnPage(doc, pageId).filter(flow => allIds.has(flow.startNode))
+  const flowStarts = new Set(flows.map(flow => flow.startNode))
+  const pureOverlays = new Set<string>()
+  for (const id of overlayOnlyCandidates) {
+    if (!navigatedTargets.has(id) && !flowStarts.has(id)) pureOverlays.add(id)
+  }
+
+  const hasConnections = navEdges.size > 0 || flows.length > 0
+  if (!hasConnections) {
+    const filtered = all.filter(item => !pureOverlays.has(item.id))
+    return filtered.length ? filtered : all
+  }
+
+  const reachableFrom = (start: string): Set<string> => {
+    const visited = new Set<string>()
+    const queue = [start]
+    while (queue.length) {
+      const id = queue.shift()!
+      if (visited.has(id) || pureOverlays.has(id) || !allIds.has(id)) continue
+      visited.add(id)
+      const next = navEdges.get(id)
+      if (next) for (const target of next) if (!visited.has(target)) queue.push(target)
+    }
+    return visited
+  }
+
+  let activeSet: Set<string> | null = null
+  if (flows.length > 0) {
+    for (const flow of flows) {
+      const reach = reachableFrom(flow.startNode)
+      if (reach.has(currentFrameId)) { activeSet = reach; break }
+    }
+    if (!activeSet) {
+      activeSet = new Set<string>()
+      for (const flow of flows) {
+        for (const id of reachableFrom(flow.startNode)) activeSet.add(id)
+      }
+    }
+  } else {
+    activeSet = new Set<string>()
+    for (const [from, tos] of navEdges.entries()) {
+      if (!pureOverlays.has(from)) activeSet.add(from)
+      for (const to of tos) if (!pureOverlays.has(to)) activeSet.add(to)
+    }
+  }
+
+  const filtered = all.filter(item => activeSet!.has(item.id) && !pureOverlays.has(item.id))
+  return filtered.length ? filtered : all.filter(item => !pureOverlays.has(item.id))
+}
+
 export function resolveInitialFigmaStartNode(
   doc: DesignDocument,
   pageId: string,

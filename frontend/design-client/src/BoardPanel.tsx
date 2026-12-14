@@ -97,9 +97,48 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
       <label className="connector-label-field">
         <span>{en ? 'Label' : '标签'}</span>
         <DraftInput
-          key={`conn-label:${node.id}`}
+          key={`conn-label-text:${node.id}`}
           editor={editor}
           aria-label={en ? 'Connector label' : '连接器标签'}
+          data-testid="connector-label-input"
+          disabled={locked}
+          value={node.text && node.text !== '双击编辑文字' ? node.text : ''}
+          placeholder={en ? 'Add text on path' : '在路径上添加标签文字'}
+          normalize={value => value}
+          validate={value => value.length <= 500}
+          onCommit={value => editor.update([node.id], { text: value }, '修改连接器标签')}
+        />
+      </label>
+      <div className="field-grid">
+        <NumberField
+          label={en ? 'Label position %' : '标签位置 %'}
+          value={Math.round((connector.labelPosition ?? 0.5) * 100)}
+          min={0}
+          max={100}
+          disabled={locked}
+          onChange={value => editor.update([node.id], draft => {
+            if (draft.connector) draft.connector = { ...draft.connector, labelPosition: Math.max(0, Math.min(1, value / 100)) }
+          }, '修改连接器标签位置')}
+        />
+        <label className="check-row">
+          <input
+            type="checkbox"
+            data-testid="connector-label-background"
+            disabled={locked}
+            checked={connector.labelBackground !== false}
+            onChange={event => editor.update([node.id], draft => {
+              if (draft.connector) draft.connector = { ...draft.connector, labelBackground: event.target.checked }
+            }, '切换连接器标签背景')}
+          />
+          {en ? 'Label background' : '标签背景'}
+        </label>
+      </div>
+      <label className="connector-label-field">
+        <span>{en ? 'Layer name' : '图层名称'}</span>
+        <DraftInput
+          key={`conn-name:${node.id}`}
+          editor={editor}
+          aria-label={en ? 'Connector layer name' : '连接器图层名称'}
           disabled={locked}
           value={node.name}
           normalize={value => value.trim()}
@@ -161,34 +200,58 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
         <section aria-label={tr('白板内容')}>
           <h3>{defaultTitle}</h3>
           {board.kind === 'table' && (
-            <div className="field-grid">
-              <NumberField
-                label={en ? 'Rows' : '表格行数'}
-                value={board.rows || 3}
-                min={1}
-                max={50}
-                onChange={(v) => {
-                  try {
-                    resizeTable(editor, node.id, v, board.columns || 3, locale)
-                  } catch (e) {
-                    editor.notify(String(e))
-                  }
-                }}
-              />
-              <NumberField
-                label={en ? 'Columns' : '表格列数'}
-                value={board.columns || 3}
-                min={1}
-                max={30}
-                onChange={(v) => {
-                  try {
-                    resizeTable(editor, node.id, board.rows || 3, v, locale)
-                  } catch (e) {
-                    editor.notify(String(e))
-                  }
-                }}
-              />
-            </div>
+            <>
+              <div className="field-grid">
+                <NumberField
+                  label={en ? 'Rows' : '表格行数'}
+                  value={board.rows || 3}
+                  min={1}
+                  max={50}
+                  onChange={(v) => {
+                    try {
+                      resizeTable(editor, node.id, v, board.columns || 3, locale)
+                    } catch (e) {
+                      editor.notify(String(e))
+                    }
+                  }}
+                />
+                <NumberField
+                  label={en ? 'Columns' : '表格列数'}
+                  value={board.columns || 3}
+                  min={1}
+                  max={30}
+                  onChange={(v) => {
+                    try {
+                      resizeTable(editor, node.id, board.rows || 3, v, locale)
+                    } catch (e) {
+                      editor.notify(String(e))
+                    }
+                  }}
+                />
+              </div>
+              <div className="field-grid">
+                <button
+                  type="button"
+                  data-testid="table-add-row"
+                  onClick={() => {
+                    try { resizeTable(editor, node.id, (board.rows || 3) + 1, board.columns || 3, locale) }
+                    catch (e) { editor.notify(String(e)) }
+                  }}
+                >
+                  {en ? '+ Add row' : '+ 添加行'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="table-add-column"
+                  onClick={() => {
+                    try { resizeTable(editor, node.id, board.rows || 3, (board.columns || 3) + 1, locale) }
+                    catch (e) { editor.notify(String(e)) }
+                  }}
+                >
+                  {en ? '+ Add column' : '+ 添加列'}
+                </button>
+              </div>
+            </>
           )}
           {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} value={board.language || 'plain'} onChange={event => editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言')}>
             {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}

@@ -33,6 +33,7 @@ import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA } fr
 import { bakeRepeatsInDocument, expandRepeats, repeatSourceId } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
+import { syncCodeBlockHeight } from './board-tools'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
 import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
@@ -1414,17 +1415,20 @@ export class Editor {
           ) {
             syncConnectorIds.push(id)
           }
-          if (cur.board?.kind === 'code-block' && cur.board.language) {
+          if (cur.board?.kind === 'code-block') {
+            let codeChanged = cur.width !== prev?.width
             for (const cid of cur.children) {
               const childCur = authored.nodes[cid]
               const childPrev = before.doc.nodes[cid]
-              if (
-                childCur?.kind === 'text' &&
-                childCur.text !== childPrev?.text &&
-                draft.nodes[cid]?.textRuns?.length
-              ) {
-                draft.nodes[cid].textRuns = []
+              if (childCur?.kind === 'text' && childCur.text !== childPrev?.text) {
+                codeChanged = true
+                if (cur.board.language && draft.nodes[cid]?.textRuns?.length) {
+                  draft.nodes[cid].textRuns = []
+                }
               }
+            }
+            if (codeChanged) {
+              syncCodeBlockHeight(draft as DesignDocument, id)
             }
           }
         }

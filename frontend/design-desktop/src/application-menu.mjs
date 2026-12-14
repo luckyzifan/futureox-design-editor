@@ -72,6 +72,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
           click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
         { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Mask Outlines', click: () => sendCommand('toggle-mask-outlines') },
+        { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
         { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
@@ -425,7 +427,7 @@ export function buildSketchMenus({
       { label: 'Underline', accelerator: crossPlatformAccelerator('Command+U', 'CmdOrCtrl+U', platform), registerAccelerator: false, click: () => sendCommand('text-underline') },
       { label: 'Bigger', accelerator: crossPlatformAccelerator('Alt+Command+=', 'CmdOrCtrl+Alt+=', platform), registerAccelerator: false, click: () => sendCommand('increase-font-size') },
       { label: 'Smaller', accelerator: crossPlatformAccelerator('Alt+Command+-', 'CmdOrCtrl+Alt+-', platform), registerAccelerator: false, click: () => sendCommand('decrease-font-size') },
-      { label: 'Text on Path', click: () => sendCommand('set-tool-text-path') },
+      { label: 'Text on Path', click: () => sendCommand('sketch-text-on-path') },
       { label: 'Kern', submenu: [
         { label: 'Use Default', click: () => sendCommand('text-kern-default') },
         { label: 'Use None', click: () => sendCommand('text-kern-none') },

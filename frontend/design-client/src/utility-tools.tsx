@@ -1,4 +1,4 @@
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { boardObjects, boardToolLabel, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
 import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './sketch-path-commands'
@@ -221,6 +221,7 @@ export function useUtilityTools(
       if (tool.startsWith('connector-')) {
         const root = node('vector', p.x, p.y, 1, 1)
         root.name = boardToolLabel(tool as BoardTool, locale)
+        root.text = ''
         root.strokes = [{ ...stroke('#333333', 2), endMarker: 'arrow' }]
         root.connector = {
           from: connectorEnd(p),
@@ -234,9 +235,43 @@ export function useUtilityTools(
         g.board = boardObjects(tool as BoardTool, { x: p.x, y: p.y, width: size[0], height: size[1] }, locale)
       }
       if (tool === 'text-path') {
-        const id = editor.state.selection.length === 1 ? editor.state.selection[0] : hit(p, true),
-          source = id && editor.state.doc.nodes[id]
-        if (!source || ['text', 'frame', 'section', 'group', 'slice'].includes(source.kind)) {
+        const selectedId = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+        const selectedNode = selectedId ? editor.state.doc.nodes[selectedId] : undefined
+        const clickedId = hit(p, true)
+        const clickedNode = clickedId ? editor.state.doc.nodes[clickedId] : undefined
+        const isPathCandidate = (candidate: DesignNode | undefined): candidate is DesignNode =>
+          !!candidate && !['text', 'frame', 'section', 'group', 'slice'].includes(candidate.kind)
+        // #3141: If an existing text layer is selected and the user clicks a vector/shape path,
+        // attach that existing text layer onto the path preserving user text instead of rejecting.
+        if (selectedNode?.kind === 'text' && !selectedNode.locked && isPathCandidate(clickedNode)) {
+          const parents = allParents(editor.state.doc)
+          const textParent = parents.get(selectedNode.id)
+          const nextTransform = textParent
+            ? multiply(
+                inverse(worldMatrix(editor.state.doc, textParent, parents)),
+                worldMatrix(editor.state.doc, clickedNode.id, parents),
+              )
+            : worldMatrix(editor.state.doc, clickedNode.id, parents)
+          const network = editableNetwork(clickedNode)
+          editor.change(
+            '附加路径文本',
+            (draft) => {
+              if (draft.schemaVersion < 10) draft.schemaVersion = 10
+              const target = draft.nodes[selectedNode.id]
+              if (!target) return
+              target.transform = nextTransform
+              target.width = clickedNode.width
+              target.height = Math.max(clickedNode.height, 40)
+              target.textPath = { network, offset: 0, normal: 0, reverse: false }
+            },
+            [selectedNode.id],
+          )
+          editor.set({ tool: 'select' })
+          action.finish()
+          return true
+        }
+        const source = isPathCandidate(selectedNode) ? selectedNode : clickedNode
+        if (!isPathCandidate(source)) {
           action.block(ActionReason.noTarget)
           editor.notify(locale === 'en' ? 'Select a continuous path first' : '请先选择一条连续路径')
           return true
@@ -260,11 +295,20 @@ export function useUtilityTools(
           : worldMatrix(editor.state.doc, source.id, parents)
         text.text = locale === 'en' ? 'Type on path' : '沿路径输入文字'
         text.fontSize = 20
-        text.fills = [paint('#242424')]
+        // #3144: In Figma mode, new text on path inherits the source vector's fills and effects.
+        const figmaMode = interfacePreference.getSnapshot().uiMode === 'figma'
+        const inheritedFills = figmaMode && source.fills.some(f => f.visible)
+          ? structuredClone(source.fills)
+          : [paint('#242424')]
+        text.fills = inheritedFills
+        if (figmaMode && source.effects.length) {
+          text.effects = structuredClone(source.effects)
+        }
         text.textPath = { network: editableNetwork(source), offset: 0, normal: 0, reverse: false }
         editor.change(
           '创建路径文本',
           (doc) => {
+            if (doc.schemaVersion < 10) doc.schemaVersion = 10
             doc.nodes[text.id] = text
             const list =
               insertIntoParent && sourceParent && doc.nodes[sourceParent]
@@ -400,7 +444,7 @@ export function useUtilityTools(
               y: Math.min(p.y, g.start.y),
               width: Math.abs(p.x - g.start.x),
               height: Math.abs(p.y - g.start.y),
-            })
+            }, locale)
           : g.board
         setPreview(g.preview)
       }

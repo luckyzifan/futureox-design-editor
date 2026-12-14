@@ -890,12 +890,18 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
     if (!ownerPage) return
     if (!targetPageId) targetPageId = ownerPage
     else if (targetPageId !== ownerPage) return
-    for (const childId of after.children) {
-      const child = next.nodes[childId]
-      if (!child || child.constraints) return
-      if (child.sizing && (child.sizing.width === 'relative' || child.sizing.height === 'relative' ||
-          child.sizing.widthRatio != null || child.sizing.heightRatio != null)) return
+    const hasConstrainedChild = (idsToCheck: readonly string[]): boolean => {
+      for (const childId of idsToCheck) {
+        const child = next.nodes[childId]
+        if (!child || child.constraints) return true
+        if (child.sizing && (child.sizing.width === 'relative' || child.sizing.height === 'relative' ||
+            child.sizing.widthRatio != null || child.sizing.heightRatio != null)) return true
+        if (child.kind === 'group' && !child.graphic && !child.instance && !child.booleanOperation &&
+            hasConstrainedChild(child.children)) return true
+      }
+      return false
     }
+    if (hasConstrainedChild(after.children)) return
   }
   return ids
 }

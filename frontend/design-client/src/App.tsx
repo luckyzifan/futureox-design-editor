@@ -78,7 +78,7 @@ import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } fro
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
-import { SettingsDialog } from './SettingsDialog'
+import { SettingsDialog, subscribeSettingsSection, type SettingsSection } from './SettingsDialog'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
 import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -252,7 +252,7 @@ import { ExportOwner, commitExportEdits, type ExportRequest } from './export-own
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaEnhancedContrast, figmaScreenReader } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
@@ -311,6 +311,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showWorkspaceLibrary, setShowWorkspaceLibrary] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined)
+  useEffect(() => subscribeSettingsSection((section) => {
+    setSettingsSection(section)
+    setShowSettings(true)
+  }), [])
   const [pluginPanelView, setPluginPanelView] = useState<'plugins' | 'widgets' | null>(null)
   const [pluginPanelMounted, setPluginPanelMounted] = useState(false)
   useEffect(() => { if (pluginPanelView === 'plugins') setPluginPanelMounted(true) }, [pluginPanelView])
@@ -2972,6 +2977,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-side-panels-docked={adaptivePanels.dockedSidePanels || undefined}
       data-ui-mode={uiMode}
+      data-enhanced-contrast={figmaEnhancedContrast ? 'true' : undefined}
+      data-screen-reader-mode={figmaScreenReader ? 'true' : undefined}
       data-dev-mode={uiMode === 'figma' ? (figmaDev ? 'on' : 'off') : undefined}
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-sketch-assets={sketchComponentsVisible ? '' : undefined}
@@ -3786,7 +3793,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <Suspense fallback={null}><SpecificationDialog key={specification.node.id} editor={editor} session={specification}
           onClose={() => setSpecification(null)} /></Suspense>
       </ErrorBoundary>}
-      {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
+      {showSettings && <SettingsDialog key={settingsSection ?? 'default'} editor={editor} desktop={!!desktop} initialSection={settingsSection} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
           busy={workspaceRootBusy || !ready || desktopStatus.busy} onChoose={original => {
             if (workspaceRootPending.current || !ready || desktopStatus.busy || !commitPendingEdits(editor)) return
@@ -3796,7 +3803,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               .catch(error => { const detail = String(error); editor.notify(`工作区切换失败，当前设计已保留：${detail}`, { key: 'workspaceSwitchFailedDocumentRetained', error: detail }) })
               .finally(() => { workspaceRootPending.current = false; setWorkspaceRootBusy(false) })
           }} /></>}
-        onClose={() => setShowSettings(false)} />}
+        onClose={() => { setShowSettings(false); setSettingsSection(undefined) }} />}
       {showColor && (
         <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} initialTab={colorPanelTab} /></PendingEditContext.Provider>
       )}

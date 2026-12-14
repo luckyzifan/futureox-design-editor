@@ -72,11 +72,12 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   sketchFrameOrder: SketchFrameOrder;
   sketchHideInsertWindow: boolean;
   marqueeContainMode: MarqueeContainMode;
-  figmaComments: boolean; figmaAnnotations: boolean; figmaResolved: boolean;
+  figmaComments: boolean; figmaAnnotations: boolean; figmaResolved: boolean; figmaMaskOutlines: boolean;
+  figmaScreenReader: boolean; figmaSimplifyActionsFocus: boolean; figmaEnhancedContrast: boolean; figmaIgnoreTextShortcuts: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -133,6 +134,11 @@ export function createInterfacePreference(
       sketchGuides: value.sketchGuides !== false,
       figmaComments: value.figmaComments !== false, figmaAnnotations: value.figmaAnnotations !== false,
       figmaResolved: value.figmaResolved === true,
+      figmaMaskOutlines: value.figmaMaskOutlines === true,
+      figmaScreenReader: value.figmaScreenReader === true,
+      figmaSimplifyActionsFocus: value.figmaSimplifyActionsFocus === true,
+      figmaEnhancedContrast: value.figmaEnhancedContrast === true,
+      figmaIgnoreTextShortcuts: value.figmaIgnoreTextShortcuts === true,
       sketchSelectionColorsAutoCollapse: value.sketchSelectionColorsAutoCollapse !== false,
       sketchSelectionColorsExpanded: typeof value.sketchSelectionColorsExpanded === 'boolean' ? value.sketchSelectionColorsExpanded : null,
       sketchComments: value.sketchComments !== false, sketchResolved: value.sketchResolved === true, sketchPrototyping: value.sketchPrototyping === true,

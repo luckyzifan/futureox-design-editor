@@ -2166,7 +2166,123 @@ fn is_quarter_turn(t: Transform) -> bool {
     a.abs() < 1e-6 && d.abs() < 1e-6 && (b.abs() - 1.).abs() < 1e-6 && (c.abs() - 1.).abs() < 1e-6
 }
 
-fn constrain(doc: &mut Document, parent: &str) {
+fn is_transparent_constraint_group(doc: &Document, node: &Node) -> bool {
+    if node.kind != "group"
+        || node.graphic
+        || node.instance.is_some()
+        || node.boolean_operation.is_some()
+        || crate::sketch_smart_layout::has_model(doc, node)
+    {
+        return false;
+    }
+    let [a, b, c, d, _, _] = node.transform.0;
+    (a - 1.).abs() < 1e-6 && b.abs() < 1e-6 && c.abs() < 1e-6 && (d - 1.).abs() < 1e-6
+}
+
+/// Apply enclosing frame constraints to descendants inside transparent Figma/Sketch
+/// groups (#3169). Returns `true` if the group or any descendant participated.
+#[allow(clippy::too_many_arguments)]
+fn constrain_transparent_group_members(
+    doc: &mut Document,
+    group_id: &str,
+    offset_x: f64,
+    offset_y: f64,
+    frame_w: f64,
+    frame_h: f64,
+    use_master_source: bool,
+    inherited: Option<&Constraints>,
+    frame_constrained_groups: &mut std::collections::HashSet<String>,
+) -> bool {
+    let Some(group_snapshot) = doc.nodes.get(group_id).cloned() else {
+        return false;
+    };
+    let effective_group_constraint = group_snapshot.constraints.as_ref().or(inherited);
+    let next_ox = offset_x + group_snapshot.transform.0[4];
+    let next_oy = offset_y + group_snapshot.transform.0[5];
+    let mut handled_any = effective_group_constraint.is_some();
+
+    for child_id in &group_snapshot.children {
+        let Some(child_ref) = doc.nodes.get(child_id) else {
+            continue;
+        };
+        if is_transparent_constraint_group(doc, child_ref) {
+            if constrain_transparent_group_members(
+                doc,
+                child_id,
+                next_ox,
+                next_oy,
+                frame_w,
+                frame_h,
+                use_master_source,
+                effective_group_constraint,
+                frame_constrained_groups,
+            ) {
+                handled_any = true;
+            }
+            continue;
+        }
+        let own_constraint = child_ref.constraints.clone();
+        let active = own_constraint.as_ref().or(effective_group_constraint);
+        let Some(c) = active.cloned() else {
+            continue;
+        };
+        handled_any = true;
+        let [legacy_x, legacy_y] =
+            crate::interop::sketch_resize_axes(doc, child_ref, use_master_source);
+        let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
+        let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
+        let ref_w = c.reference_width.unwrap_or(frame_w);
+        let ref_h = c.reference_height.unwrap_or(frame_h);
+        let n = doc.nodes.get_mut(child_id).unwrap();
+        let (fx, nw) = constrained_axis(
+            next_ox + n.transform.0[4],
+            n.width,
+            ref_w,
+            frame_w,
+            horizontal,
+            legacy_x,
+            None,
+        );
+        let (fy, nh) = constrained_axis(
+            next_oy + n.transform.0[5],
+            n.height,
+            ref_h,
+            frame_h,
+            vertical,
+            legacy_y,
+            None,
+        );
+        n.transform.0[4] = fx - next_ox;
+        n.transform.0[5] = fy - next_oy;
+        resize(n, nw, nh);
+        if own_constraint.is_some() {
+            let mut updated = c;
+            updated.reference_width = Some(frame_w);
+            updated.reference_height = Some(frame_h);
+            n.constraints = Some(updated);
+        }
+    }
+
+    if handled_any {
+        frame_constrained_groups.insert(group_id.to_owned());
+        if let Some(group_mut) = doc.nodes.get_mut(group_id)
+            && let Some(c) = group_mut.constraints.as_mut()
+        {
+            c.reference_width = Some(frame_w);
+            c.reference_height = Some(frame_h);
+        }
+    }
+    handled_any
+}
+
+fn constrain(
+    doc: &mut Document,
+    parent: &str,
+    frame_constrained_groups: &mut std::collections::HashSet<String>,
+) {
+    if frame_constrained_groups.contains(parent) {
+        return;
+    }
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
         return;
@@ -2206,9 +2322,31 @@ fn constrain(doc: &mut Document, parent: &str) {
             }
             continue;
         }
+        let (in_flow, is_transparent_group) = {
+            let child_ref = &doc.nodes[&id];
+            let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
+            let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
+            let is_transparent_group = parent_is_frame
+                && !in_flow
+                && is_transparent_constraint_group(doc, child_ref);
+            (in_flow, is_transparent_group)
+        };
+        if is_transparent_group
+            && constrain_transparent_group_members(
+                doc,
+                &id,
+                0.,
+                0.,
+                w,
+                h,
+                use_master_source,
+                None,
+                frame_constrained_groups,
+            )
+        {
+            continue;
+        }
         let child_ref = &doc.nodes[&id];
-        let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
-        let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
         let relative_in_frame = parent_is_frame && !in_flow;
         if child_ref.constraints.is_none()
             && !(relative_in_frame
@@ -2693,8 +2831,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         state(doc)
     };
     for _ in 0..68 {
+        let mut frame_constrained_groups = std::collections::HashSet::new();
         for id in ordered.iter().rev() {
-            constrain(doc, id)
+            constrain(doc, id, &mut frame_constrained_groups)
         }
         for id in &ordered {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
