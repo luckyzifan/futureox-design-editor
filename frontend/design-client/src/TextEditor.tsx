@@ -42,6 +42,29 @@ function comparableRuns(runs: DesignNode['textRuns']) {
   return (runs ?? []).map(run => Object.fromEntries(Object.entries(run).filter(([name, value]) =>
     value !== undefined && !(value === false && ['underline', 'italic', 'strikethrough'].includes(name)))))
 }
+const sameRuns = (a: DesignNode['textRuns'], b: DesignNode['textRuns']) =>
+  equalValue(comparableRuns(a), comparableRuns(b))
+/** Fields the canvas draft authors. A concurrent edit only conflicts with the
+ * fields this draft actually changed: scrubbing the Sketch inspector font size
+ * while typing must keep the typed text instead of discarding the whole draft. */
+const textDraftFields = ['text', 'fontSize', 'textStyle', 'textRuns'] as const
+type TextDraftField = typeof textDraftFields[number]
+function textDraftEdits(draft: DesignNode, baseline: DesignNode) {
+  const edited = new Set<TextDraftField>()
+  if (draft.text !== baseline.text) edited.add('text')
+  if (draft.fontSize !== baseline.fontSize) edited.add('fontSize')
+  if (!equalValue(draft.textStyle, baseline.textStyle)) edited.add('textStyle')
+  if (!sameRuns(draft.textRuns, baseline.textRuns)) edited.add('textRuns')
+  return edited
+}
+function textDraftConflicts(draft: DesignNode, baseline: DesignNode, live: DesignNode) {
+  const edited = textDraftEdits(draft, baseline), conflicts = new Set<TextDraftField>()
+  if (edited.has('text') && live.text !== baseline.text) conflicts.add('text')
+  if (edited.has('fontSize') && live.fontSize !== baseline.fontSize) conflicts.add('fontSize')
+  if (edited.has('textStyle') && !equalValue(live.textStyle, baseline.textStyle)) conflicts.add('textStyle')
+  if (edited.has('textRuns') && !sameRuns(live.textRuns, baseline.textRuns)) conflicts.add('textRuns')
+  return { edited, conflicts }
+}
 
 type TextLine = { start: number; end: number; width: number; y: number; height: number }
 /** Wrapped lines share a boundary (`line[0].end === line[1].start`). A caret at
@@ -347,7 +370,15 @@ export function CanvasTextEditor({
     const changed = draftChanged()
     if (!cancel && changed) {
       diagnostic.start()
-      if (editor.sessionGeneration !== session.current || editor.state.doc.nodes[node.id] !== original.current) {
+      const live = editor.state.doc.nodes[node.id]
+      const { edited, conflicts } = live
+        ? textDraftConflicts(latest.current, original.current, live)
+        : { edited: textDraftEdits(latest.current, original.current), conflicts: new Set<TextDraftField>(['text']) }
+      // Object identity changes on any unrelated inspector edit, including a
+      // font-size scrub that keeps this canvas session focused. Only a field
+      // this draft authored can actually conflict; the text measurement (and
+      // the hug width solved from it) must still commit on edit end.
+      if (editor.sessionGeneration !== session.current || conflicts.size) {
         diagnostic.valid(false)
         setError('图层已被修改，当前输入保留；请复制文字后取消')
         return false
@@ -364,12 +395,16 @@ export function CanvasTextEditor({
             const resource = id && draftFonts.current?.[id]
             if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
           }
-          updateTextLayerTitle(n, latest.current.text)
-          n.text = latest.current.text
-          n.fontSize = latest.current.fontSize
-          if (latest.current.textStyle) n.textStyle = latest.current.textStyle
-          else delete n.textStyle
-          n.textRuns = latest.current.textRuns
+          if (edited.has('text')) {
+            updateTextLayerTitle(n, latest.current.text)
+            n.text = latest.current.text
+          }
+          if (edited.has('fontSize')) n.fontSize = latest.current.fontSize
+          if (edited.has('textStyle')) {
+            if (latest.current.textStyle) n.textStyle = latest.current.textStyle
+            else delete n.textStyle
+          }
+          if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
           storeRemappedSourceFonts(doc, n.id, editedSource.current)
         },
         '编辑富文本',
@@ -378,10 +413,11 @@ export function CanvasTextEditor({
       )
       const committed = editor.state.doc.nodes[node.id]
       const versionUpdated = resultVersion !== editor.state.version
-      if (committed?.text !== latest.current.text ||
-          committed.fontSize !== latest.current.fontSize ||
-          !equalValue(committed.textStyle, latest.current.textStyle) ||
-          !equalValue(comparableRuns(committed.textRuns), comparableRuns(latest.current.textRuns)) ||
+      if (!committed ||
+          (edited.has('text') && committed.text !== latest.current.text) ||
+          (edited.has('fontSize') && committed.fontSize !== latest.current.fontSize) ||
+          (edited.has('textStyle') && !equalValue(committed.textStyle, latest.current.textStyle)) ||
+          (edited.has('textRuns') && !sameRuns(committed.textRuns, latest.current.textRuns)) ||
           (editedSource.current && !versionUpdated)) {
         diagnostic.finish(false, false)
         return false
@@ -622,7 +658,11 @@ export function CanvasTextEditor({
   }
   const flushDraft = (field: HTMLTextAreaElement) => {
     if (!draftChanged()) return true
-    if (editor.sessionGeneration !== session.current || editor.state.doc.nodes[node.id] !== original.current) return false
+    if (editor.sessionGeneration !== session.current) return false
+    const live = editor.state.doc.nodes[node.id]
+    if (!live) return false
+    const { edited, conflicts } = textDraftConflicts(latest.current, original.current, live)
+    if (conflicts.size) return false
     const version = editor.state.version
     editor.update([node.id], (n, doc) => {
       const idsToCommit = new Set([
@@ -634,17 +674,21 @@ export function CanvasTextEditor({
         if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
       }
       batchImportedIds.current.clear()
-      updateTextLayerTitle(n, latest.current.text)
-      n.text = latest.current.text
-      n.fontSize = latest.current.fontSize
-      if (latest.current.textStyle) n.textStyle = latest.current.textStyle
-      else delete n.textStyle
-      n.textRuns = latest.current.textRuns
+      if (edited.has('text')) {
+        updateTextLayerTitle(n, latest.current.text)
+        n.text = latest.current.text
+      }
+      if (edited.has('fontSize')) n.fontSize = latest.current.fontSize
+      if (edited.has('textStyle')) {
+        if (latest.current.textStyle) n.textStyle = latest.current.textStyle
+        else delete n.textStyle
+      }
+      if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
     }, '编辑富文本')
     if (editor.state.version === version) return false
     adopt([field.selectionStart, field.selectionEnd])
-    return editor.state.doc.nodes[node.id] === original.current
+    return true
   }
   const openToolbarFontPicker = () => {
     const trigger = toolbar.current?.querySelector<HTMLButtonElement>('.figma-font-trigger')
