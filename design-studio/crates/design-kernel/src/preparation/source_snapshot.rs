@@ -76,6 +76,9 @@ impl Access {
     pub(super) fn settings(&self) -> Option<crate::color::ColorSettings> {
         self.header.color_management
     }
+    pub(super) fn encoded_srgb(&self) -> bool {
+        self.header.declared_encoded_srgb()
+    }
     pub(super) fn summary(&self) -> serde_json::Value {
         serde_json::json!({"documentId":self.descriptor.document_id,"pageId":self.descriptor.page_id,
         "stageId":self.descriptor.stage_id,"nodes":self.descriptor.nodes})
@@ -303,10 +306,23 @@ fn validate_complete(document: &Document, d: &Descriptor) -> Result<(), String> 
     Ok(())
 }
 fn small_header(document: &Document) -> Document {
+    // The encoded-sRGB declaration is source colour semantics, not editable
+    // design-system content; keep only that receipt in the cold header.
+    let design_system = document
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("sketchDocumentColorSpace"))
+        .map(|value| crate::design_system::DesignSystem {
+            sketch_containers: std::collections::BTreeMap::from([(
+                "sketchDocumentColorSpace".into(),
+                value.clone(),
+            )]),
+            ..Default::default()
+        });
     Document {
         fd_compatibility: None,
         reviews: vec![],
-        design_system: None,
+        design_system,
         prototype: None,
         schema_version: document.schema_version,
         color_management: document.color_management,

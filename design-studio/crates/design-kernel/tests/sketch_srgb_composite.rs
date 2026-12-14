@@ -296,6 +296,7 @@ fn unmanaged_srgb_source_reopens_when_color_settings_json_is_null() {
         .into_document(&cancel)
         .unwrap();
     assert!(reopened.color_management.is_none());
+    assert!(reopened.declared_encoded_srgb());
     assert_eq!(reopened.nodes.len(), report.document.nodes.len());
     let _ = std::fs::remove_dir_all(&directory);
 }

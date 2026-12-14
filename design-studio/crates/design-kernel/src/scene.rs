@@ -2341,6 +2341,20 @@ impl Node {
     }
 }
 impl Document {
+    /// A Sketch `colorSpace = 1` archive composites in encoded sRGB while the
+    /// kernel keeps `color_management: None` for that mode. The retained
+    /// source receipt is that explicit declaration; it is not the absence of
+    /// a color space. High-precision sRGB bitmaps may keep their source bytes
+    /// in such a document. Documents without the receipt stay fail-closed.
+    pub fn declared_encoded_srgb(&self) -> bool {
+        self.color_management.is_none()
+            && self
+                .design_system
+                .as_ref()
+                .and_then(|system| system.sketch_containers.get("sketchDocumentColorSpace"))
+                .and_then(serde_json::Value::as_u64)
+                == Some(1)
+    }
     /// Visible zero-alpha/offscreen masks still constrain child content.
     pub fn mask_child(&self, node: &Node) -> Option<&Node> {
         if node.boolean_operation.is_some() {
@@ -2392,6 +2406,7 @@ impl Document {
         &self,
         nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
     ) -> Result<(), String> {
+        let declared_encoded_srgb = self.declared_encoded_srgb();
         for (id, n) in nodes {
             if let Some(network) = &n.network {
                 network.validate_curve_modes(self.schema_version)?;
@@ -2717,7 +2732,11 @@ impl Document {
                     ));
                 }
                 if let Some(uri) = paint.image.as_deref() {
-                    validate_embedded_image_uri(uri, self.color_management.is_some())?;
+                    validate_embedded_image_uri(
+                        uri,
+                        self.color_management.is_some(),
+                        declared_encoded_srgb,
+                    )?;
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
                 if paint.adjust.is_some()
@@ -3557,17 +3576,26 @@ pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
 /// by `Document::validate` for non-stub payloads. Inspects headers only (no full
 /// pixel decode), rejecting unsupported formats, oversized encoded
 /// images, corrupt/truncated headers, oversized dimensions (>8192 or >16M px),
-/// and 16-bit/float bitmaps in unmanaged sRGB documents before rendering.
+/// and 16-bit/float bitmaps unless the document is color-managed or explicitly
+/// declares encoded sRGB (HDR-tagged PNGs still require management), before
+/// rendering.
 pub(crate) fn validate_embedded_image_bytes(
     bytes: &[u8],
     color_managed: bool,
+    declared_encoded_srgb: bool,
 ) -> Result<&'static str, String> {
-    validate_embedded_image_bytes_with_limit(bytes, color_managed, MAX_FIG_EMBEDDED_IMAGE_URI_BYTES)
+    validate_embedded_image_bytes_with_limit(
+        bytes,
+        color_managed,
+        declared_encoded_srgb,
+        MAX_FIG_EMBEDDED_IMAGE_URI_BYTES,
+    )
 }
 
 pub(crate) fn validate_embedded_image_bytes_with_limit(
     bytes: &[u8],
     color_managed: bool,
+    declared_encoded_srgb: bool,
     max_encoded_bytes: usize,
 ) -> Result<&'static str, String> {
     use image::ImageDecoder;
@@ -3600,25 +3628,42 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
         return Err("Image exceeds maximum supported pixel budget".into());
     }
-    if !color_managed
-        && matches!(
-            decoder.color_type(),
-            image::ColorType::L16
-                | image::ColorType::La16
-                | image::ColorType::Rgb16
-                | image::ColorType::Rgba16
-                | image::ColorType::Rgb32F
-                | image::ColorType::Rgba32F
-        )
-    {
+    let high_precision = matches!(
+        decoder.color_type(),
+        image::ColorType::L16
+            | image::ColorType::La16
+            | image::ColorType::Rgb16
+            | image::ColorType::Rgba16
+            | image::ColorType::Rgb32F
+            | image::ColorType::Rgba32F
+    );
+    if high_precision && !color_managed && !declared_encoded_srgb {
+        // An explicit encoded-sRGB declaration admits SDR high-precision
+        // sources; documents without one keep failing closed here.
         return Err(
             "High-precision bitmap requires a color-managed document; source bytes retained".into(),
         );
     }
+    if high_precision
+        && !color_managed
+        && declared_encoded_srgb
+        && matches!(
+            crate::image_color::png_space(bytes)?,
+            Some(crate::color::ColorSpace::Pq | crate::color::ColorSpace::Hlg)
+        )
+    {
+        // Encoded sRGB is an SDR compositing space. HDR-tagged PNG samples
+        // still require a managed document instead of a silent SDR clip.
+        return Err("HDR bitmap requires a color-managed document; source bytes retained".into());
+    }
     Ok(mime)
 }
 
-fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), String> {
+fn validate_embedded_image_uri(
+    uri: &str,
+    color_managed: bool,
+    declared_encoded_srgb: bool,
+) -> Result<(), String> {
     use base64::Engine;
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
@@ -3641,7 +3686,12 @@ fn validate_embedded_image_uri(uri: &str, color_managed: bool) -> Result<(), Str
         return Ok(());
     }
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
-    validate_embedded_image_bytes_with_limit(&bytes, color_managed, max_encoded_bytes)?;
+    validate_embedded_image_bytes_with_limit(
+        &bytes,
+        color_managed,
+        declared_encoded_srgb,
+        max_encoded_bytes,
+    )?;
     Ok(())
 }
 

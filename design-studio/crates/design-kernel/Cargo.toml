@@ -206,6 +206,10 @@ name = "sketch_import_admission"
 path = "tests/sketch_import_admission.rs"
 
 [[test]]
+name = "issue_2904_sketch_srgb_16bit"
+path = "tests/issue_2904_sketch_srgb_16bit.rs"
+
+[[test]]
 name = "suite_domains_1"
 path = "tests/suite_domains_1.rs"
 

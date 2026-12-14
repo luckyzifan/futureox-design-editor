@@ -1397,10 +1397,12 @@ impl Engine {
     pub(crate) fn cold_source_shell(
         &self,
         settings: Option<crate::color::ColorSettings>,
+        encoded_srgb: bool,
     ) -> Result<Engine, String> {
         let mut next = Engine::with_fonts(self.fonts.with_resources(&Default::default())?);
         next.set_image_mips(self.image_mips());
         next.images.set_color_settings(settings);
+        next.images.set_encoded_srgb(encoded_srgb);
         next.gpu_memory = self.gpu_memory.clone();
         Ok(next)
     }
@@ -3688,6 +3690,7 @@ impl Engine {
             None
         };
         self.images.set_color_settings(doc.color_management);
+        self.images.set_encoded_srgb(doc.declared_encoded_srgb());
         if !stable_images {
             self.images.retain_document(&doc);
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
