@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { confirmRestoreBody, diffHeading, historyStorageIntro, historyVersionLine, previewPageLabel, readOnlyPreviewTitle, revisionActionLabel, translateChangeKind, translateDiffField, translateGeneratedDiffValue, useProfessionalDialogText } from './professional-dialog-messages'
 import type { DesignDocument } from './model'
@@ -74,6 +74,7 @@ export function DocumentHistoryDialog({
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<{ document: DesignDocument; revision: number } | null>(null)
   const [pending, setPending] = useState<number | null>(null)
+  const id = useId()
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const pendingCancelButton = useRef<HTMLButtonElement>(null)
@@ -190,7 +191,7 @@ export function DocumentHistoryDialog({
   }
 
   function requestRestore(revision: number) {
-    if (busyRef.current || headRevision === undefined) return
+    if (busyRef.current || headRevision === undefined || pending !== null) return
     // The desktop session runs its own leave dialog before restoring; only the
     // browser path needs an in-panel confirmation for unsaved edits.
     if (!desktop && unsaved) {
@@ -372,8 +373,8 @@ export function DocumentHistoryDialog({
             </div>
           )}
           {pending !== null && (
-            <div className="dialog-card" role="alertdialog" aria-label={tr('确认恢复历史版本')}>
-              <p>{confirmRestoreBody(pending, locale)}</p>
+            <div className="dialog-card" role="alertdialog" aria-label={tr('确认恢复历史版本')} aria-describedby={`${id}-confirm-restore-body`}>
+              <p id={`${id}-confirm-restore-body`}>{confirmRestoreBody(pending, locale)}</p>
               <div className="remote-actions">
                 <button ref={pendingCancelButton} type="button" className="dialog-btn" disabled={busy} onClick={() => setPending(null)}>{tr('保留修改，取消恢复')}</button>
                 <button
@@ -391,7 +392,12 @@ export function DocumentHistoryDialog({
               </div>
             </div>
           )}
-          <section className={visibleEntries.length ? 'dialog-list remote-list' : 'remote-list'} aria-label={tr('历史版本列表')}>
+          <section
+            className={visibleEntries.length ? 'dialog-list remote-list' : 'remote-list'}
+            aria-label={tr('历史版本列表')}
+            aria-hidden={pending !== null || undefined}
+            inert={pending !== null ? true : undefined}
+          >
             {visibleEntries.map((entry) => {
               const allIndex = page ? page.entries.findIndex(item => item.revision === entry.revision) : -1
               const previous = allIndex >= 0 && page ? page.entries[allIndex + 1] : undefined
@@ -478,7 +484,7 @@ export function DocumentHistoryDialog({
                   <button
                     type="button"
                     className="dialog-btn primary"
-                    disabled={busy || (entry.revision === headRevision && !unsaved)}
+                    disabled={busy || pending !== null || (entry.revision === headRevision && !unsaved)}
                     aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
                     onClick={() => requestRestore(entry.revision)}
                   >
