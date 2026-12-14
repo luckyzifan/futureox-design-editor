@@ -1537,6 +1537,7 @@ mod wasm {
         value: &str,
         managed: bool,
         encoded_p3: Option<bool>,
+        sketch_glass: Option<bool>,
     ) -> Result<Vec<f32>, JsValue> {
         let controls: crate::color_controls::ColorControls =
             serde_json::from_str(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -1544,7 +1545,11 @@ mod wasm {
             return Err(JsValue::from_str("Invalid color controls"));
         }
         Ok(controls
-            .uniforms(managed, encoded_p3.unwrap_or(false))
+            .backdrop_uniforms(
+                managed,
+                encoded_p3.unwrap_or(false),
+                sketch_glass.unwrap_or(false),
+            )
             .to_vec())
     }
     #[wasm_bindgen]
