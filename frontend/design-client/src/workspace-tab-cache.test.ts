@@ -114,3 +114,20 @@ test('a tab requested during an in-flight open is switched after that operation 
   expect(f.editor.state.doc.id).toBe(f.beta.id)
   expect(f.session.status.error).toBeUndefined()
 })
+
+test('resumeLatestWorkspace and openWorkspaceAndWait await queued BUSY retries before resolving true', async () => {
+  const f = fixture()
+  await f.session.start(undefined, { deferLatest: true })
+  let busyReads = 0
+  f.open.mockImplementation(async ({ id }: { id: string }) => {
+    if (id === f.alpha.id && busyReads < 2) {
+      busyReads += 1
+      return busy
+    }
+    return f.rows.has(id) ? { ...ok, ...f.rows.get(id)! } : { status: 'error' as const, code: 'WORKSPACE_NOT_FOUND', message: 'missing' }
+  })
+  expect(await f.session.resumeLatestWorkspace(f.alpha.id)).toBe(true)
+  expect(busyReads).toBe(2)
+  expect(f.editor.state.doc.id).toBe(f.alpha.id)
+  expect(f.session.status.error).toBeUndefined()
+})

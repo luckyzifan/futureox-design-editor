@@ -30,7 +30,7 @@ export type HomeSource = {
   ops?:HomeDocumentOps
 }
 type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'> &
-  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'>>
+  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'>>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
 export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
@@ -47,7 +47,7 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
     if(result.status!=='ok')throw new Error(result.message)
     return result.documents.filter(document=>document.deleted)
   },open:async id=>{
-    const opened=await desktop.openWorkspace(id)
+    const opened=await (desktop.openWorkspaceAndWait ? desktop.openWorkspaceAndWait(id) : desktop.openWorkspace(id))
     if(!opened&&desktop.status.error)throw new Error(desktop.status.error)
     return opened
   },ops:{

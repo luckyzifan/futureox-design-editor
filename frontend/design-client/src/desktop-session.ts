@@ -74,7 +74,7 @@ type WorkspaceCacheEntry = {
   snapshot: WorkspaceText
   prepared?: ReturnType<typeof retainPreparedDocument>
 }
-type TabRequest = { id: string }
+type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 const WORKSPACE_CACHE_ENTRIES = 8
@@ -452,6 +452,26 @@ export class DesktopSession {
     if (this.disposed || this.closeSnapshot !== undefined || this.active) return Promise.resolve(false)
     return this.openWorkspaceRequest(this.beginTabRequest(id))
   }
+  /** Opens a workspace document and awaits any queued BUSY/session retry so
+   * modal Home callers do not mistake a deferred tab wait for cancellation. */
+  async openWorkspaceAndWait(id: string): Promise<boolean> {
+    if (this.disposed || this.closeSnapshot !== undefined) return false
+    if (this.active) {
+      const request = this.beginTabRequest(id)
+      if (id === this.currentDocument.id) return true
+      this.pendingTab = request
+      if (!this.tabWaitNotified) { this.tabWaitNotified = true; this.editor.notify(this.tabMessage('waiting')) }
+      return new Promise<boolean>(resolve => { request.waiters.push(resolve) })
+    }
+    const request = this.beginTabRequest(id)
+    const waiter = new Promise<boolean>(resolve => { request.waiters.push(resolve) })
+    const immediate = await this.openWorkspaceRequest(request)
+    if (immediate || this.pendingTab !== request) {
+      this.settleTabRequest(request, immediate)
+      return immediate
+    }
+    return waiter
+  }
   private hasWorkspaceFrame(id: string, revision = this.workspaceHeads.get(id)) {
     return revision !== undefined && this.presentedWorkspaceRevisions.get(id) === revision
   }
@@ -516,6 +536,9 @@ export class DesktopSession {
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
       return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot))
+    }).then(opened => {
+      if (this.pendingTab !== request) this.settleTabRequest(request, Boolean(opened))
+      return opened
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
@@ -712,16 +735,24 @@ export class DesktopSession {
       ? 'A file operation is still running. This tab will open when it finishes.'
       : '文件操作仍在进行，此标签将在结束后打开。'
   }
+  private settleTabRequest(request: TabRequest | undefined, opened: boolean) {
+    if (!request || !request.waiters.length) return
+    for (const resolve of request.waiters.splice(0)) resolve(opened)
+  }
   private clearTabWait() { this.tabWaitAttempts = 0; this.tabWaitNotified = false }
-  private beginTabRequest(id: string) {
+  private beginTabRequest(id: string): TabRequest {
     this.cancelTabRequest()
-    return this.tabRequest = { id }
+    return this.tabRequest = { id, waiters: [] }
   }
   private cancelTabRequest() {
+    const current = this.tabRequest
+    const pending = this.pendingTab
     clearTimeout(this.tabRetry)
     this.tabRetry = undefined
     this.pendingTab = this.tabRequest = undefined
     this.clearTabWait()
+    this.settleTabRequest(current, false)
+    if (pending && pending !== current) this.settleTabRequest(pending, false)
   }
   private scheduleTabRetry() {
     const request = this.pendingTab
@@ -730,7 +761,12 @@ export class DesktopSession {
     this.tabRetry = setTimeout(() => {
       this.tabRetry = undefined
       if (this.tabRequest !== request || this.pendingTab !== request ||
-          this.disposed || this.active || this.closeSnapshot !== undefined) return
+          this.disposed || this.closeSnapshot !== undefined) {
+        if (this.pendingTab === request) this.pendingTab = undefined
+        this.settleTabRequest(request, false)
+        return
+      }
+      if (this.active) return
       this.pendingTab = undefined
       void this.openWorkspaceRequest(request)
     }, delay)
@@ -1145,7 +1181,7 @@ export class DesktopSession {
     if (!this.canResumeLatestWorkspace || this.disposed) return false
     if (listed && listed.status !== 'ok') return listed.status === 'cancelled' ? false : this.failed(listed)
     const id = recentId ?? listed?.documents[0]?.id
-    return id ? this.openWorkspace(id) : true
+    return id ? this.openWorkspaceAndWait(id) : true
   }
 
   async start(
