@@ -196,8 +196,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
+    // Control+X is Cut on Windows and Linux, so the pixel grid takes the Alt
+    // form there. The native View menu shows the same chord.
+    bindings.push(platform === 'mac'
+      ? { command: 'toggle-pixel-grid', combo: 'Ctrl+X' }
+      : { command: 'toggle-pixel-grid', combo: 'Alt+X' })
     if (platform === 'mac') bindings.push(
-      { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
       { command: 'toggle-grid', combo: 'Ctrl+G' },
       { command: 'sketch-grid-settings', combo: 'Ctrl+Mod+G', physicalCode: 'KeyG' },
       { command: 'sketch-layout-settings', combo: 'Ctrl+Mod+L', physicalCode: 'KeyL' },
@@ -274,7 +278,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'toggle-layout-guides', combo: 'Shift+G' },
       { command: 'toggle-rulers', combo: 'Shift+R', physicalCode: 'KeyR' },
       { command: 'text-align-left', combo: 'Mod+Alt+L', physicalCode: 'KeyL' },
-      { command: 'text-align-center', combo: 'Mod+Alt+T', physicalCode: 'KeyT' },
+      // ⌥⌘T (align center) and ⌃⌥T (tidy up) are both Ctrl+Alt+T on Windows and
+      // Linux. As with letter spacing, the text chord adds Shift there.
+      { command: 'text-align-center', combo: platform === 'mac' ? 'Mod+Alt+T' : 'Mod+Shift+Alt+T', physicalCode: 'KeyT' },
       { command: 'text-align-right', combo: 'Mod+Alt+R', physicalCode: 'KeyR' },
       { command: 'text-align-justify', combo: 'Mod+Alt+J', physicalCode: 'KeyJ' },
     )
