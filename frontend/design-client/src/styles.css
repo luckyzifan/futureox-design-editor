@@ -134,8 +134,10 @@
 .workspace-tab { display: flex; align-items: center; flex: 0 0 auto; border-right: 1px solid transparent; background: transparent; }
 .workspace-tab.active { background: var(--workspace-panel); }
 .workspace-tabs [role=tab] { display: inline-flex; align-items: center; gap: 5px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 0; padding: 7px 12px; color: var(--workspace-text); transition: color 120ms ease, background-color 120ms ease; }
+.workspace-tabs [role=tab] > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-tab.active [role=tab] { color: var(--workspace-accent); box-shadow: inset 0 -2px 0 var(--workspace-accent); }
 .workspace-tab-dirty { flex: none; font-size: 8px; line-height: 1; color: var(--workspace-accent); }
+.workspace-tab-tail { flex: 0 0 auto; width: 0; align-self: stretch; pointer-events: none; }
 .workspace-tab-scroll { flex: none; display: inline-grid; place-items: center; width: 22px; min-width: 22px; padding: 0; border: 0; background: transparent; color: var(--workspace-muted); cursor: pointer; }
 .workspace-tab-scroll:disabled { opacity: 0.35; cursor: default; }
 .workspace-tab-close, .workspace-tab-new { flex: none; min-width: 28px; color: var(--workspace-muted); }
@@ -3479,8 +3481,8 @@ html[data-reduced-motion=true] .animation-modal * {
 .editor-header[data-inline-tabs] .workspace-tabs > [role="tablist"] {
   min-width: 0; overflow-x: auto; scrollbar-width: none;
 }
-.editor-header[data-inline-tabs] .workspace-tab { min-width: 72px; }
-.editor-header[data-inline-tabs] .workspace-tab > [role="tab"] { min-width: 0; }
+.editor-header[data-inline-tabs] .workspace-tab { flex: 0 1 auto; min-width: 72px; }
+.editor-header[data-inline-tabs] .workspace-tab > [role="tab"] { flex: 1 1 auto; min-width: 0; }
 .editor-header[data-inline-tabs] :is(.workspace-tab-close, .workspace-tab-new) { flex: none; }
 .editor-shell[data-ui-mode="figma"] .figma-properties-actions {
   display: flex; justify-content: flex-end; align-items: center; flex: none; height: 34px; padding: 0 9px;
