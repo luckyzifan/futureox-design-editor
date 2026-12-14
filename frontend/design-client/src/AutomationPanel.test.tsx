@@ -12,6 +12,7 @@ import { validateProductExport } from '../../design-desktop/src/product-export.m
 // @ts-expect-error desktop host module has no TypeScript declarations
 import { desktopText } from '../../design-desktop/src/native-locale.mjs'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
+import { interfacePreference } from './interface-preference'
 import { exportDesignCode } from './automation/export'
 import type { DesktopBridge } from './desktop'
 let dom:any, root:Root, element:HTMLDivElement, editor:Editor
@@ -95,6 +96,27 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     await act(async()=>input.dispatchEvent(new dom.window.Event('change',{bubbles:true})))
     expect(element.querySelector('[role=alert]')).toBeNull();expect(Object.keys(editor.state.doc.nodes).length).toBeGreaterThan(Object.keys(before.nodes).length)
     editor.undo();expect(editor.state.doc).toBe(before)
+  })
+  it('issue #3024: the import file field shows the app trigger, not the browser control',async()=>{
+    await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
+    const input=()=>element.querySelector<HTMLInputElement>('input[type=file]')!
+    const trigger=()=>element.querySelector<HTMLElement>('.automation-import-trigger')!
+    // The browser control ("Choose File" / "No file chosen") is never localised.
+    // It stays in the DOM for the picker only.
+    expect(input().className).toBe('sr-only')
+    expect(input().getAttribute('aria-label')).toBe('导入 FD / Sketch / JSON（追加）')
+    expect(trigger().textContent).toBe('选择文件…')
+    expect(trigger().getAttribute('aria-hidden')).toBe('true')
+    // The trigger and the input share one label, so activating the trigger opens the picker.
+    expect(trigger().closest('label')).toBe(input().closest('label'))
+    expect(element.querySelectorAll('input[type=file]')).toHaveLength(1)
+
+    const mode=interfacePreference.getSnapshot().uiMode
+    await act(async()=>interfacePreference.set({uiMode:mode,locale:'en'}))
+    expect(trigger().textContent).toBe('Choose file…')
+    expect(input().getAttribute('aria-label')).toBe('Import FD / Sketch / JSON (append)')
+    await act(async()=>interfacePreference.set({uiMode:mode,locale:'zh-CN'}))
+    expect(trigger().textContent).toBe('选择文件…')
   })
   it('sends real FD and HTML ZIP bytes through the desktop channel instead of a blob download',async()=>{
     editor.dispose()
