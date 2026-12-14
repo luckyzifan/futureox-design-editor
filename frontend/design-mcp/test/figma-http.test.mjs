@@ -291,14 +291,12 @@ test('IPv6 loopback publishes its own reachable URL', async t => {
   const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '::1', port: 0 })
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/\[::1\]:\d+\/mcp$/)
+  // A one-off direct connection keeps the loopback request independent of Node's ambient proxy.
   const status = await new Promise((resolve, reject) => {
-    // Use a dedicated direct agent: this probes the local server, not proxies.
-    const agent = new http.Agent()
-    t.after(() => agent.destroy())
-    http.get(server.url, { agent }, response => {
-      response.resume()
-      response.once('end', () => resolve(response.statusCode))
+    http.get(server.url, { agent: false }, response => {
       response.once('error', reject)
+      response.once('end', () => resolve(response.statusCode))
+      response.resume()
     }).once('error', reject)
   })
   assert.equal(status, 401)

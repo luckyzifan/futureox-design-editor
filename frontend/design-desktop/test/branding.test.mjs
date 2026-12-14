@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile, access } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { macWindowOptions } from '../src/window-integration.mjs'
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = path.resolve(desktop, '../design-client')
 const text = name => readFile(path.join(desktop, name), 'utf8')
@@ -60,8 +61,12 @@ test('development and packaged windows use owned assets on every platform', asyn
   assert.match(main, /app.dock\?\.setIcon\(brandIcon\)/)
   assert.match(main, /new BrowserWindow\(\{\s*icon: brandIcon,/)
   const windowSource = main.slice(main.indexOf('window = new BrowserWindow'))
-  assert.match(windowSource, /\.\.\.macWindowOptions\(process\.platform\)/)
-  assert.doesNotMatch(windowSource, /titleBarStyle/)
+  assert.match(windowSource, /\.\.\.macWindowOptions\(process\.platform\),/)
+  const mac = macWindowOptions('darwin')
+  assert.equal(mac.titleBarStyle, 'hiddenInset')
+  assert.deepEqual(mac.trafficLightPosition, { x: 12, y: 12 })
+  assert.deepEqual(macWindowOptions('win32'), {})
+  assert.deepEqual(macWindowOptions('linux'), {})
   assert.doesNotMatch(main, /icon:\s*[^\n]*(electron\.(png|ico|icns)|default_app)/i)
   const pack=await text('scripts/package.mjs')
   assert.match(pack, /cp\(path.join\(root, 'assets'\), path.join\(staging, 'assets'\)/)

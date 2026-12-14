@@ -217,6 +217,7 @@ async function bootMainHost({ platform = 'darwin' } = {}) {
   }
   let ready
   const loaded = new Promise(resolve => { ready = resolve })
+  const { promise: quit, resolve: finishQuit } = Promise.withResolvers()
   const app = Object.assign(new EventEmitter(), {
     commandLine: {
       switches: [],
@@ -233,7 +234,7 @@ async function bootMainHost({ platform = 'darwin' } = {}) {
     getPath: () => root,
     getAppPath: () => root,
     addRecentDocument() {},
-    quit() {},
+    quit: () => finishQuit(),
     exit() {},
   })
   class Window extends EventEmitter {
@@ -360,21 +361,24 @@ async function bootMainHost({ platform = 'darwin' } = {}) {
   source = source.replace(/from (['"])(\.\/[^'"]+)\1/g, (_m, _q, rel) => `from ${JSON.stringify(new URL(`../src/${rel.slice(2)}`, import.meta.url).href)}`)
   source = source.replaceAll('fileURLToPath(import.meta.url)', JSON.stringify(fileURLToPath(src)))
   source = 'const setTimeout = () => 0; const clearTimeout = () => {};\n' + source
-  source += "\nexport const waitForWindowStateWrites = () => windowStateWrites;\n"
-  const { waitForWindowStateWrites } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+  await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
   await loaded
   const senderEvent = () => ({ sender: state.primaryWindow.webContents, senderFrame: state.primaryWindow.webContents.mainFrame })
   state.invoke = (name, value) => state.handlers.get(`design-desktop:${name}`)(senderEvent(), value)
   await state.invoke('renderer-ready')
   state.dispose = async () => {
-    await waitForWindowStateWrites()
-    delete globalThis[key]
-    await rm(root, { recursive: true, force: true })
+    try {
+      app.emit('before-quit', { preventDefault() {} })
+      await quit
+    } finally {
+      delete globalThis[key]
+      await rm(root, { recursive: true, force: true, maxRetries: 3 })
+    }
   }
   return state
 }
 
-test('main.mjs integrates macOS tabbingIdentifier, setRepresentedFilename, setProgressBar, print IPC, and File/View/Layer menus', async () => {
+test('main.mjs integrates macOS tabbingIdentifier, setRepresentedFilename, setProgressBar, print IPC, and File/View/Layer menus', { timeout: 10_000 }, async () => {
   const state = await bootMainHost({ platform: 'darwin' })
   try {
     // 1. BrowserWindow configured with macOS native tabbingIdentifier
