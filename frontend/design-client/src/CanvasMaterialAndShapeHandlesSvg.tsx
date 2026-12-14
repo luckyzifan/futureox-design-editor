@@ -53,6 +53,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
   chromeDocument,
   dragRef,
   hover,
+  armedShapeId,
   zoom,
   selectionColor,
   chromeCopy,
@@ -76,6 +77,9 @@ export function CanvasMaterialAndShapeHandlesSvg({
   chromeDocument: DesignDocument
   dragRef: React.MutableRefObject<Drag | null>
   hover: string | null
+  /** A shape just drawn with a creation tool that is still armed. Creation
+   * tools never publish hover, so its parameter handles must not wait for one. */
+  armedShapeId: string | undefined
   zoom: number
   selectionColor: string
   chromeCopy: (typeof canvasText)[keyof typeof canvasText]
@@ -108,7 +112,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
             liveDrag.parameter !== undefined &&
             shapeParameters.has(liveDrag.parameter)
           if (liveDrag && !draggingShape) return null
-          const hovered = hover === n.id
+          const hovered = hover === n.id || armedShapeId === n.id
           const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = []
           if (n.kind === 'ellipse') {
             const closed = ellipseArcClosed(n.arc)
