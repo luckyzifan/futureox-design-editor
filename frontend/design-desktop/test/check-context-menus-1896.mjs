@@ -90,7 +90,7 @@ try {
   await pages.locator('.page-row').first().click({ button: 'right' })
   const pageMenu = page.locator('.page-menu')
   await expect(pageMenu).toBeVisible()
-  await expect(pageMenu.getByRole('menuitem')).toHaveText(['重命名页面', '复制页面', '页面上移', '页面下移', '删除页面'])
+  await expect(pageMenu.getByRole('menuitem')).toHaveText(['复制页面链接', '重命名页面', '复制页面', '删除页面'])
   await page.screenshot({ path: path.join(shots, 'figma-page-menu.png') })
   await pageMenu.getByRole('menuitem', { name: '复制页面' }).click()
   await expect.poll(async () => (await editorState()).pages).toBe(2)

@@ -28,7 +28,8 @@ export function DesktopLeaveDialog({ name, reason, onDecision }: {
       <div className="remote-actions">
         <button type="button" ref={cancel} onClick={() => onDecision('cancel')}>{tr('取消')}</button>
         {!reverting && <button type="button" onClick={() => onDecision('discard')}>{tr('不保存')}</button>}
-        <button type="button" className="primary" onClick={() => onDecision(reverting ? 'discard' : 'save')}>{tr(reverting ? '恢复' : '保存')}</button>
+        <button type="button" className={reverting ? 'danger' : 'primary'} data-destructive={reverting || undefined}
+          onClick={() => onDecision(reverting ? 'discard' : 'save')}>{tr(reverting ? '恢复' : '保存')}</button>
       </div>
     </section>
   </div>

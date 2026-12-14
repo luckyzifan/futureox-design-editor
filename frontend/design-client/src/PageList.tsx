@@ -16,13 +16,14 @@ import { dispatchEditorCommand } from './editor-commands'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
 import './design-ai/design-agent.css'
 
-export type PageLinkResolver = (page: { id: string; name: string }) => string | undefined
+export type PageLinkResolver = (page: { id: string; name: string; children: string[] }) => string | undefined
 
-export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink }: {
+export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink, onCopyPageLink }: {
   editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean; defaultExpanded?: boolean
   /** Host-owned reopenable route for one page. Absent for local-only documents,
    * which must not publish an address that cannot be reopened. */
   pageLink?: PageLinkResolver
+  onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
@@ -57,8 +58,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     setMenu(null)
     if (!restoreFocus) return
     const target = menuReturnFocus.current
-    const pageButton = target?.closest('.page-row')?.querySelector<HTMLButtonElement>('button.page')
-    if (target?.isConnected) target.focus({ preventScroll: true })
+    const pageButton = target?.closest('.page-row')?.querySelector<HTMLButtonElement>('button.page, button.page-divider')
+    if (target?.isConnected && (target instanceof HTMLButtonElement || target.tabIndex >= 0)) target.focus({ preventScroll: true })
     else pageButton?.focus({ preventScroll: true })
   }
   const openMenu = (target: HTMLElement, value: { id: string; x: number; y: number }) => {
@@ -77,7 +78,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   }, [state.page, state.doc.id, editor.sessionGeneration])
   useEffect(() => {
     if (!menu) return
-    menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
     const outside = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null) }
     const blur = () => setMenu(null)
     const reposition = () => setMenu(null)
@@ -121,6 +122,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     // Local-only documents and hosts without a route keep the item hidden.
     if (!page || !link) return
     try {
+      await onCopyPageLink?.(id)
       const native = desktopBridge()?.clipboard
       if (native) {
         const result = await native.write({ text: link })
@@ -226,7 +228,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             if (!commitPendingEdits(editor)) return
             selectForMenu(page.id)
             const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
-            openMenu(event.currentTarget, { id: page.id, ...next })
+            openMenu(event.currentTarget.querySelector<HTMLButtonElement>('button.page-divider') ?? event.currentTarget, { id: page.id, ...next })
           }}>
           <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
             title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { if (!devLock) onRename(page.id) }} />
@@ -356,22 +358,70 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             }
           }, true)
           else if (command === 'move-up') action(id => {
-            for (const item of batchTargets(id)) {
+            const targets = batchTargets(id)
+            if (targets.length <= 1) {
+              const item = targets[0]
+              if (!item) return
               const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === item.id)
               if (index > 0) editor.reorderPage(item.id, pages[index - 1].id)
+              return
             }
+            editor.change('调整页面顺序', d => {
+              for (const item of targets) {
+                const visiblePages = userPages(d), index = visiblePages.findIndex(page => page.id === item.id)
+                if (index <= 0) continue
+                const beforeId = visiblePages[index - 1].id
+                const at = d.pages.findIndex(page => page.id === item.id)
+                if (at < 0 || item.id === beforeId) continue
+                const [moved] = d.pages.splice(at, 1)
+                const dest = d.pages.findIndex(page => page.id === beforeId)
+                d.pages.splice(dest >= 0 ? dest : 0, 0, moved)
+              }
+            })
           }, true)
           else if (command === 'move-down') action(id => {
-            for (const item of [...batchTargets(id)].reverse()) {
+            const targets = [...batchTargets(id)].reverse()
+            if (targets.length <= 1) {
+              const item = targets[0]
+              if (!item) return
               const pages = userPages(editor.state.doc), index = pages.findIndex(page => page.id === item.id)
               if (index >= 0) editor.reorderPage(item.id, pages[index + 2]?.id)
+              return
             }
+            editor.change('调整页面顺序', d => {
+              for (const item of targets) {
+                const visiblePages = userPages(d), index = visiblePages.findIndex(page => page.id === item.id)
+                if (index < 0 || index >= visiblePages.length - 1) continue
+                const beforeId = visiblePages[index + 2]?.id
+                const at = d.pages.findIndex(page => page.id === item.id)
+                if (at < 0 || item.id === beforeId) continue
+                const [moved] = d.pages.splice(at, 1)
+                const dest = beforeId ? d.pages.findIndex(page => page.id === beforeId) : d.pages.length
+                d.pages.splice(dest >= 0 ? dest : d.pages.length, 0, moved)
+              }
+            })
           }, true)
           else if (command === 'move-to-top') action(id => {
-            for (const item of [...batchTargets(id)].reverse()) {
+            const targets = [...batchTargets(id)].reverse()
+            if (targets.length <= 1) {
+              const item = targets[0]
+              if (!item) return
               const pages = userPages(editor.state.doc)
               if (pages[0] && pages[0].id !== item.id) editor.reorderPage(item.id, pages[0].id)
+              return
             }
+            editor.change('调整页面顺序', d => {
+              for (const item of targets) {
+                const visiblePages = userPages(d)
+                const firstId = visiblePages[0]?.id
+                if (!firstId || firstId === item.id) continue
+                const at = d.pages.findIndex(page => page.id === item.id)
+                if (at < 0) continue
+                const [moved] = d.pages.splice(at, 1)
+                const dest = d.pages.findIndex(page => page.id === firstId)
+                d.pages.splice(dest >= 0 ? dest : 0, 0, moved)
+              }
+            })
           }, true)
           else action(id => {
             if (!valid(menu) || !canMutatePages()) return

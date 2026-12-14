@@ -640,7 +640,7 @@ export interface DesktopBridge {
   inspectSketch?(): Promise<DesktopResult<import('./sketch-inspection').SketchInspection>>
   acceptDocument(request: { handle: string }): Promise<DesktopResult>
   reloadDocument?(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
-  releaseDocument?(request: { handle: string }): Promise<DesktopResult>
+  releaseDocument?(request: { handle: string; forget?: boolean }): Promise<DesktopResult>
   onFileAccess?(callback: (access: FileAccessNotice) => void): () => void
   saveDocument(request: {
     handle?: string
@@ -700,7 +700,7 @@ export interface DesktopBridge {
   onCloseRequested(callback: (request: { requestId: string; intent?: 'tab' }) => void): () => void
   acknowledgeClose?(notice: { requestId: string; state: 'awaiting-user' | 'saving' }): Promise<{ accepted: boolean }>
   respondToClose(response: { allow: boolean; requestId: string }): Promise<{ accepted: boolean }>
-  onDeepLink?(callback: (link: { documentId: string; nodeId?: string }) => void): () => void
+  onDeepLink?(callback: (link: { documentId: string; nodeId?: string; pageId?: string }) => void): () => void
 }
 declare global {
   interface Window {

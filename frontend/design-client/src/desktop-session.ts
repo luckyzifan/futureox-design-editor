@@ -134,25 +134,33 @@ export class DesktopSession {
     let discardDraft = false
     if (id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
       if (this.active || this.closeSnapshot !== undefined) return false
-      const decision = await this.confirmLeave('tab')
+      const targetTab = this.tabsValue.find(t => t.id === id)
+      const decision = await this.promptLeave('tab', targetTab?.name)
       if (decision === 'cancel') return false
       if (decision === 'save') {
-        // Saving an inactive tab would write the visible canvas instead.
-        this.editor.notify('请先切换到该标签后再保存，已保留它')
-        return false
+        const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
+        if (!saved) return false
+      } else if (this.localDrafts.has(id)) {
+        const discarded = await this.run('close', () => this.discardLocalDraft(id))
+        return Boolean(discarded)
       }
+      if (this.tabRequest?.id === id) this.cancelTabRequest()
+      this.releaseSourceBinding(id)
       this.sourceDirtyDocuments.delete(id)
+      this.externalChangedDocuments.delete(id)
       this.editedDocuments.delete(id)
+      this.editor.forgetSketchSmartLayoutPause?.(id)
       this.editor.forgetDocumentHistory?.(id)
       this.forgetWorkspaceSnapshot(id)
+      this.workspaceHeads.delete(id)
       this.workspacePreviews.delete(id)
       this.presentedWorkspaceRevisions.delete(id)
-      this.sourceBindings.delete(id)
       this.sourceSavedGeneration.delete(id)
       this.sourceSavedText.delete(id)
       this.localDrafts.delete(id)
       this.tabsValue = this.tabsValue.filter(t => t.id !== id)
       this.tabListeners.forEach(listener => listener())
+      this.publish()
       return true
     }
     if (id === this.currentDocument.id) {
@@ -161,7 +169,7 @@ export class DesktopSession {
       if (this.leaveNeedsConfirmation('tab')) {
         if (this.active || this.closeSnapshot !== undefined) return false
         const confirmedSnapshot = this.generation
-        const decision = await this.confirmLeave('tab')
+        const decision = await this.promptLeave('tab', this.currentDocument.name)
         if (decision === 'cancel') return false
         if (this.disposed || this.generation !== confirmedSnapshot) {
           this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
@@ -193,14 +201,16 @@ export class DesktopSession {
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
     this.editor.forgetDocumentHistory?.(id)
-    this.sourceBindings.delete(id)
+    this.releaseSourceBinding(id)
     this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)
     this.sourceDirtyDocuments.delete(id)
+    this.externalChangedDocuments.delete(id)
     this.editedDocuments.delete(id)
     this.localDrafts.delete(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
+    this.publish()
     return true
   }
   private readonly workspaceHeads = new Map<string, number>()
@@ -212,12 +222,66 @@ export class DesktopSession {
   // version recovery; only an acknowledged source write or verified undo to
   // the saved bytes clears it.
   private readonly sourceDirtyDocuments = new Set<string>()
+  private readonly externalChangedDocuments = new Set<string>()
   private readonly editedDocuments = new Set<string>()
   private readonly sourceSavedText = new Map<string, DocumentText>()
   // Documents created as a pristine blank in this session. Closing one asks
   // whether to keep it instead of silently leaving an autosaved draft behind.
   private readonly localDrafts = new Set<string>()
   private closeDiscardId?: string
+  private leaveTargetName?: string
+  get pendingLeaveDocumentName() { return this.leaveTargetName }
+  private async promptLeave(reason: LeaveReason, targetName?: string): Promise<LeaveDecision> {
+    this.leaveTargetName = targetName
+    try {
+      return await this.confirmLeave(reason)
+    } finally {
+      this.leaveTargetName = undefined
+    }
+  }
+  private forgetHandle(handle?: string) {
+    if (handle) void this.bridge.releaseDocument?.({ handle, forget: true }).catch(() => {})
+  }
+  private releaseSourceBinding(id: string, keepHandle?: string) {
+    const previous = this.sourceBindings.get(id)
+    if (!keepHandle) this.sourceBindings.delete(id)
+    if (previous && previous.handle !== keepHandle) this.forgetHandle(previous.handle)
+  }
+  isWorkspacePersisted(id = this.currentDocument.id) {
+    return this.workspaceHeads.has(id)
+  }
+  async ensureCurrentWorkspacePersisted(): Promise<boolean> {
+    if (this.workspaceHeads.has(this.currentDocument.id)) return true
+    if (!this.bridge.workspace || this.portableFile || this.active || this.disposed) return false
+    await this.updateRecovery()
+    return this.workspaceHeads.has(this.currentDocument.id)
+  }
+  private async saveInactiveWorkspaceTab(id: string): Promise<boolean> {
+    const store = this.bridge.workspace
+    if (!store) return false
+    const head = await store.open({ id })
+    if (head.status !== 'ok') return head.status === 'cancelled' ? false : this.failed(head)
+    const binding = this.sourceBindings.get(id)
+    if (binding) {
+      const source = this.bridge.source
+      if (!source?.save) return false
+      const saved = await source.save({ handle: binding.handle, documentJson: nativeDesignJson(head.documentJson) })
+      if (saved.status === 'cancelled') return false
+      if (saved.status !== 'ok') return this.failed(saved)
+      this.sourceDirtyDocuments.delete(id)
+      this.externalChangedDocuments.delete(id)
+      this.editedDocuments.delete(id)
+      this.localDrafts.delete(id)
+      this.editor.notify(saved.warning
+        ? `设计已写入磁盘文件，但持久化确认有警告：${saved.warning}`
+        : '已保存到磁盘文件')
+      return true
+    }
+    this.localDrafts.delete(id)
+    this.editedDocuments.delete(id)
+    this.editor.notify('已保存到本机文档库')
+    return true
+  }
   private workspacePending?: { documentJson: string; encoding: DocumentText; committedDocument?: DesignDocument; expectedRevision: number | null; mutationId: string; generation: number; id: string }
   private workspaceDeltaPending?: { request: Parameters<NonNullable<WorkspaceBridge['commitDelta']>>[0]; document: DesignDocument; generation: number }
   private workspaceDeltaBase?: { document: DesignDocument; revision: number }
@@ -553,8 +617,15 @@ export class DesktopSession {
       if (access.changed) { this.sourceChanged = true; this.publish() }
       return
     }
-    const diskBound = this.portableFile || this.sourceBindings.get(this.currentDocument.id)?.handle === access.handle
-    if (!diskBound || !access.handle || (this.handle && access.handle !== this.handle)) return
+    if (!access.handle) return
+    let matchedCurrent = this.portableFile && this.handle === access.handle
+    for (const [docId, binding] of this.sourceBindings) {
+      if (binding.handle === access.handle) {
+        if (access.changed) this.externalChangedDocuments.add(docId)
+        if (docId === this.currentDocument.id) matchedCurrent = true
+      }
+    }
+    if (!matchedCurrent) return
     if (access.changed) this.externalChange = true
     if (access.readonly !== undefined || access.externalLock !== undefined) {
       this.fileReadonly = !!(access.readonly || access.externalLock)
@@ -583,30 +654,44 @@ export class DesktopSession {
   }
   async reloadOpenFile() {
     const reload = this.bridge.reloadDocument
-    if (!reload || !this.handle || this.disposed) return false
-    const result = await reload({ handle: this.handle })
-    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
-    const document = await this.parse(result.documentJson)
-    this.openingPortable = !this.bridge.source
-    this.openingReadonly = result.externalLock
-      ? '另一个窗口正在编辑此文件，当前为只读。'
-      : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
-    this.externalChange = false
-    const loaded = this.load(document, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
-    this.openingPortable = false
-    this.openingReadonly = undefined
-    if (!loaded) return false
-    if (this.bridge.source) {
-      const adoptedId = this.currentDocument.id
-      this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
-      this.sourceSavedGeneration.set(adoptedId, this.generation)
-      this.sourceDirtyDocuments.delete(adoptedId)
-      this.editedDocuments.delete(adoptedId)
-      const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-      this.sourceSavedText.set(adoptedId, savedText)
-      this.publish()
-    }
-    return true
+    const id = this.currentDocument.id
+    const handle = this.handle ?? this.sourceBindings.get(id)?.handle
+    if (!reload || !handle || this.disposed) return false
+    return this.runOpening('open', async begin => {
+      const progress = begin()
+      const result = await reload({ handle })
+      if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+      const prepared = await this.parse(result.documentJson)
+      const restored = this.sourceBindings.has(id) && prepared.id !== id
+        ? prepareDocument({ ...prepared.snapshot(), id })
+        : prepared
+      this.openingPortable = !this.bridge.source
+      this.openingReadonly = result.externalLock
+        ? '另一个窗口正在编辑此文件，当前为只读。'
+        : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      this.externalChangedDocuments.delete(id)
+      this.externalChange = false
+      const loaded = this.load(restored, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
+      this.openingPortable = false
+      this.openingReadonly = undefined
+      if (!loaded) return false
+      progress?.adopted()
+      if (this.bridge.source) {
+        const adoptedId = this.currentDocument.id
+        this.releaseSourceBinding(adoptedId, result.handle)
+        this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+        this.sourceSavedGeneration.set(adoptedId, this.generation)
+        this.sourceDirtyDocuments.delete(adoptedId)
+        this.externalChangedDocuments.delete(adoptedId)
+        this.editedDocuments.delete(adoptedId)
+        const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
+        this.sourceSavedText.set(adoptedId, savedText)
+        if (this.bridge.workspace) await this.persistCurrentWorkspace()
+        await this.updateRecovery()
+        this.publish()
+      }
+      return true
+    })
   }
   private assertWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceDocument, requestedId = result.id) {
     if (document.id !== result.id || result.id !== requestedId || result.deleted || !Number.isSafeInteger(result.revision) || result.revision < 1)
@@ -946,17 +1031,39 @@ export class DesktopSession {
     return { get json() { return encoding.json }, encoding, generation, document }
   }
 
+  private async reconcileSourceBaseline(existingSnapshot?: Awaited<ReturnType<DesktopSession['captureSnapshot']>>) {
+    const docId = this.currentDocument.id
+    const savedSource = this.sourceSavedText.get(docId)
+    if (!savedSource || !this.sourceDirtyDocuments.has(docId) || hasPendingEdits(this.editor) || this.disposed) return
+    const snapshot = existingSnapshot ?? await this.captureSnapshot()
+    const current = () => !this.disposed && !hasPendingEdits(this.editor) &&
+      this.generation === snapshot.generation && this.currentDocument.id === snapshot.document.id &&
+      this.sourceSavedText.get(snapshot.document.id) === savedSource
+    if (current() && await sameDocumentText(snapshot.encoding, savedSource) && current()) {
+      this.sourceDirtyDocuments.delete(snapshot.document.id)
+      this.publish()
+    }
+  }
+
   private async reconcileBaseline() {
-    if (hasPendingEdits(this.editor) || !this.dirty || this.workspaceDeltaPending) return
+    if (hasPendingEdits(this.editor) || this.workspaceDeltaPending) return
+    if (!this.dirty) {
+      await this.reconcileSourceBaseline()
+      return
+    }
     const delta = this.currentWorkspaceDelta()
     if (delta) {
       if (isEmptyWorkspaceSaveDelta(delta)) {
         this.baselineGeneration = this.generation
         this.publish()
       }
+      await this.reconcileSourceBaseline()
       return
     }
-    if (!this.baselineTextValue && !this.baselineDocument) return
+    if (!this.baselineTextValue && !this.baselineDocument) {
+      await this.reconcileSourceBaseline()
+      return
+    }
     const generation = this.baselineGeneration, document = this.baselineDocument
     const baselineText = this.baselineTextValue
     const baseline = baselineText ?? await this.encodeText(document!)
@@ -971,12 +1078,7 @@ export class DesktopSession {
     }
     // Undo can return the canvas to the exact bytes already on disk. Clear the
     // source dirty badge only after byte equality, never from a generation.
-    const savedSource = this.sourceSavedText.get(snapshot.document.id)
-    if (savedSource && this.sourceDirtyDocuments.has(snapshot.document.id) && current() &&
-        await sameDocumentText(snapshot.encoding, savedSource) && current()) {
-      this.sourceDirtyDocuments.delete(snapshot.document.id)
-      this.publish()
-    }
+    await this.reconcileSourceBaseline(snapshot)
   }
   private get isPristineBlank() {
     return this.pristineBlankGeneration === this.generation && !hasPendingEdits(this.editor) &&
@@ -1266,6 +1368,19 @@ export class DesktopSession {
   async openPending(
     onDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void,
   ): Promise<boolean> {
+    if (onDelegated && this.bridge.openPendingImport) {
+      const imported = await this.bridge.openPendingImport()
+      if (imported.status === 'error') return this.failed(imported)
+      if (imported.status === 'ok') {
+        if (this.disposed) return false
+        const delegatedResult = await onDelegated(imported)
+        const handled = delegatedResult === true
+        if (delegatedResult !== false && (imported.pendingCount || 0) > 0 && imported.kind !== 'large' && !this.disposed) {
+          void this.openPending(onDelegated)
+        }
+        return handled
+      }
+    }
     if (!this.bridge.openPendingDocument) return false
     let remaining = 0
     let delegated: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> | undefined
@@ -1352,10 +1467,12 @@ export class DesktopSession {
         this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件')
         return false
       }
-      if (this.bridge.source) {
+      if (!importedCopy && this.bridge.source) {
+        this.releaseSourceBinding(adoptedId, result.handle)
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
         this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
         this.sourceDirtyDocuments.delete(adoptedId)
+        this.externalChangedDocuments.delete(adoptedId)
         this.editedDocuments.delete(adoptedId)
         const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
         this.sourceSavedText.set(adoptedId, savedText)
@@ -1515,14 +1632,16 @@ export class DesktopSession {
         return false
       }
       const otherDirty = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id && this.tabNeedsConfirmation(tab.id))
-      if (otherDirty.length) {
-        const decision = await this.confirmLeave('close')
+      for (const tab of otherDirty) {
+        const decision = await this.promptLeave('close', tab.name)
         if (decision === 'cancel') return false
         if (decision === 'save') {
-          this.editor.notify('请先切换到其他未保存标签后再保存，窗口已保留')
-          return false
+          if (!(await this.saveInactiveWorkspaceTab(tab.id))) return false
+        } else if (this.localDrafts.has(tab.id)) {
+          if (!(await this.discardLocalDraft(tab.id))) return false
+        } else {
+          this.sourceDirtyDocuments.delete(tab.id)
         }
-        for (const tab of otherDirty) this.sourceDirtyDocuments.delete(tab.id)
       }
       const confirmedSnapshot = await this.leave('close')
       if (!this.authorized(confirmedSnapshot)) return false
@@ -1575,7 +1694,7 @@ export class DesktopSession {
     // and discards the acknowledged incremental encoder.
     if (this.editor.state.version === this.currentVersion &&
         (authored === this.currentDocument || (this.editor.interactionActive && authored.id === this.currentDocument.id))) {
-      if ((authored !== this.currentDocument || this.lastDirty !== undefined) && this.lastDirty !== this.dirty) this.publish()
+      if ((authored !== this.currentDocument || this.lastDirty !== undefined) && this.lastDirty !== this.windowDirty) this.publish()
       return
     }
     // A versioned in-place replacement has no immutable delta baseline.
@@ -1586,6 +1705,10 @@ export class DesktopSession {
     if (this.sourceBindings.has(this.currentDocument.id)) this.sourceDirtyDocuments.add(this.currentDocument.id)
     this.advanceGeneration()
     this.publish()
+    if (this.sourceBindings.has(this.currentDocument.id) && this.sourceSavedText.has(this.currentDocument.id) &&
+        !this.editor.interactionActive && !hasPendingEdits(this.editor)) {
+      void this.reconcileSourceBaseline()
+    }
     if (this.started && !this.recoveryPaused && this.operation === 'idle') this.scheduleRecovery()
   }
 
@@ -1807,9 +1930,10 @@ export class DesktopSession {
       ? documentStage(DocumentStage.baselineReuse, () => encoding.json, encoding.json.length) : undefined
     this.setBaselineText(certifiedJson === undefined ? null : { json: certifiedJson })
     this.baselineDocument = persistedUnchanged && certifiedJson === undefined ? this.currentDocument : undefined
-    this.handle = handle
+    const sourceBinding = !handle ? this.sourceBindings.get(adoptedId) : undefined
+    this.handle = handle ?? sourceBinding?.handle
     this.portableFile = !!handle && this.openingPortable
-    this.externalChange = false
+    this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId)
     if (handle && this.openingReadonly) {
       this.fileReadonly = true
       this.editor.setMutationRestriction?.(this.openingReadonly, 'file-readonly')
@@ -1827,7 +1951,8 @@ export class DesktopSession {
     // snapshot survive adoption unless an explicit disk open/save/revert clears
     // them. Untouched source-bound documents simply have no dirty entry.
     if (!handle) {
-      void this.bridge.clearRepresentedFile?.().catch(() => {})
+      if (sourceBinding) void this.bridge.acceptDocument?.({ handle: sourceBinding.handle }).catch(() => {})
+      else void this.bridge.clearRepresentedFile?.().catch(() => {})
     }
     this.publish()
     return true
@@ -1888,7 +2013,14 @@ export class DesktopSession {
     // Only the exact submitted bytes were acknowledged. A newer edit remains dirty.
     this.handle = result.handle
     this.displayName = result.displayName
+    this.externalChangedDocuments.delete(document.id)
+    if (this.currentDocument.id === document.id) {
+      this.externalChange = false
+      this.conflict = false
+      this.conflictSource = undefined
+    }
     if (this.bridge.source) {
+      this.releaseSourceBinding(document.id, result.handle)
       this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName })
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
       this.sourceDirtyDocuments.delete(document.id)
@@ -1903,11 +2035,12 @@ export class DesktopSession {
       this.baselineDocument = undefined
     }
     this.warning = result.warning
-    this.publish()
     await this.updateRecovery()
+    this.publish()
+    const changedSinceCapture = this.generation !== snapshotGeneration || hasPendingEdits(this.editor)
     this.editor.notify(result.warning
       ? `设计已写入，但持久化确认有警告：${result.warning}`
-      : this.dirty
+      : changedSinceCapture
         ? `已保存「${document.name}」的先前版本；当前还有未保存的修改`
         : this.supportsWorkspace ? '已导出便携设计文件' : '已保存到本机设计文件')
     return true
@@ -1976,7 +2109,7 @@ export class DesktopSession {
       if (this.dirty || this.sourceDirty) {
         // Revert discards the canvas. The primary action must reload the disk
         // snapshot, never write the unwanted edits back to the source file.
-        const decision = await this.confirmLeave('revert')
+        const decision = await this.promptLeave('revert', this.currentDocument.name)
         if (decision === 'cancel') return false
         if (!this.authorized(shown)) return false
       }
@@ -1992,9 +2125,11 @@ export class DesktopSession {
       const generation = this.generation
       const accepted = await this.bridge.acceptDocument({ handle: result.handle })
       if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
+      this.releaseSourceBinding(id, result.handle)
       this.sourceBindings.set(id, { handle: result.handle, displayName: result.displayName })
       this.sourceSavedGeneration.set(id, generation)
       this.sourceDirtyDocuments.delete(id)
+      this.externalChangedDocuments.delete(id)
       this.editedDocuments.delete(id)
       const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
       this.sourceSavedText.set(id, savedText)
@@ -2195,7 +2330,7 @@ export class DesktopSession {
         return this.generation
       }
       const confirmedSnapshot = this.generation
-      const decision = await this.confirmLeave(reason)
+      const decision = await this.promptLeave(reason, this.currentDocument.name)
       if (decision === 'cancel') return null
       if (this.generation !== confirmedSnapshot) {
         this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
@@ -2217,7 +2352,7 @@ export class DesktopSession {
       return this.generation
     }
     const confirmedSnapshot = this.generation
-    const decision = await this.confirmLeave(reason)
+    const decision = await this.promptLeave(reason, this.currentDocument.name)
     if (decision === 'cancel') return null
     if (this.generation !== confirmedSnapshot) {
       this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
@@ -2276,10 +2411,11 @@ export class DesktopSession {
     }
     this.localDrafts.delete(id)
     this.editedDocuments.delete(id)
-    this.sourceBindings.delete(id)
+    this.releaseSourceBinding(id)
     this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)
     this.sourceDirtyDocuments.delete(id)
+    this.externalChangedDocuments.delete(id)
     this.forgetWorkspaceSnapshot(id)
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
