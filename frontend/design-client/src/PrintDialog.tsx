@@ -63,6 +63,8 @@ export function PrintDialog({
     return 'current-page'
   })
   const [busy, setBusy] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+  const previewRun = useRef(0)
   const [status, setStatus] = useState('')
   const [previews, setPreviews] = useState<RenderedPrintSheet[]>([])
   const abortRef = useRef<AbortController | null>(null)
@@ -92,6 +94,19 @@ export function PrintDialog({
     webCleanupRef.current?.()
     webCleanupRef.current = null
   }, [])
+
+  // A print preview that opens blank is not a preview. Render the exact sheets
+  // for the selected scope once the dialog is open and again when the scope
+  // changes. This shares the manual Preview controller so starting a print
+  // aborts/replaces the background render instead of queueing two passes (#2977).
+  const previewStarter = useRef<() => Promise<void>>(async () => {})
+  previewStarter.current = generatePreview
+  useEffect(() => {
+    if (mode !== 'print' || !plans.length) return
+    void previewStarter.current()
+    // Scope identifies the previewed set; document revisions stay stale until
+    // the user asks for Preview again or starts printing.
+  }, [mode, scope, plans.length])
 
   const updateSetup = useCallback((patch: Partial<PageSetupConfig>) => {
     setSetup(prev => normalizePageSetup({ ...prev, ...patch }))
@@ -132,12 +147,13 @@ export function PrintDialog({
   }, [plans, renderSheet, s.doc, locale])
 
   async function generatePreview() {
-    if (busy || !plans.length) return
+    if (busy || previewing || !plans.length) return
     if (!commitExportEdits(editor)) return
     abortRef.current?.abort()
+    const run = ++previewRun.current
     const controller = new AbortController()
     abortRef.current = controller
-    setBusy(true)
+    setPreviewing(true)
     setStatus(tx('正在通过精确渲染管线生成打印预览…', 'Rendering exact print preview…'))
     try {
       const sheets = await withDesktopProgress(
@@ -152,9 +168,9 @@ export function PrintDialog({
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null
-        setBusy(false)
+      if (previewRun.current === run) {
+        setPreviewing(false)
+        if (abortRef.current === controller) abortRef.current = null
       }
     }
   }
@@ -164,6 +180,7 @@ export function PrintDialog({
     if (!commitExportEdits(editor)) return
     savePageSetup(setup)
     abortRef.current?.abort()
+    setPreviewing(false)
     const controller = new AbortController()
     abortRef.current = controller
     setBusy(true)
@@ -423,10 +440,10 @@ export function PrintDialog({
                 <button
                   type="button"
                   className="dialog-btn"
-                  disabled={busy || !plans.length}
+                  disabled={busy || previewing || !plans.length}
                   onClick={() => void generatePreview()}
                 >
-                  {tx('生成预览', 'Preview')}
+                  {previewing ? tx('生成中…', 'Preparing…') : tx('生成预览', 'Preview')}
                 </button>
               </div>
 

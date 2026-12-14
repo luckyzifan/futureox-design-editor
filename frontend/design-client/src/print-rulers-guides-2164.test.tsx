@@ -188,6 +188,24 @@ test('PrintDialog invokes desktop printDocument & PDF with progress bar cleanup,
   expect(document.querySelector('[data-print-portal="true"]')).toBeNull()
 })
 
+test('opening the print dialog fills the sheet thumbnails without a manual Preview click (#2977)', async () => {
+  const editor = makeEditor(true)
+  const sheets = collectPrintableSheets(editor.state.doc, editor.state.page, [], 'page-frames')
+  const stubRender = vi.fn(async (plan: (typeof sheets)[number]) => ({
+    id: plan.id, title: plan.title, pageName: plan.pageName,
+    dataUrl: 'data:image/png;base64,AA==', width: plan.width, height: plan.height,
+  }))
+  await act(async () => {
+    root.render(<PrintDialog editor={editor} initialMode="print" onClose={() => {}} renderSheet={stubRender} />)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(stubRender).toHaveBeenCalledTimes(2)
+  const images = [...document.querySelectorAll<HTMLImageElement>('[data-testid="print-sheet-card"] img')]
+  expect(images).toHaveLength(2)
+  expect(images[0].src).toContain('data:image/png')
+  expect(images[0].alt).toBe(sheets[0].title)
+})
+
 test('a pending print PDF leaves Cancel and Close usable (#2978)', async () => {
   const editor = makeEditor(true)
   const sheets = collectPrintableSheets(editor.state.doc, editor.state.page, [], 'page-frames')

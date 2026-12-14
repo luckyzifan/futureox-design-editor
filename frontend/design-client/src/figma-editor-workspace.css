@@ -620,6 +620,12 @@
   max-width: calc(100% - 112px);
   min-height: 40px;
   height: auto;
+  /* The shared .toolbar rule is a horizontal scroll container. The floating
+     pill must never paint that track: it wraps or scrolls its tool-group, and
+     a HiDPI/compact window otherwise showed a bar directly under the tools
+     (#2993). */
+  overflow: visible;
+  scrollbar-width: none;
   /* The canvas scrollbar occupies bottom 3px + 11px. 20px keeps the pill above it. */
   bottom: 20px;
   padding: 4px 6px;
@@ -628,6 +634,12 @@
   background: #ffffff;
   border-color: var(--workspace-border);
   box-shadow: var(--workspace-shadow);
+}
+.editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar > .tool-group::-webkit-scrollbar {
+  display: none;
 }
 /* At 1024×700 the draw toolbelt must stay one scrollable row rather than
    folding into a two-row 66px block over the canvas, while keeping the outer
