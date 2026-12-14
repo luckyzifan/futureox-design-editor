@@ -135,6 +135,7 @@ import {
 } from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings } from './draw-brush-style'
+import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
 
 import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
@@ -2767,8 +2768,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
+      if (e.key === 'Escape' && pencil.current) {
+        // Figma cancels the in-flight stroke but keeps the draw tool armed.
+        // A second Escape (with no stroke) exits to the move tool below.
+        e.preventDefault()
+        cancelQueuedMove()
+        flushView()
+        const pointerId = pencil.current.input.pointerId
+        cancelPencil(true, ActionReason.escape)
+        if (host.current?.hasPointerCapture(pointerId)) host.current.releasePointerCapture(pointerId)
+        pendingEditsChanged(editor)
+        editor.hoverLayer(null, 'canvas')
+        return
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
+        // Holding Escape cancels the stroke once; exiting the tool needs a new press.
+        if (e.repeat) return
         clearMouseCaptureRecovery()
         if (penRef.current?.network.edges.length) {
           cancelQueuedMove()
@@ -6583,7 +6599,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
-      {!(uiMode === 'figma' && figmaDrawMode() && state.tool === 'pencil') &&
+      {!figmaDrawDocksFreehandOptions(uiMode, figmaDrawMode(), state.tool) &&
         <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />}
       <svg
         ref={stage}

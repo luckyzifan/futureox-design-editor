@@ -1,5 +1,6 @@
 import React from 'react'
 import { ColorSwatchPicker } from './ColorInput'
+import { freehandToolIds } from './app-tool-catalog'
 import { DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import type { Editor, EditorState } from './engine'
 import { NumberField } from './fields'
@@ -11,17 +12,20 @@ export function CanvasFreehandToolbar({
   state,
   uiMode,
   chromeCopy,
+  variant = 'overlay',
 }: {
   editor: Editor
   state: Omit<EditorState, 'view'>
   uiMode: 'figma' | 'sketch'
   chromeCopy: (typeof canvasText)[keyof typeof canvasText]
+  /** `dock` keeps the same panel above the Figma Draw bottom toolbelt. */
+  variant?: 'overlay' | 'dock'
 }) {
-  if (!['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool)) return null
+  if (!freehandToolIds.has(state.tool)) return null
   const activeTool = state.tool as FreehandTool
   return (
     <div
-      className="pencil-controls"
+      className={variant === 'dock' ? 'pencil-controls draw-freehand-tools' : 'pencil-controls'}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -112,7 +116,7 @@ export function CanvasFreehandToolbar({
         />
         {chromeCopy.brushPressure}
       </label>
-      <small>{chromeCopy.brushHelp}</small>
+      {variant === 'overlay' && <small>{chromeCopy.brushHelp}</small>}
     </div>
   )
 }

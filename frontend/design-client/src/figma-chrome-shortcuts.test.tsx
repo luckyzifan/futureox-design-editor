@@ -495,6 +495,34 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(current.canUndo).toBe(false)
 })
 
+test('Figma Draw keeps one freehand options panel docked above the bottom toolbelt for every paint tool (#3072)', async () => {
+  await render()
+  const current = editor!
+  await act(async () => {
+    current.load(blank('Draw toolbar'))
+    interfacePreference.set({ leftOpen: false })
+    canvas().focus()
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('.figma-toolbelt-mode [aria-label="绘制"]')!.click())
+  expect(document.querySelector('.figma-draw-toolbelt')).not.toBeNull()
+
+  const docked = () => document.querySelector<HTMLElement>('.floating-toolbar :is(.draw-pencil-tools, .pencil-controls.draw-freehand-tools)')
+  const topStrip = () => document.querySelector<HTMLElement>('.canvas-workspace > .pencil-controls')
+  for (const tool of ['pencil', 'brush', 'marker', 'washi-tape'] as const) {
+    await act(async () => current.set({ tool }))
+    expect(docked(), `${tool} options stay on the bottom toolbelt`).not.toBeNull()
+    expect(topStrip(), `${tool} does not use the old top strip`).toBeNull()
+    expect(docked()!.closest('.floating-toolbar.figma-workspace-tools')).not.toBeNull()
+    expect(current.state.tool).toBe(tool)
+  }
+
+  // The panel is the same element position for all four tools; switching only
+  // changes its brush-specific fields, never its anchor.
+  await act(async () => current.set({ tool: 'select' }))
+  expect(docked()).toBeNull()
+  expect(topStrip()).toBeNull()
+})
+
 test('Sketch workspace toggles Components view on Ctrl+2 and returns to Canvas on Ctrl+1 on Linux (#1974)', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
   await render()
