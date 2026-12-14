@@ -189,3 +189,59 @@ fn binary_hit_test_batch_pose_and_incremental_utf8_text_patch_match_full_load() 
             .unwrap();
     assert!(hits.contains(&"rect".to_string()));
 }
+
+#[test]
+fn structural_edits_share_untouched_payloads_and_preserve_history() {
+    let mut editor = editor();
+    let original = editor.document().clone();
+    let mut expected = original.clone();
+    for id in ["z", "0", "q"] {
+        let mut node = original.nodes["a"].clone();
+        node.id = id.into();
+        expected.nodes.insert(id.into(), node);
+        expected.pages[0].children.push(id.into());
+    }
+    let patch = DocumentPatch::between(&original, &expected).unwrap();
+    let wire = |doc: &futureox_design_kernel::scene::Document| serde_json::to_vec(doc).unwrap();
+    let check = |e: &DocumentEditor, doc: &futureox_design_kernel::scene::Document| {
+        assert_eq!(wire(e.document()), wire(doc));
+        assert!(std::ptr::eq(&original.nodes["a"], &e.document().nodes["a"]));
+    };
+    editor.begin(0).unwrap();
+    editor.preview(patch.clone()).unwrap();
+    check(&editor, &expected);
+    editor.cancel().unwrap();
+    check(&editor, &original);
+
+    let mut invalid = patch.clone();
+    invalid.fields.clear(); // New nodes without parent lists are unreachable.
+    assert!(editor.apply(0, invalid).is_err());
+    assert_eq!(editor.revision(), 0);
+    check(&editor, &original);
+    let result = editor.apply(0, patch.clone()).unwrap();
+    assert_eq!(result.patch, patch);
+    check(&editor, &expected);
+
+    // Same count, different keys, plus a changed sibling.
+    let mut mixed = expected.clone();
+    let mut moved = mixed.nodes.remove("0").unwrap();
+    moved.id = "b".into();
+    mixed.nodes.insert("b".into(), moved);
+    mixed.nodes.get_mut("q").unwrap().width = 72.;
+    mixed.pages[0].children[2] = "b".into();
+    let edits = DocumentPatch::between(&expected, &mixed).unwrap();
+    editor.apply(editor.revision(), edits).unwrap();
+    check(&editor, &mixed);
+    editor.undo().unwrap();
+    check(&editor, &expected);
+    editor.undo().unwrap();
+    check(&editor, &original);
+    editor.redo().unwrap();
+    check(&editor, &expected);
+    editor.redo().unwrap();
+    check(&editor, &mixed);
+    let mut isolated = editor.document().clone();
+    isolated.nodes.get_mut("a").unwrap().width = 99.;
+    assert_eq!(original.nodes["a"].width, 40.);
+    check(&editor, &mixed);
+}

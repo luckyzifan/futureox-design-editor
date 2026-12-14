@@ -284,6 +284,9 @@ impl DocumentPatch {
                 result.nodes.remove(id);
             }
         }
+        self.apply_fields_and_validate(result)
+    }
+    fn apply_fields_and_validate(&self, mut result: Document) -> Result<AppliedDocument, EditError> {
         for (key, value) in &self.fields {
             macro_rules! set {
                 ($field:ident) => {
@@ -415,6 +418,11 @@ impl DocumentEditor {
             let (mut doc, bytes) = applied.into_parts();
             doc.nodes.share();
             return Ok((doc, bytes));
+        }
+        if let Some(nodes) = base.nodes.structural_patch(&patch.nodes) {
+            let mut candidate = base.clone();
+            candidate.nodes = nodes;
+            return patch.apply_fields_and_validate(candidate).map(AppliedDocument::into_parts);
         }
         let (mut doc, bytes) = patch.apply_with_size(base)?.into_parts();
         doc.nodes.share();

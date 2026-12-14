@@ -107,8 +107,32 @@ impl DocumentNodes {
         Some(&slots[*index.get(id)?])
     }
 
-    /// Build a sparse, ordered view of the resolved source's immutable payloads.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Rebuild the editor's ordered index only when the set of keys changes.
+    /// Borrow keys until publication and carry over the original node Arcs.
+    /// Imports and property-only patches keep their existing storage paths.
+    pub(crate) fn structural_patch(&self, changes: &BTreeMap<String, Option<Node>>) -> Option<Self> {
+        let Storage::Shared { index, slots } = &self.0 else {
+            return None;
+        };
+        if !changes.iter().any(|(id, node)| index.contains_key(id) != node.is_some()) {
+            return None;
+        }
+        let mut next: BTreeMap<_, _> = index
+            .keys()
+            .map(String::as_str)
+            .zip(slots.iter().cloned())
+            .collect();
+        for (id, value) in changes {
+            if let Some(node) = value {
+                next.insert(id.as_str(), Arc::new(node.clone()));
+            } else {
+                next.remove(id.as_str());
+            }
+        }
+        Some(Self::from_shared_subset(next))
+    }
+
+    /// Freeze an ordered set of immutable payloads into a fresh index.
     pub(crate) fn from_shared_subset(nodes: BTreeMap<&str, Arc<Node>>) -> Self {
         let mut slots = Vector::new();
         let index = nodes
