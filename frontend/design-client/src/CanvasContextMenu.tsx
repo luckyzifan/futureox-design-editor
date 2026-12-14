@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { canvasPhrase, canvasText } from './canvas-interface-messages'
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Lock } from 'lucide-react'
 import type { Editor } from './engine'
@@ -8,7 +8,7 @@ import type { Point } from './model'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { sendSelection, sendTargets } from './sketch-send'
 import { componentsPage } from './sketch-symbol'
-import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, type ContextMenuOrigin } from './canvas-menu-model'
+import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, wholeRowsHeight, type ContextMenuOrigin } from './canvas-menu-model'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
@@ -97,6 +97,29 @@ function menuButtons(menu: HTMLElement) {
   return [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')]
 }
 
+/**
+ * A menu taller than the window scrolls inside the room below `top`. Its box then
+ * ends on a row's bottom edge, so the last visible row is whole (#2969). Rows are
+ * measured after layout; without a layout engine the room is used as it is.
+ */
+function useRowBoundMaxHeight(menu: RefObject<HTMLElement | null>, top: number | null) {
+  const room = top === null ? undefined : Math.max(160, window.innerHeight - top - 8)
+  const [bound, setBound] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const element = menu.current
+    if (!element || room === undefined) return
+    let next: number | null = null
+    if (element.scrollHeight > room) {
+      const style = window.getComputedStyle(element)
+      const frame = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+      const rows = Array.from(element.children, row => row instanceof HTMLElement ? { top: row.offsetTop, height: row.offsetHeight } : { top: 0, height: 0 })
+      if (rows.some(row => row.height > 0)) next = wholeRowsHeight(rows, room - frame) + frame
+    }
+    setBound(old => old === next ? old : next)
+  })
+  return bound ?? room
+}
+
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
   candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
   onCollapseLayers }: CanvasContextMenuProps) {
@@ -110,6 +133,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const [childPosition, setChildPosition] = useState<Point | null>(null)
   const [branch, setBranch] = useState<OpenBranch | null>(null)
   const [pluginRows, setPluginRows] = useState<{ grant: string; name: string }[]>([])
+  const maxHeight = useRowBoundMaxHeight(root, position.y)
+  const childMaxHeight = useRowBoundMaxHeight(submenu, childPosition?.y ?? null)
   const submenuId = useId()
   const context = useRef({ x, y, session: editor.sessionGeneration, page: state.page, version: state.version, selection: state.selection.join('\n') })
   if (context.current.x !== x || context.current.y !== y)
@@ -421,7 +446,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   let previousGroup = ''
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
-      data-ui-mode={uiMode} data-menu-origin={origin} style={{ left: position.x, top: position.y, maxHeight: Math.max(160, window.innerHeight - position.y - 8) }} tabIndex={-1}
+      data-ui-mode={uiMode} data-menu-origin={origin} style={{ left: position.x, top: position.y, maxHeight: maxHeight }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
@@ -497,7 +522,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </div>
     {flyout && <div ref={submenu} id={submenuId} role="menu" tabIndex={-1} aria-label={labels[flyout.name]}
       className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode}
-      style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childPosition ? Math.max(160, window.innerHeight - childPosition.y - 8) : undefined }}
+      style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childMaxHeight }}
       onPointerEnter={() => window.clearTimeout(hoverClose.current)} onPointerLeave={() => onLayerPreview?.(null)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
