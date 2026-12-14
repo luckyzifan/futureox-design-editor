@@ -11,7 +11,7 @@ import { MAX_GRADIENT_STOPS, paint, type Blend, type Matrix, type Paint } from '
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
-  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
+  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation,
 } from './color-field'
@@ -636,6 +636,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const parsed = documentPickerColor(draft.color, documentSpace)
   const editable = !!parsed?.editable
   const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) <= 1e-6)
+  // #3205: In Hex mode for 8-bit opaque sRGB colors stored in CSS `color(srgb ...)`
+  // syntax, display the exact 6-digit hex value (masked to uppercase `0081FF`)
+  // instead of raw truncated `color(srgb ...)`, matching the inspector fill row.
+  const hexDisplay = eightBitSrgb && parsed
+    ? formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
+    : draft.color
   const hsb = parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255) : null
   const hue = hsb && hsb.s > 0.001 ? hsb.h : heldHue
   useEffect(() => { if (hsb && hsb.s > 0.001) setHeldHue(hsb.h) }, [draft.color])
@@ -966,7 +972,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onBlur={() => setCssDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
-          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={hexDraft ?? draft.color} data-hex-mask={eightBitSrgb && (hexDraft ?? draft.color).startsWith('#') ? 'true' : undefined} spellCheck={false}
+          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={hexDraft ?? hexDisplay} data-hex-mask={eightBitSrgb && (hexDraft ?? hexDisplay).startsWith('#') ? 'true' : undefined} spellCheck={false}
           aria-invalid={!valid} onChange={event => { setHexDraft(event.target.value); updateColorText(event.target.value) }}
           onBlur={() => setHexDraft(null)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}

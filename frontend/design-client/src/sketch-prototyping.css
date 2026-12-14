@@ -121,6 +121,10 @@
   height: 44px; width: 100%; box-sizing: border-box;
   padding: 4px 8px; margin: 0 0 auto; background: #f6f6f7;
   flex-wrap: nowrap; flex: none; gap: 4px;
+  -webkit-app-region: drag;
+}
+.prototype-native .prototype-player > header :is(button, select, summary, input, a, details) {
+  -webkit-app-region: no-drag;
 }
 .prototype-native .prototype-player > div:last-child { margin-bottom: auto; }
 .prototype-native .prototype-player > header select {
