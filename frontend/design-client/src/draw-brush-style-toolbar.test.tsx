@@ -165,6 +165,35 @@ test('Figma brush toolbar lists measured Stretch and Scatter presets plus direct
   expect(editor.canUndo).toBe(false)
 })
 
+test('#3072 Escape during a stroke cancels only the stroke and keeps the draw tool armed', async () => {
+  await show()
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-brush') })
+  await act(async () => editor.set({ brush: { ...editor.state.brush, style: 'heist' } }))
+  const before = editor.state.doc
+  await act(async () => pointer('pointerdown', 140, 220))
+  await act(async () => pointer('pointermove', 200, 220))
+  await flushFrames()
+  expect(editor.interactionActive).toBe(true)
+
+  const first = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => { window.dispatchEvent(first) })
+  expect(first.defaultPrevented).toBe(true)
+  expect(editor.state.tool).toBe('brush')
+  expect(editor.state.doc).toBe(before)
+  expect(editor.interactionActive).toBe(false)
+
+  // A held key never exits the tool; a second discrete press does.
+  const repeated = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, repeat: true })
+  await act(async () => { window.dispatchEvent(repeated) })
+  expect(editor.state.tool).toBe('brush')
+
+  await act(async () => pointer('pointerup', 200, 220))
+  const second = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => { window.dispatchEvent(second) })
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.doc).toBe(before)
+})
+
 test('pointer strokes use the style chosen before drawing, preview stays a centerline, and sampling keeps that style', async () => {
   await show()
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-brush') })

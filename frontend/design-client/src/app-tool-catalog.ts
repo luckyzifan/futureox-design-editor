@@ -34,6 +34,16 @@ export const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = 
 ]
 
 export const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
+export const freehandToolIds = new Set<Tool>(['pencil', 'brush', 'marker', 'washi-tape'])
+/** Figma Draw keeps one stable options panel docked above the bottom toolbelt
+ * for every freehand tool. The canvas-top overlay is only for Sketch. */
+export function figmaDrawDocksFreehandOptions(
+  uiMode: 'figma' | 'sketch',
+  figmaDraw: boolean,
+  tool: Tool,
+): boolean {
+  return uiMode === 'figma' && figmaDraw && freehandToolIds.has(tool)
+}
 export const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
 export const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
 export const figmaToolbarTools = new Set<Tool>([
