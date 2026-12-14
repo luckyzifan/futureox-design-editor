@@ -3,6 +3,8 @@ import { CameraState, CAMERA_STATE_KEY, savedCamera } from './camera-state'
 import { Editor } from './engine'
 import { blank } from './model'
 import { interfacePreference } from './interface-preference'
+import { bindNavigationInput, NavigationInputTrace, recordNavigationInput } from './kernel/navigation-input'
+import { NavigationJournal } from './kernel/navigation-journal'
 let values: Map<string, string>, writes: ReturnType<typeof vi.fn>, frames: Map<number, FrameRequestCallback>
 beforeEach(() => {
   vi.useFakeTimers()
@@ -34,6 +36,36 @@ test('a parked zoom does not open the editing graph', () => {
   expect(editor.cameraCommitPending()).toBe(false)
   expect(editor.historyBackend).toBe('uninitialized')
   editor.dispose()
+})
+test('an accepted wheel input follows the parked and committed camera identities', () => {
+  const editor = new Editor(blank())
+  const trace = new NavigationInputTrace(new NavigationJournal(), { enabled: true, record() {} }, () => 10, () => 1000)
+  const detach = bindNavigationInput(editor, trace)
+  try {
+    const wheel = { deltaX: 0, deltaY: -20, deltaMode: 0 }
+    const viewport = { width: 800, height: 600 }
+    const requested = { x: 4, y: 5, zoom: 2 }
+    recordNavigationInput(editor, wheel, viewport, requested, true)
+    editor.setViewCoalesced(requested)
+    const pending = editor.effectiveView()
+    expect(pending).not.toBe(requested)
+    expect(trace.correlation(pending)).toMatchObject({ inputSequence: 1, inputAt: 10, inputTimeOrigin: 1000 })
+    expect(trace.correlation({ ...pending })).toEqual({})
+
+    const committed = editor.flushPendingView()
+    expect(committed).not.toBe(pending)
+    expect(trace.correlation(committed)).toMatchObject({ inputSequence: 1, inputAt: 10, inputTimeOrigin: 1000 })
+    editor.set({ view: committed })
+    expect(trace.correlation(editor.state.view)).toEqual({})
+
+    const pan = { x: 5, y: 5, zoom: 2 }
+    recordNavigationInput(editor, wheel, viewport, pan, false)
+    editor.setViewCoalesced(pan, true)
+    expect(trace.correlation(editor.state.view)).toMatchObject({ inputSequence: 2 })
+  } finally {
+    detach()
+    editor.dispose()
+  }
 })
 test('leading pan publishes immediately and coalesces a dense input burst into one latest frame',()=>{
  const editor=new Editor(blank()),original=JSON.stringify(editor.state.doc)
