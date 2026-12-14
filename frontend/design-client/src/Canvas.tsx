@@ -82,6 +82,7 @@ import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type Smar
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
+import { boardTextEntryTarget } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -2234,19 +2235,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const cutMatrix = (id: string) => displayedSnapshot?.document === editor.state.doc
     ? getDisplayedScene()?.entry(id)?.matrix ?? null : null
-  // Figma places a sticky note and immediately edits its text. The note root
-  // stays selected so Escape-then-typing still targets the same note.
+  // Figma places a sticky note or a composite board object and immediately
+  // edits its body text: the note/code body, or the table's first cell. The
+  // board root stays selected so Escape-then-typing still targets the board.
   const beginBoardTextEdit = useCallback((placement: BoardPlacement) => {
-    if (placement.tool !== 'sticky') return
-    const note = editor.state.doc.nodes[placement.created.root]
-    const text = note?.children
-      .map(id => editor.state.doc.nodes[id])
-      .find(child => child?.kind === 'text' && !child.locked)
+    const text = boardTextEntryTarget(placement.tool, placement.created.root, editor.state.doc)
     if (!text) return
     boardTextCreatedFor.current = text.id
     setTextEdit(text.id)
   }, [editor, setTextEdit])
-  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit)
+  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit,editSelectedText)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {

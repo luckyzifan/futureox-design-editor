@@ -177,8 +177,11 @@ test('a nearly vertical line keeps its authored fractional endpoints', () => {
   expect(result.node.network!.vertices[1].y).toBe(300)
 })
 
-test('rectangle, ellipse, polygon and frame stay armed; text and select do not', () => {
-  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'sticky']) expect(creationToolStaysArmed(tool)).toBe(true)
+test('repeatable tools stay armed; text, select, table and code block hand back selection', () => {
+  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'sticky', 'shape-whiteboard-square']) expect(creationToolStaysArmed(tool)).toBe(true)
+  // #3114: composite text containers commit once, so a later cell click edits
+  // instead of stacking a second board (negative control: sticky stays armed).
+  for (const tool of ['table', 'code-block']) expect(creationToolStaysArmed(tool)).toBe(false)
   for (const tool of ['frame', 'section']) {
     expect(creationToolStaysArmed(tool, 'sketch')).toBe(false)
     expect(creationToolStaysArmed(tool, 'figma')).toBe(true)

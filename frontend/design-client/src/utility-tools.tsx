@@ -109,6 +109,7 @@ export function useUtilityTools(
   displayZoom: number,
   cutMatrix?: (id: string) => Matrix | null,
   onBoardPlaced?: (placement: BoardPlacement) => void,
+  onTextPlaced?: (id: string) => void,
 ) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
@@ -278,6 +279,9 @@ export function useUtilityTools(
         )
         editor.set({ tool: 'select' })
         action.finish()
+        // New path text is selected by the commit; open its inline field so the
+        // first keystroke types instead of firing a single-key canvas shortcut.
+        onTextPlaced?.(text.id)
         return true
       }
       if (tool === 'paint-bucket') {

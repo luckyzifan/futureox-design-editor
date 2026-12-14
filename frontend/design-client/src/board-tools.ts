@@ -152,6 +152,28 @@ export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en
   }
   return { root: root.id, nodes }
 }
+/** Composite board tools that open a text field as soon as they are placed.
+ * Whiteboard shapes also carry an (empty) label, but Figma leaves those
+ * selected without starting text entry. */
+const boardTextEntryTools = new Set<BoardTool>(['sticky', 'table', 'code-block'])
+export function boardToolStartsTextEdit(tool: BoardTool) {
+  return boardTextEntryTools.has(tool)
+}
+/** The body text of a note/code block, or a table's first cell text. */
+export function boardTextEntryTarget(tool: BoardTool, root: string, doc: DesignDocument): DesignNode | undefined {
+  if (!boardToolStartsTextEdit(tool)) return undefined
+  const queue = [...(doc.nodes[root]?.children ?? [])], seen = new Set<string>()
+  while (queue.length) {
+    const id = queue.shift()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.kind === 'text' && !child.locked) return child
+    queue.push(...child.children)
+  }
+  return undefined
+}
 export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (
     !Number.isInteger(rows) ||
