@@ -1472,6 +1472,7 @@ footer button {
 }
 .remote-actions {
   display: flex;
+  justify-content: flex-end;
   gap: 10px;
   margin-top: 15px;
 }
@@ -2568,7 +2569,7 @@ footer button {
 .automation-dialog fieldset > button, .automation-dialog summary, .automation-dialog label { height: auto; min-height: 28px; white-space: normal; overflow: visible; text-overflow: clip; }
 .editor-shell > .automation-launcher,
 .automation-launcher { display: none !important; }
-.remote-actions { align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.remote-actions { align-items: center; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
 .workspace-library { width: min(740px, calc(100vw - 32px)); }
 .desktop-catalog { width: min(640px, calc(100vw - 32px)); }
 .remote-modal .library-search { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 160px; height: 34px; padding: 0 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); }
