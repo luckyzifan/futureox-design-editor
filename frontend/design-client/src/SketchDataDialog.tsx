@@ -158,7 +158,7 @@ export function SketchDataDialog({
           </button>
         </header>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="sketch-replacement-body">
           <div className="dialog-row" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <input
               ref={dataFileInput}

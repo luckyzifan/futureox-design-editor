@@ -23,10 +23,12 @@ function Confirmation({prompt,close}:{prompt:SketchDetachPrompt;close:()=>void})
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
       role="dialog" aria-modal="true" aria-label={prompt.title} onKeyDown={event=>modalKeyDown(event,close)}>
       <header><strong>{prompt.title}</strong></header>
-      <p className="dialog-status-note">{prompt.body}</p>
-      <div className="sketch-dialog-actions">
-        <button ref={cancel} className="dialog-btn" onClick={close}>{en?'Cancel':'取消'}</button>
-        <button className="dialog-btn primary" onClick={()=>{ close(); prompt.remove() }}>{prompt.confirm ?? (en?'Remove':'移除')}</button>
+      <div className="sketch-replacement-body">
+        <p className="dialog-status-note">{prompt.body}</p>
+        <div className="sketch-dialog-actions">
+          <button ref={cancel} className="dialog-btn" onClick={close}>{en?'Cancel':'取消'}</button>
+          <button className="dialog-btn primary" onClick={()=>{ close(); prompt.remove() }}>{prompt.confirm ?? (en?'Remove':'移除')}</button>
+        </div>
       </div>
     </section>
   </div>,document.body)

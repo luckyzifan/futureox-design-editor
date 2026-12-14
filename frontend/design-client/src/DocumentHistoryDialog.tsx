@@ -221,7 +221,7 @@ export function DocumentHistoryDialog({
         <header className="dialog-header">
           <div className="dialog-header-title">
             <h2>{tr('历史版本')}</h2>
-            <span className="dialog-badge">{documentName}</span>
+            <span className="dialog-badge"><span className="dialog-badge-text">{documentName}</span></span>
           </div>
           {canCreateMilestone && (
             <button
