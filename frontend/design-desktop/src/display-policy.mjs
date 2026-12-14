@@ -57,15 +57,17 @@ export function displayCapabilityArguments(display) {
 
 export const MIN_DISPLAY_FREQUENCY_HZ = 1
 export const MAX_DISPLAY_FREQUENCY_HZ = 1000
+const DISPLAY_FREQUENCY_NOISE_HZ = 0.001
 
-/** Electron reports `displayFrequency` as an integer Hz value and 0 when a
- * display has no reported refresh rate. Unknown or out-of-range values stay
- * unreported, so the renderer keeps its product default instead of guessing a
- * budget from unverifiable data. */
+/** Normalize OS float noise (e.g. 120.00000762939453) at the trusted host
+ * boundary. The preload protocol remains integral. True fractional rates
+ * such as 59.94 Hz, unknown displays (0), and out-of-range inputs are omitted. */
 export function selectDisplayFrequencyHz(display) {
   const hz = display?.displayFrequency
-  return typeof hz === 'number' && Number.isSafeInteger(hz) &&
-    hz >= MIN_DISPLAY_FREQUENCY_HZ && hz <= MAX_DISPLAY_FREQUENCY_HZ ? hz : undefined
+  if (!Number.isFinite(hz) || hz < MIN_DISPLAY_FREQUENCY_HZ || hz > MAX_DISPLAY_FREQUENCY_HZ)
+    return undefined
+  const nearest = Math.round(hz)
+  return Math.abs(hz - nearest) <= DISPLAY_FREQUENCY_NOISE_HZ ? nearest : undefined
 }
 
 /** Launch argument carrying the window display's refresh rate to the preload.

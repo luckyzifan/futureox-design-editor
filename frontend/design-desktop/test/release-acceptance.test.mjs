@@ -512,7 +512,13 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   assert.equal(report.measurement.electronDistributionFiles, 0)
   const distRoot = path.resolve(import.meta.dirname, '../dist')
   let built = 0
-  for (const relative of ['sidecar/futureox-design-desktop-backend', 'bin/design-render', 'bin/design-prepare', 'bin/futureox-design-agent']) {
+  for (const relative of [
+    'sidecar/futureox-design-desktop-backend',
+    'bin/design-render',
+    'bin/design-prepare',
+    'bin/futureox-design-agent',
+    'bin/design-display-probe',
+  ]) {
     const file = path.join(distRoot, relative)
     const row = report.nativeBinaries.find(item => item.path === relative)
     if (existsSync(file)) {

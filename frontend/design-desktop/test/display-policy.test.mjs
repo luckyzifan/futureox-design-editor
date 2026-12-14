@@ -73,11 +73,14 @@ test('only an in-range reported refresh rate reaches the renderer preload', () =
   assert.equal(selectDisplayFrequencyHz({}), undefined)
   // Electron reports 0 when a display has no refresh-rate information.
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 0 }), undefined)
-  for (const invalid of [60.5, 1001, -60, '120', null])
+  for (const invalid of [59.94, 119.88, 60.5, 119.998, 120.002, 0.9999, 1000.0001, 1001, -60, NaN, Infinity, '120', null])
     assert.equal(selectDisplayFrequencyHz({ displayFrequency: invalid }), undefined, String(invalid))
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 1 }), 1)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 60 }), 60)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 120 }), 120)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 1000 }), 1000)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 120.00000762939453 }), 120)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 119.9991 }), 120)
 })
 
 test('the display frequency launch argument is forwarded only for trusted values', () => {
@@ -86,6 +89,8 @@ test('the display frequency launch argument is forwarded only for trusted values
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 0 }), [])
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 144 }), ['--desktop-display-frequency=144'])
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 120 }), ['--desktop-display-frequency=120'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 120.00000762939453 }), ['--desktop-display-frequency=120'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 119.88 }), [])
 })
 
 test('main forwards the HDR bit and display capability before the first window', async () => {

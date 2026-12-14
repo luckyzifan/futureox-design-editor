@@ -96,6 +96,35 @@ test('build provenance detects vendored compiler source and manifest changes, ex
   }
 })
 
+test('changes to scene, text, native C++ and shader inputs reject a previously staged manifest', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'futureox-desktop-crate-inputs-'))
+  try {
+    const inputs = [
+      'design-studio/crates/design-model/Cargo.toml',
+      'design-studio/crates/design-model/src/scene_hot_soa.rs',
+      'design-studio/crates/design-text/Cargo.toml',
+      'design-studio/crates/design-text/src/lib.rs',
+      'design-studio/crates/design-native-accel/csrc/spatial_simd.cpp',
+      'design-studio/crates/design-gpu-packet/shaders/vector.wgsl',
+    ]
+    for (const relative of inputs) {
+      const file = path.join(root, relative)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, 'original')
+    }
+    const { desktop, manifest } = await writeDesktopFixture(root)
+    for (const relative of inputs) {
+      const file = path.join(root, relative)
+      await writeFile(file, 'edited')
+      await assert.rejects(assertCurrentDesktopBuild(desktop), /stale relative to source/, relative)
+      await writeFile(file, 'original')
+      assert.deepEqual(await assertCurrentDesktopBuild(desktop), manifest, relative)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('desktop preflight requires a current manifest, both renderer entries and non-empty runtimes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-current-build-'))
   try {

@@ -3,7 +3,10 @@
  * Coordinates are retained only for bounded comparison, never emitted. */
 type Camera = { x: number; y: number; zoom: number }
 type Sink = (event: string, fields: Record<string, number>) => void
-const limits = [8, 16.7, 25, 34, 50, 100, 250, 1000, 5000, 120000]
+// Round nominal 240/144/120/90/60 Hz periods upward to two decimal places,
+// keeping every previous bucket edge. Consumers can distinguish version 1.
+const limits = [4.17, 6.95, 8, 8.34, 11.12, 16.67, 16.7, 25, 34, 50, 100, 250, 1000, 5000, 120000]
+const FRAME_STATS_VERSION = 2
 class Histogram {
   bins = limits.map(() => 0); count = 0; max = 0; capped = false
   add(ms: number) { if (!Number.isFinite(ms) || ms < 0) return; if(ms>120000)this.capped=true; ms = Math.min(ms, 120000); this.bins[Math.max(0, limits.findIndex(n => ms <= n))]++; this.count++; this.max = Math.max(this.max, ms) }
@@ -18,17 +21,37 @@ export class FrameMeasurements {
   private submitSpan = 0; private submitIntervals = 0
   private requests = new Map<number, {view:Camera; inputSequence:number; inputEpoch:number}>()
   private latestSequence = 0; private submittedSequence = 0; private observedInput = 0
+  private lastAcceptedInput = 0
   private previous?: Camera; private previousDpr = 1
   private pendingInputEpoch = 0
   constructor(private sink: Sink, private now = () => performance.now(), private epoch = () => performance.timeOrigin + performance.now()) { this.start = now() }
-  private empty() { return {uiFrames:0,softwareSubmits:0,uiLongFrames:0,uiStalls:0,staleCameraSubmits:0,outOfOrderSubmits:0,transformMismatch:0,phaseChanges:0,sameCameraSubmits:0,changedCameraSubmits:0,uncorrelatedSubmits:0} }
-  input(sequence:number, epoch:number) { if(this.visible && sequence>this.observedInput && Number.isFinite(epoch))this.pendingInputEpoch=epoch }
+  private empty() {
+    return {
+      uiFrames: 0, softwareSubmits: 0, uiLongFrames: 0, uiStalls: 0, staleCameraSubmits: 0,
+      outOfOrderSubmits: 0, transformMismatch: 0, phaseChanges: 0, sameCameraSubmits: 0,
+      changedCameraSubmits: 0, uncorrelatedSubmits: 0, acceptedNavigationInputs: 0, inputLinkedRequests: 0,
+    }
+  }
+  input(sequence: number, epoch: number) {
+    if (!this.visible || !Number.isSafeInteger(sequence) || sequence <= this.lastAcceptedInput ||
+        !Number.isFinite(epoch) || epoch <= 0) return
+    this.lastAcceptedInput = sequence
+    this.counters.acceptedNavigationInputs++
+    if (sequence > this.observedInput) this.pendingInputEpoch = epoch
+  }
   request(sequence:number, view:Camera, input:Record<string,number> = {}) {
     if (!this.visible) return
     this.latestSequence = sequence
     const inputEpoch = input.inputAt + input.inputTimeOrigin
-    this.requests.set(sequence, {view:{...view},inputSequence:input.inputSequence || 0,inputEpoch:Number.isFinite(inputEpoch)?inputEpoch:0})
-    if (Number.isFinite(inputEpoch) && input.inputSequence > this.observedInput) this.pendingInputEpoch = inputEpoch
+    const linked = Number.isFinite(inputEpoch) && inputEpoch > 0 &&
+      Number.isSafeInteger(input.inputSequence) && input.inputSequence > 0
+    this.requests.set(sequence, {
+      view: { ...view }, inputSequence: linked ? input.inputSequence : 0, inputEpoch: linked ? inputEpoch : 0,
+    })
+    if (linked) {
+      this.counters.inputLinkedRequests++
+      if (input.inputSequence > this.observedInput) this.pendingInputEpoch = Math.max(this.pendingInputEpoch, inputEpoch)
+    }
     while(this.requests.size>256) this.requests.delete(this.requests.keys().next().value!)
   }
   raf(at=this.now()) {
@@ -54,8 +77,11 @@ export class FrameMeasurements {
     const target=this.requests.get(sequence)
     if(!target)this.counters.uncorrelatedSubmits++
     else {
-      if(target.view.x!==view.x || target.view.y!==view.y || target.view.zoom!==view.zoom)this.counters.transformMismatch++
-      if(target.inputSequence>this.observedInput && target.inputEpoch>0 && submittedEpoch>=target.inputEpoch) {
+      const sameRequestedView = target.view.x === view.x && target.view.y === view.y && target.view.zoom === view.zoom
+      if (!sameRequestedView) this.counters.transformMismatch++
+      // A retained submission may still show another camera. A request ID
+      // alone does not make that submission an observation of its input.
+      else if(target.inputSequence>this.observedInput && submittedEpoch>=target.inputEpoch) {
         this.latency.add(submittedEpoch-target.inputEpoch);this.observedInput=target.inputSequence
         if(target.inputEpoch>=this.pendingInputEpoch)this.pendingInputEpoch=0
       }
@@ -71,17 +97,34 @@ export class FrameMeasurements {
   tick(at=this.now()) { if(this.visible && at-this.start>=1000)this.flush(0,at) }
   visibility(visible:boolean) { if(visible===this.visible)return;this.flush(visible?2:1);this.visible=visible;this.clearCorrelation() }
   reset() { this.flush(3);this.clearCorrelation() }
-  private clearCorrelation() { this.uiAt=undefined;this.submitAt=undefined;this.requests.clear();this.latestSequence=0;this.submittedSequence=0;this.observedInput=0;this.previous=undefined;this.pendingInputEpoch=0 }
+  private clearCorrelation() { this.uiAt=undefined;this.submitAt=undefined;this.requests.clear();this.latestSequence=0;this.submittedSequence=0;this.observedInput=0;this.lastAcceptedInput=0;this.previous=undefined;this.pendingInputEpoch=0 }
   private flush(reason:number, at=this.now()) {
     const duration=Math.max(0,at-this.start)
-    if(this.visible && duration>0) { try { this.sink('frame-window',{...this.counters,windowMs:Math.min(duration,120000),windowCapped:Number(duration>120000),windowResetReason:reason,
-      uiFps:1000*this.counters.uiFrames/duration,softwareSubmitHz:this.submitSpan>0?1000*this.submitIntervals/this.submitSpan:0,
-      softwareRateValid:Number(this.submitSpan>0),submitIntervalCount:this.submitIntervals,
-      submitSampleSpanMs:Math.min(120000,this.submitSpan),submitSpanCapped:Number(this.submitSpan>120000),
-      uiIntervalP95Ms:this.ui.p95(),uiIntervalMaxMs:this.ui.max,uiIntervalCapped:Number(this.ui.capped),submitIntervalP95Ms:this.submits.p95(),submitIntervalMaxMs:this.submits.max,submitIntervalCapped:Number(this.submits.capped),
-      inputPresentCount:this.latency.count,inputPresentP95Ms:this.latency.p95(),inputPresentMaxMs:this.latency.max,inputPresentCapped:Number(this.latency.capped),
-      pendingInputAgeCapped:Number(!!this.pendingInputEpoch&&this.epoch()-this.pendingInputEpoch>120000),
-      pendingInputAgeMs:this.pendingInputEpoch?Math.min(120000,Math.max(0,this.epoch()-this.pendingInputEpoch)):0}) } catch {} }
+    if (this.visible && duration > 0) {
+      const uiRafHz = 1000 * this.counters.uiFrames / duration
+      const inputToSubmitP95Ms = this.latency.p95()
+      try {
+        this.sink('frame-window', {
+          ...this.counters, frameStatsVersion: FRAME_STATS_VERSION,
+          windowMs: Math.min(duration, 120000), windowCapped: Number(duration > 120000), windowResetReason: reason,
+          uiRafHz, uiIntervalCount: this.ui.count,
+          uiIntervalP95Ms: this.ui.p95(), uiIntervalMaxMs: this.ui.max, uiIntervalCapped: Number(this.ui.capped),
+          softwareSubmitHz: this.submitSpan > 0 ? 1000 * this.submitIntervals / this.submitSpan : 0,
+          softwareRateValid: Number(this.submitSpan > 0), submitIntervalCount: this.submitIntervals,
+          submitSampleSpanMs: Math.min(120000, this.submitSpan), submitSpanCapped: Number(this.submitSpan > 120000),
+          submitIntervalP95Ms: this.submits.p95(), submitIntervalMaxMs: this.submits.max, submitIntervalCapped: Number(this.submits.capped),
+          inputToSubmitCount: this.latency.count,
+          ...(this.latency.count > 0 ? { inputToSubmitP95Ms, inputToSubmitMaxMs: this.latency.max } : {}),
+          inputToSubmitCapped: Number(this.latency.capped),
+          // Deprecated wire aliases for existing diagnostics readers; neither
+          // of these times includes GPU completion or physical presentation.
+          uiFps: uiRafHz, inputPresentCount: this.latency.count, inputPresentP95Ms: inputToSubmitP95Ms,
+          inputPresentMaxMs: this.latency.max, inputPresentCapped: Number(this.latency.capped),
+          pendingInputAgeCapped: Number(!!this.pendingInputEpoch && this.epoch()-this.pendingInputEpoch > 120000),
+          pendingInputAgeMs: this.pendingInputEpoch ? Math.min(120000, Math.max(0, this.epoch()-this.pendingInputEpoch)) : 0,
+        })
+      } catch { /* Diagnostics must not interrupt rendering. */ }
+    }
     this.start=at;this.counters=this.empty();this.submitSpan=0;this.submitIntervals=0;this.ui=new Histogram();this.submits=new Histogram();this.latency=new Histogram()
   }
 }
