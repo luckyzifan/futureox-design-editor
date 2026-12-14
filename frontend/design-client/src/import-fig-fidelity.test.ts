@@ -1266,6 +1266,45 @@ test('FIG exports and reopens the authored Borders take space setting', () => {
   expect(imported?.layout?.bordersAffectLayout).toBe(true)
 })
 
+test('a hidden filled Sketch outline keeps its clip when exported as a native FIG outline', () => {
+  const document = blank('Hidden outline')
+  document.schemaVersion = 4
+  const group = node('group', 0, 0, 24, 20)
+  const mask = node('ellipse', 4, 4, 10, 10)
+  mask.name = 'Sketch hidden outline'
+  mask.visible = false
+  mask.mask = true
+  mask.maskType = 'shape'
+  const content = node('rectangle', 0, 0, 24, 20)
+  group.children = [mask.id, content.id]
+  document.pages[0].children = [group.id]
+  document.nodes = { [group.id]: group, [mask.id]: mask, [content.id]: content }
+  const render = (doc: typeof document) => {
+    const engine = new VectorEngine()
+    try {
+      engine.load_document(JSON.stringify(doc))
+      return Buffer.from(engine.render_rgba(JSON.stringify({
+        pageId: doc.pages[0].id, width: 24, height: 20,
+        view: { x: 0, y: 0, zoom: 1 }, transparent: true, rasterProfile: 'analytic',
+      })))
+    } finally { engine.free() }
+  }
+  const source = JSON.stringify(document)
+  const fig = geometryKernel.export_fig_json(source)
+  const record = decodeFig(fig).data.nodeChanges.find((entry: { name?: string }) => entry.name === mask.name)
+  expect(record).toMatchObject({ visible: true, mask: true, maskType: 'OUTLINE' })
+  const pixels = render(document)
+  expect(pixels[3]).toBe(0)
+  expect(pixels[(9 * 24 + 9) * 4 + 3]).toBe(255)
+  expect(render(importFig(fig).document)).toEqual(pixels)
+  expect(JSON.stringify(document)).toBe(source)
+
+  // A visible painted Sketch mask also draws its underpaint, which a FIG
+  // outline alone cannot represent.
+  mask.visible = true
+  expect(() => geometryKernel.export_fig_json(JSON.stringify(document))).toThrow(/painted or hidden Sketch outline mask/)
+})
+
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
   const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
   const document = JSON.parse(import_sketch_json(original)).document
@@ -1276,17 +1315,18 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // The native archive preserves six right-aligned layers, emits explicit
   // line-height ratios in RAW units, and writes the inverted FIG transform
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
-  // The mask chain's `Ignore underlying mask` flag now rides the standard
-  // `maskChain: BREAK` field instead of being stripped, and vector endpoint
-  // arrowheads emit native FIG vertex strokeCap styles (#2865).
+  // The hidden Sketch mask becomes an active FIG outline; vector endpoint
+  // arrowheads remain native FIG vertex strokeCap styles (#2865).
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('4666a189457d7cdc36b9204eecf965b21874a99c5fdaa8b6368c67a692b8681e')
+    .toBe('485116244d2577c35fc84e152722a988fd63f46a9f95544928cf6126d9a7efa3')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
   expect(message.blobs).toHaveLength(575)
   expect(message.nodeChanges[0]).toMatchObject({ type: 'DOCUMENT', visible: true, opacity: 1 })
   expect(message.nodeChanges[1]).toMatchObject({ type: 'CANVAS', visible: true, opacity: 1, parentIndex: { position: '!' } })
+  expect(message.nodeChanges.find((n: { name?: string; mask?: boolean }) => n.name === '椭圆 63' && n.mask))
+    .toMatchObject({ maskType: 'OUTLINE', visible: true })
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
   expect(output.filter((n: { textAlignHorizontal: string }) => n.textAlignHorizontal === 'RIGHT')).toHaveLength(6)
