@@ -695,11 +695,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     ])
   }, [])
 
-  const freshConversation = useCallback(() => {
-    const previous = session.current
-    // Keep the finished conversation in this file's history instead of
-    // dropping it when a new conversation starts.
-    if (rows.length > 0) persistCurrentSession(rows, sessionUsage)
+  /** Reset everything the current conversation owns without touching stored
+   * history. Callers persist or delete the previous session first. */
+  const resetConversationView = useCallback((previous: string) => {
     generation.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -739,7 +737,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     pageDrafts.current.delete(target)
     lastTarget.current = target
     void cancelTurn(desktop, endpoint, previous)
-  }, [desktop, endpoint, persistCurrentSession, rows, sessionUsage, target])
+  }, [desktop, endpoint, target])
+
+  const freshConversation = useCallback(() => {
+    const previous = session.current
+    // Keep the finished conversation in this file's history instead of
+    // dropping it when a new conversation starts.
+    if (rows.length > 0) persistCurrentSession(rows, sessionUsage)
+    resetConversationView(previous)
+  }, [persistCurrentSession, resetConversationView, rows, sessionUsage])
 
   const executeSlashCommand = useCallback(async (raw: string): Promise<boolean> => {
     const parsed = parseSlashInput(raw)
@@ -1693,6 +1699,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     ])
   }
 
+  /** Remove one retained conversation, bounded by the same 24-slot store.
+   * Deleting the open conversation leaves the panel in a fresh one instead of
+   * silently showing rows that no longer have a history entry. */
+  const deleteSession = (saved: SavedSession) => {
+    if (busy || saved.documentId !== editor.state.doc.id) return
+    commitSavedSessions(savedSessionsRef.current.filter(item => item.id !== saved.id))
+    if (saved.id === session.current) resetConversationView(saved.id)
+  }
+
   useEffect(() => {
     if (!active) return
     if (resumeSerial > 0 && resumeSerial !== lastResumeSerial.current) {
@@ -1998,19 +2013,41 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         </button>
       </header>
 
-      {visibleSessions.length > 1 && (
-        <div className="nomi-session-bar" aria-label={locale === 'en' ? 'Recent chats' : '历史对话'}>
-          {visibleSessions.slice(0, 6).map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nomi-session-tab${item.id === session.current ? ' is-current' : ''}`}
-              onClick={() => loadSession(item)}
-              title={item.title}
-            >
-              {item.title}
-            </button>
-          ))}
+      {visibleSessions.length > 0 && (
+        <div
+          className="nomi-session-bar"
+          data-session-count={visibleSessions.length}
+          aria-label={locale === 'en' ? 'Chat history' : '历史对话'}
+        >
+          {visibleSessions.map(item => {
+            const current = item.id === session.current
+            return (
+              <span key={item.id} className="nomi-session-item" data-session-id={item.id}>
+                <button
+                  type="button"
+                  className={`nomi-session-tab${current ? ' is-current' : ''}`}
+                  aria-current={current ? 'true' : undefined}
+                  onClick={() => loadSession(item)}
+                  title={item.title}
+                >
+                  {item.title}
+                </button>
+                <button
+                  type="button"
+                  className="nomi-session-delete"
+                  data-session-delete={item.id}
+                  disabled={busy}
+                  aria-label={locale === 'en' ? `Delete chat “${item.title}”` : `删除对话「${item.title}」`}
+                  title={busy
+                    ? (locale === 'en' ? 'Wait for the current reply before deleting' : '请等待当前回复结束后再删除')
+                    : (locale === 'en' ? 'Delete this chat' : '删除这段对话')}
+                  onClick={() => deleteSession(item)}
+                >
+                  <X size={10} aria-hidden="true" />
+                </button>
+              </span>
+            )
+          })}
         </div>
       )}
 
