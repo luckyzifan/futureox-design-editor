@@ -31,6 +31,7 @@ import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type Sp
 import { kernelSpatialDocument, kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
+import { selectionPivotWorld } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 
@@ -116,7 +117,7 @@ import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSou
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName } from './model'
-import { apply, inverse, translate, multiply, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
+import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
 
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
@@ -2317,7 +2318,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             delete n.vectorGeometry
             delete n.arc
             delete n.cornerRadius
-            if (p.closed && !n.fills.some(fill => fill.visible)) n.fills = [paint()]
+            // Sketch 2026.4 closes a new pen path stroke-only; Figma keeps its
+            // closing fill. A later explicit fill still renders normally.
+            if (p.closed && uiMode !== 'sketch' && !n.fills.some(fill => fill.visible)) n.fills = [paint()]
           }, '编辑矢量网络')
         created = p.id
       } else {
@@ -2338,7 +2341,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         })
         const createdNode = node('vector', b.x, b.y, Math.max(b.width, 1), Math.max(b.height, 1))
         createdNode.network = g
-        if (p.closed) createdNode.fills = [paint()]
+        if (p.closed && uiMode !== 'sketch') createdNode.fills = [paint()]
         editor.change(`创建${createdNode.name}`, (document) => {
           document.nodes[createdNode.id] = createdNode
           const page = document.pages.find(page => page.id === editor.state.page)!
@@ -2966,6 +2969,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const dx = (e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0) * direction
         const dy = (e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0) * direction
         editor.setViewFromCommand({ ...view, x: view.x + dx, y: view.y + dy })
+        return
+      }
+      if (mode === 'figma' && e.altKey &&
+          (shortcutContext.platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault()
+        if (editor.state.busy || editor.interactionActive || !editor.topSelection().length ||
+            !['select', 'scale'].includes(editor.state.tool)) return
+        const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
+        if (feedback.readOnly || editor.selectionSplitsLocked() ||
+            editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') || !commitPendingEdits(editor)) return
+        const box = editor.selectionBounds()
+        if (!box) return
+        const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        // Up increases the panel angle (positive is counterclockwise; Down
+        // goes clockwise). Shift uses the documented 15° increment.
+        const degrees = (e.key === 'ArrowDown' ? 1 : -1) * (e.shiftKey ? 15 : 1)
+        nudge.step(e, '键盘旋转图层', () => editor.transformSelection(around(center, rotate(degrees)), '键盘旋转图层'))
         return
       }
       if (shortcut && isDimensionNudgeCommand(shortcut.command)) {

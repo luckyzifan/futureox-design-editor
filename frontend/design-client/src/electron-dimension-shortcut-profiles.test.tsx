@@ -12,6 +12,7 @@ import { shortcutPreference } from './shortcut-preference'
 import { shortcutBindings, resolveShortcut, type ShortcutProfile } from './shortcut-profiles'
 import { resolveEditorShortcut } from './editor-shortcuts'
 import { worldMatrix, apply, allParents } from './geometry'
+import { panelRotationDegrees } from './rotation-field'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
@@ -230,6 +231,29 @@ for(const profile of ['figma-like','sketch-like'] as const){
   await act(async()=>{key('ArrowRight',{metaKey:true,altKey:true});key('ArrowRight',{metaKey:true,altKey:true},'keyup')});expect(editor.state.doc).toBe(reset)
  })
 }
+test('#3040 Figma keyboard rotation uses 1°/15° steps around the selection pivot and undoes once', async () => {
+  const rect = node('rectangle', 200, 200, 100, 80)
+  const before = await render([rect])
+  await act(async () => editor.select([rect.id]))
+  const angle = () => panelRotationDegrees(worldMatrix(editor.state.doc, rect.id), 'figma')
+  const chord = { metaKey: true, altKey: true }
+  await act(async () => { key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
+  expect(angle()).toBeCloseTo(1, 6)
+  expect(editor.canUndo).toBe(true)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await act(async () => { key('ArrowUp', { ...chord, shiftKey: true }); key('ArrowUp', { ...chord, shiftKey: true }, 'keyup') })
+  expect(angle()).toBeCloseTo(15, 6)
+  await act(async () => { key('ArrowDown', chord); key('ArrowDown', chord, 'keyup') })
+  expect(angle()).toBeCloseTo(14, 6)
+  await act(async () => editor.undo()); await act(async () => editor.undo())
+  expect(angle()).toBeCloseTo(0, 6)
+  await act(async () => editor.select([]))
+  const cleared = editor.state.doc
+  await act(async () => { key('ArrowUp', chord); key('ArrowUp', chord, 'keyup') })
+  expect(editor.state.doc).toBe(cleared)
+})
+
 test('Mac Sketch quick crop handles held and single arrows while retaining the child box', async () => {
   shortcutPreference.set('sketch-like')
   interfacePreference.set({ uiMode: 'sketch' })
@@ -266,9 +290,15 @@ test('Mac Sketch quick crop handles held and single arrows while retaining the c
   await act(async () => { key('ArrowRight', chord); key('ArrowRight', chord, 'keyup') })
   expect(editor.state.doc).toBe(after)
   for (const arrow of ['ArrowUp', 'ArrowDown'] as const) {
+    const current = editor.state.doc.nodes[frame.id]
     await act(async () => { key(arrow, chord); key(arrow, { ...chord, repeat: true }); key(arrow, chord, 'keyup') })
-    expect(editor.state.doc).toBe(after)
+    // Figma's accessibility chord rotates instead of resizing (#3040).
+    expect(editor.state.doc.nodes[frame.id].width).toBe(current.width)
+    expect(editor.state.doc.nodes[frame.id].height).toBe(current.height)
+    expect(editor.state.doc.nodes[frame.id].transform).not.toEqual(current.transform)
+    await act(async () => editor.undo())
   }
+  expect(editor.state.doc).toEqual(after)
 })
 
 // Option+Command+Up/Down is both Sketch Arrange and a frame crop. Only a
