@@ -125,7 +125,15 @@ pub(super) fn write(
         if interval {
             visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
         } else {
-            visit_body(pdf, settings, fonts, doc, content, 1., content.composite_blend())
+            visit_body(
+                pdf,
+                settings,
+                fonts,
+                doc,
+                content,
+                1.,
+                content.composite_blend(),
+            )
         }
     })?;
     write_masked(
@@ -238,12 +246,12 @@ pub(super) fn write_gradient(
             // luminosity mask. Shift *both* shadings and the clip by the
             // same whole-point margin, then undo it when drawing the form.
             let margin = width.ceil();
-            write_transform(&mut prefix, Transform([1.,0.,0.,1.,margin,margin]))?;
-            placement = Transform([1.,0.,0.,1.,-margin,-margin]);
+            write_transform(&mut prefix, Transform([1., 0., 0., 1., margin, margin]))?;
+            placement = Transform([1., 0., 0., 1., -margin, -margin]);
             clip.push_str(&prefix);
             super::write_path(&mut clip, path)?;
             clip.push_str("W* n\n");
-            [0.,0.,node.width + 2.*margin, node.height + 2.*margin]
+            [0., 0., node.width + 2. * margin, node.height + 2. * margin]
         }
         GradientClip::Contours(contours) => {
             let mut min_x = f64::INFINITY;
@@ -258,11 +266,13 @@ pub(super) fn write_gradient(
                     max_y = max_y.max(p.y);
                 }
             }
-            let box_area = if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
-                [min_x, min_y, max_x, max_y]
-            } else {
-                local_box(doc, node, fonts)?
-            };
+            let box_area =
+                if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()
+                {
+                    [min_x, min_y, max_x, max_y]
+                } else {
+                    local_box(doc, node, fonts)?
+                };
             let shift_x = (-box_area[0]).max(0.).ceil();
             let shift_y = (-box_area[1]).max(0.).ceil();
             if shift_x != 0. || shift_y != 0. {
@@ -390,7 +400,11 @@ pub(super) fn write_chain(
     let local = local_box(doc, mask, fonts)?;
     let bounds = transformed_box(mask.transform, local)?;
     let alpha = capture(pdf, &bounds, |pdf| {
-        visit_node(pdf, settings, fonts, doc, mask, 1.)
+        if mask.mask_type.as_deref() == Some("outline") && mask.children.is_empty() {
+            visit_node(pdf, settings, fonts, doc, &mask.mask_geometry(false), 1.)
+        } else {
+            visit_node(pdf, settings, fonts, doc, mask, 1.)
+        }
     })?;
     let source = capture(pdf, &bounds, |pdf| {
         visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
@@ -414,7 +428,11 @@ pub(super) fn write_chain(
     )
 }
 
-pub(super) fn local_box(doc: &Document, node: &Node, fonts: Option<&Fonts>) -> Result<[f64; 4], String> {
+pub(super) fn local_box(
+    doc: &Document,
+    node: &Node,
+    fonts: Option<&Fonts>,
+) -> Result<[f64; 4], String> {
     let default_fonts;
     let metrics = if let Some(fonts) = fonts {
         fonts
@@ -509,8 +527,9 @@ pub(super) fn write_masked(
                 crate::sketch_masks::interval_blend(blend)
                     .ok_or("Unsupported PDF blend on Sketch mask")?
             } else {
-                super::pdf_blend_mode(blend)
-                    .ok_or_else(|| format!("Use a raster PDF for unsupported PDF blend mode {blend}"))?
+                super::pdf_blend_mode(blend).ok_or_else(|| {
+                    format!("Use a raster PDF for unsupported PDF blend mode {blend}")
+                })?
             };
             pdf.blend_in_document_space = true;
             format!("/BM /{mode} ")

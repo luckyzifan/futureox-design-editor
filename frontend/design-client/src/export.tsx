@@ -1220,9 +1220,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const page = doc.pages.find((p) => p.id === pageId)!
     const roots = selected
       ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))
-      // Hidden ordered masks are still geometric/alpha coverage. Retain
-      // them in order when shifting the whole page to the PDF origin.
-      : page.children.filter(id => doc.nodes[id].visible || orderedSketchMask(doc.nodes[id]))
+      // Hidden Sketch shape masks still provide geometric coverage; chain breaks
+      // terminate earlier page-level masks even when hidden.
+      : page.children.filter(id => doc.nodes[id].visible || (doc.nodes[id].mask && doc.nodes[id].maskType === 'shape') || doc.nodes[id].maskChain === 'break')
         .map(id => ({id, matrix:doc.nodes[id].transform}))
     if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
     let shifted: DesignDocument = {

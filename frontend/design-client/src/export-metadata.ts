@@ -507,13 +507,18 @@ export function selectionViewport(
   return rotatedFrameViewport(node, entry.matrix)?.bounds
 }
 export function orderedSketchMask(n: DesignNode) {
-  return n.mask && (n.maskType === 'shape' || n.maskType === 'alpha' && !!n.maskChain)
+  return n.mask && (
+    n.maskType === 'shape' ||
+    ((n.maskType === 'alpha' || n.maskType === 'luminance' || (n.maskType === 'outline' && !n.children.length)) && !!n.maskChain)
+  )
 }
 
-/** Sketch still samples an alpha mask's material when hidden. Include
- * those fills, strokes and filters in vector fidelity checks. */
+/** Sketch progressive fade ramps still sample an alpha mask when hidden;
+ * ordinary hidden Figma/non-shape masks remain inactive. */
 export function withSketchMaskCoverage(doc: DesignDocument) {
-  const hidden = Object.values(doc.nodes).filter(n => !n.visible && n.maskType === 'alpha' && orderedSketchMask(n))
+  const hidden = Object.values(doc.nodes).filter(
+    n => !n.visible && !!n.sketchFade?.enabled && n.maskType === 'alpha' && orderedSketchMask(n),
+  )
   if (!hidden.length) return doc
   const nodes = {...doc.nodes}
   for (const n of hidden) nodes[n.id] = {...n, visible:true}
@@ -621,7 +626,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
         (!!p.adjust || (!!p.tile && p.tile.mode !== 'none')))) issues.add('图片调色/平铺')
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
-    if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
+    if (n.mask && !orderedSketchMask(n) && (n.sketchFade?.enabled || (n.maskType === 'outline' && n.children.length > 0))) issues.add('蒙版')
     if (encodedP3 && !boundedVectorColors(n))
       issues.add('线性光广色域/HDR 合成')
     const strokes = n.strokes.filter(s => s.visible)

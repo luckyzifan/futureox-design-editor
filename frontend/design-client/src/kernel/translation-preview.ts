@@ -1,5 +1,6 @@
 import { sameTopologyTransition } from '../document-patch'
 import { hasInertSettledReferences } from '../local-edit-proof'
+import { needsMaskIntervals } from '../mask-crop'
 import type { ConstraintAnchor, DesignDocument, DesignNode } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, snapshotParents, snapshotTargets } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
@@ -73,6 +74,7 @@ export class PoseTopology implements ReadonlyMap<string, string> {
     for (const page of document.pages) {
       if (document.nodes[page.id] || this.#pages.has(page.id)) valid = false
       this.#pages.add(page.id)
+      sketchMasks ||= needsMaskIntervals(document.nodes, page.children, true)
       for (const id of page.children) {
         if (this.#parents.has(id) || !document.nodes[id]) valid = false
         this.#parents.set(id, page.id)
@@ -81,7 +83,7 @@ export class PoseTopology implements ReadonlyMap<string, string> {
     for (const node of Object.values(document.nodes)) {
       if (node.autoCorners) valid = false
       repeats ||= node.repeat !== undefined
-      sketchMasks ||= node.mask && (node.maskType === 'shape' || node.maskChain !== undefined)
+      sketchMasks ||= !node.booleanOperation && needsMaskIntervals(document.nodes, node.children, false)
       // A connector or code block elsewhere does not make every pose depend on
       // it. Endpoint attachment is rejected from the transformed subtree;
       // code highlighting does not read this transform.

@@ -1,6 +1,45 @@
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 
 export type MaskCrop = { maskId: string }
+
+export function isActiveSiblingMask(node: DesignNode | undefined): boolean {
+  return !!node && node.mask && (node.maskType === 'shape' || node.visible || !!node.sketchFade?.enabled)
+}
+
+export function startsExplicitMaskChain(node: DesignNode | undefined): boolean {
+  return !!node && node.mask && (
+    node.maskType === 'shape' ||
+    ((node.visible || !!node.sketchFade?.enabled) && node.maskChain !== undefined)
+  )
+}
+
+export function needsMaskIntervals(
+  nodes: Readonly<Record<string, DesignNode>>,
+  ids: readonly string[],
+  isPage: boolean,
+): boolean {
+  let firstActive = false
+  for (let index = 0; index < ids.length; index++) {
+    const node = nodes[ids[index]]
+    if (!node) continue
+    if (startsExplicitMaskChain(node)) return true
+    if (isActiveSiblingMask(node)) {
+      if (isPage || (!firstActive && index > 0)) return true
+      firstActive = true
+    } else if (firstActive && index > 0 && node.maskChain === 'break') {
+      return true
+    }
+  }
+  return false
+}
+
+export function documentNeedsMaskIntervals(doc: DesignDocument): boolean {
+  if (doc.pages.some(page => needsMaskIntervals(doc.nodes, page.children, true))) return true
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.booleanOperation && needsMaskIntervals(doc.nodes, node.children, false)) return true
+  }
+  return false
+}
 
 /** Siblings in front of a mask are cropped by it until a chain break.
  * Storage order is back-to-front. The layer list reverses that, so the
@@ -12,7 +51,7 @@ export function maskCropBySibling(doc: DesignDocument): Map<string, MaskCrop> {
     for (const id of children) {
       const node = doc.nodes[id]
       if (!node) continue
-      if (node.mask) maskId = id
+      if (isActiveSiblingMask(node)) maskId = id
       else if (node.maskChain === 'break') maskId = undefined
       else if (maskId) result.set(id, { maskId })
       if (node.children.length) visit(node.children)

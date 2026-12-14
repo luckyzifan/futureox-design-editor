@@ -1,6 +1,11 @@
 //! Lower Sketch's ordered sibling masks on the private render document. The
 //! authored node keeps its ID, material, placement and history in the editor.
-use crate::{font::Fonts, math::Transform, scene::{Document, MaskChain, Node}, sketch_fade};
+use crate::{
+    font::Fonts,
+    math::Transform,
+    scene::{Document, MaskChain, Node},
+    sketch_fade,
+};
 use std::collections::HashSet;
 
 #[derive(serde::Serialize)]
@@ -47,8 +52,46 @@ pub(crate) fn group_id(id: &str) -> String {
     crate::repeat::derived_id(&format!("sketch-mask-chain/{id}"))
 }
 
+pub(crate) fn active(n: &Node) -> bool {
+    n.mask
+        && (n.mask_type.as_deref() == Some("shape") || n.visible || crate::sketch_fade::active(n))
+}
+
 pub(crate) fn starts(n: &Node) -> bool {
-    n.mask && (n.mask_type.as_deref() == Some("shape") || n.mask_chain.is_some())
+    n.mask
+        && (n.mask_type.as_deref() == Some("shape")
+            || ((n.visible || crate::sketch_fade::active(n)) && n.mask_chain.is_some()))
+}
+
+pub(crate) fn needs_intervals(d: &Document, ids: &[String], is_page: bool) -> bool {
+    let mut first_active = false;
+    for (index, id) in ids.iter().enumerate() {
+        let Some(node) = d.nodes.get(id) else {
+            continue;
+        };
+        if starts(node) {
+            return true;
+        }
+        if active(node) {
+            if is_page || (!first_active && index > 0) {
+                return true;
+            }
+            first_active = true;
+        } else if first_active && index > 0 && node.mask_chain == Some(MaskChain::Break) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn document_needs_resolve(d: &Document) -> bool {
+    d.pages
+        .iter()
+        .any(|p| needs_intervals(d, &p.children, true))
+        || d.nodes.values().any(|n| {
+            (n.boolean_operation.is_none() && needs_intervals(d, &n.children, false))
+                || (n.blend != "normal" && crate::sketch_fade::active(n))
+        })
 }
 
 /// A translation of an ordinary painted leaf cannot move the stationary
@@ -60,42 +103,78 @@ pub(crate) fn stable_consumer_translation(
     parents: &crate::render_index::Parents,
     patch: &crate::editing::DocumentPatch,
 ) -> bool {
-    if !patch.fields.is_empty() || patch.nodes.len() != 1 { return false; }
-    let Some((id, Some(next))) = patch.nodes.first_key_value() else { return false; };
-    let Some(old) = doc.nodes.get(id) else { return false; };
+    if !patch.fields.is_empty() || patch.nodes.len() != 1 {
+        return false;
+    }
+    let Some((id, Some(next))) = patch.nodes.first_key_value() else {
+        return false;
+    };
+    let Some(old) = doc.nodes.get(id) else {
+        return false;
+    };
     if !matches!(old.kind.as_str(), "vector" | "rectangle" | "ellipse")
-        || !old.children.is_empty() || old.constraints.is_some()
-        || old.fills.iter().any(|paint| paint.visible && paint.kind == "image")
+        || !old.children.is_empty()
+        || old.constraints.is_some()
+        || old
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.kind == "image")
         || old.transform.0[..4] != next.transform.0[..4]
     {
         return false;
     }
     let mut translated = old.clone();
     translated.transform = next.transform;
-    if translated != *next { return false; }
+    if translated != *next {
+        return false;
+    }
     let mut root = id.as_str();
     for at in std::iter::once(id.as_str()).chain(parents.ancestors(id)) {
-        let Some(node) = doc.nodes.get(at) else { return false; };
-        if node.mask || crate::sketch_fade::active(node) || node.boolean_operation.is_some()
-            || node.component.is_some() || node.component_set || node.instance.is_some()
-            || node.instance_origin.is_some() || node.repeat.is_some() || node.spatial.is_some()
-            || node.component_key.is_some() || !node.bindings.is_empty() || !node.style_refs.is_empty()
+        let Some(node) = doc.nodes.get(at) else {
+            return false;
+        };
+        if node.mask
+            || crate::sketch_fade::active(node)
+            || node.boolean_operation.is_some()
+            || node.component.is_some()
+            || node.component_set
+            || node.instance.is_some()
+            || node.instance_origin.is_some()
+            || node.repeat.is_some()
+            || node.spatial.is_some()
+            || node.component_key.is_some()
+            || !node.bindings.is_empty()
+            || !node.style_refs.is_empty()
             || !node.variable_modes.is_empty()
-            || node.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
-            || node.sizing.as_ref().is_some_and(|s|
-                s.width != crate::layout::SizeMode::Fixed || s.height != crate::layout::SizeMode::Fixed)
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || node.sizing.as_ref().is_some_and(|s| {
+                s.width != crate::layout::SizeMode::Fixed
+                    || s.height != crate::layout::SizeMode::Fixed
+            })
             || at != id.as_str() && node.effects.iter().any(|effect| effect.visible)
         {
             return false;
         }
         root = at;
     }
-    let Some(page) = doc.pages.iter().find(|page| page.children.iter().any(|id| id == root))
-    else { return false; };
+    let Some(page) = doc
+        .pages
+        .iter()
+        .find(|page| page.children.iter().any(|id| id == root))
+    else {
+        return false;
+    };
     let mut pending: Vec<_> = page.children.iter().map(String::as_str).collect();
     while let Some(id) = pending.pop() {
-        let Some(node) = doc.nodes.get(id) else { return false; };
-        if node.backdrop_effect().is_some() || crate::sketch_fade::active(node) { return false; }
+        let Some(node) = doc.nodes.get(id) else {
+            return false;
+        };
+        if node.backdrop_effect().is_some() || crate::sketch_fade::active(node) {
+            return false;
+        }
         pending.extend(node.children.iter().map(String::as_str));
     }
     true
@@ -111,32 +190,55 @@ pub(crate) fn stable_bitmap_pose(
     id: &str,
     allow_vector_mask: bool,
 ) -> bool {
-    let Some(image) = source.nodes.get(id) else { return false; };
-    if image.mask || image.mask_chain == Some(MaskChain::Break) || !image.children.is_empty() ||
-        !image.fills.iter().any(|paint| paint.visible && paint.kind == "image") {
+    let Some(image) = source.nodes.get(id) else {
+        return false;
+    };
+    if image.mask
+        || image.mask_chain == Some(MaskChain::Break)
+        || !image.children.is_empty()
+        || !image
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.kind == "image")
+    {
         return false;
     }
     let mut ancestors = parents.ancestors(id);
-    let Some(parent_id) = ancestors.next() else { return false; };
+    let Some(parent_id) = ancestors.next() else {
+        return false;
+    };
     let parent = &source.nodes[parent_id];
-    if parent.kind != "group" || parent.mask || parent.children.len() != 2 || parent.children[1] != id ||
-        ancestors.any(|id| source.nodes[id].mask) {
+    if parent.kind != "group"
+        || parent.mask
+        || parent.children.len() != 2
+        || parent.children[1] != id
+        || ancestors.any(|id| source.nodes[id].mask)
+    {
         return false;
     }
     let mask_id = &parent.children[0];
     let mask = &source.nodes[mask_id];
     // A plain vector is also lowered to an independent silhouette. Rotation
     // can retain it as long as the mask has no derived or effect geometry.
-    let vector_mask = allow_vector_mask && mask.kind == "vector" && mask.network.is_some()
-        && mask.boolean_operation.is_none() && mask.instance.is_none()
+    let vector_mask = allow_vector_mask
+        && mask.kind == "vector"
+        && mask.network.is_some()
+        && mask.boolean_operation.is_none()
+        && mask.instance.is_none()
         && mask.effects.iter().all(|effect| !effect.visible)
         && mask.strokes.iter().all(|stroke| !stroke.visible);
-    if !mask.mask || mask.mask_type.as_deref() != Some("shape") ||
-        !(mask.kind == "rectangle" || vector_mask) || !mask.children.is_empty() {
+    if !mask.mask
+        || mask.mask_type.as_deref() != Some("shape")
+        || !(mask.kind == "rectangle" || vector_mask)
+        || !mask.children.is_empty()
+    {
         return false;
     }
     let group_id = group_id(mask_id);
-    let coverage_id = crate::repeat::derived_id(&format!("sketch-coverage/{}/{mask_id}{mask_id}", mask_id.len()));
+    let coverage_id = crate::repeat::derived_id(&format!(
+        "sketch-coverage/{}/{mask_id}{mask_id}",
+        mask_id.len()
+    ));
     resolved.nodes.get(parent_id).is_some_and(|parent|
         matches!(parent.render_children(), [first, second] if first == mask_id && second == &group_id)) &&
         resolved.nodes.get(&group_id).is_some_and(|group|
@@ -165,7 +267,12 @@ pub(crate) fn stable_mask_owner_pose(
         || old.boolean_operation.is_some()
         || old.render_children().is_empty()
         || !owners.contains(id)
-        || derived.transform.0.iter().zip(old.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
+        || derived
+            .transform
+            .0
+            .iter()
+            .zip(old.transform.0)
+            .any(|(a, b)| a.to_bits() != b.to_bits())
         || derived.width.to_bits() != old.width.to_bits()
         || derived.height.to_bits() != old.height.to_bits()
     {
@@ -177,7 +284,10 @@ pub(crate) fn stable_mask_owner_pose(
         }
     } else if source.pages.iter().any(|page| {
         page.children.iter().any(|c| c == id)
-            && page.children.iter().any(|c| source.nodes.get(c).is_some_and(starts))
+            && page
+                .children
+                .iter()
+                .any(|c| source.nodes.get(c).is_some_and(starts))
     }) {
         return false;
     }
@@ -200,27 +310,19 @@ pub(crate) fn stable_mask_owner_pose(
 
 /// The authored parent index cannot invalidate a private clip group. Retain
 /// local edits in unrelated branches; rebuild a chain when its inputs change.
-pub(crate) fn owners(d: &Document, parents: &crate::render_index::Parents) -> HashSet<String> {
+pub(crate) fn owners(d: &Document, _parents: &crate::render_index::Parents) -> HashSet<String> {
     let mut owners = HashSet::new();
-    let mut page_masks = HashSet::new();
-    for mask in d.nodes.values() {
-        if crate::sketch_fade::active(mask) {
-            owners.insert(mask.id.clone());
+    for node in d.nodes.values() {
+        if crate::sketch_fade::active(node) {
+            owners.insert(node.id.clone());
         }
-        if !starts(mask) { continue; }
-        if let Some(parent) = parents.ancestors(&mask.id).next() {
-            if d.nodes[parent].boolean_operation.is_none() {
-                owners.insert(parent.to_owned());
-            }
-        } else {
-            page_masks.insert(&mask.id);
+        if node.boolean_operation.is_none() && needs_intervals(d, &node.children, false) {
+            owners.insert(node.id.clone());
         }
     }
-    if !page_masks.is_empty() {
-        for page in &d.pages {
-            if page.children.iter().any(|id| page_masks.contains(id)) {
-                owners.extend(page.children.iter().cloned());
-            }
+    for page in &d.pages {
+        if needs_intervals(d, &page.children, true) {
+            owners.extend(page.children.iter().cloned());
         }
     }
     owners
@@ -285,10 +387,18 @@ fn coverage(
 /// siblings *before* applying progressive opacity. Keep all three surfaces
 /// in the original parent space so no child placement is rebased or baked.
 fn fade_interval(
-    doc: &mut Document, id: &str, children: Vec<String>, fonts: &Fonts, limit: usize, slanted: bool,
+    doc: &mut Document,
+    id: &str,
+    children: Vec<String>,
+    fonts: &Fonts,
+    limit: usize,
+    slanted: bool,
 ) -> Result<String, String> {
     let content = &doc.nodes[id];
-    let fade = content.sketch_fade.as_deref().ok_or("Missing shape mask Fade")?;
+    let fade = content
+        .sketch_fade
+        .as_deref()
+        .ok_or("Missing shape mask Fade")?;
     let mut gradient = crate::facet::sample_node(&sketch_fade::mask_id(id), "rectangle");
     gradient.mask = true;
     gradient.mask_type = Some("alpha".into());
@@ -299,15 +409,24 @@ fn fade_interval(
         // Solid underpaint can fill the padded ramp box without changing
         // material coordinates. Do not fold borders, effects or blends:
         // they may extend beyond the silhouette or read another backdrop.
-        content.kind == "rectangle" && content.children.is_empty() && !content.clip
-            && content.network.is_none() && content.vector_geometry.is_none()
-            && content.derived_path.is_none() && content.path_offset == 0.
+        content.kind == "rectangle"
+            && content.children.is_empty()
+            && !content.clip
+            && content.network.is_none()
+            && content.vector_geometry.is_none()
+            && content.derived_path.is_none()
+            && content.path_offset == 0.
             && slanted
-            && content.corner_style.is_none() && content.corner_styles.is_none()
-            && content.smoothing == 0. && content.radii == [content.radii[0]; 4]
-            && content.strokes.is_empty() && content.effects.is_empty()
-            && content.blend == "normal" && content.fills.len() == 1
-            && content.fills[0].kind == "solid" && content.fills[0].blend == "normal"
+            && content.corner_style.is_none()
+            && content.corner_styles.is_none()
+            && content.smoothing == 0.
+            && content.radii == [content.radii[0]; 4]
+            && content.strokes.is_empty()
+            && content.effects.is_empty()
+            && content.blend == "normal"
+            && content.fills.len() == 1
+            && content.fills[0].kind == "solid"
+            && content.fills[0].blend == "normal"
             && doc.nodes[*group].children[1..].iter().all(|id| {
                 let child = &doc.nodes[id];
                 child.blend == "normal" && child.effects.is_empty()
@@ -326,9 +445,11 @@ fn fade_interval(
         let clip = doc.nodes.get_mut(group).unwrap();
         clip.children.insert(1, id.to_owned());
         let silhouette = clip.children[0].clone();
-        doc.nodes.get_mut(&silhouette).unwrap().bindings.insert(
-            crate::sketch_round::STENCIL.into(), "true".into(),
-        );
+        doc.nodes
+            .get_mut(&silhouette)
+            .unwrap()
+            .bindings
+            .insert(crate::sketch_round::STENCIL.into(), "true".into());
         scope.children.push(group.clone());
     } else {
         scope.children.extend(children);
@@ -363,7 +484,10 @@ pub(crate) fn interval_blend(blend: &str) -> Option<&'static str> {
 }
 
 fn move_blend(doc: &mut Document, source: &str, target: &str, emit: &mut impl FnMut(DrawChange)) {
-    let blend = std::mem::replace(&mut doc.nodes.get_mut(source).unwrap().blend, "normal".into());
+    let blend = std::mem::replace(
+        &mut doc.nodes.get_mut(source).unwrap().blend,
+        "normal".into(),
+    );
     doc.nodes.get_mut(target).unwrap().blend = blend;
     emit(DrawChange::Blend { source, target });
 }
@@ -381,14 +505,14 @@ fn siblings(
     while at < ids.len() {
         let id = &ids[at];
         at += 1;
-        if !starts(&d.nodes[id]) {
+        if !active(&d.nodes[id]) {
             out.push(id.clone());
             continue;
         }
         let begin = at;
         while at < ids.len() {
             let next = &d.nodes[&ids[at]];
-            if next.mask || next.mask_chain == Some(MaskChain::Break) {
+            if active(next) || next.mask_chain == Some(MaskChain::Break) {
                 break;
             }
             at += 1;
@@ -427,7 +551,11 @@ fn siblings(
         } else {
             // Alpha masks have no visible underpaint. Preserve the authored
             // eye toggle: forcing `visible = true` re-revealed a mask the user
-            // had explicitly hidden.
+            // had explicitly hidden, except when a Sketch progressive fade ramp
+            // owns the mask's coverage.
+            if progressive {
+                source.visible = true;
+            }
             emit(DrawChange::Alpha { id });
         }
         if faded {
@@ -436,8 +564,8 @@ fn siblings(
             // only the decision to share coverage needs the composed basis.
             let local = d.nodes[id].transform;
             let world = parent.concat(local);
-            let slanted = local.0[1] != 0. || local.0[2] != 0. ||
-                world.0[1] != 0. || world.0[2] != 0.;
+            let slanted =
+                local.0[1] != 0. || local.0[2] != 0. || world.0[1] != 0. || world.0[2] != 0.;
             let children = out.split_off(scope_start);
             let scope = if let Some(fonts) = fonts {
                 fade_interval(d, id, children, fonts, limit, slanted)?
@@ -478,10 +606,16 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
     // Reuse the compositor's ordinary alpha masks for the complete layer,
     // including its interior strokes and clipped children. Only the private
     // render graph gains IDs. The user's layer remains the selection root.
-    let ids: Vec<_> = d.nodes.values().filter(|n|
-        sketch_fade::active(n) && !(n.mask && n.mask_type.as_deref() == Some("shape")))
-        .map(|n|n.id.clone()).collect();
-    let limit = d.nodes.len().saturating_add((crate::capacity::memory_budget_bytes()/4096) as usize);
+    let ids: Vec<_> = d
+        .nodes
+        .values()
+        .filter(|n| sketch_fade::active(n) && !(n.mask && n.mask_type.as_deref() == Some("shape")))
+        .map(|n| n.id.clone())
+        .collect();
+    let limit = d
+        .nodes
+        .len()
+        .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
     resolve_intervals(d, Some(fonts), &mut |_| {})?;
     for id in ids {
         let mut content = d.nodes[&id].clone();
@@ -516,11 +650,14 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         content.transform = Default::default();
         content.opacity = 1.;
         content.id = crate::sketch_fade::content_id(&id);
-        if let Some(metadata) = d.design_system.as_mut().and_then(|s|s.sketch_containers.get_mut("nodeMetadata"))
+        if let Some(metadata) = d
+            .design_system
+            .as_mut()
+            .and_then(|s| s.sketch_containers.get_mut("nodeMetadata"))
             .and_then(serde_json::Value::as_object_mut)
             && let Some(source) = metadata.get(&id).cloned()
         {
-            metadata.insert(content.id.clone(),source);
+            metadata.insert(content.id.clone(), source);
         }
         group.children.push(insert(d, mask, limit)?);
         group.children.push(insert(d, content, limit)?);
@@ -538,7 +675,9 @@ pub(crate) fn resolve_with(
 }
 
 fn resolve_intervals(
-    d: &mut Document, fonts: Option<&Fonts>, emit: &mut impl FnMut(DrawChange),
+    d: &mut Document,
+    fonts: Option<&Fonts>,
+    emit: &mut impl FnMut(DrawChange),
 ) -> Result<(), String> {
     // Post-order matters when the silhouette itself is a group with a mask.
     fn visit(
@@ -551,13 +690,13 @@ fn resolve_intervals(
     ) -> Result<(), String> {
         for id in ids {
             let n = &d.nodes[id];
-            if n.render_children().is_empty() {
+            if n.render_children().is_empty() || n.boolean_operation.is_some() {
                 continue;
             }
             let placement = parent.concat(n.transform);
             let children = n.children.clone();
             visit(d, &children, placement, limit, fonts, emit)?;
-            if children.iter().any(|id| starts(&d.nodes[id])) {
+            if needs_intervals(d, &children, false) {
                 let resolved = siblings(d, &children, placement, limit, fonts, emit)?;
                 emit(DrawChange::Children {
                     id,
@@ -575,7 +714,7 @@ fn resolve_intervals(
     for i in 0..d.pages.len() {
         let roots = d.pages[i].children.clone();
         visit(d, &roots, Transform::default(), limit, fonts, emit)?;
-        if roots.iter().any(|id| starts(&d.nodes[id])) {
+        if needs_intervals(d, &roots, true) {
             d.pages[i].children = siblings(d, &roots, Transform::default(), limit, fonts, emit)?;
             emit(DrawChange::Page {
                 index: i,

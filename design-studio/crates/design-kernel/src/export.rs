@@ -391,7 +391,7 @@ impl Engine {
                 for node in source
                     .nodes
                     .values()
-                    .filter(|n| crate::sketch_masks::starts(n))
+                    .filter(|n| crate::sketch_masks::active(n))
                 {
                     let id = node.id.as_str();
                     let faded_shape = node.mask_type.as_deref() == Some("shape")

@@ -41,7 +41,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   }
   const shownCaption = caption === undefined ? label : tr(caption)
   const resolvedSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
-  return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput diagnosticFamily={InputFamily.mixed}
+  return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key={bases?.join(',') ?? 'mixed'} diagnosticFamily={InputFamily.mixed}
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
     inputMode="decimal" normalize={(text) => text.trim()} validate={(text) => text === '' || valid(text)}
     onKeyDown={(event) => {

@@ -63,7 +63,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   useEffect(() => editor ? registerPendingEdit(editor, { dirty, commit: () => commit.current() }) : undefined, [editor, dirty])
   useEffect(() => {
     if (!dirty()) { original.current = value; latest.current = value; setDraft(value) }
-  }, [value, dirty])
+  }, [value, dirty, editor?.state.doc])
   return <input {...props} ref={input} value={draft}
     aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
     onFocus={(event) => { diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}

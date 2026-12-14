@@ -178,7 +178,12 @@ pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
 
 pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
     use crate::scene::CornerStyle::*;
-    match node.corner_style {
+    let uniform_per_corner = node.corner_styles.as_ref().and_then(|s| {
+        (s[0] == s[1] && s[1] == s[2] && s[2] == s[3])
+            .then_some(s[0])
+            .flatten()
+    });
+    match node.corner_style.or(uniform_per_corner) {
         Some(Angled) => 2,
         Some(InsideSquare) => 3,
         Some(InsideArc) if point => 1,
@@ -1101,7 +1106,11 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
             dispersion,
             bevel_size: None,
             splay: None,
-            material: Some(if custom { "custom".into() } else { "clear".into() }),
+            material: Some(if custom {
+                "custom".into()
+            } else {
+                "clear".into()
+            }),
             tint_color: None,
             light_angle: 45.,
             light_intensity,

@@ -1,4 +1,5 @@
 import { inverse, multiply } from './geometry'
+import { documentNeedsMaskIntervals } from './mask-crop'
 import {identity, node, type DesignDocument, type DesignNode, type Paint} from './model'
 import {sketch_mask_draw_plan} from './generated/design-kernel/design_kernel'
 const derived=new WeakMap<DesignNode,DesignNode>()
@@ -25,8 +26,8 @@ type DrawChange =
 /** Apply the kernel's draw order to SVG definitions, without round-tripping
  * paths, images, fonts or authored materials through WASM. */
 export function sketchMaskScene(doc: DesignDocument): DesignDocument {
+  if (!documentNeedsMaskIntervals(doc)) return doc
   const values = Object.values(doc.nodes)
-  if (!values.some(n => n.mask && (n.maskType === 'shape' || n.maskChain))) return doc
   // Selection exports retain other nodes in the table but narrow the roots.
   const reachable = new Set<string>(), pending = doc.pages.flatMap(p => p.children)
   while (pending.length) {
@@ -92,7 +93,7 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.id] = {...nodes[op.id], mask:false, maskType:undefined, maskChain:undefined}
     } else {
       const alpha = nodes[op.id]
-      nodes[op.id] = {...alpha, visible:true, maskChain:undefined,
+      nodes[op.id] = {...alpha, visible: alpha.visible || !!alpha.sketchFade?.enabled, maskChain:undefined,
         opacity:alpha.sketchFade?.enabled ? 1 : alpha.opacity}
     }
   }

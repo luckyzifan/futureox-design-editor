@@ -90,9 +90,7 @@ pub fn encode_pdf_vector(
 ) -> Result<Vec<u8>, String> {
     // Engine already supplies the resolved graph. The free writer can
     // also receive an authored document with ordered Sketch masks.
-    if doc.nodes.values().any(|n| {
-        crate::sketch_masks::starts(n) || n.blend != "normal" && crate::sketch_fade::active(n)
-    }) {
+    if crate::sketch_masks::document_needs_resolve(doc) {
         doc.validate()?;
         let mut scene = doc.clone();
         crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
@@ -167,9 +165,7 @@ pub fn encode_pdf_vector_pages(
     doc: &Document,
     pages: &[PdfBookPageSpec],
 ) -> Result<Vec<u8>, String> {
-    if doc.nodes.values().any(|n| {
-        crate::sketch_masks::starts(n) || n.blend != "normal" && crate::sketch_fade::active(n)
-    }) {
+    if crate::sketch_masks::document_needs_resolve(doc) {
         doc.validate()?;
         let mut scene = doc.clone();
         crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
@@ -508,9 +504,8 @@ fn visit_siblings(
                 .skip(index + 1)
                 .find(|(_, child)| {
                     doc.nodes.get(*child).is_some_and(|next| {
-                        next.visible
-                            && (next.mask
-                                || next.mask_chain == Some(crate::scene::MaskChain::Break))
+                        next.mask_chain == Some(crate::scene::MaskChain::Break)
+                            || crate::sketch_masks::active(next)
                     })
                 })
                 .map_or(children.len(), |(at, _)| at);
@@ -544,16 +539,17 @@ fn visit_siblings(
                         });
                     }
                 }
-                if let Some([x0, y0, x1, y1]) = union.filter(|area| area[2] > area[0] && area[3] > area[1]) {
-                    let bounds = format!(
-                        "{} {} {} {}",
-                        num(x0)?,
-                        num(y0)?,
-                        num(x1)?,
-                        num(y1)?
-                    );
+                if let Some([x0, y0, x1, y1]) =
+                    union.filter(|area| area[2] > area[0] && area[3] > area[1])
+                {
+                    let bounds = format!("{} {} {} {}", num(x0)?, num(y0)?, num(x1)?, num(y1)?);
                     let alpha = fade::capture(pdf, &bounds, |pdf| {
-                        visit_node(pdf, settings, fonts, doc, node, 1.)
+                        if node.mask_type.as_deref() == Some("outline") && node.children.is_empty()
+                        {
+                            visit_node(pdf, settings, fonts, doc, &node.mask_geometry(false), 1.)
+                        } else {
+                            visit_node(pdf, settings, fonts, doc, node, 1.)
+                        }
                     })?;
                     let source = fade::capture(pdf, &bounds, |pdf| {
                         visit_siblings(pdf, settings, fonts, doc, masked, 1.)
@@ -581,6 +577,7 @@ fn visit_siblings(
         if node.kind == "group"
             && let Some(mask) = node.children.first().and_then(|id| doc.nodes.get(id))
             && mask.mask
+            && mask.visible
         {
             // Recognize only kernel-owned intervals. An alpha mask is
             // their first child. A shape's own paint precedes its clip.
@@ -2548,7 +2545,11 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
         let mut out = image::RgbaImage::new(image.width(), image.height());
         for (dst, src) in out.pixels_mut().zip(image.pixels()) {
             for channel in 0..4 {
-                let value = f64::from(if channel == 3 { src[channel] } else { src[channel].clamp(0., 1.) });
+                let value = f64::from(if channel == 3 {
+                    src[channel]
+                } else {
+                    src[channel].clamp(0., 1.)
+                });
                 dst[channel] = (value * 255. + 0.5).clamp(0., 255.) as u8;
             }
         }

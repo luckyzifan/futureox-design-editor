@@ -2113,25 +2113,30 @@ pub(super) fn export_prepared_layer(
                 "ignoreLayout":sizing.absolute,"preserveSpaceWhenHidden":false}),
             );
         }
-        // Sketch 2026.3 stack items expose optional per-axis min/max bounds at
-        // the layer level. Its size object carries both axes; an unconstrained
-        // axis uses the model's neutral floor/ceiling, which round-trips to the
-        // same editable value without changing layout.
+        // Sketch 2026.3+ stack items expose optional per-axis min/max bounds at
+        // the layer level. Unconstrained axes are omitted so Sketch's native
+        // inspector never displays synthetic 0.01 or 1e7 bounds.
         if has_sizing_limits && !has_modern_field("minSize") && !has_modern_field("maxSize") {
-            layer.insert(
-                "minSize".into(),
-                json!({
-                    "width": sizing.min_width.max(0.01),
-                    "height": sizing.min_height.max(0.01),
-                }),
-            );
-            layer.insert(
-                "maxSize".into(),
-                json!({
-                    "width": sizing.max_width.min(1e7),
-                    "height": sizing.max_height.min(1e7),
-                }),
-            );
+            let mut min_obj = Map::new();
+            if sizing.min_width > 0.01 {
+                min_obj.insert("width".into(), json!(sizing.min_width));
+            }
+            if sizing.min_height > 0.01 {
+                min_obj.insert("height".into(), json!(sizing.min_height));
+            }
+            if !min_obj.is_empty() {
+                layer.insert("minSize".into(), Value::Object(min_obj));
+            }
+            let mut max_obj = Map::new();
+            if sizing.max_width < 1e7 {
+                max_obj.insert("width".into(), json!(sizing.max_width));
+            }
+            if sizing.max_height < 1e7 {
+                max_obj.insert("height".into(), json!(sizing.max_height));
+            }
+            if !max_obj.is_empty() {
+                layer.insert("maxSize".into(), Value::Object(max_obj));
+            }
         }
         // Sketch 2025 modern layout fields return verbatim under their
         // original archived spelling (plain/`_`/`__`), overriding the
@@ -2153,12 +2158,7 @@ pub(super) fn export_prepared_layer(
                     && key.ends_with("Sizing")
                     && value.as_u64() == Some(1)
                     && current != crate::layout::SizeMode::Fixed;
-                if key == "flexItem"
-                    && value.is_object()
-                    && (modeled.contains(spelling)
-                        || sizing.absolute
-                        || sizing.align_self.is_some())
-                {
+                if key == "flexItem" && value.is_object() {
                     value["ignoreLayout"] = json!(sizing.absolute);
                     let align_code = match sizing.align_self {
                         Some(crate::layout::Align::Start) => 0,
@@ -2691,10 +2691,12 @@ pub(super) fn export_prepared_layer(
                 // Open shapePaths still write their own isClosed below.
                 layer.insert("isClosed".into(), json!(true));
                 layer.insert("needsConversion".into(), json!(false));
+                if n.radii != [0.; 4] || n.smoothing > 0. {
+                    layer.insert("hasConvertedToNewRoundCorners".into(), json!(true));
+                }
                 if n.smoothing > 0. {
                     layer.insert("pointRadiusBehaviour".into(), json!(2));
                     layer.insert("pointsRadiusBehaviour".into(), json!(1));
-                    layer.insert("hasConvertedToNewRoundCorners".into(), json!(true));
                 }
             }
             "artboard" | "symbolMaster" => {
@@ -3051,8 +3053,7 @@ pub(super) fn export_prepared_layer(
                                 .ok(),
                             None => Some(master.effects.clone()),
                         };
-                        let (Some(fills), Some(strokes), Some(effects)) =
-                            (fills, strokes, effects)
+                        let (Some(fills), Some(strokes), Some(effects)) = (fills, strokes, effects)
                         else {
                             note_lossy(&mut lossy, "component-overrides-in-userInfo");
                             continue;
@@ -3144,10 +3145,9 @@ pub(super) fn export_prepared_layer(
                                 .get(id)
                                 .unwrap_or(&property.default_value);
                             let (suffix, native) = match property.kind {
-                                crate::components::PropertyKind::Boolean => (
-                                    "isVisible",
-                                    Some(json!(value.as_bool().unwrap_or(false))),
-                                ),
+                                crate::components::PropertyKind::Boolean => {
+                                    ("isVisible", Some(json!(value.as_bool().unwrap_or(false))))
+                                }
                                 crate::components::PropertyKind::InstanceSwap => (
                                     "symbolID",
                                     value
@@ -3160,8 +3160,8 @@ pub(super) fn export_prepared_layer(
                                 note_lossy(&mut lossy, "component-property-value-in-userInfo");
                                 continue;
                             };
-                            for target in std::iter::once(&property.target_key)
-                                .chain(&property.also_targets)
+                            for target in
+                                std::iter::once(&property.target_key).chain(&property.also_targets)
                             {
                                 let Some(native_path) = exported_override_path(
                                     doc,
@@ -3272,13 +3272,19 @@ pub(super) fn export_prepared_layer(
                 if class == "star" {
                     layer.insert("radius".into(), json!(n.inner_radius));
                 }
-                let full_circle = n.arc.as_ref().is_some_and(|arc| arc.inner_radius == 0.
-                    && arc.sweep_angle.abs() == std::f64::consts::TAU);
+                let full_circle = n.arc.as_ref().is_some_and(|arc| {
+                    arc.inner_radius == 0. && arc.sweep_angle.abs() == std::f64::consts::TAU
+                });
                 if n.arc.is_some() && !(class == "oval" && full_circle) {
-                    return Err(Error::Unsupported("Sketch parametric arc export requires an explicit vector conversion".into()));
+                    return Err(Error::Unsupported(
+                        "Sketch parametric arc export requires an explicit vector conversion"
+                            .into(),
+                    ));
                 }
                 if n.corner_radius != 0. && class == "oval" {
-                    return Err(Error::Unsupported("Sketch rounded oval export requires an explicit vector conversion".into()));
+                    return Err(Error::Unsupported(
+                        "Sketch rounded oval export requires an explicit vector conversion".into(),
+                    ));
                 }
                 let points: Vec<Value> = if class == "oval" {
                     let k = 0.5522847498307936 / 2.;
@@ -4168,10 +4174,9 @@ pub(super) fn export_prepared_layer(
                     layer.insert("clippingMaskMode".into(), json!(1));
                 }
                 Some("luminance") => {
-                    // Sketch has no native luminance mask. Keep the layer as a
-                    // shape mask and report the conversion instead of silently
-                    // changing its semantics.
-                    note_lossy(&mut lossy, "luminance-mask->shape-mask");
+                    return Err(Error::Unsupported(
+                        "Sketch export cannot preserve Luminance masks; save native FD/FIG to retain editability, or export PNG/SVG/PDF for visual output".into(),
+                    ));
                 }
                 _ => {}
             }
@@ -4377,8 +4382,7 @@ pub(super) fn export_prepared_layer(
         if let Some(binding) = &n.sketch_data {
             user_info.insert(
                 "sketchData".into(),
-                serde_json::to_value(binding.as_ref())
-                    .map_err(|e| Error::Io(e.to_string()))?,
+                serde_json::to_value(binding.as_ref()).map_err(|e| Error::Io(e.to_string()))?,
             );
         }
         if !lossy.is_empty() {
@@ -4424,7 +4428,8 @@ pub(super) fn export_prepared_layer(
         // After swatches and adaptable colors, style.fills[0] is final.
         // Figma Desktop reads the artboard background fields, not this fill.
         if class == "artboard"
-            && let Some(color) = super::sketch_styles::sketch_first_enabled_artboard_background(layer.get("style"))
+            && let Some(color) =
+                super::sketch_styles::sketch_first_enabled_artboard_background(layer.get("style"))
         {
             layer.insert("hasBackgroundColor".into(), json!(true));
             layer.insert("backgroundColor".into(), color);
@@ -4716,6 +4721,8 @@ pub(super) fn sketch_layer_edit(
         // A layer-only source patch cannot update the parent catalog and
         // the master's ID references atomically. Use full archive export.
         Some("variants")
+    } else if old.mask_type != next.mask_type && next.mask_type.as_deref() == Some("luminance") {
+        Some("maskType")
     } else if old.export_settings != next.export_settings {
         // Full archive round trips retain settings; source-edit admission is stricter.
         Some("exportSettings")
@@ -4855,6 +4862,8 @@ fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Re
         Some("textPath")
     } else if node.path_offset != 0. {
         Some("pathOffset")
+    } else if node.mask_type.as_deref() == Some("luminance") {
+        Some("maskType")
     } else if unsupported_preset {
         Some("exportSettings")
     } else {
@@ -5458,6 +5467,15 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
             node.id
         )));
     }
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.mask && n.mask_type.as_deref() == Some("luminance"))
+    {
+        return Err(Error::Unsupported(
+            "Sketch export cannot preserve Luminance masks; save native FD/FIG to retain editability, or export PNG/SVG/PDF for visual output".into(),
+        ));
+    }
     if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
         return Err(Error::Unsupported(format!(
             "Sketch cannot preserve non-destructive repeated transforms on layer `{}`; save native FD/JSON to retain editability, or export PNG/SVG/PDF for visual output",
@@ -5882,8 +5900,7 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                 .sketch_datasets
                 .values()
                 .map(|dataset| {
-                    serde_json::to_value(dataset.as_ref())
-                        .map_err(|e| Error::Io(e.to_string()))
+                    serde_json::to_value(dataset.as_ref()).map_err(|e| Error::Io(e.to_string()))
                 })
                 .collect::<Result<Vec<_>>>()?;
             kernel_info.insert("sketchDatasets".into(), Value::Array(datasets));

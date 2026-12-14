@@ -1,9 +1,9 @@
 //! Responsive layout in document space. Shared by native rendering and WASM editing.
 use crate::{
     constraint_projection::{self, ConstraintOpcode},
-    text_model::TextMetrics,
     math::Transform,
     scene::{Document, Node},
+    text_model::TextMetrics,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,8 +147,9 @@ impl Default for Layout {
 }
 impl Layout {
     pub(crate) fn reverses_flow(&self) -> bool {
-        self.stacking_order
-            .map_or(self.reverse_flow, |order| order == StackingOrder::FirstOnTop)
+        self.stacking_order.map_or(self.reverse_flow, |order| {
+            order == StackingOrder::FirstOnTop
+        })
     }
     pub(crate) fn has_grid_tracks(&self) -> bool {
         !self.grid_columns.is_empty() || !self.grid_rows.is_empty()
@@ -198,8 +199,10 @@ impl Default for Sizing {
 }
 impl Sizing {
     pub(crate) fn has_relative_sizing(&self) -> bool {
-        self.width_ratio.is_some() || self.height_ratio.is_some()
-            || self.width == SizeMode::Relative || self.height == SizeMode::Relative
+        self.width_ratio.is_some()
+            || self.height_ratio.is_some()
+            || self.width == SizeMode::Relative
+            || self.height == SizeMode::Relative
     }
     pub(crate) fn has_grid_placement(&self) -> bool {
         self.column_start.is_some() || self.row_start.is_some()
@@ -221,7 +224,8 @@ impl Node {
         let valid = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
         if let Some(l) = &self.layout
             && (!matches!(self.kind.as_str(), "frame" | "group" | "section")
-                || l.justify == Align::Baseline || (l.align == Align::Baseline && l.mode != Flow::Horizontal)
+                || l.justify == Align::Baseline
+                || (l.align == Align::Baseline && l.mode != Flow::Horizontal)
                 || !valid(l.gap, -1e5, 1e5)
                 || !valid(l.line_gap, -1e5, 1e5)
                 || l.padding.iter().any(|v| !valid(*v, 0., 1e5))
@@ -233,14 +237,23 @@ impl Node {
                 || l.grid_rows.iter().any(|t| !t.is_valid())
                 || l.align_content
                     .is_some_and(|ac| !l.wrap || ac != Align::SpaceBetween)
-                || l.sketch_wrap_alignment.is_some_and(|ac| !matches!(ac,
-                    Align::Start | Align::Center | Align::End | Align::SpaceBetween
-                    | Align::SpaceAround | Align::SpaceEvenly)))
+                || l.sketch_wrap_alignment.is_some_and(|ac| {
+                    !matches!(
+                        ac,
+                        Align::Start
+                            | Align::Center
+                            | Align::End
+                            | Align::SpaceBetween
+                            | Align::SpaceAround
+                            | Align::SpaceEvenly
+                    )
+                }))
         {
             return Err("Invalid auto layout configuration".into());
         }
         if let Some(s) = &self.sizing {
-            if s.align_self == Some(Align::Baseline) || !valid(s.min_width, 0.01, 1e7)
+            if s.align_self == Some(Align::Baseline)
+                || !valid(s.min_width, 0.01, 1e7)
                 || !valid(s.min_height, 0.01, 1e7)
                 || !valid(s.max_width, s.min_width, 1e7)
                 || !valid(s.max_height, s.min_height, 1e7)
@@ -348,19 +361,20 @@ fn size_text_cached<F: TextMetrics>(
     if n.kind != "text" || (s.width != SizeMode::Hug && s.height != SizeMode::Hug) {
         return Ok(false);
     }
-    let measure_cached = |node: &Node,
-                          constraint: Option<f64>,
-                          cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>|
-     -> Result<(f64, f64), String> {
-        let key = (node.id.clone(), constraint.map(f64::to_bits));
-        if let Some(&dims) = cache.get(&key) {
-            return Ok(dims);
-        }
-        let measured = fonts.measure_text(node, constraint)?;
-        let dims = (measured.width, measured.height);
-        cache.insert(key, dims);
-        Ok(dims)
-    };
+    let measure_cached =
+        |node: &Node,
+         constraint: Option<f64>,
+         cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>|
+         -> Result<(f64, f64), String> {
+            let key = (node.id.clone(), constraint.map(f64::to_bits));
+            if let Some(&dims) = cache.get(&key) {
+                return Ok(dims);
+            }
+            let measured = fonts.measure_text(node, constraint)?;
+            let dims = (measured.width, measured.height);
+            cache.insert(key, dims);
+            Ok(dims)
+        };
     let vertical = n
         .text_style
         .as_ref()
@@ -482,17 +496,37 @@ fn metrics(n: &Node, border: [f64; 4]) -> [f64; 4] {
 // when reserving its place in the line, like the other stack size modes.
 fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Option<(f64, f64)> {
     let s = n.sizing.as_ref()?;
-    let (ratio, min, max, a, b, other, local_border) = if axis == 0 && s.width == SizeMode::Relative {
-        (s.width_ratio?, s.min_width, s.max_width, n.transform.0[0], n.transform.0[2], n.height, border[3] + border[1])
+    let (ratio, min, max, a, b, other, local_border) = if axis == 0 && s.width == SizeMode::Relative
+    {
+        (
+            s.width_ratio?,
+            s.min_width,
+            s.max_width,
+            n.transform.0[0],
+            n.transform.0[2],
+            n.height,
+            border[3] + border[1],
+        )
     } else if axis == 1 && s.height == SizeMode::Relative {
-        (s.height_ratio?, s.min_height, s.max_height, n.transform.0[3], n.transform.0[1], n.width, border[0] + border[2])
+        (
+            s.height_ratio?,
+            s.min_height,
+            s.max_height,
+            n.transform.0[3],
+            n.transform.0[1],
+            n.width,
+            border[0] + border[2],
+        )
     } else {
         return None;
     };
     // The ratio covers the whole layout box, while the stored size is the
     // content dimension the inspector and renderer use.
     let size = (available * ratio - local_border).clamp(min, max);
-    Some((size, a.abs() * size + b.abs() * other + projected_outset_span(n, border)[axis]))
+    Some((
+        size,
+        a.abs() * size + b.abs() * other + projected_outset_span(n, border)[axis],
+    ))
 }
 fn resize_axis(n: &mut Node, axis: usize, size: f64) {
     if axis == 0 {
@@ -529,7 +563,11 @@ fn mode(s: &Sizing, axis: usize) -> SizeMode {
 fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
     let s = n.sizing_value();
     let (scale, cross, outset) = axis_projection(n, axis, border);
-    let (min, max) = if axis == 0 { (s.min_width, s.max_width) } else { (s.min_height, s.max_height) };
+    let (min, max) = if axis == 0 {
+        (s.min_width, s.max_width)
+    } else {
+        (s.min_height, s.max_height)
+    };
     (scale * min + cross + outset, scale * max + cross + outset)
 }
 const SPACE_BETWEEN_NEGATIVE_GAP_CLAMP: bool = true;
@@ -652,11 +690,13 @@ fn fill_sizes(
         // A minimum constrains a child's share without giving it a head start.
         // If clamping overspends the line, freeze minima; if it underspends,
         // freeze maxima. The other side may become unconstrained on the next pass.
-        let violation: f64 = active.iter()
+        let violation: f64 = active
+            .iter()
             .map(|&(_, min, max)| share.clamp(min, max) - share)
             .sum();
         active.retain(|&(i, min, max)| {
-            if violation == 0. || (violation > 0. && share < min) || (violation < 0. && share > max) {
+            if violation == 0. || (violation > 0. && share < min) || (violation < 0. && share > max)
+            {
                 let size = share.clamp(min, max);
                 sizes[i] += size;
                 remaining -= size;
@@ -675,21 +715,32 @@ fn enforce_stack_layout_invariants(
 ) -> Result<(), String> {
     enforce_node_layout_invariants(&doc.nodes, frame, children_before)
 }
-fn enforce_node_layout_invariants(nodes: &crate::scene::DocumentNodes, frame: &str, children_before: &[String]) -> Result<(), String> {
+fn enforce_node_layout_invariants(
+    nodes: &crate::scene::DocumentNodes,
+    frame: &str,
+    children_before: &[String],
+) -> Result<(), String> {
     let violation = |what: &str| Err(format!("Stack layout invariant violated: {what}"));
     let f = &nodes[frame];
     if f.children != children_before {
         return violation("child order must stay stable across a solve");
     }
-    if ![f.width, f.height].iter().all(|v| v.is_finite() && *v >= 0.) {
+    if ![f.width, f.height]
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.)
+    {
         return violation("container size must stay finite and non-negative");
     }
     for id in children_before {
         let n = &nodes[id];
-        if ![n.width, n.height].iter().all(|v| v.is_finite() && *v >= 0.)
+        if ![n.width, n.height]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.)
             || n.transform.0.iter().any(|v| !v.is_finite())
         {
-            return violation(&format!("child {id} must keep finite non-negative geometry"));
+            return violation(&format!(
+                "child {id} must keep finite non-negative geometry"
+            ));
         }
     }
     Ok(())
@@ -725,7 +776,12 @@ fn first_text_baseline_local<F: TextMetrics>(
     Ok(None)
 }
 
-fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&F>) -> Result<(), String> {
+fn flex<F: TextMetrics>(
+    doc: &mut Document,
+    id: &str,
+    l: &Layout,
+    fonts: Option<&F>,
+) -> Result<(), String> {
     let children_before = doc.nodes[id].children.clone();
     let n = &doc.nodes[id];
     let axis = usize::from(l.mode == Flow::Vertical);
@@ -738,7 +794,10 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         .filter(|id| {
             let c = &doc.nodes[*id];
             let sizing = c.sizing_value();
-            let included = !sizing.absolute && (c.visible || crate::interop::sketch_reserves_space(doc, c));
+            let out_of_flow_mask = c.mask && c.mask_type.as_deref() != Some("shape");
+            let included = !sizing.absolute
+                && !out_of_flow_mask
+                && (c.visible || crate::interop::sketch_reserves_space(doc, c));
             relative_axes[0] |= included && sizing.width == SizeMode::Relative;
             relative_axes[1] |= included && sizing.height == SizeMode::Relative;
             included
@@ -754,10 +813,12 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         [0.; 4]
     };
     let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
-        ids.iter().filter_map(|id| {
-            let border = border_outset_sides(&doc.nodes[id]);
-            border.iter().any(|&v| v > 0.).then(|| (id.clone(), border))
-        }).collect()
+        ids.iter()
+            .filter_map(|id| {
+                let border = border_outset_sides(&doc.nodes[id]);
+                border.iter().any(|&v| v > 0.).then(|| (id.clone(), border))
+            })
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -784,10 +845,16 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
     let pad_end = [l.padding[1] + inset[1], l.padding[2] + inset[2]];
     if relative_axes[cross] {
         let parent = &doc.nodes[id];
-        let cross_size = if cross == 0 { parent.width } else { parent.height };
+        let cross_size = if cross == 0 {
+            parent.width
+        } else {
+            parent.height
+        };
         let capacity = (cross_size - pad_start[cross] - pad_end[cross]).max(0.);
         for child in &ids {
-            if let Some((size, _)) = relative_size(&doc.nodes[child], cross, capacity, outset(child)) {
+            if let Some((size, _)) =
+                relative_size(&doc.nodes[child], cross, capacity, outset(child))
+            {
                 resize_axis(doc.nodes.get_mut(child).unwrap(), cross, size);
             }
         }
@@ -806,7 +873,8 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         let natural = if mode(&c.sizing_value(), axis) == SizeMode::Fill {
             limits(c, axis, border).0
         } else {
-            relative_size(c, axis, capacity, border).map_or_else(|| metrics(c, border)[axis + 2], |(_, extent)| extent)
+            relative_size(c, axis, capacity, border)
+                .map_or_else(|| metrics(c, border)[axis + 2], |(_, extent)| extent)
         };
         let row = lines.last_mut().unwrap();
         if l.wrap && !row.is_empty() && used + l.gap + natural > capacity + 1e-7 {
@@ -855,11 +923,18 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         let sizes = fill_sizes(&doc.nodes, line, axis, capacity, l.gap, outset);
         for (child, extent) in line.iter().zip(sizes) {
             if mode(&doc.nodes[child].sizing_value(), axis) == SizeMode::Fill {
-                fit_axis(doc.nodes.get_mut(child).unwrap(), axis, extent, outset(child));
+                fit_axis(
+                    doc.nodes.get_mut(child).unwrap(),
+                    axis,
+                    extent,
+                    outset(child),
+                );
             }
         }
     }
-    let sketch_lines = l.sketch_wrap_alignment.filter(|_| l.wrap && l.align_content.is_none());
+    let sketch_lines = l
+        .sketch_wrap_alignment
+        .filter(|_| l.wrap && l.align_content.is_none());
     let fill_lines: Vec<bool> = lines
         .iter()
         .map(|line| {
@@ -980,7 +1055,10 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
         (0., l.line_gap)
     } else if l.align_content == Some(Align::SpaceBetween) {
         let sum: f64 = line_cross.iter().sum();
-        (0., (cross_capacity - sum).max(0.) / (lines.len() - 1) as f64)
+        (
+            0.,
+            (cross_capacity - sum).max(0.) / (lines.len() - 1) as f64,
+        )
     } else {
         (l.align.overflow_offset(free), l.line_gap)
     };
@@ -1005,7 +1083,9 @@ fn flex<F: TextMetrics>(doc: &mut Document, id: &str, l: &Layout, fonts: Option<
             let s = c.sizing_value();
             let align = s.align_self.unwrap_or(l.align);
             let cross_mode = mode(&s, cross);
-            if cross_mode == SizeMode::Fill || (align == Align::Stretch && cross_mode != SizeMode::Relative) {
+            if cross_mode == SizeMode::Fill
+                || (align == Align::Stretch && cross_mode != SizeMode::Relative)
+            {
                 fit_axis(c, cross, span, border)
             }
             let m = metrics(c, border);
@@ -1042,8 +1122,12 @@ pub fn grid_tracks(doc: &Document, id: &str) -> Result<(Vec<f64>, Vec<f64>), Str
     // Grid tracks consume only this frame and its direct children. Keep the
     // original full admission above, but never clone unrelated islands merely
     // to answer a read-only overlay query.
-    let mut nodes = n.children.iter().chain(std::iter::once(&n.id))
-        .map(|id| (id.clone(), doc.nodes[id].clone())).collect();
+    let mut nodes = n
+        .children
+        .iter()
+        .chain(std::iter::once(&n.id))
+        .map(|id| (id.clone(), doc.nodes[id].clone()))
+        .collect();
     grid_node_tracks(&mut nodes, id, &layout)
 }
 
@@ -1055,17 +1139,33 @@ pub(crate) fn projected_grid_tracks(
     id: &str,
 ) -> Result<(Vec<f64>, Vec<f64>, Layout), String> {
     let frame = nodes.get(id).ok_or("Grid frame missing")?;
-    let layout = frame.layout.as_deref().filter(|l| l.mode == Flow::Grid)
-        .ok_or("Not a grid frame")?.clone();
-    let children: std::collections::BTreeSet<_> = frame.children.iter().map(String::as_str).collect();
-    if children.len() != frame.children.len() || children.len() + 1 != nodes.len() ||
-        children.contains(id) || children.iter().any(|child| nodes.get(*child).is_none()) {
+    let layout = frame
+        .layout
+        .as_deref()
+        .filter(|l| l.mode == Flow::Grid)
+        .ok_or("Not a grid frame")?
+        .clone();
+    let children: std::collections::BTreeSet<_> =
+        frame.children.iter().map(String::as_str).collect();
+    if children.len() != frame.children.len()
+        || children.len() + 1 != nodes.len()
+        || children.contains(id)
+        || children.iter().any(|child| nodes.get(*child).is_none())
+    {
         return Err("Invalid grid projection".into());
     }
     for (key, node) in nodes.iter() {
-        if key != &node.id || (key != id && !node.children.is_empty()) ||
-            [node.width, node.height].iter().any(|n| !n.is_finite() || !(0. ..=1e7).contains(n)) ||
-            node.transform.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+        if key != &node.id
+            || (key != id && !node.children.is_empty())
+            || [node.width, node.height]
+                .iter()
+                .any(|n| !n.is_finite() || !(0. ..=1e7).contains(n))
+            || node
+                .transform
+                .0
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1e7)
+        {
             return Err("Invalid grid projection geometry".into());
         }
         node.validate_layout()?;
@@ -1074,13 +1174,26 @@ pub(crate) fn projected_grid_tracks(
     Ok((columns, rows, layout))
 }
 
-fn grid_with_tracks(doc: &mut Document, id: &str, l: &Layout) -> Result<(Vec<f64>, Vec<f64>), String> {
+fn grid_with_tracks(
+    doc: &mut Document,
+    id: &str,
+    l: &Layout,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
     grid_node_tracks(&mut doc.nodes, id, l)
 }
-fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layout) -> Result<(Vec<f64>, Vec<f64>), String> {
-    if !l.has_grid_tracks() && nodes[id].children.iter().all(|child| {
-        !nodes[child].sizing.as_ref().is_some_and(Sizing::has_grid_placement)
-    }) {
+fn grid_node_tracks(
+    nodes: &mut crate::scene::DocumentNodes,
+    id: &str,
+    l: &Layout,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if !l.has_grid_tracks()
+        && nodes[id].children.iter().all(|child| {
+            !nodes[child]
+                .sizing
+                .as_ref()
+                .is_some_and(Sizing::has_grid_placement)
+        })
+    {
         return uniform_grid_tracks(nodes, id, l);
     }
     let children_before = nodes[id].children.clone();
@@ -1090,7 +1203,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .iter()
         .filter(|id| {
             let n = &nodes[*id];
-            n.visible && !n.sizing_value().absolute
+            let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
+            n.visible && !n.sizing_value().absolute && !out_of_flow_mask
         })
         .cloned()
         .collect();
@@ -1110,7 +1224,10 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
     // for a full-row span.
     let mask = |col: usize, span: usize| (u64::MAX >> (64 - span)) << col;
     let is_free = |occupied: &[u64], row: usize, col: usize, rows: usize, span: usize| {
-        col + span <= cols_count && occupied[row..row + rows].iter().all(|bits| bits & mask(col, span) == 0)
+        col + span <= cols_count
+            && occupied[row..row + rows]
+                .iter()
+                .all(|bits| bits & mask(col, span) == 0)
     };
     let mark_occupied = |occupied: &mut [u64], row: usize, col: usize, rows: usize, span: usize| {
         for bits in &mut occupied[row..row + rows] {
@@ -1243,10 +1360,15 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         l.padding[3] + inset[3],
     ];
     let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
-        ids.iter().filter_map(|child| {
-            let border = border_outset_sides(&nodes[child]);
-            border.iter().any(|&v| v > 0.).then(|| (child.clone(), border))
-        }).collect()
+        ids.iter()
+            .filter_map(|child| {
+                let border = border_outset_sides(&nodes[child]);
+                border
+                    .iter()
+                    .any(|&v| v > 0.)
+                    .then(|| (child.clone(), border))
+            })
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -1267,7 +1389,9 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
     }
     if sizing.height == SizeMode::Hug
         && (l.fill_rows
-            || row_tracks.iter().any(|t| matches!(t, GridTrack::Flex { .. }))
+            || row_tracks
+                .iter()
+                .any(|t| matches!(t, GridTrack::Flex { .. }))
             || slots.iter().any(|(c_id, row, _, span, _)| {
                 nodes[c_id].sizing_value().height == SizeMode::Fill
                     && row_tracks[*row..*row + *span]
@@ -1288,7 +1412,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .collect();
     for (c_id, _, col, _, span) in &slots {
         if *span == 1 && matches!(col_tracks[*col], GridTrack::Hug) {
-            col_widths[*col] = col_widths[*col].max(grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)));
+            col_widths[*col] =
+                col_widths[*col].max(grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)));
         }
     }
     for (c_id, _, col, _, span) in &slots {
@@ -1301,9 +1426,11 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                 .filter(|&c| matches!(col_tracks[c], GridTrack::Hug))
                 .collect();
             if !hug_cols.is_empty() {
-                let current: f64 = col_widths[*col..*col + *span].iter().sum::<f64>()
-                    + l.gap * (*span - 1) as f64;
-                let deficit = (grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - current).max(0.) / hug_cols.len() as f64;
+                let current: f64 =
+                    col_widths[*col..*col + *span].iter().sum::<f64>() + l.gap * (*span - 1) as f64;
+                let deficit = (grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - current)
+                    .max(0.)
+                    / hug_cols.len() as f64;
                 for c in hug_cols {
                     col_widths[c] += deficit;
                 }
@@ -1315,14 +1442,22 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         for (c_id, _, col, _, span) in &slots {
             let fr_sum: f64 = col_tracks[*col..*col + *span]
                 .iter()
-                .map(|t| if let GridTrack::Flex { value } = *t { value } else { 0. })
+                .map(|t| {
+                    if let GridTrack::Flex { value } = *t {
+                        value
+                    } else {
+                        0.
+                    }
+                })
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (*col..*col + *span)
                     .filter(|&c| !matches!(col_tracks[c], GridTrack::Flex { .. }))
                     .map(|c| col_widths[c])
                     .sum();
-                let need = ((grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - l.gap * (*span - 1) as f64 - non_fr)
+                let need = ((grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id))
+                    - l.gap * (*span - 1) as f64
+                    - non_fr)
                     / fr_sum)
                     .max(0.);
                 unit_fr = unit_fr.max(need);
@@ -1333,16 +1468,20 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                 col_widths[c] = unit_fr * value;
             }
         }
-        let total_w = col_widths.iter().sum::<f64>()
-            + l.gap * (cols_count - 1) as f64
-            + pad[1]
-            + pad[3];
+        let total_w =
+            col_widths.iter().sum::<f64>() + l.gap * (cols_count - 1) as f64 + pad[1] + pad[3];
         let p = nodes.get_mut(id).unwrap();
         resize(p, total_w, p.height);
     } else {
         let total_fr: f64 = col_tracks
             .iter()
-            .map(|t| if let GridTrack::Flex { value } = *t { value } else { 0. })
+            .map(|t| {
+                if let GridTrack::Flex { value } = *t {
+                    value
+                } else {
+                    0.
+                }
+            })
             .sum();
         if total_fr > 0. {
             let fixed_hug_sum: f64 = col_widths.iter().sum();
@@ -1379,7 +1518,8 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .collect();
     for (child, row, _, span, _) in &slots {
         if *span == 1 && matches!(row_tracks[*row], GridTrack::Hug) {
-            heights[*row] = heights[*row].max(grid_intrinsic_extent(&nodes[child], 1, outset(child)));
+            heights[*row] =
+                heights[*row].max(grid_intrinsic_extent(&nodes[child], 1, outset(child)));
         }
     }
     for (child, row, _, span, _) in &slots {
@@ -1394,8 +1534,9 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
             if !hug_rows.is_empty() {
                 let current: f64 = heights[*row..*row + *span].iter().sum::<f64>()
                     + l.line_gap * (*span - 1) as f64;
-                let deficit =
-                    (grid_intrinsic_extent(&nodes[child], 1, outset(child)) - current).max(0.) / hug_rows.len() as f64;
+                let deficit = (grid_intrinsic_extent(&nodes[child], 1, outset(child)) - current)
+                    .max(0.)
+                    / hug_rows.len() as f64;
                 for r in hug_rows {
                     heights[r] += deficit;
                 }
@@ -1407,7 +1548,13 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         for (child, row, _, span, _) in &slots {
             let fr_sum: f64 = row_tracks[*row..*row + *span]
                 .iter()
-                .map(|t| if let GridTrack::Flex { value } = *t { value } else { 0. })
+                .map(|t| {
+                    if let GridTrack::Flex { value } = *t {
+                        value
+                    } else {
+                        0.
+                    }
+                })
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (*row..*row + *span)
@@ -1436,19 +1583,22 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
     } else {
         let total_row_fr: f64 = row_tracks
             .iter()
-            .map(|t| if let GridTrack::Flex { value } = *t { value } else { 0. })
+            .map(|t| {
+                if let GridTrack::Flex { value } = *t {
+                    value
+                } else {
+                    0.
+                }
+            })
             .sum();
         if total_row_fr > 0. && rows > 0 {
             let non_flex_h: f64 = (0..rows)
                 .filter(|&r| !matches!(row_tracks[r], GridTrack::Flex { .. }))
                 .map(|r| heights[r])
                 .sum();
-            let avail_h = (nodes[id].height
-                - pad[0]
-                - pad[2]
-                - l.line_gap * (rows - 1) as f64
-                - non_flex_h)
-                .max(0.);
+            let avail_h =
+                (nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64 - non_flex_h)
+                    .max(0.);
             for (r, track) in row_tracks.iter().enumerate() {
                 if let GridTrack::Flex { value } = *track {
                     heights[r] = avail_h * (value / total_row_fr);
@@ -1488,8 +1638,16 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
 // resolved size back into hug measurement makes spanning tracks ratchet.
 fn grid_intrinsic_extent(node: &Node, axis: usize, border: [f64; 4]) -> f64 {
     let sizing = node.sizing_value();
-    let w = if sizing.width == SizeMode::Fill { sizing.min_width } else { node.width };
-    let h = if sizing.height == SizeMode::Fill { sizing.min_height } else { node.height };
+    let w = if sizing.width == SizeMode::Fill {
+        sizing.min_width
+    } else {
+        node.width
+    };
+    let h = if sizing.height == SizeMode::Fill {
+        sizing.min_height
+    } else {
+        node.height
+    };
     let [a, b, c, d, _, _] = node.transform.0;
     let bh = border[3] + border[1];
     let bv = border[0] + border[2];
@@ -1502,21 +1660,29 @@ fn grid_intrinsic_extent(node: &Node, axis: usize, border: [f64; 4]) -> f64 {
 
 fn track_offsets(sizes: &[f64]) -> Vec<f64> {
     let mut offset = -0.0;
-    sizes.iter().map(|&size| {
-        let start = offset;
-        offset += size;
-        start
-    }).collect()
+    sizes
+        .iter()
+        .map(|&size| {
+            let start = offset;
+            offset += size;
+            start
+        })
+        .collect()
 }
 
-fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layout) -> Result<(Vec<f64>, Vec<f64>), String> {
+fn uniform_grid_tracks(
+    nodes: &mut crate::scene::DocumentNodes,
+    id: &str,
+    l: &Layout,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
     let children_before = nodes[id].children.clone();
     let ids: Vec<_> = nodes[id]
         .children
         .iter()
         .filter(|id| {
             let n = &nodes[*id];
-            n.visible && !n.sizing_value().absolute
+            let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
+            n.visible && !n.sizing_value().absolute && !out_of_flow_mask
         })
         .cloned()
         .collect();
@@ -1569,10 +1735,16 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
         l.padding[3] + inset[3],
     ];
     let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
-        slots.iter().filter_map(|(child, _, _, _, _)| {
-            let border = border_outset_sides(&nodes[child]);
-            border.iter().any(|&v| v > 0.).then(|| (child.clone(), border))
-        }).collect()
+        slots
+            .iter()
+            .filter_map(|(child, _, _, _, _)| {
+                let border = border_outset_sides(&nodes[child]);
+                border
+                    .iter()
+                    .any(|&v| v > 0.)
+                    .then(|| (child.clone(), border))
+            })
+            .collect()
     } else {
         BTreeMap::new()
     };
@@ -1605,17 +1777,13 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
         let p = nodes.get_mut(id).unwrap();
         resize(
             p,
-            intrinsic_col * l.columns as f64
-                + l.gap * (l.columns - 1) as f64
-                + pad[1]
-                + pad[3],
+            intrinsic_col * l.columns as f64 + l.gap * (l.columns - 1) as f64 + pad[1] + pad[3],
             p.height,
         )
     }
-    let cell =
-        ((nodes[id].width - pad[1] - pad[3] - l.gap * (l.columns - 1) as f64)
-            / l.columns as f64)
-            .max(0.);
+    let cell = ((nodes[id].width - pad[1] - pad[3] - l.gap * (l.columns - 1) as f64)
+        / l.columns as f64)
+        .max(0.);
     let rows = slots.iter().map(|(_, r, _, h, _)| r + h).max().unwrap_or(0);
     let mut heights = vec![0f64; rows];
     for (child, row, _, span, cols) in &slots {
@@ -1624,7 +1792,12 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
         if n.sizing_value().width == SizeMode::Fill
             || n.sizing_value().align_self.unwrap_or(l.align) == Align::Stretch
         {
-            fit_axis(n, 0, cell * *cols as f64 + l.gap * (*cols - 1) as f64, border)
+            fit_axis(
+                n,
+                0,
+                cell * *cols as f64 + l.gap * (*cols - 1) as f64,
+                border,
+            )
         }
         let need = (metrics(n, border)[3]
             - l.line_gap * (*span - 1) as f64
@@ -1635,19 +1808,16 @@ fn uniform_grid_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &La
             *h += need;
         }
     }
-    let natural = heights.iter().sum::<f64>()
-        + l.line_gap * rows.saturating_sub(1) as f64
-        + pad[0]
-        + pad[2];
+    let natural =
+        heights.iter().sum::<f64>() + l.line_gap * rows.saturating_sub(1) as f64 + pad[0] + pad[2];
     if sizing.height == SizeMode::Hug {
         let p = nodes.get_mut(id).unwrap();
         resize(p, p.width, natural)
     }
     if l.fill_rows && rows > 0 {
-        let h =
-            ((nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64)
-                / rows as f64)
-                .max(0.);
+        let h = ((nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64)
+            / rows as f64)
+            .max(0.);
         heights.fill(h);
     }
     let mut row_offsets = Vec::with_capacity(rows + 1);
@@ -1694,15 +1864,23 @@ fn anchor(position: f64, size: f64, old: f64, new: f64, mode: Anchor) -> (f64, f
 }
 
 fn constrained_axis(
-    position: f64, size: f64, old: f64, new: f64,
-    opcode: ConstraintOpcode, legacy_bits: Option<u8>, relative: Option<f64>,
+    position: f64,
+    size: f64,
+    old: f64,
+    new: f64,
+    opcode: ConstraintOpcode,
+    legacy_bits: Option<u8>,
+    relative: Option<f64>,
 ) -> (f64, f64) {
-    let Some(mode) = opcode.anchor_mode() else { return (position, size); };
+    let Some(mode) = opcode.anchor_mode() else {
+        return (position, size);
+    };
     if let Some(extent) = relative {
         // Relative size used to follow the imported Scale anchor and move the
         // pinned edge. Bits 3 and 6 keep that edge and only adopt the new extent.
         if let Some(bits) = legacy_bits.filter(|bits| matches!(bits, 3 | 6))
-            && let Ok(geometry) = crate::sketch::pin_flexible_edge(position, size, old, new, extent, bits)
+            && let Ok(geometry) =
+                crate::sketch::pin_flexible_edge(position, size, old, new, extent, bits)
         {
             return geometry;
         }
@@ -1710,14 +1888,19 @@ fn constrained_axis(
             Anchor::Start => position,
             Anchor::Center => position + (new - old + size - extent) / 2.,
             Anchor::End => position + new - old + size - extent,
-            Anchor::Scale => constraint_projection::proportional_map(position + size / 2., old, new) - extent / 2.,
+            Anchor::Scale => {
+                constraint_projection::proportional_map(position + size / 2., old, new)
+                    - extent / 2.
+            }
             // An explicit Relative % owns the extent; Stretch must not pull it
             // back to two-margin sizing. Keep the left/top pin.
             Anchor::Stretch => position,
         };
         return (start, extent);
     }
-    if old != new && let Some(bits) = legacy_bits {
+    if old != new
+        && let Some(bits) = legacy_bits
+    {
         // Bits 3 and 6 pin one edge and scale size with the parent. The strict
         // solver rejects a result that leaves the parent; falling through to
         // Scale would move the pinned edge.
@@ -1734,22 +1917,58 @@ fn constrained_axis(
 }
 /// A pose changes no dimensions. Reuse is allowed only when the real anchor
 /// operations (including cancellation and minimum-size rules) keep every bit.
-pub(crate) fn pose_constraint_fixed(node:&crate::scene::Node,parent:Option<&crate::scene::Node>,page_root:bool)->bool{
-    let Some(c)=&node.constraints else{return true};
-    let Some(parent)=parent else{return page_root};
-    let same=|a:f64,b:f64|a.to_bits()==b.to_bits();
-    let (Some(w),Some(h))=(c.reference_width,c.reference_height)else{return false};
-    if !same(w,parent.width)||!same(h,parent.height){return false}
-    let (x,width)=anchor(node.transform.0[4],node.width,w,parent.width,c.horizontal);
-    let (y,height)=anchor(node.transform.0[5],node.height,h,parent.height,c.vertical);
-    same(x,node.transform.0[4])&&same(y,node.transform.0[5])&&same(width,node.width)&&same(height,node.height)
+pub(crate) fn pose_constraint_fixed(
+    node: &crate::scene::Node,
+    parent: Option<&crate::scene::Node>,
+    page_root: bool,
+) -> bool {
+    let Some(c) = &node.constraints else {
+        return true;
+    };
+    let Some(parent) = parent else {
+        return page_root;
+    };
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+    let (Some(w), Some(h)) = (c.reference_width, c.reference_height) else {
+        return false;
+    };
+    if !same(w, parent.width) || !same(h, parent.height) {
+        return false;
+    }
+    let (x, width) = anchor(
+        node.transform.0[4],
+        node.width,
+        w,
+        parent.width,
+        c.horizontal,
+    );
+    let (y, height) = anchor(
+        node.transform.0[5],
+        node.height,
+        h,
+        parent.height,
+        c.vertical,
+    );
+    same(x, node.transform.0[4])
+        && same(y, node.transform.0[5])
+        && same(width, node.width)
+        && same(height, node.height)
 }
 /// Resize the editable boxes within a Graphic. Keep a rotated child's basis
 /// and appearance so Sketch can represent it as its original layer type.
-fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_width: f64, parent_height: f64) {
+fn resize_graphic_member(
+    doc: &mut Document,
+    id: &str,
+    sx: f64,
+    sy: f64,
+    parent_width: f64,
+    parent_height: f64,
+) {
     let node = doc.nodes.get_mut(id).unwrap();
     let (old_width, old_height) = (node.width, node.height);
-    let center = node.transform.point(crate::math::Point::new(old_width * 0.5, old_height * 0.5));
+    let center = node
+        .transform
+        .point(crate::math::Point::new(old_width * 0.5, old_height * 0.5));
     let (mut width, mut height) = (old_width * sx, old_height * sy);
     if node.kind == "text" {
         // Graphic resizing moves the measured text box by its center.
@@ -1781,25 +2000,31 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
         // distorting them. Uniform Graphic scaling (the 2× Athens manual case)
         // scales Hug type; fixed text boxes keep their type at any ratio.
         let uniform = (sx.abs() - sy.abs()).abs() <= 1e-9 * sx.abs().max(sy.abs()).max(1.);
-        if node.kind != "text" ||
-            (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
+        if node.kind != "text"
+            || (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
         {
             node.font_size *= style;
             if let Some(text) = node.text_style.as_mut() {
                 text.letter_spacing *= style;
                 text.paragraph_spacing *= style;
                 text.paragraph_indent *= style;
-                if let Some(line) = text.line_height_pixels.as_mut() { *line *= style; }
+                if let Some(line) = text.line_height_pixels.as_mut() {
+                    *line *= style;
+                }
             }
         }
         for stroke in &mut node.strokes {
             stroke.width *= style;
             if let Some(weights) = stroke.side_weights.as_mut() {
-                for weight in weights.iter_mut() { *weight *= style; }
+                for weight in weights.iter_mut() {
+                    *weight *= style;
+                }
             }
         }
         if let Some(weights) = node.stroke_weights.as_mut() {
-            for weight in weights.iter_mut() { *weight *= style; }
+            for weight in weights.iter_mut() {
+                *weight *= style;
+            }
         }
         for effect in &mut node.effects {
             effect.radius *= style;
@@ -1814,17 +2039,33 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
                 layout.padding[2] * sy,
                 layout.padding[3] * sx,
             ];
-            let primary = if layout.mode == Flow::Vertical { sy } else { sx };
+            let primary = if layout.mode == Flow::Vertical {
+                sy
+            } else {
+                sx
+            };
             layout.gap *= primary;
-            layout.line_gap *= if layout.mode == Flow::Vertical { sx } else { sy };
+            layout.line_gap *= if layout.mode == Flow::Vertical {
+                sx
+            } else {
+                sy
+            };
         }
     }
     if let Some(c) = &mut node.constraints {
         c.reference_width = Some(parent_width);
         c.reference_height = Some(parent_height);
     }
-    let next_x = if old_width.abs() > 1e-9 { width / old_width } else { 1. };
-    let next_y = if old_height.abs() > 1e-9 { height / old_height } else { 1. };
+    let next_x = if old_width.abs() > 1e-9 {
+        width / old_width
+    } else {
+        1.
+    };
+    let next_y = if old_height.abs() > 1e-9 {
+        height / old_height
+    } else {
+        1.
+    };
     let children = node.children.clone();
     for child in children {
         resize_graphic_member(doc, &child, next_x, next_y, width, height);
@@ -1833,8 +2074,12 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
 
 /// Authored Sketch rotation and flips, when they still describe this node.
 fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
-    let value: serde_json::Value =
-        serde_json::from_str(crate::interop::sketch_binding(doc, node, "sketchSourceTransform")?).ok()?;
+    let value: serde_json::Value = serde_json::from_str(crate::interop::sketch_binding(
+        doc,
+        node,
+        "sketchSourceTransform",
+    )?)
+    .ok()?;
     let frame = value.get("frame")?.as_array()?;
     if frame.len() != 4 {
         return None;
@@ -1860,27 +2105,46 @@ fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, 
     }
     let flip = [flip[0].as_bool()?, flip[1].as_bool()?];
     let source_composed = crate::sketch::geometry::layer_transform(source_frame, rotation, flip);
-    if source_composed.0.iter().zip(source_matrix).any(|(left, right)| (left - right).abs() > 1e-4) {
+    if source_composed
+        .0
+        .iter()
+        .zip(source_matrix)
+        .any(|(left, right)| (left - right).abs() > 1e-4)
+    {
         return None;
     }
     let current = node.transform.0;
     if (source_frame[2] - node.width).abs() <= 1e-6
         && (source_frame[3] - node.height).abs() <= 1e-6
-        && source_matrix.iter().zip(current).all(|(left, right)| (left - right).abs() <= 1e-6)
+        && source_matrix
+            .iter()
+            .zip(current)
+            .all(|(left, right)| (left - right).abs() <= 1e-6)
     {
         return Some((source_frame, rotation, flip));
     }
-    if source_matrix[..4].iter().zip(&current[..4]).any(|(left, right)| (left - right).abs() > 1e-6) {
+    if source_matrix[..4]
+        .iter()
+        .zip(&current[..4])
+        .any(|(left, right)| (left - right).abs() > 1e-6)
+    {
         return None;
     }
     let placed = [
         current[4] - node.width / 2. + current[0] * node.width / 2. + current[2] * node.height / 2.,
-        current[5] - node.height / 2. + current[1] * node.width / 2. + current[3] * node.height / 2.,
+        current[5] - node.height / 2.
+            + current[1] * node.width / 2.
+            + current[3] * node.height / 2.,
         node.width,
         node.height,
     ];
     let composed = crate::sketch::geometry::layer_transform(placed, rotation, flip);
-    if composed.0.iter().zip(current).any(|(left, right)| (left - right).abs() > 1e-4) {
+    if composed
+        .0
+        .iter()
+        .zip(current)
+        .any(|(left, right)| (left - right).abs() > 1e-4)
+    {
         return None;
     }
     Some((placed, rotation, flip))
@@ -1892,8 +2156,9 @@ fn rigid_pin_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool;
     if node.transform.0[..4] == [1., 0., 0., 1.] {
         return None;
     }
-    authored_sketch_frame(doc, node)
-        .or_else(|| crate::sketch::geometry::frame_placement(node.transform, node.width, node.height))
+    authored_sketch_frame(doc, node).or_else(|| {
+        crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
+    })
 }
 
 fn is_quarter_turn(t: Transform) -> bool {
@@ -1931,7 +2196,10 @@ fn constrain(doc: &mut Document, parent: &str) {
             if sx != 1. || sy != 1. {
                 resize_graphic_member(doc, &id, sx, sy, w, h);
             }
-            if c.reference_width != Some(w) || c.reference_height != Some(h) || doc.nodes[&id].constraints.is_none() {
+            if c.reference_width != Some(w)
+                || c.reference_height != Some(h)
+                || doc.nodes[&id].constraints.is_none()
+            {
                 c.reference_width = Some(w);
                 c.reference_height = Some(h);
                 doc.nodes.get_mut(&id).unwrap().constraints = Some(c);
@@ -1939,10 +2207,15 @@ fn constrain(doc: &mut Document, parent: &str) {
             continue;
         }
         let child_ref = &doc.nodes[&id];
-        let in_flow = flow && !child_ref.sizing_value().absolute;
+        let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
+        let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
         let relative_in_frame = parent_is_frame && !in_flow;
         if child_ref.constraints.is_none()
-            && !(relative_in_frame && child_ref.sizing.as_ref().is_some_and(Sizing::has_relative_sizing))
+            && !(relative_in_frame
+                && child_ref
+                    .sizing
+                    .as_ref()
+                    .is_some_and(Sizing::has_relative_sizing))
         {
             continue;
         }
@@ -1965,7 +2238,10 @@ fn constrain(doc: &mut Document, parent: &str) {
         };
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
-            [relative_size(n, 0, w, [0.; 4]).map(|(size, _)| size), relative_size(n, 1, h, [0.; 4]).map(|(size, _)| size)]
+            [
+                relative_size(n, 0, w, [0.; 4]).map(|(size, _)| size),
+                relative_size(n, 1, h, [0.; 4]).map(|(size, _)| size),
+            ]
         } else {
             [None; 2]
         };
@@ -1983,10 +2259,22 @@ fn constrain(doc: &mut Document, parent: &str) {
                     let visual_w = c_m.abs() * n.height;
                     let visual_h = b.abs() * n.width;
                     let (nx, new_visual_w) = constrained_axis(
-                        min_x, visual_w, c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                        min_x,
+                        visual_w,
+                        c.reference_width.unwrap_or(w),
+                        w,
+                        horizontal,
+                        legacy_x,
+                        relative_width,
                     );
                     let (ny, new_visual_h) = constrained_axis(
-                        min_y, visual_h, c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                        min_y,
+                        visual_h,
+                        c.reference_height.unwrap_or(h),
+                        h,
+                        vertical,
+                        legacy_y,
+                        relative_height,
                     );
                     let moved = (nx - min_x).abs() > 1e-6
                         || (ny - min_y).abs() > 1e-6
@@ -2000,7 +2288,11 @@ fn constrain(doc: &mut Document, parent: &str) {
                         n.transform.0[5] = ny - (b * n.width).min(0.);
                         if n.bindings.contains_key("sketchSourceTransform")
                             && let Some((frame, rotation, flip)) =
-                                crate::sketch::geometry::frame_placement(n.transform, n.width, n.height)
+                                crate::sketch::geometry::frame_placement(
+                                    n.transform,
+                                    n.width,
+                                    n.height,
+                                )
                         {
                             n.bindings.insert(
                                 "sketchSourceTransform".into(),
@@ -2018,17 +2310,33 @@ fn constrain(doc: &mut Document, parent: &str) {
                     // Rotation and flips are around the frame center. Scaling the
                     // baked translation moves the pinned edge with the whole axis.
                     let (x, nw) = constrained_axis(
-                        frame[0], frame[2], c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                        frame[0],
+                        frame[2],
+                        c.reference_width.unwrap_or(w),
+                        w,
+                        horizontal,
+                        legacy_x,
+                        relative_width,
                     );
                     let (y, nh) = constrained_axis(
-                        frame[1], frame[3], c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                        frame[1],
+                        frame[3],
+                        c.reference_height.unwrap_or(h),
+                        h,
+                        vertical,
+                        legacy_y,
+                        relative_height,
                     );
                     let moved = (x - frame[0]).abs() > 1e-6
                         || (y - frame[1]).abs() > 1e-6
                         || (nw - frame[2]).abs() > 1e-6
                         || (nh - frame[3]).abs() > 1e-6;
                     if moved {
-                        n.transform = crate::sketch::geometry::layer_transform([x, y, nw, nh], rotation, flip);
+                        n.transform = crate::sketch::geometry::layer_transform(
+                            [x, y, nw, nh],
+                            rotation,
+                            flip,
+                        );
                         resize(n, nw, nh);
                         if n.bindings.contains_key("sketchSourceTransform") {
                             n.bindings.insert(
@@ -2045,10 +2353,22 @@ fn constrain(doc: &mut Document, parent: &str) {
                     }
                 } else {
                     let (x, nw) = constrained_axis(
-                        n.transform.0[4], n.width, c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                        n.transform.0[4],
+                        n.width,
+                        c.reference_width.unwrap_or(w),
+                        w,
+                        horizontal,
+                        legacy_x,
+                        relative_width,
                     );
                     let (y, nh) = constrained_axis(
-                        n.transform.0[5], n.height, c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                        n.transform.0[5],
+                        n.height,
+                        c.reference_height.unwrap_or(h),
+                        h,
+                        vertical,
+                        legacy_y,
+                        relative_height,
                     );
                     n.transform.0[4] = x;
                     n.transform.0[5] = y;
@@ -2059,7 +2379,11 @@ fn constrain(doc: &mut Document, parent: &str) {
             c.reference_height = Some(h);
             n.constraints = Some(c);
         } else if relative_width.is_some() || relative_height.is_some() {
-            resize(n, relative_width.unwrap_or(n.width), relative_height.unwrap_or(n.height));
+            resize(
+                n,
+                relative_width.unwrap_or(n.width),
+                relative_height.unwrap_or(n.height),
+            );
         }
     }
 }
@@ -2084,7 +2408,11 @@ fn state(doc: &Document) -> Vec<(Transform, f64, f64)> {
 }
 /// Place children of auto-layout frames whose item spacing was just sampled.
 /// Callers restore tracked nodes afterwards so position keyframes win.
-pub(crate) fn reflow_animated_stacks<F: TextMetrics>(doc: &mut Document, ids: &[String], fonts: Option<&F>) -> Result<(), String> {
+pub(crate) fn reflow_animated_stacks<F: TextMetrics>(
+    doc: &mut Document,
+    ids: &[String],
+    fonts: Option<&F>,
+) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -2127,24 +2455,38 @@ pub(crate) fn reflow_animated_stacks<F: TextMetrics>(doc: &mut Document, ids: &[
 }
 /// Concentric corners use the transformed child box in the nearest
 /// Frame/Graphic's coordinates. Resolve parent first after layout settles.
-pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::collections::BTreeSet<String>>) {
-    if doc.schema_version < 38 || !doc.nodes.values().any(|n| n.auto_corners) { return; }
+pub(crate) fn resolve_auto_corners(
+    doc: &mut Document,
+    roots: Option<&std::collections::BTreeSet<String>>,
+) {
+    if doc.schema_version < 38 || !doc.nodes.values().any(|n| n.auto_corners) {
+        return;
+    }
     #[derive(Clone, Copy)]
     struct Container {
-        width: f64, height: f64, radius: f64, smoothing: f64,
-        style: Option<crate::scene::CornerStyle>, relative: Transform,
+        width: f64,
+        height: f64,
+        radius: f64,
+        smoothing: f64,
+        style: Option<crate::scene::CornerStyle>,
+        relative: Transform,
     }
     impl Container {
         fn child_radius(&self, n: &Node) -> Option<f64> {
-            let [a,b,c,d,x,y] = self.relative.0;
+            let [a, b, c, d, x, y] = self.relative.0;
             let scale = a.hypot(b);
             // A shear or unequal scale has no single equivalent local
             // radius. Keep the authored geometry for such a transform.
-            if !scale.is_finite() || scale <= 0.
+            if !scale.is_finite()
+                || scale <= 0.
                 || (c.hypot(d) / scale - 1.).abs() > 1e-10
-                || ((a/scale)*(c/scale) + (b/scale)*(d/scale)).abs() > 1e-10
-            { return None; }
-            if self.radius == crate::interop::MAX_SKETCH_RADIUS { return Some(self.radius); }
+                || ((a / scale) * (c / scale) + (b / scale) * (d / scale)).abs() > 1e-10
+            {
+                return None;
+            }
+            if self.radius == crate::interop::MAX_SKETCH_RADIUS {
+                return Some(self.radius);
+            }
             let dx = a * n.width;
             let dy = b * n.width;
             let ex = c * n.height;
@@ -2153,25 +2495,39 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
             let right = self.width - (x + dx.max(0.) + ex.max(0.));
             let top = y + dy.min(0.) + ey.min(0.);
             let bottom = self.height - (y + dy.max(0.) + ey.max(0.));
-            if ![left,right,top,bottom].iter().all(|v| v.is_finite()) { return None; }
+            if ![left, right, top, bottom].iter().all(|v| v.is_finite()) {
+                return None;
+            }
             let inset = left.min(right).min(top).min(bottom).max(0.);
             let radius = (self.radius - inset).max(0.) / scale;
             (radius.is_finite() && radius <= crate::interop::MAX_SKETCH_RADIUS).then_some(radius)
         }
     }
-    let mut stack: Vec<(String, Option<Container>)> = doc.pages.iter().flat_map(|p| &p.children)
+    let mut stack: Vec<(String, Option<Container>)> = doc
+        .pages
+        .iter()
+        .flat_map(|p| &p.children)
         .filter(|id| roots.is_none_or(|r| r.contains(*id)))
-        .map(|id| (id.clone(), None)).collect();
+        .map(|id| (id.clone(), None))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     while let Some((id, mut parent)) = stack.pop() {
-        if !seen.insert(id.clone()) { continue; }
-        let Some(n) = doc.nodes.get(&id) else { continue; };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(n) = doc.nodes.get(&id) else {
+            continue;
+        };
         if let Some(p) = &mut parent {
             p.relative = p.relative.concat(n.transform);
-            if n.auto_corners && (matches!(n.kind.as_str(), "rectangle" | "frame")
-                || n.kind == "group" && n.instance.is_some())
+            if n.auto_corners
+                && (matches!(n.kind.as_str(), "rectangle" | "frame")
+                    || n.kind == "group" && n.instance.is_some())
                 && let Some(radius) = p.child_radius(n)
-                && (n.corner_styles.is_some() || n.radii != [radius; 4] || n.corner_style != p.style || n.smoothing != p.smoothing)
+                && (n.corner_styles.is_some()
+                    || n.radii != [radius; 4]
+                    || n.corner_style != p.style
+                    || n.smoothing != p.smoothing)
             {
                 let node = doc.nodes.get_mut(&id).expect("concentric child");
                 node.radii = [radius; 4];
@@ -2185,8 +2541,12 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
             // Sketch 238420 uses the largest authored radius, even when
             // the shape's fitted radius is smaller than the authored one.
             parent = Some(Container {
-                width: n.width, height: n.height, radius: n.radii.into_iter().fold(0., f64::max),
-                smoothing: n.smoothing, style: n.corner_style, relative: Transform::default(),
+                width: n.width,
+                height: n.height,
+                radius: n.radii.into_iter().fold(0., f64::max),
+                smoothing: n.smoothing,
+                style: n.corner_style,
+                relative: Transform::default(),
             });
         }
         stack.extend(n.children.iter().map(|child| (child.clone(), parent)));
@@ -2194,24 +2554,38 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
 }
 
 pub fn resolve<F: TextMetrics>(doc: &mut Document, fonts: &F) -> Result<(), String> {
-    resolve_roots(doc,fonts,None)
+    resolve_roots(doc, fonts, None)
 }
-pub(crate) fn resolve_roots<F: TextMetrics>(doc:&mut Document,fonts:&F,roots:Option<&std::collections::BTreeSet<String>>)->Result<(),String>{
+pub(crate) fn resolve_roots<F: TextMetrics>(
+    doc: &mut Document,
+    fonts: &F,
+    roots: Option<&std::collections::BTreeSet<String>>,
+) -> Result<(), String> {
     resolve_with_smart_layout(doc, fonts, roots, true)
 }
 
 pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
-    doc: &mut Document, fonts: &F, roots: Option<&std::collections::BTreeSet<String>>, reflow_smart: bool,
+    doc: &mut Document,
+    fonts: &F,
+    roots: Option<&std::collections::BTreeSet<String>>,
+    reflow_smart: bool,
 ) -> Result<(), String> {
-    if roots.is_none(){crate::code_blocks::resolve(doc)?;}
-    if !doc
-        .nodes
-        .values()
-        .any(|n| n.graphic || n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some()
-            || crate::sketch_smart_layout::has_model(doc, n))
-    {
+    if roots.is_none() {
+        crate::code_blocks::resolve(doc)?;
+    }
+    if !doc.nodes.values().any(|n| {
+        n.graphic
+            || n.layout.is_some()
+            || n.sizing.is_some()
+            || n.constraints.is_some()
+            || crate::sketch_smart_layout::has_model(doc, n)
+    }) {
         resolve_auto_corners(doc, roots);
-        return if roots.is_none(){crate::connectors::resolve(doc)}else{Ok(())};
+        return if roots.is_none() {
+            crate::connectors::resolve(doc)
+        } else {
+            Ok(())
+        };
     }
     fn order(doc: &Document, id: &str, out: &mut Vec<String>) {
         for c in &doc.nodes[id].children {
@@ -2222,7 +2596,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     let mut ordered = Vec::new();
     for p in &doc.pages {
         for id in &p.children {
-            if roots.is_some_and(|roots|!roots.contains(id)){continue;}
+            if roots.is_some_and(|roots| !roots.contains(id)) {
+                continue;
+            }
             order(doc, id, &mut ordered)
         }
     }
@@ -2230,26 +2606,50 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     // Component/variable expansion does not run inside this solve. Retain two
     // scalars per constrained Hug text, keyed by this document's stable map ID;
     // discard them on return, before any subsequent edits or component rebuild.
-    let scoped_state=|doc:&Document|ordered.iter().map(|id|{let n=&doc.nodes[id];(n.transform,n.width,n.height)}).collect::<Vec<_>>();
+    let scoped_state = |doc: &Document| {
+        ordered
+            .iter()
+            .map(|id| {
+                let n = &doc.nodes[id];
+                (n.transform, n.width, n.height)
+            })
+            .collect::<Vec<_>>()
+    };
     // FIG carries the measured text boxes. Use that measurement until an edit
     // changes the layout inputs or a parent supplies different dimensions.
     let mut source_text_boxes = BTreeMap::new();
-    if let Some(layouts) = doc.design_system.as_ref().and_then(|system| system.sketch_containers.get("textSourceLayouts")) {
+    if let Some(layouts) = doc
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("textSourceLayouts"))
+    {
         for id in &ordered {
             let n = &doc.nodes[id];
-            if n.kind != "text" { continue; }
-            let Some(source) = layouts.get(id).or_else(|| n.instance_origin.as_deref()
-                .and_then(|origin| crate::interop::fig_instance_text_layout(layouts, origin)))
-            else { continue; };
-            if source.get("format").and_then(serde_json::Value::as_str) != Some("fig") { continue; }
+            if n.kind != "text" {
+                continue;
+            }
+            let Some(source) = layouts.get(id).or_else(|| {
+                n.instance_origin
+                    .as_deref()
+                    .and_then(|origin| crate::interop::fig_instance_text_layout(layouts, origin))
+            }) else {
+                continue;
+            };
+            if source.get("format").and_then(serde_json::Value::as_str) != Some("fig") {
+                continue;
+            }
             let width = source.get("width").and_then(serde_json::Value::as_f64);
             let height = source.get("height").and_then(serde_json::Value::as_f64);
-            if width == Some(n.width) && height == Some(n.height) && crate::interop::text_layout_signature_matches(n, source) {
+            if width == Some(n.width)
+                && height == Some(n.height)
+                && crate::interop::text_layout_signature_matches(n, source)
+            {
                 source_text_boxes.insert(id.clone(), (n.width, n.height));
             }
         }
     }
-    let retains_text_box = |id: &String, n: &Node| source_text_boxes.get(id) == Some(&(n.width, n.height));
+    let retains_text_box =
+        |id: &String, n: &Node| source_text_boxes.get(id) == Some(&(n.width, n.height));
     let mut text_measure_cache = std::collections::HashMap::new();
     let mut constrained_text_sizes = BTreeMap::new();
     let needs_text_size = |id: &String, n: &Node| -> bool {
@@ -2274,7 +2674,11 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     if roots.is_some() {
         // Mutable iteration detaches a shared payload. Select the island
         // before getting mutable nodes, in the same key order as the full map.
-        for id in ordered.iter().cloned().collect::<std::collections::BTreeSet<_>>() {
+        for id in ordered
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
             initial_size(&id, doc)?;
         }
     } else {
@@ -2283,7 +2687,11 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             initial_size(id, doc)?;
         }
     }
-    let mut before = if roots.is_some() { scoped_state(doc) } else { state(doc) };
+    let mut before = if roots.is_some() {
+        scoped_state(doc)
+    } else {
+        state(doc)
+    };
     for _ in 0..68 {
         for id in ordered.iter().rev() {
             constrain(doc, id)
@@ -2303,7 +2711,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
                     Flow::None => {
-                        if reflow_smart { crate::sketch_smart_layout::reflow(doc, id); }
+                        if reflow_smart {
+                            crate::sketch_smart_layout::reflow(doc, id);
+                        }
                     }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
@@ -2314,14 +2724,22 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 crate::sketch_smart_layout::reflow(doc, id);
             }
         }
-        let after = if roots.is_some() { scoped_state(doc) } else { state(doc) };
+        let after = if roots.is_some() {
+            scoped_state(doc)
+        } else {
+            state(doc)
+        };
         if before.iter().zip(&after).all(|((a, w, h), (b, x, y))| {
             a.0.iter().zip(b.0).all(|(a, b)| (a - b).abs() < 1e-7)
                 && (w - x).abs() < 1e-7
                 && (h - y).abs() < 1e-7
         }) {
             resolve_auto_corners(doc, roots);
-            return if roots.is_none() { crate::connectors::resolve(doc) } else { Ok(()) };
+            return if roots.is_none() {
+                crate::connectors::resolve(doc)
+            } else {
+                Ok(())
+            };
         }
         before = after;
     }
@@ -2402,8 +2820,13 @@ mod text_anchor_direction_tests {
             let node: Node = serde_json::from_value(serde_json::json!({
                 "id":"text", "kind":"text", "text":text,"width":100,"height":40,
                 "textStyle":{"align":align,"direction":direction}
-            })).unwrap();
-            assert_eq!(text_anchor_factor(&node), expected, "{align}/{direction}/{text}");
+            }))
+            .unwrap();
+            assert_eq!(
+                text_anchor_factor(&node),
+                expected,
+                "{align}/{direction}/{text}"
+            );
         }
     }
 }
@@ -2494,7 +2917,8 @@ mod hug_clamp_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         doc
     }
 
@@ -2597,7 +3021,8 @@ mod wrap_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         doc
     }
 
@@ -2619,10 +3044,16 @@ mod wrap_tests {
         let layout = frame.layout.clone().unwrap();
         flex::<crate::font::Fonts>(&mut wrapped, "f", &layout, None).unwrap();
         // Two 50-high lines with an 8-unit gap leave 92 units to distribute.
-        assert_eq!(place_of(&wrapped,"c0"), (20.,46.));
-        assert_eq!(place_of(&wrapped,"c2"), (75.,104.));
-        assert_eq!(distribution(Align::UnsafeCenter,-100.,3,4.,10.),(-50.,4.));
-        assert_eq!(distribution(Align::UnsafeEnd,-100.,3,4.,10.),(-100.,4.));
+        assert_eq!(place_of(&wrapped, "c0"), (20., 46.));
+        assert_eq!(place_of(&wrapped, "c2"), (75., 104.));
+        assert_eq!(
+            distribution(Align::UnsafeCenter, -100., 3, 4., 10.),
+            (-50., 4.)
+        );
+        assert_eq!(
+            distribution(Align::UnsafeEnd, -100., 3, 4., 10.),
+            (-100., 4.)
+        );
     }
     #[test]
     fn greedy_break_moves_third_child_to_second_line() {
@@ -2776,7 +3207,8 @@ mod stack_invariant_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         doc
     }
 
@@ -2890,7 +3322,8 @@ mod grid_tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         doc
     }
 
@@ -2968,11 +3401,17 @@ mod grid_tests {
         layout.grid_rows = vec![GridTrack::Hug, GridTrack::Hug];
         layout.align = Align::Stretch;
         doc.nodes.get_mut("c0").unwrap().sizing = Some(Sizing {
-            height: SizeMode::Fill, min_height: 8., column_start: Some(1), row_start: Some(1),
+            height: SizeMode::Fill,
+            min_height: 8.,
+            column_start: Some(1),
+            row_start: Some(1),
             ..Sizing::default()
         });
         doc.nodes.get_mut("c1").unwrap().sizing = Some(Sizing {
-            row_span: 2, column_start: Some(2), row_start: Some(1), ..Sizing::default()
+            row_span: 2,
+            column_start: Some(2),
+            row_start: Some(1),
+            ..Sizing::default()
         });
         for _ in 0..3 {
             resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
@@ -2980,7 +3419,10 @@ mod grid_tests {
             assert_eq!(doc.nodes["c0"].height, 54.);
             // Align::Stretch stretches c1 across its 200-wide column track while keeping
             // its spanned Hug row height intrinsic at 100 across repeated resolves.
-            assert_eq!((doc.nodes["c1"].width, doc.nodes["c1"].height), (200., 100.));
+            assert_eq!(
+                (doc.nodes["c1"].width, doc.nodes["c1"].height),
+                (200., 100.)
+            );
         }
     }
 
@@ -2990,7 +3432,10 @@ mod grid_tests {
         resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let (x, y) = origin(&doc, "c1");
         assert_eq!(x, 0.);
-        assert!(y > 60., "the second item must start after both occupied rows");
+        assert!(
+            y > 60.,
+            "the second item must start after both occupied rows"
+        );
     }
 
     #[test]
@@ -3157,14 +3602,20 @@ mod measured_truth_tests {
         .unwrap();
         let fonts = crate::font::Fonts::default();
         resolve(&mut doc, &fonts).unwrap();
-        assert_eq!((doc.nodes["w1"].height, doc.nodes["w2"].height), (200.0, 200.0));
+        assert_eq!(
+            (doc.nodes["w1"].height, doc.nodes["w2"].height),
+            (200.0, 200.0)
+        );
         let once = doc.clone();
         resolve(&mut doc, &fonts).unwrap();
         assert_eq!(doc, once);
 
         doc.nodes.get_mut("f").unwrap().height = 240.0;
         resolve(&mut doc, &fonts).unwrap();
-        assert_eq!((doc.nodes["w1"].height, doc.nodes["w2"].height), (120.0, 120.0));
+        assert_eq!(
+            (doc.nodes["w1"].height, doc.nodes["w2"].height),
+            (120.0, 120.0)
+        );
         let shrunk = doc.clone();
         resolve(&mut doc, &fonts).unwrap();
         assert_eq!(doc, shrunk);
@@ -3176,18 +3627,41 @@ mod grid_read_scope_tests {
     use super::*;
     #[test]
     fn grid_query_matches_full_solve_without_mutating_authored_islands() {
-        let mut frame=crate::facet::sample_node("grid","frame");frame.width=180.;frame.height=160.;
-        frame.layout=Some(Box::new(Layout{mode:Flow::Grid,columns:2,gap:10.,line_gap:20.,padding:[0.;4],..Layout::default()}));
-        let mut nodes=BTreeMap::new();
-        for i in 0..4 {let id=format!("child{i}");let mut n=crate::facet::sample_node(&id,"rectangle");n.width=80.;n.height=50.+i as f64*10.;frame.children.push(id.clone());nodes.insert(id,n);}
-        nodes.insert(frame.id.clone(),frame);
-        let mut cold=crate::facet::sample_node("cold","frame");cold.width=300.;cold.height=200.;nodes.insert(cold.id.clone(),cold);
+        let mut frame = crate::facet::sample_node("grid", "frame");
+        frame.width = 180.;
+        frame.height = 160.;
+        frame.layout = Some(Box::new(Layout {
+            mode: Flow::Grid,
+            columns: 2,
+            gap: 10.,
+            line_gap: 20.,
+            padding: [0.; 4],
+            ..Layout::default()
+        }));
+        let mut nodes = BTreeMap::new();
+        for i in 0..4 {
+            let id = format!("child{i}");
+            let mut n = crate::facet::sample_node(&id, "rectangle");
+            n.width = 80.;
+            n.height = 50. + i as f64 * 10.;
+            frame.children.push(id.clone());
+            nodes.insert(id, n);
+        }
+        nodes.insert(frame.id.clone(), frame);
+        let mut cold = crate::facet::sample_node("cold", "frame");
+        cold.width = 300.;
+        cold.height = 200.;
+        nodes.insert(cold.id.clone(), cold);
         let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":20,"id":"d","name":"grid","pages":[{"id":"p","name":"p","background":"#ffffff","children":["grid","cold"]}],"nodes":nodes})).unwrap();
-        let original=serde_json::to_vec(&doc).unwrap();let l=doc.nodes["grid"].layout.as_ref().unwrap().clone();
-        let expected=grid_with_tracks(&mut doc.clone(),"grid",&l).unwrap();
-        assert_eq!(grid_tracks(&doc,"grid").unwrap(),expected);
-        assert_eq!(serde_json::to_vec(&doc).unwrap(),original);
-        doc.nodes.get_mut("cold").unwrap().opacity=f64::NAN;
-        assert!(grid_tracks(&doc,"grid").is_err(),"unrelated invalid data still fails original admission");
+        let original = serde_json::to_vec(&doc).unwrap();
+        let l = doc.nodes["grid"].layout.as_ref().unwrap().clone();
+        let expected = grid_with_tracks(&mut doc.clone(), "grid", &l).unwrap();
+        assert_eq!(grid_tracks(&doc, "grid").unwrap(), expected);
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), original);
+        doc.nodes.get_mut("cold").unwrap().opacity = f64::NAN;
+        assert!(
+            grid_tracks(&doc, "grid").is_err(),
+            "unrelated invalid data still fails original admission"
+        );
     }
 }

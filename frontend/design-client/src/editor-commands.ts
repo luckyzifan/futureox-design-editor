@@ -1476,8 +1476,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               if (node.mask) {
                 node.maskType ??= 'shape'
                 if (doc.schemaVersion < 4) doc.schemaVersion = 4
-              } else if (node.maskChain === 'start') {
-                delete node.maskChain
+              } else {
+                delete node.maskType
+                if (node.maskChain === 'start') {
+                  delete node.maskChain
+                }
               }
             }, target.mask ? '移除蒙版' : '用作蒙版')
           } else {

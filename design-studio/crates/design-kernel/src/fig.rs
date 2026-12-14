@@ -3393,7 +3393,9 @@ impl FigImporter {
                         fill_rows: parsed.fill_rows,
                         grid_columns: parsed.grid_columns,
                         grid_rows: parsed.grid_rows,
-                        borders_affect_layout: bool_of(record, "bordersTakeSpace").unwrap_or(false),
+                        borders_affect_layout: bool_of(record, "bordersTakeSpace")
+                            .or_else(|| bool_of(record, "strokesIncludedInLayout"))
+                            .unwrap_or(false),
                         stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                         ..Layout::default()
                     }));
@@ -3439,7 +3441,9 @@ impl FigImporter {
                     justify,
                     align,
                     align_content,
-                    borders_affect_layout: bool_of(record, "bordersTakeSpace").unwrap_or(false),
+                    borders_affect_layout: bool_of(record, "bordersTakeSpace")
+                        .or_else(|| bool_of(record, "strokesIncludedInLayout"))
+                        .unwrap_or(false),
                     stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                     ..Layout::default()
                 }));
