@@ -554,14 +554,30 @@ pub(super) fn apply_line_lists(
         push_note(notes, "textData.lines is not an array and was not applied");
     }
     if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
-        // Detect RTL directionality from Figma 2025 `lines[].directionality` or `sourceDirectionality`.
+        // Detect explicit RTL/LTR directionality from Figma 2025 `lines[].directionality` or `sourceDirectionality`.
         let mut rtl_count = 0usize;
         let mut ltr_count = 0usize;
+        let mut explicit_ltr = false;
         for line in lines {
-            match str_of(line, "directionality").or_else(|| str_of(line, "sourceDirectionality")) {
+            let source_dir = str_of(line, "sourceDirectionality");
+            let resolved_dir = str_of(line, "directionality");
+            let explicit = str_of(line, "directionalityIntent") == Some("EXPLICIT");
+            match resolved_dir.or(source_dir) {
                 Some("RTL") => rtl_count += 1,
-                Some("LTR") => ltr_count += 1,
-                _ => {}
+                Some("LTR") => {
+                    ltr_count += 1;
+                    if source_dir == Some("LTR") || (resolved_dir == Some("LTR") && explicit) {
+                        explicit_ltr = true;
+                    }
+                }
+                _ => {
+                    if source_dir == Some("RTL") {
+                        rtl_count += 1;
+                    } else if source_dir == Some("LTR") {
+                        ltr_count += 1;
+                        explicit_ltr = true;
+                    }
+                }
             }
         }
         if rtl_count > 0 {
@@ -572,6 +588,8 @@ pub(super) fn apply_line_lists(
                     "textData.lines contains mixed LTR/RTL paragraphs; applied rtl direction to layer",
                 );
             }
+        } else if explicit_ltr {
+            style.direction = "ltr".into();
         }
         let paragraphs = paragraph_byte_ranges(characters);
         let apply_count = lines.len().min(paragraphs.len());
@@ -795,6 +813,19 @@ pub(crate) fn apply_fig_text_lists(
             }
             None => push_note(notes, &format!("maxLines={value} is not applied")),
         }
+    }
+    match bool_of(change, "hangingPunctuation") {
+        Some(true) => {
+            style.hanging_punctuation = true;
+        }
+        Some(false) | None if change.get("hangingPunctuation").is_none() => {}
+        Some(false) => {
+            style.hanging_punctuation = false;
+        }
+        None => push_note(
+            notes,
+            "hangingPunctuation is not a boolean and was not applied",
+        ),
     }
     match bool_of(change, "hangingList") {
         Some(true) => {

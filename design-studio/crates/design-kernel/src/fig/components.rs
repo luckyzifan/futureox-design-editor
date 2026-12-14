@@ -170,6 +170,8 @@ const STROKE_INPUTS: &[&str] = &[
     "strokeJoin",
     "miterLimit",
     "dashPattern",
+    "dashOffset",
+    "strokeData",
     "borderStrokeWeightsIndependent",
     "borderTopWeight",
     "borderRightWeight",
@@ -249,6 +251,10 @@ const TEXT_KEYS: &[&str] = &[
     "textWrapStyle",
     "textTruncation",
     "maxLines",
+    "leadingTrim",
+    "hangingPunctuation",
+    "hangingList",
+    "textWritingMode",
 ];
 const CORNER_KEYS: &[(&str, usize)] = &[
     ("rectangleTopLeftCornerRadius", 0),
@@ -875,6 +881,16 @@ fn strokes_from_paints(
     if ov.get("dashPattern").is_some() && dash_pattern(&ov["dashPattern"]).is_none() {
         unsupported.insert("dashPattern".into());
     }
+    let dash_offset = match ov.get("dashOffset") {
+        None => 0.,
+        Some(value) => match value.as_f64() {
+            Some(offset) if offset.is_finite() && offset.abs() <= 1e7 => offset,
+            _ => {
+                unsupported.insert("dashOffset".into());
+                0.
+            }
+        },
+    };
     let miter_limit = match authored_miter_limit(ov.get("miterLimit")) {
         Ok(limit) => limit,
         Err(note) => {
@@ -884,30 +900,95 @@ fn strokes_from_paints(
     };
     let mut notes = Vec::new();
     let mut strokes = Vec::new();
-    for paint in ov
-        .get("strokePaints")
+    if let Some(entries) = ov
+        .get("strokeData")
+        .and_then(|sd| sd.get("strokes"))
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+        .filter(|entries| !entries.is_empty())
     {
-        if let Some(paint) = importer.paint(paint, &mut notes) {
-            strokes.push(Stroke {
-                side_weights: None,
-                start_marker: Marker::None,
-                end_marker: cap.1,
-                id: String::new(),
-                paint,
-                width: weight,
-                align: align.into(),
-                cap: cap.0.into(),
-                join: join.into(),
-                miter_limit,
-                dash: dash.clone(),
-                dash_offset: 0.,
-                center_dashes: false,
-                visible: true,
-                width_profile: Vec::new(),
-            });
+        for entry in entries {
+            if bool_of(entry, "isDeleted") == Some(true) {
+                continue;
+            }
+            let entry_weight = entry
+                .get("strokeWeight")
+                .and_then(|v| finite_in(v, 0., 10000.))
+                .unwrap_or(weight);
+            let entry_align =
+                stroke_align(str_of(entry, "strokeAlign").or_else(|| str_of(ov, "strokeAlign")))
+                    .unwrap_or(align);
+            let entry_join =
+                stroke_join(str_of(entry, "strokeJoin").or_else(|| str_of(ov, "strokeJoin")))
+                    .unwrap_or(join);
+            let entry_cap = FigImporter::stroke_cap(
+                str_of(entry, "strokeCap").or_else(|| str_of(ov, "strokeCap")),
+            );
+            let entry_dash = entry
+                .get("dashPattern")
+                .and_then(dash_pattern)
+                .unwrap_or_else(|| dash.clone());
+            let entry_offset = entry
+                .get("dashOffset")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && v.abs() <= 1e7)
+                .unwrap_or(dash_offset);
+            let entry_miter = authored_miter_limit(
+                entry.get("miterLimit").or_else(|| ov.get("miterLimit")),
+            )
+            .unwrap_or(miter_limit);
+            for paint in entry
+                .get("strokePaint")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(paint) = importer.paint(paint, &mut notes) {
+                    strokes.push(Stroke {
+                        side_weights: None,
+                        start_marker: Marker::None,
+                        end_marker: entry_cap.1,
+                        id: String::new(),
+                        paint,
+                        width: entry_weight,
+                        align: entry_align.into(),
+                        cap: entry_cap.0.into(),
+                        join: entry_join.into(),
+                        miter_limit: entry_miter,
+                        dash: entry_dash.clone(),
+                        dash_offset: entry_offset,
+                        center_dashes: false,
+                        visible: true,
+                        width_profile: Vec::new(),
+                    });
+                }
+            }
+        }
+    } else {
+        for paint in ov
+            .get("strokePaints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(paint) = importer.paint(paint, &mut notes) {
+                strokes.push(Stroke {
+                    side_weights: None,
+                    start_marker: Marker::None,
+                    end_marker: cap.1,
+                    id: String::new(),
+                    paint,
+                    width: weight,
+                    align: align.into(),
+                    cap: cap.0.into(),
+                    join: join.into(),
+                    miter_limit,
+                    dash: dash.clone(),
+                    dash_offset,
+                    center_dashes: false,
+                    visible: true,
+                    width_profile: Vec::new(),
+                });
+            }
         }
     }
     for note in notes {
@@ -3051,7 +3132,12 @@ pub(super) fn import(
             let template = doc.nodes.get(&target_id);
             let source = records.get(&target_id);
             let mut fields = BTreeMap::new();
-            let has_stroke_paints = ov.get("strokePaints").and_then(Value::as_array).is_some();
+            let has_stroke_paints = ov.get("strokePaints").and_then(Value::as_array).is_some()
+                || ov
+                    .get("strokeData")
+                    .and_then(|sd| sd.get("strokes"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|entries| !entries.is_empty());
             for (key, value) in ov.as_object().into_iter().flatten() {
                 if has_stroke_paints && STROKE_INPUTS.contains(&key.as_str()) {
                     continue;

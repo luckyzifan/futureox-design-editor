@@ -37,9 +37,9 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
         include_bytes!("../../../../testing/fixtures/regression/fig-v106-schema-1cf04ce62.bin")
             .to_vec();
     legacy.extend_from_slice(&0u32.to_le_bytes());
-    // Preserve the corrected RAW line heights, right alignment, and #2821-#2824
-    // Sketch import fidelity (exact triangles, border/shadow alpha, NSData text)
-    // through the legacy schema.
+    // Preserve the corrected RAW line heights, right alignment, #2821-#2824
+    // Sketch import fidelity (exact triangles, border/shadow alpha, NSData text),
+    // and abf4cf956 hidden Sketch outline clip visibility through the legacy schema.
     let rebuilt = fig::rewrite_canvas(&legacy, &message).unwrap();
     assert!(
         fig::decode_canvas(&rebuilt).unwrap() == message,
@@ -47,6 +47,6 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
-        "3b8ad043086f3cc75dad181776830c5bfad6d786cac0ea915ab2fb733dc72f3e"
+        "9a757291c6ce452ae76837fad1ae681a5c77beb3205dfbb00340d78f8920e54e"
     );
 }

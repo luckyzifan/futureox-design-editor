@@ -54,7 +54,7 @@ function overrideProperties(doc: DesignDocument, records: Map<string, any>, ids:
 }
 /** Resolve after assembly so property references name actual template layers. */
 const NULL_STYLE = new Set(['4294967295:4294967295', '0:0'])
-const STROKE_INPUTS = ['strokeWeight','strokeAlign','strokeCap','strokeJoin','miterLimit','dashPattern','borderStrokeWeightsIndependent','borderTopWeight','borderRightWeight','borderBottomWeight','borderLeftWeight']
+const STROKE_INPUTS = ['strokeWeight','strokeAlign','strokeCap','strokeJoin','miterLimit','dashPattern','dashOffset','strokeData','borderStrokeWeightsIndependent','borderTopWeight','borderRightWeight','borderBottomWeight','borderLeftWeight']
 const LAYOUT_KEYS = ['stackMode','stackSpacing','stackCounterSpacing','stackHorizontalPadding','stackVerticalPadding','stackPaddingRight','stackPaddingBottom','stackPadding','stackWrap','stackPrimaryAlignItems','stackCounterAlignItems','stackPrimarySizing','stackCounterSizing','stackPositioning','stackChildPrimaryGrow','stackChildAlignSelf','minSize','maxSize','horizontalConstraint','verticalConstraint']
 const FONT_KEYS = ['fontVariantCommonLigatures','fontVariantContextualLigatures','fontVariantDiscretionaryLigatures','fontVariantHistoricalLigatures','fontVariantOrdinal','fontVariantSlashedZero','fontVariantNumericFigure','fontVariantNumericSpacing','fontVariantNumericFraction','fontVariantCaps','fontVariantPosition','toggledOnOTFeatures','toggledOffOTFeatures','fontVariations']
 const BINDING_FIELDS: Record<string, string> = {
@@ -81,7 +81,7 @@ const OVERRIDE_SKIP_KEYS = new Set([
   'exportSettings', 'pluginData', 'derivedTextData', 'variableConsumptionMap',
   'parameterConsumptionMap', 'variableModeBySetMap', 'stackReverseZIndex',
   'styleIdForGrid', 'componentPropAssignments', 'textListData', 'hyperlink',
-  'maxLines', 'hangingList',
+  'maxLines', 'hangingList', 'hangingPunctuation', 'leadingTrim', 'textWritingMode',
   ...BENIGN_OVERRIDE_METADATA_KEYS,
   ...STROKE_INPUTS, ...LAYOUT_KEYS, ...Object.keys(STYLE_FIELDS), ...FONT_KEYS,
   'textAlignHorizontal', 'textAlignVertical', 'textAutoResize', 'textWrapStyle',
@@ -518,7 +518,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const sourceKey = targetId ? reverse.get(targetId) : undefined
       const source = sourceKey ? records.get(sourceKey) : undefined
       const fields:Record<string,unknown>={}
-      const hasOverrideStrokePaints = Array.isArray(override.strokePaints)
+      const hasOverrideStrokePaints = Array.isArray(override.strokePaints) || (Array.isArray(override.strokeData?.strokes) && override.strokeData.strokes.length > 0)
       for(const [key,value] of Object.entries(override)) {
         if(hasOverrideStrokePaints && STROKE_INPUT_SET.has(key)) continue
         if(OVERRIDE_SKIP_KEYS.has(key)) continue
@@ -629,7 +629,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       applyEffects(fields, override, effectsOf, warnings)
       applyLayout(fields, override, target, source, records, warnings)
       applyStyles(fields, override, target, source, records, ids, warnings)
-      if(Array.isArray(override.strokePaints)) {
+      if(hasOverrideStrokePaints) {
         fields.strokes = strokesOf(override, undefined, supportsIndividualStrokes(target))
         applyBorderWeights(fields, override, target, warnings)
       }
@@ -975,10 +975,10 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     else if(override.textAutoResize === 'HEIGHT' || override.textAutoResize === 'NONE' || override.textAutoResize === 'TRUNCATE') { style.wrap = true; changed = true }
     else warnings?.add('FIG 实例覆盖 textAutoResize 暂不能执行，其余覆盖已保留')
   }
-  if (override.textWrapStyle !== undefined || override.textTruncation !== undefined) {
-    const before = `${style.wrapStyle ?? ''}\0${style.truncation ?? ''}`
+  if (override.textWrapStyle !== undefined || override.textTruncation !== undefined || override.leadingTrim !== undefined || override.textWritingMode !== undefined) {
+    const before = `${style.wrapStyle ?? ''}\0${style.truncation ?? ''}\0${style.leadingTrim ?? ''}\0${style.writingMode ?? ''}`
     applyFigTextLayout(style, override, warnings)
-    if (`${style.wrapStyle ?? ''}\0${style.truncation ?? ''}` !== before) changed = true
+    if (`${style.wrapStyle ?? ''}\0${style.truncation ?? ''}\0${style.leadingTrim ?? ''}\0${style.writingMode ?? ''}` !== before) changed = true
   }
   if(applyOpenType(style, override, warnings)) changed = true
   const text = typeof fields.text === 'string' ? fields.text : (target?.text ?? '')
@@ -1024,10 +1024,10 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     ? fields.textRuns as import('./model').TextRun[]
     : typeof fields.text === 'string' ? undefined : target?.textRuns?.map((run: import('./model').TextRun) => ({ ...run }))
   const probe = { text, textStyle: style, textRuns: runs }
-  const beforeList = `${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}`
+  const beforeList = `${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}:${style.hangingList ?? ''}:${style.hangingPunctuation ?? ''}:${style.direction ?? ''}`
   const beforeRuns = JSON.stringify(runs ?? null)
   importFigTextLists(probe, override, warnings)
-  if (`${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}` !== beforeList) changed = true
+  if (`${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}:${style.hangingList ?? ''}:${style.hangingPunctuation ?? ''}:${style.direction ?? ''}` !== beforeList) changed = true
   if (JSON.stringify(probe.textRuns ?? null) !== beforeRuns && probe.textRuns) fields.textRuns = probe.textRuns
   if(changed) fields.textStyle = style
 }

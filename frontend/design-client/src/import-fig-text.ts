@@ -101,6 +101,18 @@ export function applyFigTextLayout(style: TextStyle, record: any, warnings?: { a
       warnings?.add(`文字截断 ${truncation} 尚需核对`)
     }
   }
+  const leadingTrim = record?.leadingTrim
+  if (leadingTrim !== undefined) {
+    if (leadingTrim === 'CAP_HEIGHT') style.leadingTrim = 'cap-height'
+    else if (leadingTrim === 'NONE') delete style.leadingTrim
+    else warnings?.add(`垂直修边 ${leadingTrim} 尚需核对`)
+  }
+  const writingMode = record?.textWritingMode
+  if (writingMode !== undefined) {
+    if (writingMode === 'VERTICAL') style.writingMode = 'vertical'
+    else if (writingMode === 'HORIZONTAL') delete style.writingMode
+    else warnings?.add(`书写方向 ${writingMode} 尚需核对`)
+  }
 }
 
 export function figTextCase(value: unknown): TextRun['textCase'] {
@@ -583,16 +595,25 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
   if (Array.isArray(lines) && lines.length) {
     let rtlCount = 0
     let ltrCount = 0
+    let explicitLtr = false
     for (const line of lines) {
-      const dir = line?.directionality ?? line?.sourceDirectionality
-      if (dir === 'RTL') rtlCount++
-      else if (dir === 'LTR') ltrCount++
+      const sourceDir = line?.sourceDirectionality
+      const resolvedDir = line?.directionality
+      const explicit = line?.directionalityIntent === 'EXPLICIT'
+      const dir = resolvedDir ?? sourceDir
+      if (dir === 'RTL' || sourceDir === 'RTL') rtlCount++
+      else if (dir === 'LTR' || sourceDir === 'LTR') {
+        ltrCount++
+        if (sourceDir === 'LTR' || (resolvedDir === 'LTR' && explicit)) explicitLtr = true
+      }
     }
     if (rtlCount > 0) {
       style.direction = 'rtl'
       if (ltrCount > 0) {
         noteOnce(warnings, seen, 'textData.lines contains mixed LTR/RTL paragraphs; applied rtl direction to layer')
       }
+    } else if (explicitLtr) {
+      style.direction = 'ltr'
     }
     const paragraphs = paragraphRanges(text)
     const hasNonPlain = lines.some((line: any) => (line?.lineType ?? 'PLAIN') !== 'PLAIN' || (typeof line?.indentationLevel === 'number' && line.indentationLevel > 0))
@@ -705,6 +726,11 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
     } else if (typeof record.maxLines !== 'number' || !Number.isInteger(record.maxLines)) {
       noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied`)
     }
+  }
+  if (record?.hangingPunctuation === true) style.hangingPunctuation = true
+  else if (record?.hangingPunctuation === false) style.hangingPunctuation = false
+  else if (record?.hangingPunctuation !== undefined) {
+    noteOnce(warnings, seen, 'hangingPunctuation is not a boolean and was not applied')
   }
   if (record?.hangingList === true) style.hangingList = true
   else if (record?.hangingList === false) style.hangingList = false

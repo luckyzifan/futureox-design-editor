@@ -1230,6 +1230,7 @@ pub(super) fn import_sketch_parts(
         let mut style_lossy: Vec<String> = Vec::new();
         if kind == "paint" && !style_object.is_null() {
             strokes = importer.strokes(&style_object, [1., 1.], &mut style_lossy);
+            restore_stroke_model(object, &style_object, &mut strokes);
             effects = restored_effect_model(object, &style_object)
                 .unwrap_or_else(|| importer.effects(&style_object, true, None, false));
             for blur in sketch_blurs(&style_object)
