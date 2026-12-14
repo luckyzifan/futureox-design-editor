@@ -539,14 +539,18 @@ export function AgentSettings({
                 <label>{tr('名称')}
                   <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
                 </label>
-                <label>{tr('上游协议')}
+                {/* Protocol and model need the full track: the protocol option
+                    labels name the endpoint path, and the model placeholder
+                    lists three ids. Both clipped mid-glyph when they owned
+                    half of the ~120px column (#3029). */}
+                <label className="is-wide">{tr('上游协议')}
                   <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
                     {PROTOCOL_OPTIONS.map(opt => (
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 </label>
-                <label>{tr('模型')}
+                <label className="is-wide">{tr('模型')}
                   <input aria-label={tr('模型名')} placeholder={en ? 'e.g. glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5' : '如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5'} value={model} onChange={event => setModel(event.target.value)} />
                 </label>
                 <label className="is-wide">{tr('地址')}
