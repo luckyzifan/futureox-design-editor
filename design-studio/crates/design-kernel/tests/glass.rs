@@ -324,10 +324,8 @@ fn sdr_glass_keeps_the_cross_backend_materialization_baseline() {
 /// attributed, but the composite contract is pinned exactly: deterministic
 /// bytes, contained to the glass silhouette, and an isolated layer that never
 /// embeds the page backdrop.
-#[test]
-fn fill_less_glass_composite_is_deterministic_and_contained() {
-    use futureox_design_kernel::export::RegionRequest;
-    let doc = json!({
+fn glass_2676_document() -> serde_json::Value {
+    json!({
         "schemaVersion": 13, "id": "glass-2676", "name": "Glass 2676",
         "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
         "nodes": {
@@ -345,7 +343,13 @@ fn fill_less_glass_composite_is_deterministic_and_contained() {
                     "opacity": 1, "glass": {"depth": 8, "refraction": 0.55, "dispersion": 0.21,
                     "lightAngle": 45, "lightIntensity": 0.5}}]}
         }
-    });
+    })
+}
+
+#[test]
+fn fill_less_glass_composite_is_deterministic_and_contained() {
+    use futureox_design_kernel::export::RegionRequest;
+    let doc = glass_2676_document();
     let opts: RenderOptions = serde_json::from_value(json!({
         "pageId": "p", "width": 200, "height": 140,
         "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": false, "rasterProfile": "analytic"
@@ -401,4 +405,39 @@ fn fill_less_glass_composite_is_deterministic_and_contained() {
     );
     let isolated = engine.render_region_png(&request).unwrap();
     assert_eq!(isolated, bytes, "isolated glass export is deterministic");
+}
+
+#[test]
+fn sketch_glass_tone_matches_native_flat_srgb_samples() {
+    let mut doc = glass_2676_document();
+    doc["schemaVersion"] = json!(17);
+    let glass = &mut doc["nodes"]["glass"]["effects"][0];
+    glass["radius"] = json!(0.);
+    glass["glass"]["refraction"] = json!(0.);
+    glass["glass"]["dispersion"] = json!(0.);
+    glass["glass"]["lightIntensity"] = json!(0.);
+    glass["sketchBackdrop"] = json!(true);
+    glass["colorControls"] = json!({
+        "space": "srgb", "brightness": 0.18, "contrast": 1., "saturation": 1.22, "hue": 0.,
+    });
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let rgba = engine.render(&opts).unwrap();
+    // Same file exported by Sketch 2026.4.2 (238559), with blur, refraction,
+    // dispersion and highlights disabled. The coral and yellow inputs clip
+    // after brightness, so these pixels distinguish the order of the controls.
+    for (x, y, expected) in [
+        (90, 50, [35, 78, 219, 255]),
+        (120, 71, [255, 82, 66, 255]),
+        (130, 90, [255, 207, 61, 255]),
+        (3, 3, [20, 56, 171, 255]),
+    ] {
+        let index = (y * 200 + x) * 4;
+        assert_eq!(&rgba[index..index + 4], &expected, "pixel ({x}, {y})");
+    }
 }

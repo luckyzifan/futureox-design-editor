@@ -5293,10 +5293,9 @@ export class GpuRenderer {
         for (const fx of backgrounds) {
           if (!background) break
           const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
-          const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
           if (this.surfaceNeedsAdmission(filtered.rect)) await this.reclaimForSurface(filtered.rect)
           this.checkFrameCurrent()
-          background = this.colorControls(filtered, fx.colorControls, clampSdr)
+          background = this.backdropColorControls(filtered, fx)
           if (background !== filtered) this.release(filtered)
           if (fx.kind === 'glass' && !(n.glassShape && evaluatedGlass(fx))) {
             if (this.surfaceNeedsAdmission(n.rect, 2)) await this.reclaimForSurface(n.rect, 2)
@@ -5645,10 +5644,9 @@ export class GpuRenderer {
       : this.run(26, capture, opticalInputs ?? targets)
     this.backdropReads++
     const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
-    const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
     if (this.surfaceNeedsAdmission(filtered.rect)) await this.reclaimForSurface(filtered.rect)
     this.checkFrameCurrent()
-    background = this.colorControls(filtered, fx.colorControls, clampSdr)
+    background = this.backdropColorControls(filtered, fx)
     if (background !== filtered) this.release(filtered)
     if (cropped) {
       const consumption=this.backdropConsumptionRect(n,background)
@@ -6035,10 +6033,14 @@ export class GpuRenderer {
     if (out !== input) this.release(input)
     return out
   }
-  private colorControls(input: Surface, controls: Effect['colorControls'], clampUnmanaged = false): Surface {
+  private backdropColorControls(input: Surface, effect: Effect): Surface {
+    const clamp = Boolean(effect.sketchBackdrop || effect.gradientBlur?.sketch)
+    return this.colorControls(input, effect.colorControls, clamp, effect.kind === 'glass' && effect.sketchBackdrop === true)
+  }
+  private colorControls(input: Surface, controls: Effect['colorControls'], clampUnmanaged = false, sketchGlass = false): Surface {
     if (!controls || (controls.brightness === 0 && controls.contrast === 1 && controls.saturation === 1 && controls.hue === 0)) return input
     const settings = this.scene.colorManagement
-    const matrix = color_controls_uniforms(JSON.stringify(controls), !!settings, settings?.compositingSpace === 'display-p3')
+    const matrix = color_controls_uniforms(JSON.stringify(controls), !!settings, settings?.compositingSpace === 'display-p3', sketchGlass)
     return this.run(60, input.rect, [input], u => {
       u.set(matrix, 36)
       if (clampUnmanaged && !settings) u[50] = 1
@@ -7737,10 +7739,9 @@ export class GpuRenderer {
         ? preAnalyticRaw
         : await this.interactionBackdropDisplay(n, backdrop, sigma)
       preAnalyticRaw = undefined
-      const clampSdr = Boolean((background.sketchBackdrop || background.gradientBlur?.sketch) && !this.scene.colorManagement)
       if (this.surfaceNeedsAdmission(raw.rect)) await this.reclaimForSurface(raw.rect)
       this.checkFrameCurrent()
-      const blur = this.colorControls(raw, background.colorControls, clampSdr)
+      const blur = this.backdropColorControls(raw, background)
       if (blur !== raw) this.release(raw)
       const backdropCopies = background.kind === 'glass' ? 2 : 1
       if (this.surfaceNeedsAdmission(layer.rect, backdropCopies)) await this.reclaimForSurface(layer.rect, backdropCopies)

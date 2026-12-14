@@ -35,8 +35,10 @@ impl ColorControls {
     /// Multiplying bias by the source alpha evaluates straight-color controls
     /// directly on premultiplied pixels, without dividing tiny alpha values.
     pub fn matrix(&self) -> [f32; 12] {
+        self.matrix_with_luma([0.2125, 0.7154, 0.0721])
+    }
+    fn matrix_with_luma(&self, luma: [f32; 3]) -> [f32; 12] {
         if self.is_identity() { return [1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0.]; }
-        let luma = [0.2125_f32,0.7154,0.0721];
         let saturation = self.saturation as f32;
         let contrast = self.contrast as f32;
         let bias = self.brightness as f32 + 0.5 * (1. - contrast);
@@ -79,6 +81,68 @@ impl ColorControls {
             }
         }
         result
+    }
+    fn uses_sketch_glass_tone(&self, managed: bool, sketch_glass: bool) -> bool {
+        sketch_glass
+            && !managed
+            && self.space != Some(ColorSpace::DisplayP3)
+            && self.contrast == 1.
+            && self.hue == 0.
+    }
+    fn sketch_glass_adjustment(&self) -> ([f32; 12], f32) {
+        // Sketch 2026.4.2 custom glass clamps half of the authored brightness
+        // offset in encoded RGB before applying Rec. 601 saturation.
+        let saturation = Self { brightness: 0., ..*self };
+        (saturation.matrix_with_luma([0.299, 0.587, 0.114]), self.brightness as f32 * 0.5)
+    }
+    pub fn backdrop_uniforms(
+        &self,
+        managed: bool,
+        encoded_p3: bool,
+        sketch_glass: bool,
+    ) -> [f32; 40] {
+        if !self.uses_sketch_glass_tone(managed, sketch_glass) {
+            return self.uniforms(managed, encoded_p3);
+        }
+        let (matrix, brightness) = self.sketch_glass_adjustment();
+        let mut result = [0.; 40];
+        result[..12].copy_from_slice(&matrix);
+        result[14] = 1.; // Clamp the adjusted SDR sample.
+        result[15] = brightness; // Offset and clamp before the saturation matrix.
+        result
+    }
+    pub fn apply_backdrop(
+        &self,
+        surface: &mut Surface,
+        settings: Option<ColorSettings>,
+        sketch_glass: bool,
+    ) {
+        if !self.uses_sketch_glass_tone(settings.is_some(), sketch_glass) {
+            return self.apply(surface, settings);
+        }
+        if self.is_identity() {
+            return;
+        }
+        let (matrix, brightness) = self.sketch_glass_adjustment();
+        for pixel in &mut surface.pixels {
+            let alpha = pixel.0[3];
+            if alpha == 0. {
+                continue;
+            }
+            if brightness != 0. {
+                let offset = brightness * alpha;
+                for channel in &mut pixel.0[..3] {
+                    *channel = (*channel + offset).clamp(0., alpha.max(0.));
+                }
+            }
+            let mut adjusted = apply_matrix(*pixel, &matrix);
+            let alpha = alpha.clamp(0., 1.);
+            for channel in &mut adjusted.0[..3] {
+                *channel = channel.clamp(0., alpha);
+            }
+            adjusted.0[3] = alpha;
+            *pixel = adjusted;
+        }
     }
     pub fn apply(&self, surface: &mut Surface, settings: Option<ColorSettings>) {
         if self.is_identity() { return; }

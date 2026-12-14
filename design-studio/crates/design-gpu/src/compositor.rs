@@ -995,7 +995,6 @@ impl Compositor<'_, '_, '_> {
                     .gradient_blur
                     .as_ref()
                     .is_some_and(|g| g.sketch.is_some());
-            let clamp_sdr = sketch_backdrop && self.scene.color_management.is_none();
             if let Some((bounds, ramp)) = n
                 .rotated_backdrop_bounds
                 .zip(fx.gradient_blur.as_ref().filter(|g| g.sketch.is_some()))
@@ -1038,15 +1037,13 @@ impl Compositor<'_, '_, '_> {
                 if mixed.id != copy.id {
                     self.frame.release(&[copy]);
                 }
-                let blurred =
-                    match self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)
-                    {
-                        Ok(s) => s,
-                        Err(e) => {
-                            self.frame.release(&[mixed]);
-                            return Err(e);
-                        }
-                    };
+                let blurred = match self.backdrop_color_controls(mixed, fx) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.frame.release(&[mixed]);
+                        return Err(e);
+                    }
+                };
                 if mixed.id != blurred.id {
                     self.frame.release(&[mixed]);
                 }
@@ -1104,8 +1101,7 @@ impl Compositor<'_, '_, '_> {
                     }
                     mixed
                 };
-                let blurred =
-                    self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)?;
+                let blurred = self.backdrop_color_controls(mixed, fx)?;
                 if mixed.id != blurred.id {
                     self.frame.release(&[mixed]);
                 }
@@ -3182,17 +3178,7 @@ impl Compositor<'_, '_, '_> {
                 // all subsequent pass parameters using the dedicated phase path.
                 if n.capture_replay.is_none() {
                     background = self.backdrop_blur(background, n, fx, cropped, b)?;
-                    let clamp_sdr = (fx.sketch_backdrop
-                        || fx
-                            .gradient_blur
-                            .as_ref()
-                            .is_some_and(|g| g.sketch.is_some()))
-                        && self.scene.color_management.is_none();
-                    let adjusted = self.color_controls_clamped(
-                        background,
-                        fx.color_controls.as_ref(),
-                        clamp_sdr,
-                    )?;
+                    let adjusted = self.backdrop_color_controls(background, fx)?;
                     if adjusted.id != background.id {
                         self.frame.release(&[background]);
                     }
@@ -4551,21 +4537,33 @@ impl Compositor<'_, '_, '_> {
         input: Surface,
         controls: Option<&futureox_design_kernel::color_controls::ColorControls>,
     ) -> Result<Surface, String> {
-        self.color_controls_clamped(input, controls, false)
+        self.color_controls_clamped(input, controls, false, false)
+    }
+    fn backdrop_color_controls(&mut self, input: Surface, effect: &Effect) -> Result<Surface, String> {
+        let clamp = effect.sketch_backdrop
+            || effect.gradient_blur.as_ref().is_some_and(|ramp| ramp.sketch.is_some());
+        self.color_controls_clamped(
+            input,
+            effect.color_controls.as_ref(),
+            clamp,
+            effect.kind == "glass" && effect.sketch_backdrop,
+        )
     }
     fn color_controls_clamped(
         &mut self,
         input: Surface,
         controls: Option<&futureox_design_kernel::color_controls::ColorControls>,
         clamp_unmanaged: bool,
+        sketch_glass: bool,
     ) -> Result<Surface, String> {
         let Some(controls) = controls.filter(|c| !c.is_identity()) else {
             return Ok(input);
         };
         let settings = self.scene.color_management;
-        let mut matrix = controls.uniforms(
+        let mut matrix = controls.backdrop_uniforms(
             settings.is_some(),
             settings.is_some_and(|color| color.uses_encoded_p3()),
+            sketch_glass,
         );
         if clamp_unmanaged && settings.is_none() {
             matrix[14] = 1.;

@@ -9165,7 +9165,11 @@ impl Painter<'_> {
                         };
                     }
                     if let Some(controls) = &fx.color_controls {
-                        controls.apply(&mut background, self.doc.color_management);
+                        controls.apply_backdrop(
+                            &mut background,
+                            self.doc.color_management,
+                            fx.kind == "glass" && fx.sketch_backdrop,
+                        );
                         if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
                             self.clamp_sketch_backdrop_controls(&mut background);
                         }
@@ -11831,7 +11835,11 @@ impl Painter<'_> {
                         .apply_owned(copy)?
                 };
                 if let Some(controls) = &fx.color_controls {
-                    controls.apply(&mut blurred, self.doc.color_management);
+                    controls.apply_backdrop(
+                        &mut blurred,
+                        self.doc.color_management,
+                        fx.kind == "glass" && fx.sketch_backdrop,
+                    );
                 }
                 let background = if let Some((shape, glass)) =
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())

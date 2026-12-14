@@ -1501,7 +1501,14 @@ fn ccRows(p:vec4<f32>,base:u32)->vec3<f32>{var result=vec3<f32>(0);for(var i=0u;
 fn colorControlsPixel(p:vec4<f32>)->vec4<f32>{
  if(p.a==0.){return p;}
  if(u(12).x<0.5){
-  let rgb=ccRows(p,9u);
+  var input=p;
+  let brightness=u(12).w;
+  if(brightness!=0.){
+   let offset=mulRN(brightness,p.a);
+   let rgb=vec3<f32>(addRN(p.r,offset),addRN(p.g,offset),addRN(p.b,offset));
+   input=vec4<f32>(clamp(rgb,vec3<f32>(0.),vec3<f32>(max(0.,p.a))),p.a);
+  }
+  let rgb=ccRows(input,9u);
   if(u(12).z>0.5){let a=clamp(p.a,0.,1.);return vec4<f32>(clamp(rgb,vec3<f32>(0.),vec3<f32>(a)),a);}
   return vec4<f32>(rgb,p.a);
  }
