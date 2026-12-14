@@ -1691,7 +1691,7 @@ mod conversion_tests {
         assert!(layer.get("gradientBlur").is_none());
         assert_eq!(
             layer["note"],
-            "progressive-layer-blur-outside-background-scope"
+            "progressive-layer-blur-endpoints-missing"
         );
         assert!(
             progressive_background_import(
@@ -1706,9 +1706,10 @@ mod conversion_tests {
     }
 
     #[test]
-    fn progressive_layer_blur_is_outside_this_background_import() {
+    fn progressive_layer_blur_is_admitted_with_matching_layer_bounds() {
         let mut changes = canvas_only();
         let mut frame = base_change("RECTANGLE", 1, 2);
+        frame["size"] = json!({"x": 80, "y": 40});
         frame["effects"] = json!([{
             "type": "LAYER_BLUR", "radius": 6, "startRadius": 0, "blurType": "PROGRESSIVE",
             "startOffset": {"x": 0, "y": 0}, "endOffset": {"x": 1, "y": 0}
@@ -1717,13 +1718,12 @@ mod conversion_tests {
         let doc = doc_with(changes).unwrap();
         let fx = &node_of(&doc, 1, 2).effects[0];
         assert_eq!(fx.kind, "blur");
-        assert!(fx.gradient_blur.is_none());
-        assert_eq!(fx.radius, 6.);
-        let note = source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").unwrap();
-        assert!(
-            note.contains("progressive-layer-blur-outside-background-scope"),
-            "{note}"
-        );
+        assert_eq!(fx.radius, 1.);
+        let gradient = fx.gradient_blur.as_ref().unwrap();
+        assert_eq!(gradient.start, [0., 0.]);
+        assert_eq!(gradient.end, [80., 0.]);
+        assert_eq!(gradient.start_count, 0.);
+        assert_eq!(gradient.end_count, 6.);
     }
 
     // ---------------- text ----------------
