@@ -89,6 +89,30 @@ fn downsample(
     let w = halve(source.rect.w);
     let h = halve(source.rect.h);
     let mut out = Surface::new(Rect::new(0, 0, w, h))?;
+    // For a tightly packed image, visit the same contributors in the same
+    // order without rebuilding a Vec and checking each source coordinate.
+    // Offset surfaces retain the existing Surface::at coordinate semantics.
+    let stride = source.rect.w as usize;
+    if source.rect.x == 0
+        && source.rect.y == 0
+        && stride.checked_mul(source.rect.h as usize) == Some(source.pixels.len())
+    {
+        for (rows, dst) in source
+            .pixels
+            .chunks(2 * stride)
+            .zip(out.pixels.chunks_mut(w as usize))
+        {
+            let (top, bottom) = rows.split_at(stride);
+            for (x, (pair, pixel)) in top.chunks(2).zip(dst).enumerate() {
+                *pixel = match (pair, bottom.get(2 * x..2 * x + pair.len())) {
+                    ([a, b], Some([c, d])) => reduce(&[*a, *b, *c, *d], 4),
+                    ([a], Some([c])) => reduce(&[*a, *c], 2),
+                    _ => reduce(pair, pair.len() as u32),
+                };
+            }
+        }
+        return Ok(out);
+    }
     let mut values = Vec::new();
     for y in 0..h as i32 {
         for x in 0..w as i32 {
@@ -186,6 +210,62 @@ mod tests {
             .flat_map(|p| p.0.map(|c| (c * 255.) as u8))
             .collect();
         assert_eq!(bytes, vec![25, 240, 30, 255, 85, 195, 30, 255]);
+    }
+
+    #[test]
+    fn packed_rows_match_coordinate_walk_including_odd_edges_and_one_pixel_axes() {
+        for w in 1..=11 {
+            for h in 1..=11 {
+                if w == 1 && h == 1 {
+                    continue;
+                }
+                let src = surface(w, h, |x, y| {
+                    let v = (x + 17 * y) as f32;
+                    Pixel([v * 0.03125 - 1., 1. / (v + 1.), v * 0.003, (v % 5.) * 0.25])
+                });
+                for linear in [false, true] {
+                    let out = if linear {
+                        downsample_linear(&src)
+                    } else {
+                        downsample_byte(&src)
+                    }
+                    .unwrap();
+                    for y in 0..out.rect.h {
+                        for x in 0..out.rect.w {
+                            let mut sum = [0f32; 4];
+                            let mut count = 0;
+                            for sy in 2 * y..(2 * y + 2).min(h) {
+                                for sx in 2 * x..(2 * x + 2).min(w) {
+                                    let p = src.at(sx as i32, sy as i32);
+                                    let terms = if linear {
+                                        p.0
+                                    } else {
+                                        p.rgba8_quantized().0.map(|c| (c * 255.).round_ties_even())
+                                    };
+                                    for (s, t) in sum.iter_mut().zip(terms) {
+                                        *s += t;
+                                    }
+                                    count += 1;
+                                }
+                            }
+                            let expected = sum.map(|v| {
+                                let mean = v / count as f32;
+                                if linear {
+                                    mean
+                                } else {
+                                    mean.round_ties_even() / 255.
+                                }
+                            });
+                            assert_eq!(
+                                out.at(x as i32, y as i32).0.map(f32::to_bits),
+                                expected.map(f32::to_bits),
+                                "linear={linear} {w}x{h} at {x},{y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
