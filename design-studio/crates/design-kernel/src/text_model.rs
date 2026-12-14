@@ -9,6 +9,9 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Source font-axis positions shared by format adapters and render metadata.
+pub(crate) const SOURCE_WEIGHT_AXES_BINDING: &str = "sourceWeightAxes";
+
 pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, SketchSourceNames> {
     let mut names = BTreeMap::new();
     if let Some(system) = &document.design_system {

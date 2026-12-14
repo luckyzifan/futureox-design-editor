@@ -1,10 +1,13 @@
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 use futureox_design_kernel::{Engine, interop, scene::Document};
 use serde_json::json;
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 fn fixture() -> Document {
     interop::import_sketch_report(include_bytes!("../../../../testing/fixtures/design/sketch-color-controls.sketch"))
         .unwrap().document
 }
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 fn render(doc:&Document, board:&str) -> Vec<u8> {
     let root=doc.nodes.values().find(|n|n.name==board).unwrap();
     let mut engine=Engine::new();engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
@@ -12,6 +15,7 @@ fn render(doc:&Document, board:&str) -> Vec<u8> {
         "view":{"x":-root.transform.0[4],"y":-root.transform.0[5],"zoom":1}})).unwrap();
     engine.render(&options).unwrap()
 }
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn sketch_bitmap_colors_match_native_reference_and_roundtrip_edits() {
     let mut doc=fixture();
@@ -49,6 +53,7 @@ fn sketch_bitmap_colors_match_native_reference_and_roundtrip_edits() {
     let reopened=interop::import_sketch_report(&interop::export_sketch(&doc).unwrap()).unwrap().document;
     assert!(reopened.nodes[&id].effects.iter().all(|e|e.kind!="color-controls"),"source payload must not resurrect deleted effect");
 }
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn older_schema_cannot_silently_accept_active_color_controls() {
     let mut doc=fixture();doc.schema_version=16;

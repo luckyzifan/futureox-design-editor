@@ -635,6 +635,7 @@ fn placed_buffers(
     (area, linear, centre)
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn native_sketch_cover_fill_averages_moderately_reduced_pixels() {
     use futureox_design_kernel::interop;

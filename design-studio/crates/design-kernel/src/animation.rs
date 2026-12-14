@@ -354,7 +354,7 @@ impl Pose {
             .iter()
             .chain(self.strokes.iter().map(|s| &s.paint))
         {
-            p.validate_video_fill(schema_version)?;
+            p.validate_media_fill(schema_version)?;
             crate::color::pixel(color, &p.color, 1.)?;
             if !p.opacity.is_finite()
                 || !(0. ..=1.).contains(&p.opacity)

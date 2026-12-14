@@ -64,7 +64,7 @@ impl<'de> Deserialize<'de> for RenderBindings {
                         | "instanceOf"
                         | "sketchRoundCorners"
                         | "sketchSourceFonts"
-                        | "sourceWeightAxes"
+                        | crate::text_model::SOURCE_WEIGHT_AXES_BINDING
                         | "sketchLineSpacingBehaviour"
                         | "sketchSourceGradients" => {
                             let val: serde_json::Value = map.next_value()?;

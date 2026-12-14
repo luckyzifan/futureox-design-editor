@@ -33,6 +33,30 @@ fn options() -> RenderOptions {
     serde_json::from_value(json!({"pageId":"p","width":12,"height":12,"transparent":true,"view":{"x":0,"y":0,"zoom":1}})).unwrap()
 }
 
+#[cfg(not(feature = "heic-decode"))]
+#[test]
+fn disabled_heic_leaves_the_previous_png_document_intact() {
+    let png = image([190, 50, 20, 255]);
+    let mut engine = Engine::new();
+    engine.load_document(&doc(&png).to_string()).unwrap();
+    let before = engine.render(&options()).unwrap();
+    let header = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+    let heic = format!(
+        "data:image/heic;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(header)
+    );
+    for uri in [heic.as_str(), "data:image/heic;base64,AA=="] {
+        let replacement = doc(uri);
+        let patch: DocumentPatch =
+            serde_json::from_value(json!({"nodes":{"a":replacement["nodes"]["a"]}})).unwrap();
+        let error = engine.load_document(&replacement.to_string()).unwrap_err();
+        assert!(error.contains("HEIC decoding is disabled"), "{error}");
+        let error = engine.apply_document_patch(&patch).unwrap_err();
+        assert!(error.contains("HEIC decoding is disabled"), "{error}");
+        assert_eq!(engine.render(&options()).unwrap(), before);
+    }
+}
+
 #[test]
 fn unrelated_patches_reuse_decoded_images_and_match_a_fresh_renderer() {
     let uri = image([190, 50, 20, 170]);
@@ -106,6 +130,13 @@ fn shared_style_and_component_override_assets_survive_document_updates() {
             engine.render(&options()).unwrap(),
             fresh.render(&options()).unwrap()
         );
+        #[cfg(not(feature = "heic-decode"))]
+        {
+            let replacement = doc.to_string().replace(&uri, "data:image/heic;base64,AA==");
+            let error = engine.load_document(&replacement).unwrap_err();
+            assert!(error.contains("HEIC decoding is disabled"), "{error}");
+            assert!(Arc::ptr_eq(&before, &engine.image_data(&uri).unwrap()));
+        }
     }
 }
 
@@ -129,6 +160,13 @@ fn stroke_and_animation_only_images_are_retained_until_their_last_reference_is_r
         doc["name"] = json!("Renamed");
         engine.load_document(&doc.to_string()).unwrap();
         assert!(Arc::ptr_eq(&before, &engine.image_data(&uri).unwrap()));
+        #[cfg(not(feature = "heic-decode"))]
+        {
+            let replacement = doc.to_string().replace(&uri, "data:image/heic;base64,AA==");
+            let error = engine.load_document(&replacement).unwrap_err();
+            assert!(error.contains("HEIC decoding is disabled"), "{error}");
+            assert!(Arc::ptr_eq(&before, &engine.image_data(&uri).unwrap()));
+        }
         let released = Arc::downgrade(&before);
         drop(before);
         doc["nodes"]["a"]["strokes"] = json!([]);

@@ -155,7 +155,11 @@ pub fn retain_render_metadata(doc: &mut Document) -> Result<(), String> {
             bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
         }
         if node.kind == "text" || !node.text_runs.is_empty() || node.text_style.is_some() {
-            for key in ["sketchSourceFonts", crate::fig::weight::KEY, "sketchLineSpacingBehaviour"] {
+            for key in [
+                "sketchSourceFonts",
+                crate::text_model::SOURCE_WEIGHT_AXES_BINDING,
+                "sketchLineSpacingBehaviour",
+            ] {
                 if let Some(raw) = crate::interop::sketch_binding(doc, node, key) {
                     bindings.insert(key.into(), serde_json::json!(raw));
                 }

@@ -313,6 +313,7 @@ fn tiny_and_halo_only_sources_fall_back_before_partial_replay() {
     }
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 fn imported_diagonal_gradient() -> futureox_design_kernel::scene::Paint {
     let captures: Value = serde_json::from_str(include_str!(
         "../../../../frontend/design-client/public/fidelity/browser-2026-10-07/provenance.json"
@@ -347,6 +348,7 @@ fn imported_diagonal_gradient() -> futureox_design_kernel::scene::Paint {
         .clone()
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 fn pixel_mismatches(a: &[u8], b: &[u8]) -> usize {
     assert_eq!(a.len(), b.len());
     a.chunks_exact(4)
@@ -355,6 +357,7 @@ fn pixel_mismatches(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn imported_diagonal_matches_the_browser_texture_and_ordinary_gradient() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(
@@ -397,6 +400,7 @@ fn imported_diagonal_matches_the_browser_texture_and_ordinary_gradient() {
     );
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn diagonal_admission_keeps_shifted_rotated_singular_and_radial_cases_separate() {
     use futureox_design_kernel::figma_gradient::supported;
@@ -422,6 +426,7 @@ fn diagonal_admission_keeps_shifted_rotated_singular_and_radial_cases_separate()
     ));
 }
 
+#[cfg(any(feature = "document-interop", target_arch = "wasm32"))]
 #[test]
 fn imported_texture_stop_aliases_keep_the_opaque_byte_replay_boundary() {
     let paint = imported_diagonal_gradient();

@@ -930,7 +930,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     .iter()
                     .chain(style.strokes.iter().map(|stroke| &stroke.paint))
                 {
-                    paint.validate_video_fill(doc.schema_version)?;
+                    paint.validate_media_fill(doc.schema_version)?;
                     crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
                 }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {

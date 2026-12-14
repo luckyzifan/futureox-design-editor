@@ -157,6 +157,28 @@ node frontend/design-desktop/test/check-display-refresh.mjs --expect-hz=120
 
 独立 feature 组合也在此基线按第 5 节三条命令复跑，退出码均为 101。移动库和独立 GPU 库仍缺 `fig` 与 `heic_export`，精简 WASM 仍缺 `heic_export`。桌面两种二进制组合的成功不能覆盖这些失败；0.3 保留为独立内核修复。
 
+### 独立内核构建（0.3，主线 `c3a6cee61`）
+
+在 `97add5b05` 重新对照时，移动库另有一处编译错误：PNG 填充的准入额度引用了受 Sketch 文件交换功能限制的内核模块。改为直接读取格式库已有的宿主内存额度，计算规则不变；`sourceWeightAxes` 则由共享文字模型提供，格式适配与渲染快照读写同一个键。
+
+HEIC 的已有无损 I_PCM 解码器现在能独立启用。原生 GPU 库只启用解码，默认内核的 `heic-export` 继续包含解码。移动默认和 `--minimal-core` 遇到内嵌 HEIC 会在文档或补丁准入时明确拒绝，保留原会话。拒绝范围包括节点填充与描边、共享样式、组件覆盖及动画画笔；已有格式范围、ICC 与像素计算沿用原实现。
+
+四组独立编译通过。分进程复跑，避免桌面后端统一 Cargo features；精简构建的 5 项图片缓存和准入测试也通过：
+
+```sh
+cargo check --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-mobile-ffi --lib
+cargo check --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-gpu --lib
+cargo check --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib --no-default-features --target wasm32-unknown-unknown
+cargo check --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib --no-default-features --features pdf-interop
+cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --no-default-features --test suite_image -- image_cache::
+```
+
+macOS arm64 和 iOS 模拟器均用 C 调用方链接静态库并实际执行。模拟器库用 Xcode iOS SDK 26.5 构建，在 iOS 26.3 的 iPhone 17 模拟器运行。两边都核对了 ABI 布局、48 × 36 RGBA 的填充与背景像素，以及实际 HEIC 内嵌图被拒绝后旧图逐字节一致。未运行手机真机或 Android。
+
+单独构建的 `design-render` 在 macOS 26.3 / Apple M2 Pro 上以 `--backend metal --compare-cpu` 渲染同一 PNG 样例，1,728 个像素与 CPU 参考逐字节一致。另链接该二进制所用的内核依赖，仅开启 `extra-raster-formats` 和 `heic-decode`：120 × 90 的 HEIC 与 TIFF 画笔 RGBA 一致，同时确认 HEIC 导出仍明确报告不可用。这是原生二进制验证，未覆盖 Electron。
+
+用 `python3 design-studio/scripts/build-web.py --profile desktop-dev --minimal-core --output-dir .local/minimal-wasm` 生成精简 SIMD WASM（28,321,590 字节）。Node 24 实际加载 bindings 和 WASM，验证同一 PNG 文档能绘制、含 HEIC 的载入和补丁均被拒绝、拒绝前后 RGBA 逐字节一致。默认内核的 7 项 HEIC 测试通过，包括 I_PCM 的 RGBA、ICC 往返和 macOS ImageIO 的容器与 alpha 对照。
+
 ### P1 · 分别优化渲染和验证工具
 
 1. **内核与画布维护者**把本次工作区的两处清理逐项迁移到已确认的主线版本。先跑 `paint::tests`、`suite_image`、瓦片调度测试。再用重复图、不同图、纯色、带透明度的混合页面、缩小图、Sketch 来源和内存拒绝做对照。逐帧比较可见结果和精确输出，不能以缓存命中代替像素验证。
@@ -191,7 +213,7 @@ node frontend/design-desktop/test/check-display-refresh.mjs --expect-hz=120
 | 工作区宿主 | `build:host:bun` 和 `build:host` | 两者均通过，共用同一批 145 个模块 |
 | 主线快照 | 以上 4 个帧调度测试文件另加 `frame-hud`、`power-source`、`power-policy`。宿主测试覆盖 `display-policy`、`tile-frame-budget`、`power-policy` | 客户端 66 项通过，宿主 24 项通过。临时对照带入瓦片清理和两项主线候选修改后，分别 68 项、24 项通过 |
 | 主线原生加速 | `cargo test --locked --offline --release --manifest-path design-studio/Cargo.toml -p futureox-design-native-accel --lib`，另运行 `node scripts/verify-native-accel-cross.mjs --require-zig --json` | 20 个宿主测试通过，跨编译脚本 54 项通过 |
-| 主线独立编译 | 下列三条命令各自执行，未混入桌面后端 | **三条均失败**。移动库和 GPU 库缺 `fig` 与 `heic_export`，精简 WASM 缺 `heic_export`。见 `sketch_gradient.rs:158` 和 `paint.rs:305` |
+| 主线 `49c00ca36` 独立编译 | 下列三条命令各自执行，未混入桌面后端 | **三条均失败**。移动库和 GPU 库缺 `fig` 与 `heic_export`，精简 WASM 缺 `heic_export`。见 `sketch_gradient.rs:158` 和 `paint.rs:305` |
 
 ```sh
 cargo check --locked --offline --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-mobile-ffi --lib
