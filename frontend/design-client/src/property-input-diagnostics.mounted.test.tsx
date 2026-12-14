@@ -187,3 +187,16 @@ test('native color authors separately from paint alpha and layer opacity; undo r
   expect(JSON.stringify(completed())).not.toContain('#123456')
   await act(async () => editor.undo()); expect(editor.state.doc.nodes[id].fills[0].color).toBe(original)
 })
+test('retained DraftInput stays committable after document switches increment sessionGeneration', async () => {
+  function DocTitle() {
+    const s = useSyncExternalStore(editor.subscribe, editor.snapshot)
+    return <DraftInput aria-label="文档名称" editor={editor} value={s.doc.name} onCommit={name => editor.change('重命名文档', d => { d.name = name })} />
+  }
+  await act(async () => root.render(<DocTitle />))
+  const startGen = editor.sessionGeneration
+  await act(async () => { editor.load(blank('切后新文档')) })
+  expect(editor.sessionGeneration).toBeGreaterThan(startGen)
+  await type(input('文档名称'), '重命名后的文档')
+  await key(input('文档名称'), 'Enter')
+  expect(editor.state.doc.name).toBe('重命名后的文档')
+})

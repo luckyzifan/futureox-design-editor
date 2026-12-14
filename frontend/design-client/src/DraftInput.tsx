@@ -25,7 +25,11 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     if (input.current?.validity.customError) input.current.setCustomValidity(tr('输入无效或属性已变化；输入已保留，请修正或按 Esc 取消'))
   }, [tr])
   const composing = useRef(false), session = useRef(editor?.sessionGeneration)
+  const renderedSession = editor?.sessionGeneration
   const dirty = useCallback(() => composing.current || latest.current !== original.current, [])
+  const startDraft = () => {
+    if (!dirty()) session.current = renderedSession
+  }
   const changed = () => { if (editor) pendingEditsChanged(editor) }
   const finish = () => {
     if (!dirty()) return true
@@ -62,13 +66,13 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, { dirty, commit: () => commit.current() }) : undefined, [editor, dirty])
   useEffect(() => {
-    if (!dirty()) { original.current = value; latest.current = value; setDraft(value) }
-  }, [value, dirty, editor?.state.doc])
+    if (!dirty()) { original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration }
+  }, [value, dirty, editor?.state.doc, editor?.sessionGeneration])
   return <input {...props} ref={input} value={draft}
     aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
-    onFocus={(event) => { diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
-    onChange={(event) => { diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}
-    onCompositionStart={() => { diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
+    onFocus={(event) => { startDraft(); diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
+    onChange={(event) => { startDraft(); diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}
+    onCompositionStart={() => { startDraft(); diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
     onCompositionEnd={(event) => { diagnostic.event(InputPhase.compositionEnd); composing.current = false; latest.current = event.currentTarget.value; setDraft(latest.current); changed() }}
     onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
     onKeyDown={(event) => {
@@ -76,7 +80,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
       if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing) return
       if (event.key === 'Enter' && finish()) event.currentTarget.blur()
       if (event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value)
+        event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration
         event.currentTarget.setCustomValidity(''); changed()
         event.currentTarget.blur()
       }

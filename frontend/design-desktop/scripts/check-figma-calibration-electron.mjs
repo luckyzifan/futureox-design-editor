@@ -480,7 +480,7 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fdPath)
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
-  await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 45000 })
+  await expect(page.locator('.save-status-label')).toHaveText(/^(已自动保存到工作副本|已保存到磁盘文件)$/, { timeout: 45000 })
 
   const canvas = page.getByTestId('canvas')
   const readCompositorBacking = async () => {
@@ -550,7 +550,7 @@ try {
     await panel.getByRole('button', { name: '添加图层导出设置', exact: true }).click()
     await panel.getByLabel('导出格式 1', { exact: true }).selectOption('png')
     const scaleField = panel.getByRole('spinbutton', { name: '导出倍率 1', exact: true })
-    const generateBtn = panel.getByRole('button', { name: '预览并导出此图层', exact: true })
+    const exportBtn = panel.getByRole('button', { name: `导出 ${target.frameName}`, exact: true })
 
     const exports = {}
     for (const scale of [1, 2]) {
@@ -558,40 +558,26 @@ try {
       await scaleField.fill(String(scale))
       await scaleField.press('Enter')
       await expect(scaleField).toHaveAttribute('aria-valuenow', String(scale))
-      await generateBtn.click()
-      await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件', { timeout: 60000 })
 
       const downloadName = scale === 1 ? `${target.frameName}.png` : `${target.frameName}@2x.png`
-      const previewImg = panel.getByAltText('图层导出预览 1', { exact: true })
-      await expect.poll(() => previewImg.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
-
       const destination = path.join(output, downloadName)
-      await app.evaluate(({ BrowserWindow }, { destination, downloadName }) => {
-        const window = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
-        globalThis.calibrationDownload = new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(Error(`PNG download timed out for ${downloadName}`)), 20000)
-          window.webContents.session.once('will-download', (_event, item, contents) => {
-            if (contents !== window.webContents || item.getFilename() !== downloadName) {
-              clearTimeout(timer)
-              reject(Error(`Unexpected download ${item.getFilename()} (expected ${downloadName})`))
-              return
-            }
-            item.setSavePath(destination)
-            item.once('done', (_e, state) => {
-              clearTimeout(timer)
-              if (state === 'completed') resolve(state)
-              else reject(Error(`PNG download ${state}`))
-            })
-          })
-        })
-        void globalThis.calibrationDownload.catch(() => {})
-      }, { destination, downloadName })
+      await app.evaluate(({ dialog }, targetPath) => {
+        const orig = dialog.showSaveDialog.bind(dialog)
+        dialog.showSaveDialog = async () => {
+          dialog.showSaveDialog = orig
+          return { canceled: false, filePath: targetPath }
+        }
+      }, destination)
 
-      await panel.getByRole('link', { name: downloadName, exact: true }).click()
-      await app.evaluate(async () => {
-        await globalThis.calibrationDownload
-        delete globalThis.calibrationDownload
-      })
+      await exportBtn.click()
+      await expect(panel.getByRole('status')).toHaveText(new RegExp(`^已保存 `), { timeout: 60000 })
+      const previewToggle = panel.locator('details.node-export-live-preview > summary')
+      if (await previewToggle.isVisible().catch(() => false)) {
+        const isOpen = await panel.locator('details.node-export-live-preview').evaluate(el => el.hasAttribute('open'))
+        if (!isOpen) await previewToggle.click()
+        const previewImg = panel.locator('.node-export-live-preview-box img').first()
+        await expect.poll(() => previewImg.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
+      }
 
       const pngBytes = await readFile(destination)
       const decoded = decodePngRgba(pngBytes)
