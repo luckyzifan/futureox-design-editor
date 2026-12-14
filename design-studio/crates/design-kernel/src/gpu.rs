@@ -2142,7 +2142,7 @@ fn integrated_leaf_output_bounds(n: &Node, p: &crate::geometry_snapshot::Prepare
         return None;
     }
     let radius = effect.radius * p.matrix.max_scale();
-    let offset = p.matrix.shadow_offset(effect.x, effect.y);
+    let offset = n.effect_paint_offset(effect, p.matrix);
     let dx = offset.x;
     let dy = offset.y;
     // Include uploaded f32 radius/offsets, coverage phase, bilinear neighbours

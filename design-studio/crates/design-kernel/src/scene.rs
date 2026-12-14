@@ -1458,6 +1458,16 @@ impl Node {
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
+    /// Device offset for an effect's paint. Native Sketch rotates an outer
+    /// shadow's authored offset with the layer; the other formats keep a
+    /// canvas-space light direction.
+    pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
+        if effect.shadow_knockout {
+            matrix.point(Point::new(effect.x, effect.y)) - matrix.point(Point::default())
+        } else {
+            matrix.shadow_offset(effect.x, effect.y)
+        }
+    }
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
         if self.mask {
