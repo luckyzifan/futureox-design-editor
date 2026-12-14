@@ -9,7 +9,8 @@ import { svgSource } from '../export'
 import { appendDocument } from '../append-document'
 import { validateDocument } from '../model'
 import { kernelLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
-import { apply, bounds as pointBounds, boxPoints, multiply, shapeD } from '../geometry'
+import { apply, bounds as pointBounds, boxPoints, intersectBounds, multiply, scene, shapeD, unionBounds } from '../geometry'
+import { figmaSliceIncludesPageBackground, sliceExportTarget } from '../export-metadata'
 import { stackOrder } from '../layer-order'
 import { defaultTextStyle, type Bounds, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Matrix, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
 import { AutomationError, type AutomationExtension, type AutomationContext } from './types'
@@ -148,6 +149,68 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
   return generateDesignCode(document, input)
 }
 
+type SliceExportScope = {
+  ids: string[]
+  region: Bounds
+  backgroundColor?: string
+  includesPageBackground: boolean
+  groupContentsOnly: boolean
+  rotated: boolean
+}
+
+/** A Sketch slice marks a canvas region; it is not a layer container. Selecting
+ * one therefore scopes the export to the page content that the slice captures,
+ * instead of emitting a `display:none` marker with no subtree. */
+function sliceExportScope(document: DesignDocument, nodeIds: readonly string[] | undefined): SliceExportScope | undefined {
+  if (!nodeIds?.length) return
+  const slices: DesignNode[] = []
+  for (const id of nodeIds) {
+    const node = document.nodes[id]
+    if (!node || node.kind !== 'slice') return
+    slices.push(node)
+  }
+  const boxes: Bounds[] = []
+  let backgroundColor: string | undefined, groupContentsOnly = false, rotated = false
+  for (const node of slices) {
+    const target = sliceExportTarget(document, node.id)
+    const transform = target.transform
+    // A rotated slice keeps its authored axes for native export. HTML has one
+    // scene rectangle, so its world AABB is the honest viewport here.
+    boxes.push(transform
+      ? pointBounds(boxPoints(target.bounds).map(point => apply(transform, point)))
+      : target.bounds)
+    if (transform) rotated = true
+    if (target.exportGroupContentsOnly) groupContentsOnly = true
+    backgroundColor ??= target.backgroundColor
+  }
+  const region = unionBounds(boxes)
+  if (![region.x, region.y, region.width, region.height].every(Number.isFinite)) return
+  return {
+    ids: slices.map(node => node.id), region,
+    ...(backgroundColor ? { backgroundColor } : {}),
+    includesPageBackground: slices.some(node => figmaSliceIncludesPageBackground(document, node)),
+    groupContentsOnly, rotated,
+  }
+}
+
+/** Page-level roots whose visible subtree overlaps the slice region. Roots stay
+ * in their authored page coordinates so nested transforms, clipping and layout
+ * keep working; the slice region becomes the scene viewport instead of a node. */
+function sliceContentRoots(document: DesignDocument, pageId: string, region: Bounds): string[] {
+  const page = document.pages.find(item => item.id === pageId)
+  if (!page) return []
+  const extents = new Map<string, Bounds>()
+  for (const entry of scene(document, pageId)) {
+    const rootId = entry.rootId ?? entry.id
+    const current = extents.get(rootId)
+    extents.set(rootId, current ? unionBounds([current, entry.bounds]) : entry.bounds)
+  }
+  return page.children.filter(id => {
+    const node = document.nodes[id], box = extents.get(id)
+    return !!node && node.visible && node.kind !== 'slice' && !!box && intersectBounds(box, region) !== null
+  })
+}
+
 /** The menu and the automation export share the same resolved properties.
  * Collect declarations before they are bundled with HTML-only selectors. */
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
@@ -157,12 +220,35 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
   if (source.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
   const resolved = kernelLayout(document)
-  const { entries, roots, page, omittedByDepth } = contextEntries(resolved, { ...options, maxDepth: 64, limit: 500 })
+  const sliceScope = sliceExportScope(resolved, options.nodeIds)
+  const scopePage = sliceScope
+    ? resolved.pages.find(item => item.id === (options.pageId ?? resolved.pages[0]?.id)) : undefined
+  // A slice capture needs the page layers under its region, not the marker
+  // node itself. Keep page-level roots so every authored coordinate space and
+  // clip survives; an empty region falls back to the marker so the bounded
+  // context walk still reports a valid (empty) scope.
+  const scopedIds = sliceScope && scopePage ? sliceContentRoots(resolved, scopePage.id, sliceScope.region) : undefined
+  const resolvedContext = contextEntries(resolved, {
+    ...options,
+    ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
+    maxDepth: 64, limit: 500,
+  })
+  const entries = sliceScope ? resolvedContext.entries.filter(entry => entry.node.kind !== 'slice') : resolvedContext.entries
+  const roots = sliceScope ? resolvedContext.roots.filter(id => resolved.nodes[id]?.kind !== 'slice') : resolvedContext.roots
+  const { page, omittedByDepth } = resolvedContext
   if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
   const warn = (code: string, message: string, nodeId?: string) => {
     if (!warnings.some(w => w.code === code && w.nodeId === nodeId)) warnings.push({ code, message, ...(nodeId ? { nodeId } : {}) })
   }
+  if (sliceScope) {
+    const id = sliceScope.ids.length === 1 ? sliceScope.ids[0] : undefined
+    warn('SLICE_EXPORT_REGION', 'A slice exports the visible page content inside its bounds; the slice marker is not a painted layer and is not emitted.', id)
+    if (sliceScope.rotated) warn('SLICE_ROTATION_APPROXIMATION', 'A rotated slice exports its world-aligned bounding box as the scene viewport; use PNG/SVG for the exact rotated region.', id)
+    if (sliceScope.ids.length > 1) warn('MULTIPLE_SLICE_SCOPE', 'Multiple selected slices export their combined bounding box as one scene.', id)
+    if (sliceScope.groupContentsOnly) warn('SLICE_GROUP_SCOPE_APPROXIMATION', 'Group-contents-only slice scoping is approximated by the slice viewport; overlapping layers outside the parent group remain in the page while clipped to the region.', id)
+  } else if (options.nodeIds?.some(id => resolved.nodes[id]?.kind === 'slice'))
+    warn('MIXED_SLICE_SCOPE', 'A slice selected together with other layers stays a hidden marker. Export the slice alone to capture its region content.')
   const textTransformCss = (textCase: TextCase) => {
     if (textCase === 'smallCaps') return 'text-transform:none;font-variant-caps:small-caps'
     if (textCase === 'smallCapsForced') return 'text-transform:none;font-variant-caps:all-small-caps'
@@ -295,7 +381,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // Selection-scoped previews can shift the selected roots to their own
   // content origin. Only the roots move: descendants keep coordinates
   // relative to their parent element.
-  const localOrigin = input.localOrigin === true && options.nodeIds !== undefined
+  const localOrigin = input.localOrigin === true && options.nodeIds !== undefined && !sliceScope
   const keepBoxPaint = input.keepBoxPaint === true
   // Non-box geometry (imported SVG paths, booleans, stars, lines) keeps its
   // authored outline as inline SVG. A CSS box plus a dashed placeholder was
@@ -332,8 +418,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     return boxes.length ? pointBounds(boxes.flatMap(box => boxPoints(box))) : { x: 0, y: 0, width: 0, height: 0 }
   })()
-  const sceneOrigin = { x: contentBounds.x, y: contentBounds.y }
-  const sceneSize = { width: Math.max(1, contentBounds.width), height: Math.max(1, contentBounds.height) }
+  const sceneOrigin = sliceScope ? { x: sliceScope.region.x, y: sliceScope.region.y } : { x: contentBounds.x, y: contentBounds.y }
+  const sceneSize = sliceScope
+    ? { width: Math.max(1, sliceScope.region.width), height: Math.max(1, sliceScope.region.height) }
+    : { width: Math.max(1, contentBounds.width), height: Math.max(1, contentBounds.height) }
   // Keep the authored coordinates inside the visible scene box. A zero-size
   // inner layer carries the content offset so every root keeps its matrix.
   // Offset with left/top rather than transform: the wrapper must not become a
@@ -855,7 +943,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   for (const rule of supportRules) pushRule(rule.css, rule.scss)
   const sceneWidth = sceneSize.width, sceneHeight = sceneSize.height
   pushRule(`.design-scene-content{left:${px(sceneOffset.x)};top:${px(sceneOffset.y)}}`)
-  pushRule(`.design-scene{width:${px(sceneWidth)};height:${px(sceneHeight)};background:${cssColor(page.background) ?? 'transparent'}}`)
+  const sliceBackground = sliceScope?.backgroundColor ? cssColor(sliceScope.backgroundColor) : undefined
+  if (sliceScope?.backgroundColor && !sliceBackground) warn('UNSUPPORTED_COLOR', 'The slice background color was not recognized, so the scene stayed transparent.', sliceScope.ids[0])
+  const sceneBackground = sliceScope
+    ? sliceBackground ?? (sliceScope.includesPageBackground ? cssColor(page.background) : undefined) ?? 'transparent'
+    : cssColor(page.background) ?? 'transparent'
+  // A slice owns only its pixels. The scene becomes the slice viewport, so
+  // content that overflows the region is clipped exactly like the native
+  // PNG/SVG slice capture instead of bleeding into the component package.
+  pushRule(`.design-scene{width:${px(sceneWidth)};height:${px(sceneHeight)};background:${sceneBackground}${sliceScope ? ';overflow:hidden' : ''}}`)
   const renderText = (n: DesignNode) => {
     if (!n.textRuns?.length) return htmlEscape(n.text)
     if (n.textRuns.length > 128) { warn('TEXT_RUN_LIMIT', 'More than 128 text runs: plain text retained; run formatting omitted.', n.id); return htmlEscape(n.text) }
@@ -895,7 +991,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       : ''
     markup.set(n.id, `<div id="${nodeIdMap[n.id].elementId}" class="${classes}" data-node-id="${htmlEscape(n.id)}" data-node-kind="${htmlEscape(n.kind)}"${layoutAttr}${componentAttr} aria-label="${htmlEscape(n.name)}">${content}</div>`)
   }
-  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. --><div class="design-scene-content">${roots.map(id => markup.get(id) ?? '').join('')}</div></main></body></html>`
+  const sceneAttribute = sliceScope ? ` data-export-slice="${htmlEscape(sliceScope.ids.join(' '))}"` : ''
+  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"${sceneAttribute}><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. --><div class="design-scene-content">${roots.map(id => markup.get(id) ?? '').join('')}</div></main></body></html>`
   const css = `${rules.map(rule => rule.css).join('\n')}\n`
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)
