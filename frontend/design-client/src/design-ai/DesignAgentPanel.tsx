@@ -13,7 +13,6 @@ import {
   GitCompare,
   ImagePlus,
   Layers,
-  Loader2,
   PanelRight,
   Pencil,
   Plug,
@@ -71,7 +70,8 @@ import {
   type ScoringPanelistRole,
 } from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
-import { LayerRichText, MarkdownView } from './MarkdownView'
+import { LayerRichText } from './MarkdownView'
+import { AssistantMessageView } from './AssistantMessage'
 import {
   activeAtMention,
   buildLayerContextBlock,
@@ -82,11 +82,11 @@ import {
   type MentionableLayer,
 } from './layer-references'
 import { useInterfacePreferences } from '../interface-preference'
-import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
+import { assistantWindowMessages, assistantWindowPlan } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
@@ -1519,12 +1519,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           (locale === 'en' ? `${editor.state.selection.length} selected` : `已选 ${editor.state.selection.length} 层`)
         : undefined]
       .filter(Boolean).join(' · ').slice(0, 600),
-    messages: rows
-      .filter(row => row.role === 'user' || row.role === 'agent')
-      .slice(-120)
-      .map(row => ({ id: row.id, role: row.role === 'user' ? 'user' as const : 'assistant' as const, text: row.text.slice(0, 20000) })),
+    messages: assistantWindowMessages(rows),
     draft: input.slice(0, 20000),
     busy,
+    plan: assistantWindowPlan(taskPlan),
+    changeCount: designChanges.length,
+    canUndo: editor.canUndo,
   })
   useEffect(() => {
     const host = assistantWindowHost()
@@ -1532,15 +1532,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return host.subscribe(event => {
       if (event.kind === 'prompt') submitComposerRef.current(event.text)
       else if (event.kind === 'draft') setInput(event.text)
+      else if (event.kind === 'undo') editor.undo()
+      else if (event.kind === 'plan-dismiss') setTaskPlan(null)
       else if (event.kind === 'closed') setPoppedOut(false)
     })
-  }, [])
+  }, [editor])
   useEffect(() => {
     const host = assistantWindowHost()
     if (!host || !poppedOut) return
     const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
     return () => clearTimeout(timer)
-  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length])
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length, snapshot.version, taskPlan, designChanges])
+
   const popOutAssistant = async () => {
     const host = assistantWindowHost()
     if (!host) return
@@ -2101,23 +2104,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       {(row.redactedCount ?? 0) > 0 && <span className="nomi-badge-info">隐私脱敏 {row.redactedCount}</span>}
                     </div>
                   )}
-                  {row.reasoning && <ReasoningBlock text={row.reasoning} streaming={row.streaming && !row.text} />}
-                  {row.tools && row.tools.length > 0 && (
-                    <ToolTimeline
-                      tools={row.tools}
-                      onSelectNode={selectCanvasNode}
-                      onUndo={() => editor.undo()}
-                      onZoomImage={setLightboxSrc}
-                    />
-                  )}
-                  {row.text ? (
-                    <MarkdownView text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
-                  ) : row.streaming ? (
-                    <div className="nomi-status-line">
-                      <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
-                      <span>正在生成回复…</span>
-                    </div>
-                  ) : null}
+                  <AssistantMessageView
+                    role="assistant"
+                    text={row.text}
+                    reasoning={row.reasoning}
+                    tools={row.tools}
+                    streaming={row.streaming}
+                    locale={locale}
+                    knownNodeIds={knownNodeIds}
+                    onSelectNode={selectCanvasNode}
+                    onUndo={() => editor.undo()}
+                    onZoomImage={setLightboxSrc}
+                  />
                   {!row.streaming && !busy && row.text && (
                     <div className="nomi-row-actions is-left">
                       <button type="button" className="nomi-row-act-btn" title="复制 Markdown" aria-label="复制回复" onClick={() => copyRowText(row)}>

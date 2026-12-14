@@ -2,7 +2,7 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f2f3f5; color: #1b1d22; }
-.assistant-window { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: #ffffff; color: inherit; }
+.assistant-window { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; background: #ffffff; color: inherit; }
 .assistant-window > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #e3e5ea; background: #ffffff; }
 .assistant-window > header div { display: grid; min-width: 0; }
 .assistant-window > header strong { font-size: 13px; }
@@ -13,13 +13,18 @@ body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 .assistant-window button.primary { background: #595bff; border-color: #595bff; color: #fff; }
 .assistant-window button.primary:hover:not(:disabled) { background: #484ae6; }
 .assistant-transcript { min-height: 0; overflow: auto; padding: 14px; display: grid; align-content: start; gap: 12px; background: #f7f8fa; }
-.assistant-row { display: grid; gap: 3px; padding: 9px 11px; border-radius: 9px; background: #ffffff; border: 1px solid #e4e6eb; }
+.assistant-row { display: grid; gap: 3px; min-width: 0; padding: 9px 11px; border-radius: 9px; background: #ffffff; border: 1px solid #e4e6eb; }
 .assistant-row.is-user { background: #eef0ff; border-color: #d9dcff; }
 .assistant-row.is-system { background: #f3f4f6; color: #5c6270; }
 .assistant-row b { font-size: 11px; font-weight: 600; color: #5c6270; }
-.assistant-row p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-row p { margin: 0; overflow-wrap: anywhere; }
+.assistant-row p.nomi-md-p { margin: 0 0 8px; }
 .assistant-empty { margin: 12px 2px; color: #5c6270; }
 .assistant-working { margin: 0; color: #4b4ddb; font-size: 12px; }
+.assistant-canvas-state { display: grid; gap: 6px; padding: 8px 12px; border-top: 1px solid #e3e5ea; background: #ffffff; max-height: 32vh; overflow: auto; }
+.assistant-canvas-actions { display: flex; align-items: center; gap: 8px; }
+.assistant-canvas-actions button { font-size: 11.5px; }
+.assistant-canvas-state .nomi-task-plan { margin: 0; }
 .assistant-composer { display: grid; gap: 7px; padding: 12px 14px 14px; border-top: 1px solid #e3e5ea; background: #ffffff; }
 .assistant-composer textarea { width: 100%; resize: vertical; min-height: 76px; max-height: 40vh; padding: 9px 10px; border: 1px solid #d8dbe2; border-radius: 8px; background: #fbfbfc; color: inherit; font: inherit; }
 .assistant-composer textarea:focus-visible { outline: 2px solid #595bff; outline-offset: 1px; }
@@ -28,8 +33,8 @@ body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 .assistant-composer p[role="alert"] { margin: 0; color: #b42318; font-size: 12px; }
 @media (prefers-color-scheme: dark) {
   body { background: #1f2023; color: #f1f2f5; }
-  .assistant-window, .assistant-window > header, .assistant-composer { background: #242426; }
-  .assistant-window > header, .assistant-composer { border-color: #3a3a3d; }
+  .assistant-window, .assistant-window > header, .assistant-composer, .assistant-canvas-state { background: #242426; }
+  .assistant-window > header, .assistant-composer, .assistant-canvas-state { border-color: #3a3a3d; }
   .assistant-window > header small, .assistant-row b, .assistant-empty, .assistant-composer > div span { color: #aeaeb5; }
   .assistant-window button { background: #2e2e31; border-color: #3f3f44; }
   .assistant-window button:hover:not(:disabled) { background: #38383b; }
@@ -39,4 +44,18 @@ body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   .assistant-row.is-system { background: #2a2a2d; color: #aeaeb5; }
   .assistant-composer textarea { background: #2e2e31; border-color: #3f3f44; }
   .assistant-working { color: #b0b0ff; }
+  /* The shared transcript renderer uses the docked panel's --cd-* tokens. */
+  .assistant-window {
+    --cd-color-bg: #242426;
+    --cd-color-surface: #29292c;
+    --cd-color-surface-sunken: #2e2e31;
+    --cd-color-text: #f1f2f5;
+    --cd-color-text-muted: #aeaeb5;
+    --cd-color-text-subtle: #aeaeb5;
+    --cd-color-border: #3a3a3d;
+    --cd-color-border-strong: #4a4a4e;
+    --cd-color-hover: #38383b;
+    --cd-color-accent-soft: color-mix(in srgb, #8c8cff 18%, transparent);
+    --cd-color-accent-strong: #b0b0ff;
+  }
 }

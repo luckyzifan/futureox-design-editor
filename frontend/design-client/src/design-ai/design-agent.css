@@ -48,6 +48,7 @@
   display: flex;
   flex-direction: column;
 }
+.assistant-window,
 .design-agent-panel,
 .nomi-settings-backdrop,
 .nomi-settings-modal,
