@@ -66,6 +66,88 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'select-parent', combo: '\\' },
 ]
 
+type LayoutKey = Readonly<{ key: string; physicalCode: string }>
+type LayoutCombo = Readonly<{ combo: string; physicalCode: string }>
+type LayoutSymbols = Readonly<{
+  commandSearch: LayoutKey
+  selectParent: LayoutKey
+  toggleUi: LayoutCombo
+  pixelGrid: LayoutCombo
+  pixelSnapping: LayoutCombo
+  removeFill: LayoutCombo
+  removeStroke: LayoutCombo
+  sendBackward: LayoutKey
+  bringForward: LayoutKey
+  fontLess: LayoutKey
+  fontMore: LayoutKey
+}>
+const layoutKey = (key: string, physicalCode: string): LayoutKey => Object.freeze({ key, physicalCode })
+const layoutCombo = (combo: string, physicalCode: string): LayoutCombo => Object.freeze({ combo, physicalCode })
+const US_LAYOUT_SYMBOLS: LayoutSymbols = Object.freeze({
+  commandSearch: layoutKey('/', 'Slash'),
+  selectParent: layoutKey('\\', 'Backslash'),
+  toggleUi: layoutCombo('Mod+\\', 'Backslash'),
+  pixelGrid: layoutCombo("Shift+'", 'Quote'),
+  pixelSnapping: layoutCombo("Mod+Shift+'", 'Quote'),
+  removeFill: layoutCombo('Alt+/', 'Slash'),
+  removeStroke: layoutCombo('Shift+/', 'Slash'),
+  sendBackward: layoutKey('[', 'BracketLeft'),
+  bringForward: layoutKey(']', 'BracketRight'),
+  fontLess: layoutKey(',', 'Comma'),
+  fontMore: layoutKey('.', 'Period'),
+})
+/**
+ * Figma documents fifteen layouts but only remaps a small punctuation set.
+ * Encode the mapped subset; unmapped layouts stay disabled in the Layout tab
+ * rather than receiving US chords silently. Keep the ids in sync with
+ * interface-preference's mapped entries.
+ */
+function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatform): LayoutSymbols {
+  if (layout === 'de-qwertz') return {
+    ...US_LAYOUT_SYMBOLS,
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('#', 'Backslash'),
+    // Figma lists the circumflex too; the period chord is the one the shell
+    // has handled since #1135.
+    toggleUi: layoutCombo('Mod+.', 'Period'),
+    pixelGrid: layoutCombo('Mod+#', 'Backslash'),
+    pixelSnapping: layoutCombo('Shift+#', 'Backslash'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Ö', 'BracketLeft'),
+    bringForward: layoutKey('Ä', 'BracketRight'),
+    fontLess: layoutKey('ß', 'Minus'),
+    fontMore: layoutKey('´', 'Equal'),
+  }
+  if (layout === 'uk-qwerty') return {
+    ...US_LAYOUT_SYMBOLS,
+    // U.K. PC moves # onto the ISO Backslash key; macOS keeps \ there.
+    selectParent: platform === 'mac' ? layoutKey('\\', 'Backslash') : layoutKey('#', 'Backslash'),
+    // § on macOS and ` on Windows share the Backquote physical key.
+    toggleUi: layoutCombo(platform === 'mac' ? '§' : '`', 'Backquote'),
+    // The U.K. table uses / for Remove fill on both platforms.
+    removeFill: layoutCombo('Alt+/', 'Slash'),
+  }
+  return platform === 'mac' ? US_LAYOUT_SYMBOLS : { ...US_LAYOUT_SYMBOLS, removeFill: layoutCombo('Alt+,', 'Comma') }
+}
+function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): ShortcutBinding {
+  const { command, combo } = binding
+  if (command === 'open-command-search') return combo === 'Mod+/'
+    ? { ...binding, combo: `Mod+${symbols.commandSearch.key}`, physicalCode: symbols.commandSearch.physicalCode }
+    : binding
+  if (command === 'select-parent') return { ...binding, combo: symbols.selectParent.key, physicalCode: symbols.selectParent.physicalCode }
+  if (command === 'toggle-ui') return { ...binding, ...symbols.toggleUi }
+  if (command === 'toggle-pixel-grid') return { ...binding, ...symbols.pixelGrid }
+  if (command === 'toggle-pixel-snapping') return { ...binding, ...symbols.pixelSnapping }
+  if (command === 'remove-fill') return { ...binding, ...symbols.removeFill }
+  if (command === 'remove-stroke') return { ...binding, ...symbols.removeStroke }
+  if (command === 'bring-forward' || command === 'bring-to-front')
+    return { ...binding, combo: combo.replace(']', symbols.bringForward.key), physicalCode: symbols.bringForward.physicalCode }
+  if (command === 'send-backward' || command === 'send-to-back')
+    return { ...binding, combo: combo.replace('[', symbols.sendBackward.key), physicalCode: symbols.sendBackward.physicalCode }
+  return binding
+}
+
 /** Bindings belong to the active editor layout; portable editing keys are shared. */
 const bindingCache = new Map<string, readonly ShortcutBinding[]>()
 export function shortcutBindings(context: ShortcutContext): readonly ShortcutBinding[] {
@@ -74,6 +156,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
   const figmaDraw = layout.figmaDraw === true
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
+  const symbols = figmaLayoutSymbols(keyboardLayout, platform)
   const commandBar = profile === 'sketch-like' && platform === 'mac'
     ? interfacePreference.getSnapshot().sketchCommandBar : 'Mod+K'
   const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}`
@@ -375,13 +458,14 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Underline is documented separately and uses the same letter in both.
   if (profile === 'figma-like') {
     const german = keyboardLayout === 'de-qwertz'
-    const [less, more] = german ? ['ß', '´'] : [',', '.']
-    const [lessCode, moreCode] = german ? ['Minus', 'Equal'] : ['Comma', 'Period']
+    const { key: less, physicalCode: lessCode } = symbols.fontLess
+    const { key: more, physicalCode: moreCode } = symbols.fontMore
     const size = german && platform !== 'mac' ? 'Mod' : 'Mod+Shift'
     // Figma 126.13.5 macOS US QWERTY uses Option+,/. (Alt+,/.) so it never
     // collides with Cmd+, Settings. Windows/Linux keeps Alt+, for Remove fill
     // and Ctrl+, for Settings, so letter spacing uses Ctrl+Shift+Alt+,/..
-    const tracking = german || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
+    // German and U.K. document Option without the primary modifier.
+    const tracking = german || keyboardLayout === 'uk-qwerty' || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('decrease-font-size', `${size}+${less}`, lessCode), step('increase-font-size', `${size}+${more}`, moreCode),
@@ -404,22 +488,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
   }
   const result = Object.freeze(bindings.map(binding => Object.freeze(
-    profile === 'figma-like' && keyboardLayout === 'de-qwertz' ? germanBinding(binding) : binding,
+    profile === 'figma-like' ? layoutBinding(binding, symbols) : binding,
   )))
   bindingCache.set(cacheKey, result)
   return result
-}
-function germanBinding(binding: ShortcutBinding): ShortcutBinding {
-  const { command, combo } = binding
-  if (command === 'select-parent') return { ...binding, combo: '#' }
-  if (command === 'toggle-pixel-grid') return { ...binding, combo: 'Mod+#', physicalCode: 'Backslash' }
-  if (command === 'toggle-pixel-snapping') return { ...binding, combo: 'Shift+#', physicalCode: 'Backslash' }
-  if (command === 'remove-stroke') return { ...binding, combo: 'Shift+,', physicalCode: 'Comma' }
-  if (command === 'remove-fill') return { ...binding, combo: 'Alt+,', physicalCode: 'Comma' }
-  if (command === 'open-command-search' && combo === 'Mod+/') return { ...binding, combo: 'Mod+,', physicalCode: 'Comma' }
-  if (command === 'bring-forward' || command === 'bring-to-front') return { ...binding, combo: combo.replace(']', 'Ä') }
-  if (command === 'send-backward' || command === 'send-to-back') return { ...binding, combo: combo.replace('[', 'Ö') }
-  return binding
 }
 /** '+' and 'Mod++' are the plus key. A slash chord such as 'Mod+/' is not. */
 function splitShortcutCombo(combo: string): { modifiers: string[]; key: string } {

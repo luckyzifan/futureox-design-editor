@@ -2,7 +2,7 @@ import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
-import { interfacePreference, useInterfacePreferences, type FigmaKeyboardLayout, type InterfaceLocale } from './interface-preference'
+import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
@@ -12,8 +12,8 @@ import { useFigmaDrawMode } from './figma-toolbelt'
 const allTabs = ['tools', 'edit', 'view', 'layout'] as const
 type Tab = typeof allTabs[number]
 const copy = {
-  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', used: '已使用' },
-  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', used: 'Used' },
+  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', used: '已使用', unsupported: '暂不支持', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
+  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', used: 'Used', unsupported: 'not supported', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
 } as const
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
@@ -229,11 +229,19 @@ function ShortcutDock() {
     {/* Keyed per tab: the list is one scroll container, so without a remount a
         tab opened after scrolling another tab starts half a row down (#2910). */}
     <div key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
-      {activeTab === 'layout' ? <label>{text.keyboard}<select value={figmaKeyboardLayout}
-        onChange={event => interfacePreference.set({ figmaKeyboardLayout: event.currentTarget.value as FigmaKeyboardLayout })}>
-        <option value="us-qwerty">US QWERTY</option>
-        <option value="de-qwertz">Deutsch (QWERTZ)</option>
-      </select></label> : <dl>
+      {activeTab === 'layout' ? <>
+        <label>{text.keyboard}<select value={figmaKeyboardLayout}
+          onChange={event => {
+            const layout = event.currentTarget.value
+            if (isFigmaKeyboardLayout(layout)) interfacePreference.set({ figmaKeyboardLayout: layout })
+          }}>
+          {FIGMA_KEYBOARD_LAYOUTS.map(({ id, label, mapped }) =>
+            <option key={id} value={id} disabled={!mapped} data-mapped={mapped}>
+              {mapped ? label : `${label} (${text.unsupported})`}
+            </option>)}
+        </select></label>
+        <small className="shortcut-reference-layout-note" role="note">{text.layoutNote}</small>
+      </> : <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
           <dt>{shortcutReferenceTitle(command, locale, tools)}</dt>
           <dd>{keys.map(({ label, bindings: groupBindings }) => {
