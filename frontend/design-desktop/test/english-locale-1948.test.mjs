@@ -19,7 +19,7 @@ test('English file dialogs use the Futureox Design product name', () => {
 test('workspace switch errors follow the interface locale', () => {
   const peers = { code: 'WORKSPACE_ROOT_PEERS' }
   assert.equal(workspaceRootError(peers).message, '请先关闭其他本机窗口，再切换工作区。')
-  assert.equal(workspaceRootError(peers, 'en').message, 'Close the other local windows before switching workspaces.')
+  assert.equal(workspaceRootError(peers, 'en').message, 'Close other local windows before switching the workspace.')
   assert.equal(workspaceRootError({ code: 'WORKSPACE_ROOT_STALE' }, 'en').message.includes('current workspace'), true)
   assert.equal(workspaceRootError({ code: 'WORKSPACE_ROOT_RESTART' }, 'zh-CN').message, '无法重新启动。当前工作区已保留，请稍后重试。')
   assert.equal(resultError({ code: 'WORKSPACE_STORAGE_FULL' }).message.includes('没有写入'), true)
