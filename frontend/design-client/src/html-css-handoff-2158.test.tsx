@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultLayout, defaultSizing, node, paint } from './model'
 import { exportDesignCode } from './automation/export'
-import { formatHtmlCssSnippet, sandboxedCodePreview } from './html-handoff'
+import { exportDesignHtmlZip, formatHtmlCssSnippet, sandboxedCodePreview } from './html-handoff'
 import { DevInspector } from './DevInspector'
 import { ComponentPanel } from './ComponentPanel'
 import { SketchComponentsView } from './SketchComponentsView'
@@ -40,6 +40,19 @@ afterEach(() => {
   interfacePreference.reset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+test('#3049 the HTML zip reports the filename the native save dialog actually used', async () => {
+  const dom = setupDom()
+  const exportProductFile = vi.fn(async () => ({ status: 'ok' as const, displayName: 'html-package.zip' }))
+  ;(dom.window as unknown as { coreDesktop: unknown }).coreDesktop = { version: 1, exportProductFile }
+  const document = blank('Rename handoff')
+  const frame = node('frame', 0, 0, 120, 80)
+  document.nodes = { [frame.id]: frame }
+  document.pages[0].children = [frame.id]
+  const out = await exportDesignHtmlZip(document, '1CE0EB')
+  expect(exportProductFile).toHaveBeenCalledTimes(1)
+  expect(out.displayName).toBe('html-package.zip')
 })
 
 test('exportDesignCode emits modern Flexbox and CSS Grid Auto Layout semantics with honest approximate-handoff notice', () => {

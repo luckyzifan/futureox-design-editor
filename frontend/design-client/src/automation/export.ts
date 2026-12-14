@@ -553,7 +553,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (n.sizing.maxHeight < 1e7) declPair(`max-height:${px(n.sizing.maxHeight)}`, `max-height:${lengthToken('sizing.maxHeight', n.sizing.maxHeight, 'px')}`)
     }
     declPair(`opacity:${number(n.opacity)}`, `opacity:${lengthToken('opacity', n.opacity, 'none')}`)
-    if (!n.visible || n.kind === 'slice') decl('display:none')
+    // A Sketch slice is an export region, not a hidden layer. Its children are
+    // the authored artwork and must stay in the semantic handoff (#3049).
+    if (!n.visible) decl('display:none')
     if (scssSession && n.bindings?.visible) scssSession.boolean(n, 'visible')
     const matrix = [...n.transform]
     if (localOrigin && rootSet.has(n.id)) { matrix[4] -= sceneOrigin.x; matrix[5] -= sceneOrigin.y }

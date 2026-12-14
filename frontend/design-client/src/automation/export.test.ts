@@ -610,3 +610,18 @@ it('FD component instance nodeIdMap points to committed materialized descendants
     editor.undo(); expect(Object.keys(editor.state.doc.nodes)).toHaveLength(0)
   } finally { api.dispose(); editor.dispose() }
 })
+
+it('exports the children of a selected Sketch slice instead of hiding the subtree (#3049)', () => {
+  const document = blank('Slice handoff')
+  const slice = node('slice', 40, 30, 180, 130)
+  const blue = node('rectangle', 0, 0, 180, 130)
+  blue.fills = [paint('#0081ff')]
+  slice.children = [blue.id]
+  document.nodes = { [slice.id]: slice, [blue.id]: blue }
+  document.pages[0].children = [slice.id]
+  const out = exportDesignCode(document, { nodeIds: [slice.id] })
+  expect(out.html).toContain('data-node-kind="rectangle"')
+  expect(out.html).toContain('data-node-kind="slice"')
+  expect(out.css).not.toMatch(/#design-node-1\{[^}]*display:none/)
+  expect(out.css).toContain('#0081ff')
+})

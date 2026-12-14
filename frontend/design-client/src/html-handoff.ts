@@ -118,7 +118,8 @@ export async function exportDesignHtmlZip(
     const saved = await desktop.exportProductFile({ kind: 'html-zip', filename, bytes })
     if (saved.status === 'cancelled') return { status: 'cancelled', result }
     if (saved.status !== 'ok') throw new Error(saved.message)
-    return { status: 'ok', result, displayName: filename }
+    // The save dialog can rename the file; report what the host actually saved.
+    return { status: 'ok', result, displayName: saved.displayName || filename }
   }
   const saved = await saveSingleExport(filename, new Blob([bytes as BlobPart], { type: 'application/zip' }), {
     title: '导出 HTML/CSS 组件包',
