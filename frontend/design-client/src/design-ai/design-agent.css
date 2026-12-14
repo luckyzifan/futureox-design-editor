@@ -724,8 +724,14 @@
 .agent-settings { display: flex; flex-direction: column; gap: 12px; }
 .agent-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .agent-settings-grid .is-wide { grid-column: 1 / -1; }
-.agent-settings label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--workspace-muted); }
+/* Labels may not inherit a min-content floor from the native control: in the
+   narrow SettingsDialog column that floor used to overflow the track and clip
+   the select value / placeholder mid-character (#3029). */
+.agent-settings label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11px; color: var(--workspace-muted); }
 .agent-settings input, .agent-settings select, .agent-settings textarea { min-width: 0; width: 100%; min-height: 30px; padding: 5px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; font-family: inherit; }
+/* A long typed value or an over-wide placeholder ends in an ellipsis instead
+   of a half glyph when the track is still tighter than the text (#3029). */
+.agent-settings input, .agent-settings select { min-width: 0; text-overflow: ellipsis; }
 .agent-settings textarea { min-height: 64px; resize: vertical; }
 .agent-settings ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .agent-settings li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0; padding: 8px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-field); font-size: 12px; }
@@ -748,7 +754,9 @@
 .nomi-preset-tabs { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .nomi-preset-tab { padding: 3px 9px; border-radius: 9999px; border: 1px solid var(--workspace-border); background: transparent; color: var(--workspace-muted); font-size: 11px; cursor: pointer; }
 .nomi-preset-tab.is-active { background: var(--workspace-accent, #3459d4); color: #fff; border-color: transparent; }
-.nomi-preset-search { flex: 1 1 100%; min-height: 26px !important; padding: 3px 8px !important; font-size: 11px !important; }
+/* Own row: the preset pills wrap above, and the placeholder may not share a
+   partial line with them (#3029). */
+.nomi-preset-search { flex: 1 1 100%; min-width: 0; min-height: 26px !important; padding: 3px 8px !important; font-size: 11px !important; text-overflow: ellipsis; }
 .nomi-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 6px; max-height: 220px; overflow-y: auto; padding-right: 2px; margin-bottom: 10px; }
 .nomi-preset-card {
   display: flex;
@@ -1450,6 +1458,22 @@
   .nomi-nav-item.is-active::before { display: none; }
   .nomi-stats-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* The Settings dialog is min(680px, 100%) wide and already owns a 164px
+   category rail, so the assistant tab only gets ~459px even at 1440x860. The
+   panel's own 168px section rail left ~120px per form control, which clipped
+   the search placeholder, the protocol select value and the model placeholder
+   (#3029). Reuse the compact strip from the narrow layout whenever the panel
+   sits inside the settings content column, independent of the viewport. */
+.settings-content .nomi-settings-shell { grid-template-columns: minmax(0, 1fr); }
+.settings-content .nomi-settings-nav { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px; }
+.settings-content .nomi-nav-group { flex-direction: row; flex-wrap: wrap; }
+.settings-content .nomi-nav-group-label { display: none; }
+.settings-content .nomi-nav-item { width: auto; }
+.settings-content .nomi-nav-item.is-active::before { display: none; }
+/* The dialog's generic content button rule paints every strip item with the
+   card background, so keep the current section visible. */
+.settings-content .nomi-nav-item.is-active { background: var(--workspace-selected, #e7edfb); color: var(--workspace-text, #141414); }
 
 @media (prefers-reduced-motion: reduce) {
   .agent-settings button, .nomi-tool-head, .nomi-tool-chevron, .nomi-switch-track, .nomi-switch-track::after { transition: none; }

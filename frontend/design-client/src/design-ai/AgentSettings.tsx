@@ -539,6 +539,10 @@ export function AgentSettings({
                 <label>{tr('名称')}
                   <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
                 </label>
+                {/* Protocol and model need the full track: the protocol option
+                    labels name the endpoint path, and the model placeholder
+                    lists three ids. Both clipped mid-glyph when they owned
+                    half of the ~120px column (#3029). */}
                 <label className="is-wide">{tr('上游协议')}
                   <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
                     {PROTOCOL_OPTIONS.map(opt => (

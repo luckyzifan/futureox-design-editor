@@ -12,9 +12,10 @@ const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'u
 
 test('shortcut command names never break between CJK characters (#3030)', () => {
   const styles = css('./styles.css')
-  expect(declaration(styles, '.shortcut-reference dt', 'white-space')).toBe('nowrap')
+  expect(declaration(styles, '.shortcut-reference dt', 'word-break')).toBe('keep-all')
   expect(declaration(styles, '.shortcut-reference dl > div', 'display')).toBe('flex')
-  expect(declaration(styles, '.shortcut-reference dd', 'flex')).toBe('1 1 auto')
+  expect(declaration(styles, '.shortcut-reference dl > div', 'flex-wrap')).toBe('wrap')
+  expect(declaration(styles, '.shortcut-reference dd', 'flex-wrap')).toBe('wrap')
 })
 
 test('the agent file picker hides the native browser button (#3024)', () => {
