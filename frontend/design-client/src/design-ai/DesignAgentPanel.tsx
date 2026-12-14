@@ -2700,17 +2700,19 @@ function AgentSettingsModal({ section, editor, locale, onClose }: {
   )
 }
 
-/** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside. */
+/** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside.
+ * Portaled to <body> so the floating dock's `overflow: hidden` and its scroll
+ * containers cannot clip the viewport-fixed overlay (#3090). */
 function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' | 'en'; onClose(): void }) {
   const dialog = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(dialog, closeButton)
-  return <div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
+  return createPortal(<div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
     onKeyDown={event => modalKeyDown(event, onClose)}
     onClick={event => { if (event.target === event.currentTarget) onClose() }}>
     <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
     <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
-  </div>
+  </div>, document.body)
 }
 
 /** Composer `/` and `@` completion palettes open upwards above the input box.
