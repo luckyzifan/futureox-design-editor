@@ -1,0 +1,123 @@
+// Polygon/star canvas contracts for #3075-#3078. Mounted jsdom pointer and
+// geometry checks only; no real-window or GPU acceptance claim.
+// @ts-expect-error jsdom is a test-only runtime dependency.
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { Canvas } from './Canvas'
+import { Editor } from './engine'
+import { regularShapeCountHandlePoint, regularShapePoints } from './geometry'
+import { interfacePreference } from './interface-preference'
+import { blank, node, type DesignDocument, type DesignNode } from './model'
+import { shortcutPreference } from './shortcut-preference'
+
+vi.mock('./kernel/Surface', async () => {
+  const { useLayoutEffect } = await import('react')
+  return { KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
+    useLayoutEffect(() => {
+      props.onPresentation?.({ ...props, epoch: props.presentationEpoch!, pixelRatio: 1, managed: false })
+    }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
+    return <div data-testid="surface-boundary" />
+  } }
+})
+
+let dom: any, root: Root, mount: HTMLDivElement, editor: Editor
+let frames: Map<number, FrameRequestCallback>, frameId: number
+beforeEach(() => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'FocusEvent', 'localStorage'])
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('devicePixelRatio', 1)
+  vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  frames = new Map(); frameId = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    clientWidth: { configurable: true, get: () => 1000 }, clientHeight: { configurable: true, get: () => 800 },
+  })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON() {} })
+  dom.window.Element.prototype.setPointerCapture = () => {}
+  dom.window.Element.prototype.hasPointerCapture = () => false
+  dom.window.Element.prototype.releasePointerCapture = () => {}
+  dom.window.HTMLElement.prototype.setPointerCapture = () => {}
+  dom.window.HTMLElement.prototype.hasPointerCapture = () => false
+  dom.window.HTMLElement.prototype.releasePointerCapture = () => {}
+  vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  localStorage.clear(); shortcutPreference.set('figma-like'); interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  editor = new Editor(blank()); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
+  mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
+})
+afterEach(async () => {
+  await act(async () => root.unmount()); editor.dispose()
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  dom.window.close(); vi.unstubAllGlobals(); vi.restoreAllMocks()
+})
+const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
+async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), schemaVersion: DesignDocument['schemaVersion'] = 7) {
+  const doc = blank('polygon star'); doc.schemaVersion = schemaVersion
+  doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
+  editor.load(doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false, tool: 'select' })
+  await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  host().focus(); return editor.state.doc
+}
+function pointer(type: string, x: number, y: number, options: MouseEventInit = {}, target: Element = host()) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...options })
+  Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
+  target.dispatchEvent(event)
+}
+async function flush() {
+  await act(async () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(performance.now()) } })
+}
+function polygonAt(x: number, y: number, width: number, height: number, points: number) {
+  const polygon = node('polygon', x, y, width, height)
+  polygon.points = points
+  return polygon
+}
+
+test('#3075 the count handle uses the first contour point clockwise from the top', () => {
+  const vertices = regularShapePoints(100, 80, 3)
+  const polygon = regularShapeCountHandlePoint(100, 80, 3, 'polygon')
+  expect(polygon).toEqual(vertices[1])
+  expect(polygon.x).toBeCloseTo(50 + Math.cos(Math.PI / 6) * 50, 6)
+  expect(polygon.y).toBeCloseTo(40 + Math.cos(Math.PI / 3) * 40, 6)
+  const starVertices = regularShapePoints(100, 80, 5, 0.382)
+  expect(regularShapeCountHandlePoint(100, 80, 5, 'star', 0.382)).toEqual(starVertices[2])
+  // Every anchor is authored geometry, not the bounding box, so the handle
+  // never floats over empty space for a shape like a triangle.
+  expect(starVertices).toContainEqual(regularShapeCountHandlePoint(100, 80, 5, 'star', 0.382))
+})
+
+test('#3075 the count handle sits on the contour and stays hoverable on approach', async () => {
+  const polygon = polygonAt(40, 40, 100, 80, 3)
+  await render([polygon])
+  await act(async () => editor.select([polygon.id]))
+  await act(async () => pointer('pointermove', 90, 80))
+  await flush()
+  const handle = mount.querySelector<SVGCircleElement>('[data-testid="shape-points-handle"]')
+  expect(handle).not.toBeNull()
+  expect(Number(handle!.getAttribute('cx'))).toBeCloseTo(133.3013, 3)
+  expect(Number(handle!.getAttribute('cy'))).toBeCloseTo(100, 3)
+  // A point just outside the triangle, still inside the selected layer's
+  // approach buffer, must not unmount the handle mid-path.
+  await act(async () => pointer('pointermove', 136, 102))
+  await flush()
+  expect(mount.querySelector('[data-testid="shape-points-handle"]')).not.toBeNull()
+})
+
+test('#3075 a four-sided polygon keeps the count handle hovered past the contour', async () => {
+  const polygon = polygonAt(40, 40, 100, 80, 4)
+  await render([polygon])
+  await act(async () => editor.select([polygon.id]))
+  await act(async () => pointer('pointermove', 90, 80))
+  await flush()
+  expect(mount.querySelector('[data-testid="shape-points-handle"]')).not.toBeNull()
+  // Outside the diamond but within 18 px of its bounding box.
+  await act(async () => pointer('pointermove', 136, 102))
+  await flush()
+  expect(mount.querySelector('[data-testid="shape-points-handle"]')).not.toBeNull()
+})

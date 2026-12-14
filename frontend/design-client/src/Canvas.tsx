@@ -1752,6 +1752,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       .some(([x, y]) => Math.hypot(local.x - x, local.y - y) <= pad * 1.25)
     return nearCorner ? { id, force: true } : null
   }
+  // Pointer moves used to hit-test only the contour, so walking toward a
+  // handle that sits on or just outside it cleared hover and unmounted the
+  // handle mid-approach. Keep the selected layer hovered through the same
+  // buffer for plain moves, not just camera refreshes.
+  const retainSmartHandleHover = (hit: string | null, world: Point): string | null => {
+    const buffer = smartHandleHoverBuffer(world)
+    return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
+  }
   refreshHover.current = () => {
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
@@ -1786,8 +1794,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             const titleEl = document.elementFromPoint?.(client.x, client.y)?.closest('[data-frame-title]')
             hit = frameTitleHit(state.doc, state.page, titleEl?.getAttribute('data-frame-title')) ?? null
           }
-          const buffer = smartHandleHoverBuffer(world)
-          return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
+          return retainSmartHandleHover(hit, world)
         })() : null, 'canvas', true)
   }
   // Navigation changes the content below a stationary pointer. Suppress hover
@@ -4582,7 +4589,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')) : null, 'canvas')
+        ? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')), p) : null, 'canvas')
       return
     }
     d.lastInput = e
