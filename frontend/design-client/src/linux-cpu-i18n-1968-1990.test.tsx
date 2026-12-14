@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Inspector } from './Inspector'
 import { MultiStylePanel } from './MultiStylePanel'
@@ -121,7 +122,26 @@ test('#1970 App and desktop main sync window title with locale', () => {
   const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
   expect(appSource).toContain("document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'")
   const mainSource = readFileSync(new URL('../../design-desktop/src/main.mjs', import.meta.url), 'utf8')
-  expect(mainSource).toContain("window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')")
+  const apply = mainSource.match(/^function applyInterfaceLocale\([^)]*\) \{[\s\S]*?^\}/m)?.[0]
+  expect(apply, 'desktop must provide a locale application function').toBeDefined()
+  const setTitle = vi.fn()
+  const context = {
+    interfaceLocale: 'zh-CN',
+    window: { isDestroyed: vi.fn(() => false), setTitle },
+    rebuildApplicationMenu: vi.fn(),
+    refreshWindowsJumpList: vi.fn(),
+  }
+  runInNewContext(apply + "\napplyInterfaceLocale('en')", context)
+  expect(context.interfaceLocale).toBe('en')
+  expect(setTitle).toHaveBeenLastCalledWith('Futureox Design · Design Studio')
+
+  runInNewContext(apply + "\napplyInterfaceLocale('zh-CN')", context)
+  expect(context.interfaceLocale).toBe('zh-CN')
+  expect(setTitle).toHaveBeenLastCalledWith('Futureox Design · 设计工作室')
+
+  context.window.isDestroyed.mockReturnValue(true)
+  runInNewContext(apply + "\napplyInterfaceLocale('en')", context)
+  expect(setTitle).toHaveBeenCalledTimes(2)
 })
 
 test('#1971 English defaults create Untitled/Page 1/Page 2 and file toasts translate cleanly', () => {
