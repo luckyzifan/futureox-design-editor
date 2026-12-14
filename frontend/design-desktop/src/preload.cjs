@@ -76,6 +76,9 @@ if (documentBudgetArguments.length) {
   if (documentBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < 1024 * 1024 || documentMemoryBytes > 4 * 1024 ** 3)
     throw new TypeError('Invalid trusted document memory policy')
 }
+const localePrefix = '--core-interface-locale='
+const localeArguments = process.argv.filter(value => value.startsWith(localePrefix))
+const locale = localeArguments.length === 1 ? localeArguments[0].slice(localePrefix.length) : undefined
 // Host-owned HDR display launch bit. Only the exact bare switch from the main
 // process enables it; any value form or duplicate fails closed before a bridge
 // is exposed, so a renderer can never relax float/HDR display presentation.
@@ -344,6 +347,7 @@ contextBridge.exposeInMainWorld(
       onCancel: callback => subscribe('design-desktop:automation-cancel', callback,
         value => value && typeof value.requestId === 'string'),
     }),
+    initialInterfaceLocale: locale === 'en' || locale === 'zh-CN' ? locale : undefined,
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
     setInterfaceMode: mode => invoke('set-interface-mode', mode),
     setEditorMenuState: state => invoke('set-editor-menu-state', state),
@@ -358,7 +362,7 @@ contextBridge.exposeInMainWorld(
     setProgressBar: value => invoke('set-progress-bar', value),
     clearRepresentedFile: () => invoke('clear-represented-file'),
     printDocument: value => invoke('print-document', value),
-    rendererReady: () => invoke('renderer-ready'),
+    rendererReady: locale => invoke('renderer-ready', locale),
     openExternalLink: (value) => invoke('open-external-link', value),
     performTextCommand: (value) => invoke('text-command', value),
     fonts: Object.freeze({ list: (value) => invoke('fonts-list', value), refresh: () => invoke('fonts-refresh'), read: (value) => invoke('fonts-read', value) }),

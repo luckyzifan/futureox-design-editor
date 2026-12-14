@@ -45,6 +45,50 @@ function collectMenuItems(items, trail = []) {
   return found
 }
 
+test('Linux and Windows Sketch menus distinguish workspace, zoom and agent shortcuts', async () => {
+  for (const platform of ['linux', 'win32']) {
+    const state = await startDesktopHost(platform)
+    try {
+      await state.invoke('set-interface-locale', 'en')
+      await state.invoke('set-interface-mode', 'sketch')
+      const view = state.menu.find(item => item.label === 'View').submenu
+      const file = state.menu.find(item => item.label === 'File').submenu
+      const shortcuts = new Set()
+      for (const { item, path: menuPath } of collectMenuItems(view)) {
+        const shortcut = normalizeAccelerator(item.accelerator, platform)
+        if (!shortcut) continue
+        assert.ok(!shortcuts.has(shortcut), `${platform}: ${menuPath} duplicates ${shortcut}`)
+        shortcuts.add(shortcut)
+      }
+      for (const [menu, label, shortcut, command] of [
+        [view, 'Canvas', 'Control+1', 'sketch-show-canvas'],
+        [view, 'Assets', 'Control+2', 'sketch-show-assets'],
+        [view, 'Fit Canvas', 'Shift+1', 'zoom-fit'],
+        [view, 'Zoom to Selection', 'Shift+2', 'zoom-selection'],
+        [file, 'Show or Hide Agents', 'Control+Alt+J', 'sketch-toggle-agents'],
+        [file, 'Start or Resume Session', 'Control+J', 'sketch-start-agent-session'],
+      ]) {
+        const item = menu.find(entry => entry.label === label)
+        assert.equal(normalizeAccelerator(item?.accelerator, platform), shortcut, label)
+        assert.equal(item.registerAccelerator, false, label)
+        item.click()
+        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', command])
+      }
+      if (platform === 'linux') {
+        const browseAssets = view.find(item => item.label === 'Browse Assets')
+        assert.deepEqual(browseAssets?.submenu.map(item => item.label), [
+          'Components', 'Text Styles', 'Layer Styles', 'Colors',
+          'Frame Templates', 'Graphic Templates', 'Show as Grid', 'Show as List',
+        ])
+        browseAssets.submenu[0].click()
+        assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'sketch-assets-symbols'])
+      }
+    } finally {
+      await state.dispose()
+    }
+  }
+})
+
 async function startDesktopHost(platform) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), `futureox-2815-${platform}-`)))
   const key = `__test2815_${platform}_${randomUUID()}`
