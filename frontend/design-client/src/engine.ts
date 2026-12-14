@@ -1,4 +1,5 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
+import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { compiledKernelModule } from './kernel/module'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
@@ -881,7 +882,11 @@ export class Editor {
   }
   /** Only accepted commit publications opt into this notification-error channel.
    * Public set and all failures before the listener loop retain throwing behavior. */
-  private setState(patch: Partial<EditorState>, onSubscriberError?: (error: unknown) => void, cameraCommand = false) {
+  private setState(
+    patch: Partial<EditorState>,
+    onSubscriberError?: (error: unknown) => void,
+    cameraWrite?: 'command' | 'coalesced',
+  ) {
     let propertyNavigationCurrent: (() => boolean) | undefined
     if (this.propertyPreview && !this.propertyPreviewWrite) {
       if (patch.doc && patch.doc !== this.state.doc) {
@@ -964,7 +969,10 @@ export class Editor {
     if (patch.view !== undefined) {
       this.discardPendingView()
       const view = savedCamera(patch.view)
-      patch = { ...patch, view: view && (!this.temporaryZoom || view.zoom === 1) ? view : this.state.view }
+      const accepted = view && (!this.temporaryZoom || view.zoom === 1) ? view : undefined
+      if (accepted && cameraWrite === 'coalesced' && !navigationChanged)
+        transferNavigationInput(this, patch.view, accepted)
+      patch = { ...patch, view: accepted ?? this.state.view }
     }
     const next = { ...this.state, ...patch }
     if (next.alignmentReference && (navigationChanged || next.selection.length < 2 ||
@@ -1001,7 +1009,7 @@ export class Editor {
       forgetPreparedDocumentEncoding(this.state.doc)
     this.state = next
     if (patch.view !== undefined) {
-      this.commandView = cameraCommand ? next.view : undefined
+      this.commandView = cameraWrite === 'command' ? next.view : undefined
       if (!(next.view.x === 40 && next.view.y === 40 && next.view.zoom === 1)) this.initialFitSession = -1
     }
     const nextScope = this.currentPageViewsScope(next.doc.id)
@@ -1063,7 +1071,7 @@ export class Editor {
 
   /** Fit, typed zoom and zoom shortcuts publish a complete camera target. */
   setViewFromCommand(view: EditorState['view']) {
-    this.setState({ view }, undefined, true)
+    this.setState({ view }, undefined, 'command')
   }
 
   isCommandView(view: EditorState['view']) {
@@ -1094,14 +1102,16 @@ export class Editor {
    * one latest camera per animation frame until the burst becomes idle. */
   setViewCoalesced(next: EditorState['view'], leading = false) {
     if (this.disposed) return
-    const view = savedCamera(next) || this.effectiveView()
+    const normalized = savedCamera(next)
+    const view = normalized ?? this.effectiveView()
     if (this.temporaryZoom && view.zoom !== 1) return
+    if (normalized) transferNavigationInput(this, next, normalized)
     this.pendingView = view
     this.publishCamera()
     if (this.pendingFrame !== null) return
     const commit=(view:EditorState['view'])=>{
       const session=this.sessionGeneration,doc=this.state.doc,page=this.state.page
-      this.set({view})
+      this.setState({ view }, undefined, 'coalesced')
       // set() deliberately clears parked cameras. A synchronous subscriber
       // may also navigate/load/queue a newer view; never overwrite its owner.
       if(leading&&!this.disposed&&this.sessionGeneration===session&&this.state.doc===doc&&this.state.page===page&&
@@ -1127,7 +1137,7 @@ export class Editor {
     }
     const pending = this.pendingView
     this.pendingView = null
-    if (pending) this.set({ view: pending })
+    if (pending) this.setState({ view: pending }, undefined, 'coalesced')
     return this.state.view
   }
   /** Drop a parked write without committing (document/page switch). */

@@ -2,7 +2,11 @@ import { wheelDeltaPixels, type CanvasCamera, type CanvasSize } from '../canvas-
 import type { NavigationJournal } from './navigation-journal'
 
 type Wheel = { deltaX: number; deltaY: number; deltaMode: number }
-type Sink = { enabled(): boolean; record(event: Wheel, size: CanvasSize, view: CanvasCamera, pinch: boolean): void }
+type Sink = {
+  enabled(): boolean
+  record(event: Wheel, size: CanvasSize, view: CanvasCamera, pinch: boolean): void
+  transfer?(from: CanvasCamera, to: CanvasCamera): void
+}
 const sinks = new WeakMap<object, Set<Sink>>()
 /** Canvas identity scopes input to its renderer; never retain DOM events. */
 export function bindNavigationInput(owner: object, sink: Sink) {
@@ -15,6 +19,14 @@ export function recordNavigationInput(owner: object, event: Wheel, size: CanvasS
   for (const sink of sinks.get(owner) || []) {
     // Optional diagnostics must never reject an otherwise accepted gesture.
     try { if (sink.enabled()) sink.record(event, size, view, pinch) } catch { /* Diagnostic sink unavailable. */ }
+  }
+}
+/** Carry the latest input across an explicit copy of the accepted camera. */
+export function transferNavigationInput(owner: object, from: CanvasCamera, to: CanvasCamera) {
+  const group = sinks.get(owner)
+  if (!group) return
+  for (const sink of group) {
+    try { if (sink.enabled()) sink.transfer?.(from, to) } catch { /* Diagnostic sink unavailable. */ }
   }
 }
 /** Accepted-handler CPU observation, not device timestamp or input-to-photon.
@@ -39,6 +51,10 @@ export class NavigationInputTrace implements Sink {
     this.journal.record(1, values)
     this.terminal.record('camera-input', values)
     this.observed(values.inputSequence,values.inputAt+values.inputTimeOrigin)
+  }
+  transfer(from: CanvasCamera, to: CanvasCamera) {
+    const last = this.latest
+    if (last?.view === from) last.view = to
   }
   // Identity proves this is the accepted camera, not an equal-valued camera
   // restored on another page or a different programmatic navigation.
