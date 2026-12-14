@@ -58,11 +58,14 @@ async function mount() {
   return editor
 }
 
-/** Add an effect through the real Figma "add effect" select. */
+/** Add an effect through the real Figma effect menu. */
 async function addEffect(kind: string) {
-  const select = document.querySelector<HTMLSelectElement>('select.figma-effects-add-select')!
-  expect(select).toBeTruthy()
-  await act(async () => { select.value = kind; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const button = document.querySelector<HTMLButtonElement>('button.figma-effects-add-select')!
+  expect(button).toBeTruthy()
+  await act(async () => { button.click() })
+  const item = document.querySelector<HTMLButtonElement>(`[role="menuitem"][data-effect-kind="${kind}"]`)!
+  expect(item, kind).toBeTruthy()
+  await act(async () => { item.click() })
 }
 
 function effectRow(title: string) {
@@ -181,4 +184,24 @@ test('#2909 control: the CPU kernel draws a listed drop shadow (#2086 stays clos
   // Outside the 6px offset the page stays untouched.
   expect(pixel(28, 46)).toEqual([255, 255, 255, 255])
   expect(pixel(4, 30)).toEqual([255, 255, 255, 255])
+})
+
+test('#2984 the Figma effect menu keeps every row reachable in a scrollable viewport panel', async () => {
+  await mount()
+  const button = document.querySelector<HTMLButtonElement>('button.figma-effects-add-select')!
+  await act(async () => { button.click() })
+  const menu = document.querySelector<HTMLElement>('.figma-effects-add-menu[role="menu"]')!
+  expect(menu).toBeTruthy()
+  expect(menu.style.overflowY).toBe('auto')
+  expect(Number.parseInt(menu.style.maxHeight)).toBeGreaterThan(0)
+  expect(Number.parseInt(menu.style.maxHeight)).toBeLessThanOrEqual(360)
+  expect(Number.parseInt(menu.style.left)).toBeGreaterThanOrEqual(8)
+  expect(Number.parseInt(menu.style.top)).toBeGreaterThanOrEqual(8)
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+  expect(items.length).toBeGreaterThanOrEqual(10)
+  const perspective = menu.querySelector<HTMLButtonElement>('[data-effect-kind="perspective"]')!
+  expect(perspective.textContent).toBe('透视')
+  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-effect-kind="shadow"]')!.click() })
+  expect(document.querySelector('.figma-effects-add-menu')).toBeNull()
+  expect(effectRow('投影')).toBeTruthy()
 })

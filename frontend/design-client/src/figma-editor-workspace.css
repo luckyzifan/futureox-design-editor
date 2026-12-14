@@ -1603,6 +1603,45 @@
 .figma-effects-add-select:hover:not(:disabled) {
   background: var(--workspace-hover) !important;
 }
+.figma-effects-add-select {
+  display: grid;
+  place-items: center;
+}
+/* A native select menu is OS-drawn and cannot scroll inside the window, so the
+   last effect rows were cut off at the inspector bottom (#2984). This portal
+   clamps to the viewport and scrolls its own list. */
+.figma-effects-add-menu {
+  position: fixed;
+  width: 224px;
+  z-index: 3000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 8px 24px #0002;
+}
+.figma-effects-add-menu > button {
+  display: flex;
+  width: 100%;
+  min-height: 26px;
+  align-items: center;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  text-align: start;
+}
+.figma-effects-add-menu > button:hover:not(:disabled),
+.figma-effects-add-menu > button:focus-visible {
+  background: var(--workspace-hover);
+  outline: 0;
+}
+.figma-effects-add-menu > button:disabled { opacity: .45; }
 
 .figma-sizing-modes {
   margin-top: 5px;
