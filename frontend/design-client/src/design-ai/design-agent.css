@@ -679,6 +679,11 @@
   color: var(--cd-color-text-muted);
 }
 
+/* Full-viewport image preview. ImageLightbox portals this to <body> and the
+ * overlay must stay `position: fixed`: the floating assistant dock clips its
+ * descendants with `overflow: hidden`, so a relative overlay cropped large
+ * images (#3090). 1260 keeps the overlay above the assistant settings dialog
+ * (1220) and below the command palette (1300). */
 .nomi-lightbox {
   position: fixed;
   inset: 0;
@@ -1644,4 +1649,3 @@
 .design-ai-image-actions [role="alert"] { color: var(--cd-color-danger, #b8382f); }
 .design-agent-target [data-agent-unpin] { margin-left: 8px; }
 .nomi-lightbox-close { position: absolute; top: 12px; right: 12px; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
-.nomi-lightbox { position: relative; }
