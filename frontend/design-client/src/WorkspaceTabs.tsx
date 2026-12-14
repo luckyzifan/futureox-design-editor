@@ -10,6 +10,7 @@ import { DraftInput } from './DraftInput'
 import { blankForLocale } from './model'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
+import { alignedTabScrollLeft } from './workspace-tab-scroll'
 
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
@@ -117,11 +118,17 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     const listRect = list.getBoundingClientRect()
     const tabRect = element.getBoundingClientRect()
     if (listRect.width > 0 && tabRect.width > 0) {
-      if (tabRect.left < listRect.left) {
-        list.scrollLeft = Math.max(0, list.scrollLeft - (listRect.left - tabRect.left) - 4)
-      } else if (tabRect.right > listRect.right) {
-        list.scrollLeft += (tabRect.right - listRect.right) + 4
-      }
+      const spans = [...list.querySelectorAll<HTMLElement>('.workspace-tab')].map(tab => {
+        const rect = tab.getBoundingClientRect()
+        return { left: rect.left - listRect.left + list.scrollLeft, width: rect.width }
+      })
+      // Align to a tab edge rather than scrolling by the raw overflow. The
+      // container then starts on a tab boundary and cannot clip a label from
+      // the left with no ellipsis (#2957).
+      list.scrollLeft = alignedTabScrollLeft(list.scrollLeft, list.clientWidth, spans, {
+        left: tabRect.left - listRect.left + list.scrollLeft,
+        width: tabRect.width,
+      })
     } else {
       element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     }
@@ -130,15 +137,30 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     if (sidebar) return
     const list = tablistRef.current
     if (!list) return
+    const measure = () => {
+      const tabs = [...list.querySelectorAll<HTMLElement>('.workspace-tab')]
+      const widths = tabs.map(tab => tab.getBoundingClientRect().width)
+      const total = widths.reduce((sum, width) => sum + width, 0)
+      const overflow = total > list.clientWidth + 1
+      // Leave enough trailing space that the last tab can start at the left
+      // edge. Without it the browser's maximum scroll stops inside an earlier
+      // tab, so scrolling to the last tab always cuts that tab's label (#2957).
+      const tail = list.querySelector<HTMLElement>('.workspace-tab-tail')
+      if (tail) tail.style.width = overflow && widths.length
+        ? `${Math.max(0, list.clientWidth - widths[widths.length - 1])}px`
+        : '0px'
+      return { overflow, total }
+    }
     const syncOverflow = () => {
-      const hasOverflow = list.scrollWidth > list.clientWidth + 1
+      const { overflow, total } = measure()
       const next = {
-        left: hasOverflow && list.scrollLeft > 1,
-        right: hasOverflow && list.scrollLeft + list.clientWidth < list.scrollWidth - 1,
+        left: overflow && list.scrollLeft > 1,
+        right: overflow && list.scrollLeft + list.clientWidth < total - 1,
       }
       setOverflow(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
     }
     const revealActive = () => {
+      measure()
       const activeTab = list.querySelector<HTMLElement>('.workspace-tab.active')
       if (activeTab) scrollTabIntoView(activeTab)
       syncOverflow()
@@ -381,6 +403,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         <button type="button" className="workspace-tab-close" aria-label={closeChooserLabel}
           disabled={busy} onClick={newDocumentTab.close}>×</button>
       </div>}
+      {!sidebar && <span className="workspace-tab-tail" aria-hidden="true" />}
     </div>
     {!sidebar && (overflow.left || overflow.right) && (
       <button

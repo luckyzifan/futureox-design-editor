@@ -4,6 +4,7 @@ import { ArrowLeftRight, Move, RotateCw, Waves, X } from 'lucide-react'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { NumberField } from './fields'
 import { AngleDial } from './AngleDial'
+import { floatingChromeTop, placeInspectorPopover } from './figma-toolbar-layout'
 import type { LiveBlur } from './live-blur'
 import { defaultColorControls, MAX_BLUR_STOPS, type DesignNode, type Effect } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -92,8 +93,22 @@ export function BlurEffectPanel({
     panel.showPopover?.()
     const position = () => {
       const box = trigger.getBoundingClientRect()
-      panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
-      panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
+      // The Figma tool pill and its view/zoom cluster are fixed to the canvas
+      // bottom. Measure the rendered chrome so this popover stops above it
+      // instead of covering the controls at short window heights (#2958).
+      const chrome = [...document.querySelectorAll<HTMLElement>(
+        '.canvas-workspace > .figma-workspace-tools.floating-toolbar, ' +
+        '.canvas-workspace > .figma-workspace-tools.floating-toolbar .figma-view-tools, ' +
+        '.canvas-workspace > .figma-help-trigger')].map(element => element.getBoundingClientRect())
+      const placement = placeInspectorPopover({
+        trigger: box,
+        panel: { width: panel.offsetWidth, height: Math.max(panel.scrollHeight, panel.offsetHeight) },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        chromeTop: floatingChromeTop(window.innerHeight, chrome),
+      })
+      panel.style.maxHeight = `${placement.maxHeight}px`
+      panel.style.left = `${placement.left}px`
+      panel.style.top = `${placement.top}px`
     }
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Element) ||

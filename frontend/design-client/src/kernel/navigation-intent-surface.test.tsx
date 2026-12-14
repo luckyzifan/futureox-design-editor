@@ -101,9 +101,24 @@ for (const boundary of ['paused','visible','contract','fonts','client'] as const
    await act(async()=>worker.reply({id:first.id,documentSynchronized:true,stateReceipt:null}))
    if(boundary==='paused'||boundary==='visible')await act(async()=>root.render(<ProgressiveSurface key="first" {...props}/>))
    // Hidden-state work can already have accepted synchronization before resume.
-   // Drain its ACK, not its obsolete presentation, before expecting the successor.
-   if(boundary==='visible')await act(async()=>{for(const request of worker.requests().slice(1))worker.reply({id:request.id,documentSynchronized:true,stateReceipt:null})})
-   await vi.waitFor(()=>expect(render.mock.calls.filter(call=>call[8]&&!call[8]!.aborted)).toHaveLength(1))
+   // A real canvas worker answers a genuinely new zero-tile canvas sync with an
+   // ACK and then a no-pixel terminal result. An ACK alone leaves the request
+   // promise open, so the mock mailbox never starts the visible successor.
+   // Settle only those hidden syncs: the optional successor (for example a live
+   // preview) must stay uncompleted until it owns its own step.
+   const settled=new Set<number>()
+   const settleHiddenCanvasSyncs=async()=>act(async()=>{
+    for(const request of worker.requests().slice(1)){
+     if(settled.has(request.id)||request.channel!=='canvas'||request.options?.renderIntent!=='canvas'||request.options?.tileViewport?.length!==0)continue
+     settled.add(request.id)
+     worker.reply({id:request.id,documentSynchronized:true,stateReceipt:null})
+     worker.reply({id:request.id,backend:'cpu',milliseconds:1,loadMs:1,stats:{nodes:0}})
+    }
+   })
+   await vi.waitFor(async()=>{
+    if(boundary==='visible')await settleHiddenCanvasSyncs()
+    expect(render.mock.calls.filter(call=>call[8]&&!call[8]!.aborted)).toHaveLength(1)
+   })
    const currentSignal=render.mock.calls.filter(call=>call[8]&&!call[8]!.aborted).at(-1)![8]!
    expect(currentSignal).not.toBe(oldSignal)
    const stale={width:100,height:100,close:vi.fn()}
