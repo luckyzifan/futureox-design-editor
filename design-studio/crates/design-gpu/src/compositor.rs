@@ -1067,7 +1067,13 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[blurred, layer]);
                 layer = next;
             } else {
-                let mixed = if sketch_backdrop {
+                let frost = n.glass_shape.as_ref().and_then(|_| {
+                    fx.sketch_frost_aperture(n.matrix, n.backdrop_box)
+                });
+                let mixed = if let Some(aperture) = frost {
+                    let copy = self.copy(backdrop, aperture)?;
+                    self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
+                } else if sketch_backdrop {
                     let [x, y, w, h] = n.backdrop_box;
                     let capture = Rect::new(x as i32, y as i32, w as u32, h as u32);
                     let copy = self.frame.acquire(capture)?;
@@ -3111,10 +3117,11 @@ impl Compositor<'_, '_, '_> {
             {
                 let cropped = fx.kind == "background-blur";
                 let b = n.backdrop_box;
+                let frost = n.glass_shape.as_ref().and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
                 let capture = if cropped {
                     Rect::new(b[0] as i32, b[1] as i32, b[2] as u32, b[3] as u32)
                 } else {
-                    n.rect
+                    frost.unwrap_or(n.rect)
                 };
                 // Fractional capture origins are shader coordinates, not texture
                 // dimensions. Preserve their phase exactly, as the browser does.
