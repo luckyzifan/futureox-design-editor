@@ -144,7 +144,7 @@ test('open in new tab uses the tab capability and leaves the replacing open path
  expect(source.open).toHaveBeenCalledWith('a')
  expect(home()).toBeNull()
 })
-test('the Home search shortcut focuses search and Escape clears the filter before resuming',async()=>{
+test('the Home search shortcut focuses search and Escape clears the filter without resuming',async()=>{
  const before=editor.state
  await render()
  const search=document.querySelector<HTMLInputElement>('[aria-label="搜索最近设计"]')!
@@ -160,12 +160,46 @@ test('the Home search shortcut focuses search and Escape clears the filter befor
  const escape=()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
  await act(async()=>escape())
  expect(search.value).toBe('')
+ expect(document.activeElement).toBe(search)
  expect(home()).not.toBeNull()
  expect(document.querySelectorAll('.local-home-file')).toHaveLength(2)
  await act(async()=>escape())
- expect(home()).toBeNull()
+ expect(home()).not.toBeNull()
  expect(source.open).not.toHaveBeenCalled()
+ expect(onNew).not.toHaveBeenCalled()
  expect(editor.state).toBe(before)
+})
+
+test('#3064: Escape in the Home search never opens or creates a design and never navigates away',async()=>{
+ const before=editor.state,doc=before.doc,version=before.version
+ await render()
+ const search=document.querySelector<HTMLInputElement>('[aria-label="搜索最近设计"]')!
+ await fill('Alpha')
+ expect(document.querySelectorAll('.local-home-file')).toHaveLength(1)
+ const escape=()=>act(async()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})))
+ // First Escape clears the search and keeps the field focused on Home.
+ await escape()
+ expect(search.value).toBe('')
+ expect(document.activeElement).toBe(search)
+ expect(home()).not.toBeNull()
+ expect(document.querySelectorAll('.local-home-file')).toHaveLength(2)
+ // A second Escape may leave the search field, but Home stays mounted and no
+ // document command (open/new/file picker) runs.
+ await escape()
+ expect(home()).not.toBeNull()
+ expect(document.activeElement).not.toBe(search)
+ expect(source.open).not.toHaveBeenCalled()
+ expect(onNew).not.toHaveBeenCalled()
+ expect(onOpenFile).not.toHaveBeenCalled()
+ expect(mounts).toBe(0)
+ expect(editor.state.doc).toBe(doc)
+ expect(editor.state.version).toBe(version)
+ // Escape with no active search also stays on Home.
+ await act(async()=>search.focus())
+ await escape()
+ expect(home()).not.toBeNull()
+ expect(source.open).not.toHaveBeenCalled()
+ expect(mounts).toBe(0)
 })
 
 test('the recent document menu focuses its first action, skips unavailable actions and returns focus',async()=>{

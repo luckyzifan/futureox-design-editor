@@ -597,14 +597,17 @@ test('#2808.2: new-folder resets folderCommit after Enter/Escape so subsequent b
   expect(folderInput()).toBeNull()
   expect(document.querySelector('.local-home-folders')?.textContent).toContain('GammaByBlur')
 
-  // 4. Leaving folderDraft open and switching to Recents clears folderDraft so Escape is not swallowed
+  // 4. Leaving folderDraft open and switching to Recents clears folderDraft.
+  // Escape no longer resumes the editor from Home (#3064): Home stays mounted.
   await act(async () => newFolderBtn().click())
   expect(folderInput()).not.toBeNull()
   await act(async () => navBtn('recent').click())
+  expect(folderInput()).toBeNull()
   await act(async () => {
     document.querySelector('.local-home')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
-  expect(onResume).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('.local-home')).not.toBeNull()
+  expect(onResume).not.toHaveBeenCalled()
 })
 
 test('#2808.3: card context and button menus clamp cleanly within all four viewport edges', async () => {

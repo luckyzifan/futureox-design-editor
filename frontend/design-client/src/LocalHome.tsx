@@ -258,7 +258,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(folderDraft!==null){cancelNewFolder();return}
   if(visibleSelected.length>0){setSelected([]);anchor.current=null;return}
   if(query){setQuery('');search.current?.focus();return}
-  continueEditing()
+  // Escape only dismisses the innermost Home state. With nothing left to
+  // dismiss it must never resume/open/create a design from the search field:
+  // it only leaves the search input, and Home stays mounted.
+  if(document.activeElement===search.current)search.current?.blur()
  }
  const pool=section==='trash'&&(source.listDeleted ?? source.listTrash)?deletedEntries:entries
  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
