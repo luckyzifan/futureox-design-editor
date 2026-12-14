@@ -3,7 +3,7 @@ import type { InterfaceMessageKey } from './interface-messages'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
-import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -21,6 +21,7 @@ import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
+import { ColorInput } from './ColorInput'
 import './settings-dialog.css'
 
 type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'agent' | 'diagnostics'
@@ -46,7 +47,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   busy?: boolean
 }) {
   const text = useInterfaceText()
-  const { uiMode, locale, sketchFrameOrder, marqueeContainMode } = useInterfacePreferences()
+  const { uiMode, locale, sketchFrameOrder, marqueeContainMode,
+    sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
     : [...commonSections]
@@ -313,6 +315,34 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   : '开启后，拖动框选仅选中完全落在选框内的图层（按住 Option/Alt 可临时相交选中）。'}</p>
               </div>
             </div>
+            {uiMode === 'sketch' && <div className="settings-card">
+              <h3>{text.sketchZoomScrolling}</h3>
+              {([
+                ['sketchAnimateZoom', 'sketch-animate-zoom', sketchAnimateZoom, text.sketchAnimateZoom, text.sketchAnimateZoomHelp],
+                ['sketchZoomSelection', 'sketch-zoom-selection', sketchZoomSelection, text.sketchZoomSelection, text.sketchZoomSelectionHelp],
+                ['sketchZoomBack', 'sketch-zoom-back', sketchZoomBack, text.sketchZoomBack, text.sketchZoomBackHelp],
+                ['sketchInvertScroll', 'sketch-invert-scroll', sketchInvertScroll, text.sketchInvertScroll, text.sketchInvertScrollHelp],
+              ] as const).map(([key, testId, checked, label, help]) => <div className="settings-control" key={key}>
+                <label className="settings-toggle"><input type="checkbox" data-testid={testId} checked={checked}
+                  aria-describedby={`${id}-${testId}-help`}
+                  onChange={event => { setMessage(''); interfacePreference.set({ [key]: event.target.checked } as Partial<InterfacePreferences>) }} />
+                  <span>{label}</span></label>
+                <p id={`${id}-${testId}-help`} className="settings-help">{help}</p>
+              </div>)}
+            </div>}
+            {uiMode === 'sketch' && <div className="settings-card">
+              <h3>{text.sketchGuideColors}</h3>
+              <div className="settings-select-row" data-testid="sketch-guide-color">
+                <span id={`${id}-guide-color-label`}>{text.sketchGuideColor}</span>
+                <ColorInput value={sketchGuideColor} label={text.sketchGuideColor} editableHex
+                  onChange={value => {
+                    if (!validSketchGuideColor(value)) return
+                    setMessage('')
+                    interfacePreference.set({ sketchGuideColor: value.toLowerCase() })
+                  }} />
+              </div>
+              <p id={`${id}-guide-color-help`} className="settings-help">{text.sketchGuideColorHelp}</p>
+            </div>}
           </section>
           <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
             <div className="settings-card">

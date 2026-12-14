@@ -61,6 +61,13 @@ export function sketchCommandBarCombo(value: unknown) {
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
 export type MarqueeContainMode = 'intersect' | 'contain'
+/** Sketch's Colors > Guides default, also the historical ruler-guide ink. */
+export const DEFAULT_SKETCH_GUIDE_COLOR = '#f24822'
+const GUIDE_COLOR = /^#[0-9a-f]{6}$/i
+export function validSketchGuideColor(value: unknown): value is string {
+  return typeof value === 'string' && GUIDE_COLOR.test(value)
+}
+const guideColorValue = (value: unknown): string => validSketchGuideColor(value) ? value.toLowerCase() : DEFAULT_SKETCH_GUIDE_COLOR
 const appearanceValue = (value: unknown): SketchAppearance => value === 'light' || value === 'dark' ? value : 'system'
 export const INTERFACE_SCALE_MIN = 0.75
 export const INTERFACE_SCALE_MAX = 1.5
@@ -74,9 +81,10 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   marqueeContainMode: MarqueeContainMode;
   figmaComments: boolean; figmaAnnotations: boolean; figmaResolved: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null;
-  sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
+  sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
+  sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -145,6 +153,11 @@ export function createInterfacePreference(
       uiMode,
       figmaKeyboardLayout: value.figmaKeyboardLayout === 'de-qwertz' ? 'de-qwertz' : 'us-qwerty',
       figmaPropertyLabels: value.figmaPropertyLabels === true,
+      sketchAnimateZoom: value.sketchAnimateZoom === true,
+      sketchZoomSelection: value.sketchZoomSelection === true,
+      sketchZoomBack: value.sketchZoomBack === true,
+      sketchInvertScroll: value.sketchInvertScroll === true,
+      sketchGuideColor: guideColorValue(value.sketchGuideColor),
     })
   }
   const read = () => {

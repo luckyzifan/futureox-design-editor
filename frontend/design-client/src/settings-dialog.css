@@ -81,6 +81,9 @@
 .settings-card h3 { margin: 0 !important; }
 .settings-card p { margin: 0; font-size: 12px; line-height: 1.45; }
 .settings-select-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-dialog .color-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.settings-dialog .color-input .color-swatch-trigger { width: 24px; height: 24px; min-height: 24px; padding: 0; overflow: hidden; border-radius: 6px; border: 1px solid var(--workspace-border); cursor: pointer; }
+.settings-dialog .color-input .color-readout { width: 86px; min-height: 24px; padding: 2px 6px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font: inherit; text-align: right; }
 .settings-btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
 .settings-btn-row button, .settings-content button:not(.agent-connection-action) { min-height: 30px; padding: 4px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
 .settings-btn-row button:hover:not(:disabled), .settings-content button:not(.agent-connection-action):hover:not(:disabled) { background: var(--workspace-hover); }

@@ -3237,7 +3237,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const scope=`${editor.sessionGeneration}/${editor.state.page}`
       if(scope!==wheelScope){wheelGesture.reset();wheelScope=scope}
       const anchor = screenPoint(e)
-      const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch)
+      const zoomPrefs = interfacePreference.getSnapshot()
+      const invertZoom = zoomPrefs.uiMode === 'sketch' && zoomPrefs.sketchInvertScroll
+      const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch, invertZoom)
       if (drag.current?.kind === 'pan') {
         const d = drag.current
         // Retain the pointer displacement already consumed by this gesture.
@@ -3265,7 +3267,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (pencil.current || drag.current) return
     flushView()
     if(nativeSource||openingSource){editor.set({view:fitBounds((openingSource||nativeSource)!.bounds,size)});return}
-    fitEditorCamera(editor, size, onlySelection, uiMode)
+    const prefs = interfacePreference.getSnapshot()
+    fitEditorCamera(editor, size, onlySelection, uiMode,
+      uiMode === 'sketch' && prefs.sketchAnimateZoom && !prefs.reducedMotion)
   }
   const fitView = useCallback((onlySelection = false) => { fitViewImpl.current(onlySelection) }, [])
   const interceptGuideRef = useRef<(e: React.PointerEvent) => boolean>(() => false)

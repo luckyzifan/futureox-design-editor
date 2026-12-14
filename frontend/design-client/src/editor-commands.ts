@@ -99,6 +99,8 @@ import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCo
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
 import { fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
+import { animateCanvasCamera } from './canvas-camera-animation'
+import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
 import { allParents, around, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix, type SceneEntry } from './geometry'
@@ -465,20 +467,24 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
     { ...viewport, y: unobstructedTop, height: bottom - unobstructedTop }, grips)
 }
 
-export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
+export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode, animate = false) {
   const selected = new Set(editor.state.selection)
   const scene = editor.entries()
   const entries = scene.filter(entry => onlySelection ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
+  const apply = (target: CanvasCamera) => {
+    if (animate && animateCanvasCamera(editor, target)) return
+    editor.setViewFromCommand(target)
+  }
   const box = unionBounds(entries.map(entry => entry.bounds))
   if (uiMode === 'figma') {
-    editor.setViewFromCommand(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
+    apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
     return
   }
   const inset = sketchToolbarInset(uiMode)
   const fitted = fitSelectedBounds(box, { ...size, height: size.height - inset }, uiMode)
   const view = { ...fitted, y: fitted.y + inset }
-  editor.setViewFromCommand(onlySelection ? fitSketchEditorSelection(editor, box, size, entries, view, inset) : view)
+  apply(onlySelection ? fitSketchEditorSelection(editor, box, size, entries, view, inset) : view)
 }
 
 type PaintStack = 'fills' | 'strokes'
@@ -1057,18 +1063,32 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       // Land any parked wheel camera first: computing from the committed view
       // would let the next rAF commit roll this command's zoom back.
       const view = editor.flushPendingView()
-      const uiMode = interfacePreference.getSnapshot().uiMode
+      const prefs = interfacePreference.getSnapshot()
+      const uiMode = prefs.uiMode
+      const sketch = uiMode === 'sketch'
+      const animated = sketch && prefs.sketchAnimateZoom && !prefs.reducedMotion
+      const applyCamera = (target: CanvasCamera) => {
+        if (animated && animateCanvasCamera(editor, target)) return
+        editor.setViewFromCommand(target)
+      }
+      // Sketch's Zoom Back returns to the camera recorded before the last
+      // zoom-in. An empty stack keeps the regular centred zoom-out.
+      if (sketch && prefs.sketchZoomBack && command === 'zoom-out') {
+        const previous = takeSketchCanvasPosition(editor)
+        if (previous) { applyCamera(previous); return }
+      }
       if (command === 'zoom-fit' || command === 'zoom-selection') {
-        fitEditorCamera(editor, { width, height }, command === 'zoom-selection', uiMode)
+        fitEditorCamera(editor, { width, height }, command === 'zoom-selection', uiMode, animated)
       } else {
         const hasExplicitAnchor = Boolean(options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y))
         const sketchStep = uiMode === 'sketch' && command !== 'zoom-100'
+        const zoomToSelection = sketch && prefs.sketchZoomSelection && command === 'zoom-in'
         const inset = sketchToolbarInset(uiMode)
-        const selectionBox = !hasExplicitAnchor && !sketchStep ? selectionCameraBox(editor) : undefined
+        const selectionBox = !hasExplicitAnchor && (!sketchStep || zoomToSelection) ? selectionCameraBox(editor) : undefined
         const targetBox = command === 'zoom-100' && !hasExplicitAnchor ? (selectionBox ?? pageCameraBox(editor)) : undefined
         const anchor = hasExplicitAnchor
           ? options.zoomAnchor!
-          : sketchStep ? { x: width / 2, y: height / 2 }
+          : sketchStep && !zoomToSelection ? { x: width / 2, y: height / 2 }
           : (() => {
             if (command !== 'zoom-100' && selectionBox && boundsVisibleInViewport(selectionBox, view, width, height, inset)) {
               const cx = (selectionBox.x + selectionBox.width / 2) * view.zoom + view.x
@@ -1085,7 +1105,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             y: (inset + height) / 2 - (targetBox.y + targetBox.height / 2),
           }
         }
-        editor.setViewFromCommand(next)
+        if (sketch && prefs.sketchZoomBack && command === 'zoom-in' && next.zoom !== view.zoom)
+          recordSketchCanvasPosition(editor, view)
+        applyCamera(next)
       }
       return
     }
