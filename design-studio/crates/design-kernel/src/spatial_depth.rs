@@ -6,7 +6,10 @@ use crate::{
     math::{Point, Transform},
     path::Contour,
     scene::{Document, Node},
-    spatial::{Camera, PivotPlane, Pose, Projection, corners, outline_geometry, pivot_plane, sin_cos, supports_projected_outline},
+    spatial::{
+        Camera, PivotPlane, Pose, Projection, corners, outline_geometry, pivot_plane, sin_cos,
+        supports_projected_outline,
+    },
     spatial_curve::PAGE_TOLERANCE,
     spatial_material::{self, INTERSECTION_BUDGET, Material, MaterialPlane},
 };
@@ -252,7 +255,10 @@ fn accepts_flat_style(node: &Node) -> bool {
         && node.bindings.is_empty()
         && node.style_refs.is_empty()
         && node.instance.is_none()
-        && !node.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
+        && !node
+            .effects
+            .iter()
+            .any(|effect| effect.visible && effect.kind != "shadow")
 }
 
 fn accepts_container(node: &Node) -> bool {
@@ -289,8 +295,10 @@ impl<'a> Collector<'a> {
             .and_then(|effects| effects.pose.filter(|pose| pose.visible));
         let node_basis = parent.concat(SpatialMatrix::embed(node.transform));
         let world = node_basis.concat(SpatialMatrix::pose(node, pose));
-        let pivot = pose.and_then(|pose| projected_pivot(node, self.page_from_frame, node_basis, pose));
-        let selection_corners = pose.and_then(|_| projected_selection(node, self.page_from_frame, world));
+        let pivot =
+            pose.and_then(|pose| projected_pivot(node, self.page_from_frame, node_basis, pose));
+        let selection_corners =
+            pose.and_then(|_| projected_selection(node, self.page_from_frame, world));
         let placement = placement.concat(node.transform);
         // A preserve3d container's backfaceVisible=false applies to every layer
         // in its shared space; a child pose may override it explicitly.
@@ -363,8 +371,11 @@ impl<'a> Collector<'a> {
             return Err("Shared 3D space exceeds 32 visible faces".into());
         }
         let deferred_text = node.kind == "text" && self.fonts.is_none() && self.defer_text;
-        let is_text = node.kind == "text" && (deferred_text || self.fonts.is_some()) && !spatial_material::has_strokes(node);
-        if !(supports_projected_outline(node) || is_text) || !accepts_flat_style(node)
+        let is_text = node.kind == "text"
+            && (deferred_text || self.fonts.is_some())
+            && !spatial_material::has_strokes(node);
+        if !(supports_projected_outline(node) || is_text)
+            || !accepts_flat_style(node)
             || node.blend != "normal"
         {
             return Err(
@@ -393,12 +404,20 @@ impl<'a> Collector<'a> {
         }
         let depth = depth_plane(a, b, c, za, zb, zc);
         let sampled_fill = node.fills.iter().any(|paint| {
-            paint.visible && matches!(paint.kind.as_str(), "linear" | "radial" | "angular" | "diamond" | "image")
+            paint.visible
+                && matches!(
+                    paint.kind.as_str(),
+                    "linear" | "radial" | "angular" | "diamond" | "image"
+                )
         });
         let scene_to_local = placement.inverse()?;
         let (outline, even_odd, paints, paint_projection) = if is_text {
-            let text_path = self.fonts.expect("text projection has resident fonts").text_outline(node)?;
-            let contours = crate::spatial_curve::project_contours(&text_path, self.tolerance, project)?;
+            let text_path = self
+                .fonts
+                .expect("text projection has resident fonts")
+                .text_outline(node)?;
+            let contours =
+                crate::spatial_curve::project_contours(&text_path, self.tolerance, project)?;
             let pp = if sampled_fill {
                 Some(crate::spatial::PaintProjection::new(
                     [node.width, node.height],
@@ -410,7 +429,8 @@ impl<'a> Collector<'a> {
             (contours, node.fill_even_odd(), Vec::new(), pp)
         } else if sampled_fill && !spatial_material::needs_cells(node) {
             let (fill_path, _) = node.paths()?;
-            let contours = crate::spatial_curve::project_contours(&fill_path, self.tolerance, project)?;
+            let contours =
+                crate::spatial_curve::project_contours(&fill_path, self.tolerance, project)?;
             let pp = Some(crate::spatial::PaintProjection::new(
                 [node.width, node.height],
                 [a, b, br, c].map(|pt| scene_to_local.point(pt)),
@@ -447,12 +467,23 @@ impl<'a> Collector<'a> {
     }
 }
 
-fn projected_pivot(node: &Node, page_from_frame: Transform, basis: SpatialMatrix, pose: Pose) -> Option<PivotPlane> {
+fn projected_pivot(
+    node: &Node,
+    page_from_frame: Transform,
+    basis: SpatialMatrix,
+    pose: Pose,
+) -> Option<PivotPlane> {
     let at_depth = basis.concat(SpatialMatrix::offset(0., 0., pose.depth));
-    pivot_plane(node, page_from_frame, |point| at_depth.point(point).map(|(p, w, _)| (p, w)))
+    pivot_plane(node, page_from_frame, |point| {
+        at_depth.point(point).map(|(p, w, _)| (p, w))
+    })
 }
 
-fn projected_selection(node: &Node, page_from_frame: Transform, world: SpatialMatrix) -> Option<[Point; 4]> {
+fn projected_selection(
+    node: &Node,
+    page_from_frame: Transform,
+    world: SpatialMatrix,
+) -> Option<[Point; 4]> {
     let mut result = corners(node);
     for point in &mut result {
         let (projected, _, _) = world.point(*point).ok()?;
@@ -499,8 +530,10 @@ pub(crate) fn project_scene(
     };
     let mut frame_patch = Projection::new(frame.transform, frame.visible);
     frame_patch.hide_fills = true;
-    frame_patch.pivot_plane = pose.and_then(|pose| projected_pivot(frame, page_from_frame, frame_basis, pose));
-    frame_patch.selection_corners = pose.and_then(|_| projected_selection(frame, page_from_frame, local));
+    frame_patch.pivot_plane =
+        pose.and_then(|pose| projected_pivot(frame, page_from_frame, frame_basis, pose));
+    frame_patch.selection_corners =
+        pose.and_then(|_| projected_selection(frame, page_from_frame, local));
     let frame_backface_hidden = pose.is_some_and(|pose| !pose.backface_visible);
     for child in &frame.children {
         collector.visit(child, local, Transform::default(), frame_backface_hidden)?;
@@ -530,7 +563,10 @@ pub(crate) fn project_scene(
             spatial_material::appearances(&planes, Transform::default(), &mut remaining)?;
         if let [face] = collector.faces.as_slice() {
             frame_patch.inset = spatial_material::inset_appearance(
-                face.node, &frame_patch.appearances, &face.paints, Transform::default(),
+                face.node,
+                &frame_patch.appearances,
+                &face.paints,
+                Transform::default(),
             )?;
         }
     }
@@ -581,6 +617,7 @@ pub(crate) fn project_scene(
             .transpose()?;
         let mut patch = Projection::new(face.node.transform, geometry.is_some());
         patch.vector_geometry = geometry;
+        patch.paint_projected = face.paint_projection.is_some();
         patch.paint_projection = face.paint_projection;
         patch.hide_strokes = spatial_material::has_strokes(face.node);
         patch.pivot_plane = face.pivot_plane;

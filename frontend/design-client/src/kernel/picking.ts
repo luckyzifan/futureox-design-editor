@@ -78,7 +78,7 @@ function repeatDisjoint(doc: DesignDocument, ids: Iterable<string>): boolean {
 }
 export type SpatialPivotPlane = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]
 type SpatialPatch = Pick<DesignNode, 'visible' | 'transform' | 'vectorGeometry'> &
-  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
+  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; paintProjected?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
 const composedSpatialRoots = new WeakMap<DesignDocument, Set<string>>()
 const spatialPivotPlanes = new WeakMap<DesignDocument, ReadonlyMap<string, SpatialPivotPlane>>()
 const spatialSelections = new WeakMap<DesignDocument, ReadonlyMap<string, Point[]>>()
@@ -326,7 +326,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   const composed = new Set<string>(), pivots = new Map<string, SpatialPivotPlane>()
   const selections = new Map<string, Point[]>()
   for (const [id, patch] of Object.entries(patches)) {
-    if (patch.composed) composed.add(id)
+    if (patch.composed || patch.paintProjected) composed.add(id)
     if (patch.pivotPlane) pivots.set(id, patch.pivotPlane)
     if (patch.selectionCorners?.length === 4 && patch.selectionCorners.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
       selections.set(id, patch.selectionCorners)

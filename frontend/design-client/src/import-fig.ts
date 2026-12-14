@@ -700,9 +700,12 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           : choice('stackCounterAlignItems', stackAlign, 'start'),
       }
     }
-    if (r.bordersTakeSpace !== undefined) {
-      if (typeof r.bordersTakeSpace !== 'boolean') unsupported('bordersTakeSpace', r.bordersTakeSpace)
-      if (r.bordersTakeSpace && n.layout) n.layout.bordersAffectLayout = true
+    const bordersTakeSpace = r.bordersTakeSpace !== undefined ? r.bordersTakeSpace : r.strokesIncludedInLayout
+    if (bordersTakeSpace !== undefined) {
+      if (typeof bordersTakeSpace !== 'boolean') {
+        unsupported(r.bordersTakeSpace !== undefined ? 'bordersTakeSpace' : 'strokesIncludedInLayout', bordersTakeSpace)
+      }
+      if (bordersTakeSpace && n.layout) n.layout.bordersAffectLayout = true
     }
     if (hasLayout && r.stackReverseZIndex === true) {
       reverseZ.add(n.id)

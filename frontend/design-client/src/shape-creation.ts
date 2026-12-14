@@ -216,8 +216,8 @@ export function hasOpenSiblingMaskChain(
     if (id === stopAtId) break
     const sibling = document.nodes[id]
     if (!sibling) continue
-    if (sibling.mask && (sibling.maskType === 'shape' || sibling.maskChain != null)) open = true
-    else if (sibling.mask || sibling.maskChain === 'break') open = false
+    if (sibling.mask && (sibling.maskType === 'shape' || sibling.visible)) open = true
+    else if (sibling.maskChain === 'break') open = false
   }
   return open
 }

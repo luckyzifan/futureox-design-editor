@@ -73,13 +73,6 @@ pub(super) fn pick(doc: &Document, authored: &Document, q: &Query) -> Result<Val
         if n.clip && !crate::hit_test_fill_device(n, point, device)? {
             return Ok(None);
         }
-        if let Some(mask) = doc.mask_child(n) {
-            if mask.opacity <= 0.
-                || !crate::hit_test_fill_device(mask, point, device.concat(mask.transform))?
-            {
-                return Ok(None);
-            }
-        }
         // Rich text is painted as a group of resolved spans. The authored text
         // box remains selectable, including whitespace between glyphs.
         if authored.nodes.get(&n.id).is_some_and(|a| a.kind == "text") {
@@ -99,10 +92,38 @@ pub(super) fn pick(doc: &Document, authored: &Document, q: &Query) -> Result<Val
                 || n.boolean_operation.is_some());
         // Text expansion may generate paint children; the editable text owns their hit.
         if n.kind != "text" {
-            for id in n.render_children().iter().rev() {
+            let children = n.render_children();
+            for (index, id) in children.iter().enumerate().rev() {
                 if let Some(child) = doc.nodes.get(id) {
                     if child.mask {
                         continue;
+                    }
+                    if n.boolean_operation.is_none()
+                        && child.mask_chain != Some(crate::scene::MaskChain::Break)
+                    {
+                        let active_mask = children[..index]
+                            .iter()
+                            .rev()
+                            .find_map(|earlier| {
+                                let sibling = doc.nodes.get(earlier)?;
+                                if sibling.mask_chain == Some(crate::scene::MaskChain::Break) {
+                                    return Some(None);
+                                }
+                                (sibling.mask && sibling.visible).then_some(Some(sibling))
+                            })
+                            .flatten();
+                        if let Some(mask) = active_mask {
+                            let outline = mask.mask_type.as_deref() == Some("outline");
+                            if (!outline && mask.opacity <= 0.)
+                                || !crate::hit_test_fill_device(
+                                    mask,
+                                    point,
+                                    device.concat(mask.transform),
+                                )?
+                            {
+                                continue;
+                            }
+                        }
                     }
                     if let Some(hit) =
                         visit(doc, authored, child, world, camera, point, deep, left)?

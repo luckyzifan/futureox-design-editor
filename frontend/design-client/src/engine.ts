@@ -2364,7 +2364,6 @@ export class Editor {
     const live = (id: string) => !liveParents || !!interactivePath(this.state.doc, this.state.page, repeatSourceId(d, id), false, liveParents).length
     // Exclusions depend on the query point and density; topology and world
     // matrices depend only on the immutable document, not the camera.
-    const excluded = new Map<string, boolean>()
     const context = this.pickContext(d), {parents} = context
     const rendered = context.parents.hasSketchMasks ? (context.maskScene ??= sketchMaskScene(d)) : d
     const {parents: renderParents, matrices} = this.pickContext(rendered)
@@ -2379,24 +2378,35 @@ export class Editor {
       matrices.set(id, matrix)
       return matrix
     }
-    const blocks = (id: string): boolean => {
-      const cached = excluded.get(id)
+    const excludedClip = new Map<string, boolean>()
+    const excludedMask = new Map<string, boolean>()
+    const legacyShape = (n: DesignNode) => !n.network && (n.kind === 'group' || n.kind === 'text')
+    const clippedByAncestor = (id: string): boolean => {
+      const cached = excludedClip.get(id)
       if (cached !== undefined) return cached
       const a = rendered.nodes[id]
-      const parentId = renderParents.get(id)
-      const parent = parentId ? rendered.nodes[parentId] : undefined
-      const mask = parent ? maskChild(rendered, parent) : undefined
-      // Group/text constraints retain their existing bounding-shape proxy here;
-      // full text/group mask alpha requires a separate compositing contract.
-      const legacyShape = (n: DesignNode) => !n.network && (n.kind === 'group' || n.kind === 'text')
-      const clipped =
-        a.clip &&
-        (legacyShape(a)
+      const result = !!a?.clip && (
+        legacyShape(a)
           ? !contains(
               { x: 0, y: 0, width: a.width, height: a.height },
               apply(inverse(matrixFor(id)), p),
             )
-          : !kernelFillWorld(a, p, matrixFor(id), viewZoom))
+          : !kernelFillWorld(a, p, matrixFor(id), viewZoom)
+      )
+      excludedClip.set(id, result)
+      return result
+    }
+    const maskedBySibling = (id: string): boolean => {
+      const cached = excludedMask.get(id)
+      if (cached !== undefined) return cached
+      const a = rendered.nodes[id]
+      if (!a || a.maskChain === 'break') {
+        excludedMask.set(id, false)
+        return false
+      }
+      const parentId = renderParents.get(id)
+      const parent = parentId ? rendered.nodes[parentId] : undefined
+      const mask = parent ? maskChild(rendered, parent) : undefined
       // A mask owns only the siblings above it until `Ignore Underlying Mask`.
       // The old whole-container test also clipped siblings below the mask.
       const maskedByParent = (() => {
@@ -2407,16 +2417,15 @@ export class Editor {
           index > maskAt && rendered.nodes[child]?.maskChain === 'break')
         return breakAt < 0 || at < breakAt
       })()
-      const masked =
-        !clipped &&
+      const outline = mask?.maskType === 'outline' || mask?.maskType === 'shape'
+      const result =
         maskedByParent &&
-        (mask!.opacity <= 0 ||
-          isEmptyLeafAlphaMask(mask!) ||
+        ((!outline && mask!.opacity <= 0) ||
+          (!outline && isEmptyLeafAlphaMask(mask!)) ||
           (legacyShape(mask!)
             ? !pointInContours(apply(inverse(matrixFor(mask!.id)), p), contours(mask!))
             : !kernelFillWorld(mask!, p, matrixFor(mask!.id), viewZoom)))
-      const result = clipped || masked
-      excluded.set(id, result)
+      excludedMask.set(id, result)
       return result
     }
     let hovered: SceneEntry | undefined, hoverOwner: string | undefined
@@ -2429,6 +2438,9 @@ export class Editor {
       .reverse()) {
       const n = d.nodes[e.id]
       if ((e.locked && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
+      const renderedSelf = rendered.nodes[e.id] ?? n
+      const shallowMaskGroup = !deep && !n.locked && n.maskChain === undefined && d.nodes[parents.get(e.id) ?? '']?.kind === 'group'
+      if (!shallowMaskGroup && renderedSelf.mask && renderedSelf.maskType !== 'shape' && renderedSelf.maskType !== 'outline' && (renderedSelf.opacity <= 0 || isEmptyLeafAlphaMask(renderedSelf))) continue
       if (priority === 'smallest' && hovered) {
         // Do not select through a foreground board. Within that board, a
         // descendant beats its parent; siblings use area, then paint order.
@@ -2436,14 +2448,17 @@ export class Editor {
         if (!e.ancestors.includes(hovered.id) && area(e) >= area(hovered)) continue
       }
       if (rendered === d) {
-        if (e.ancestors.some(blocks)) continue
+        if (maskedBySibling(e.id) || e.ancestors.some(anc => clippedByAncestor(anc) || maskedBySibling(anc))) continue
       } else {
+        if (maskedBySibling(e.id)) continue
         let ancestor = renderParents.get(e.id)
-        while (ancestor && rendered.nodes[ancestor] && !blocks(ancestor)) ancestor = renderParents.get(ancestor)
+        while (ancestor && rendered.nodes[ancestor] && !clippedByAncestor(ancestor) && !maskedBySibling(ancestor)) {
+          ancestor = renderParents.get(ancestor)
+        }
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && n.mask && !n.locked && n.maskChain === undefined &&
+      if (!onTarget && shallowMaskGroup && n.mask &&
           (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
         // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
         // its mask group must stay reselectable from the canvas after a

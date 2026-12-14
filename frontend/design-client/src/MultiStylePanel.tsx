@@ -313,7 +313,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       ['rotateX', '3D 旋转 X °', -36000, 36000],
       ['rotateY', '3D 旋转 Y °', -36000, 36000],
       ['rotateZ', '3D 旋转 Z °', -36000, 36000],
-      ['depth', '3D 深度 Z', -1e5, 1e5],
+      ['depth', '3D 深度 Z', -1e6, 1e6],
     ] as const
     return <div className="style-row multi-style-slot">
       <span className="style-name">{tr('3D 变换')}</span>

@@ -222,6 +222,8 @@ pub(crate) struct Projection {
     pub(crate) hide_strokes: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub(crate) composed: bool,
+    #[serde(rename = "paintProjected", skip_serializing_if = "is_false")]
+    pub(crate) paint_projected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pivot_plane: Option<PivotPlane>,
     // Page-space corners of the layer's rotated plane, in contour order.
@@ -244,6 +246,7 @@ impl Projection {
             vector_geometry: None,
             hide_strokes: false,
             composed: false,
+            paint_projected: false,
             pivot_plane: None,
             selection_corners: None,
             appearances: Vec::new(),
@@ -425,6 +428,7 @@ fn project(
             [node.width, node.height],
             [tl, tr, br, bl].map(|point| inverse.point(point)),
         )?);
+        patch.paint_projected = true;
     }
     if deferred_text {
         return Ok(patch);
@@ -834,7 +838,11 @@ pub(crate) fn export_view(
     let outlines = serde_json::to_value(&patches).map_err(|e| e.to_string())?;
     // The PNG renderer regenerates the ephemeral coverage data at export
     // time. Keep its scoped source geometry across the worker's JSON boundary.
-    if !refine_inset_stroke || !patches.values().any(|patch| patch.inset.is_some()) {
+    if (!refine_inset_stroke || !patches.values().any(|patch| patch.inset.is_some()))
+        && !patches
+            .values()
+            .any(|patch| patch.paint_projection.is_some())
+    {
         apply_projection(doc, patches)?;
     }
     // The caller has already resolved layout. Generated material nodes are

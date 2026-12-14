@@ -2394,15 +2394,10 @@ impl<'a> FigExporter<'a> {
             m.insert("mask".into(), json!(true));
             let mt = match n.mask_type.as_deref() {
                 Some("luminance") => "LUMINANCE",
-                Some("outline") => "OUTLINE",
+                Some("outline" | "shape") => "OUTLINE",
                 _ => "ALPHA",
             };
             m.insert("maskType".into(), json!(mt));
-            // Figma stores the "ignore underlying mask" chain break beside the
-            // mask flag. Preserve it through our round trip.
-            if n.mask_chain == Some(crate::scene::MaskChain::Break) {
-                m.insert("maskChain".into(), json!("BREAK"));
-            }
         }
         if let Some(overflow) = n.prototype_overflow {
             use crate::prototype::Overflow;
@@ -3555,14 +3550,21 @@ impl<'a> FigExporter<'a> {
             );
         }
         if s.max_width < unconstrained_max || s.max_height < unconstrained_max {
-            // Native `Vector` carries both float axes. The editable model's
-            // unconstrained ceiling is 1e7, which the importer preserves as an
-            // unbounded maximum rather than inventing a smaller authored one.
+            // Native `Vector` carries both float axes. Figma encodes an
+            // unbounded axis as IEEE-754 `+Infinity` (`"+Infinity"` in snapshot
+            // JSON), never a finite 1e7 bound.
+            let max_axis = |v: f64| {
+                if v < unconstrained_max {
+                    json!(v)
+                } else {
+                    json!("+Infinity")
+                }
+            };
             m.insert(
                 "maxSize".into(),
                 json!({ "value": {
-                    "x": if s.max_width < unconstrained_max { s.max_width } else { unconstrained_max },
-                    "y": if s.max_height < unconstrained_max { s.max_height } else { unconstrained_max },
+                    "x": max_axis(s.max_width),
+                    "y": max_axis(s.max_height),
                 } }),
             );
         }
@@ -4870,6 +4872,29 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
         return Err(Error::Unsupported(
             "FIG export cannot preserve editable Sketch Fade".into(),
+        ));
+    }
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.mask_chain == Some(crate::scene::MaskChain::Break))
+    {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
+        ));
+    }
+    if doc.nodes.values().any(|n| {
+        n.mask
+            && n.mask_type.as_deref() == Some("shape")
+            && (!n.visible
+                || n.fills.iter().any(|p| p.visible && p.opacity > 0.)
+                || n.strokes
+                    .iter()
+                    .any(|s| s.visible && s.width > 0. && s.paint.visible && s.paint.opacity > 0.)
+                || n.effects.iter().any(|e| e.visible))
+    }) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve a painted or hidden Sketch outline mask; hide its underpaint or switch to an outline/alpha mask before exporting".into(),
         ));
     }
     if crate::gradient_color::requires_schema38(doc) {

@@ -446,7 +446,10 @@ export function pasteProperties(
         if (spatial.pose || spatial.perspective || spatial.preserve3d) n.spatial = spatial
         else delete n.spatial
       }
-      if (n.spatial && target.schemaVersion < 25) target.schemaVersion = Math.max(target.schemaVersion, 25) as typeof target.schemaVersion
+      if (n.spatial) {
+        const minSchema = n.spatial.preserve3d ? 25 : 24
+        if (target.schemaVersion < minSchema) target.schemaVersion = minSchema
+      }
     }
     promoteSchemaForNode(target, n, keys)
     if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
@@ -581,7 +584,7 @@ export function pasteSelectiveProperties(
     ? ['fills']
     : isBorders
       ? ['strokes', 'strokeWeights']
-      : ['effects', ...(isEffects ? ['sketchFade'] : [])]
+      : ['effects', ...(isEffects ? ['sketchFade', 'spatial'] : [])]
 
   keepReferences(source, allowedKeys)
   const deps = importDesignDependencies(target, packet.document, [source])
@@ -690,7 +693,8 @@ export function pasteSelectiveProperties(
   if (isEffects) {
     const incoming = source.effects.filter(fx => fx.kind !== 'shadow' && fx.kind !== 'inner-shadow')
     const hasFade = source.sketchFade !== undefined
-    if (!incoming.length && !hasFade) throw Error('剪贴板中没有效果（淡化/模糊/玻璃）')
+    const hasSpatial = source.spatial !== undefined
+    if (!incoming.length && !hasFade && !hasSpatial) throw Error('剪贴板中没有效果（淡化/模糊/玻璃/3D）')
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
@@ -702,8 +706,21 @@ export function pasteSelectiveProperties(
       n.effects = [...preservedShadows, ...incoming.map(fx => ({ ...cloneValue(fx), id: uid() }))]
       if (hasFade) n.sketchFade = cloneValue(source.sketchFade)
       else delete n.sketchFade
+      if (hasSpatial && source.spatial) {
+        const spatial = cloneValue(source.spatial)
+        if (n.kind !== 'frame') { delete spatial.perspective; delete spatial.preserve3d }
+        if (n.kind === 'section') delete spatial.pose
+        if (spatial.pose || spatial.perspective || spatial.preserve3d) n.spatial = spatial
+        else delete n.spatial
+      } else {
+        delete n.spatial
+      }
+      if (n.spatial) {
+        const minSchema = n.spatial.preserve3d ? 25 : 24
+        if (target.schemaVersion < minSchema) target.schemaVersion = minSchema
+      }
       if (n.styleRefs) delete n.styleRefs.effects
-      promoteSchemaForNode(target, n, ['effects', 'sketchFade'])
+      promoteSchemaForNode(target, n, ['effects', 'sketchFade', 'spatial'])
     }
   }
 }
