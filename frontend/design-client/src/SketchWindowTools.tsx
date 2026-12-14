@@ -5,7 +5,7 @@ import { SketchIcon } from './SketchIcon'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import type { Editor, Tool } from './engine'
-import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { armSketchShapeTool, dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { activateTool } from './tool-activation'
@@ -21,12 +21,9 @@ import { RASTER_FILE_ACCEPT } from './image-import'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
-import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
-import { uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { editableFrameCrop } from './selection-properties'
 import { frameSizePresetGate } from './frame-presets'
-import { createShapeSeed } from './shape-creation'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 
@@ -83,30 +80,15 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
-  const insertSketchShape = useCallback((kind: 'rounded-rectangle' | 'triangle') => {
+  // Native Sketch arms a shape tool from the Insert/Shape menus; the layer is
+  // then drawn where the user drags. Placing a default 100x100 layer here broke
+  // that parity and left no creation preview to aim with.
+  const armSketchShape = useCallback((kind: 'rounded-rectangle' | 'triangle') => {
     setOpen(null)
     if (disabled || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-    const host = document.querySelector<HTMLElement>('[data-testid="canvas"]')
-    const width = host?.clientWidth && host.clientWidth > 0 ? host.clientWidth : 800
-    const height = host?.clientHeight && host.clientHeight > 0 ? host.clientHeight : 600
-    let point = { x: 100, y: 100 }
-    try { point = keyboardPlacementPoint(editor.state.view, { width, height }, editor.state.snapPixels) } catch {}
-    const rounded = kind === 'rounded-rectangle'
-    const seed = rounded ? createShapeSeed('rectangle') : createShapeSeed('polygon', uid(), 3)
-    if (rounded) {
-      seed.radii = [12, 12, 12, 12]
-      seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
-    } else {
-      seed.points = 3
-      seed.name = locale === 'en' ? 'Triangle' : '三角形'
-    }
-    const created = keyboardPlacedNode(rounded ? 'rectangle' : 'polygon', point, editor.state.snapPixels, seed)
-    const result = editor.change(rounded ? '置入圆角矩形' : '置入三角形', doc => {
-      insertKeyboardPlacedNode(doc, editor.state.page, created)
-    }, [created.id])
-    if (result.status === 'committed') editor.set({ tool: 'select' })
     focusCanvas()
-  }, [disabled, editor, locale])
+    void armSketchShapeTool(editor, kind)
+  }, [disabled, editor])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (disabled || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
@@ -116,18 +98,18 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       if (document.querySelector('.canvas[data-testid="canvas"]')) return
       event.preventDefault()
       event.stopPropagation()
-      insertSketchShape('rounded-rectangle')
+      armSketchShape('rounded-rectangle')
     }
     window.addEventListener('keydown', onKeyDown)
     const offCommand = desktopBridge()?.onCommand(command => {
-      if (command === 'insert-rounded-rectangle') insertSketchShape('rounded-rectangle')
-      else if (command === 'insert-triangle') insertSketchShape('triangle')
+      if (command === 'insert-rounded-rectangle') armSketchShape('rounded-rectangle')
+      else if (command === 'insert-triangle') armSketchShape('triangle')
     })
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       offCommand?.()
     }
-  }, [disabled, insertSketchShape])
+  }, [disabled, armSketchShape])
   const editLabel = label('编辑', 'Edit')
   const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
@@ -153,9 +135,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-checked={s.tool === id}
       onClick={() => tool(id)}>{id === 'frame' ? label('画框','Frame') : localizedToolLabel(id, locale)}</button>
   const roundedRectItem = <button key="rounded-rectangle" type="button" role="menuitem" tabIndex={-1}
-    aria-keyshortcuts="U" onClick={() => insertSketchShape('rounded-rectangle')}>{label('圆角矩形', 'Rounded Rectangle')}</button>
+    aria-keyshortcuts="U" onClick={() => armSketchShape('rounded-rectangle')}>{label('圆角矩形', 'Rounded Rectangle')}</button>
   const triangleItem = <button key="triangle" type="button" role="menuitem" tabIndex={-1}
-    onClick={() => insertSketchShape('triangle')}>{label('三角形', 'Triangle')}</button>
+    onClick={() => armSketchShape('triangle')}>{label('三角形', 'Triangle')}</button>
   const insertMenuItems = sketchInsertTools
     .flatMap(id => id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]

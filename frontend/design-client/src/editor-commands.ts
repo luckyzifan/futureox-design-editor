@@ -51,6 +51,7 @@ import {
 import { toggleSketchThumbnail } from './sketch-thumbnail'
 import { applyLastBatchRename, requestBatchRename } from './batch-rename-session'
 import {activateTool} from './tool-activation'
+import { armSketchShapePreset, clearSketchShapePreset, isSketchShapeToolPreset } from './sketch-shape-tool-presets'
 import { copySelectionAsset } from './clipboard-export'
 import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sketch-replace-selection'
@@ -144,12 +145,29 @@ import { shortcutPlatform, type ShortcutProfile } from './shortcut-profiles'
 
 import { toolForCommand, unavailableReason, TOOL_COMMANDS } from './tool-registry'
 
-const sketchRoundedRectangleEditors = new WeakSet<Editor>()
 export function isSketchRoundedRectangleMode(editor: Editor): boolean {
-  return sketchRoundedRectangleEditors.has(editor)
+  return isSketchShapeToolPreset(editor, 'rounded-rectangle')
 }
 export function clearSketchRoundedRectangleMode(editor: Editor): void {
-  sketchRoundedRectangleEditors.delete(editor)
+  if (isSketchRoundedRectangleMode(editor)) clearSketchShapePreset(editor)
+}
+// Sketch's Insert/Shape menu lists Triangle next to the polygon and rounded
+// rectangle presets. Both are drag-to-draw tools in native Sketch, so the
+// preset rides on the tool activation instead of placing a default-size layer.
+export function isSketchTriangleMode(editor: Editor): boolean {
+  return isSketchShapeToolPreset(editor, 'triangle')
+}
+export function clearSketchTriangleMode(editor: Editor): void {
+  if (isSketchTriangleMode(editor)) clearSketchShapePreset(editor)
+}
+export async function armSketchShapeTool(editor: Editor, kind: 'triangle' | 'rounded-rectangle'): Promise<boolean> {
+  clearSketchShapePreset(editor)
+  if (editor.state.busy || editor.interactionActive) return false
+  const tool: import('./engine').Tool = kind === 'triangle' ? 'polygon' : 'rectangle'
+  await activateTool(editor, tool)
+  if (editor.state.tool !== tool) return false
+  armSketchShapePreset(editor, kind)
+  return true
 }
 
 function contoursToOutlineNetwork(contours: Point[][]): Network {
@@ -642,11 +660,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         action.result(ActionOutcome.unsupported, ActionReason.unsupported)
         return
       }
-      if (command === 'set-tool-rounded-rectangle') sketchRoundedRectangleEditors.add(editor)
-      else sketchRoundedRectangleEditors.delete(editor)
+      clearSketchTriangleMode(editor)
+      const roundedRectangle = command === 'set-tool-rounded-rectangle'
+      if (!roundedRectangle) clearSketchRoundedRectangleMode(editor)
       const session = editor.sessionGeneration, beforeTool = editor.state.tool
       await activateTool(editor,tool as import('./engine').Tool)
-      if (editor.state.tool !== 'rectangle') sketchRoundedRectangleEditors.delete(editor)
+      // Activation clears every preset first so a direct tool switch cannot
+      // keep a previous shape preset armed.
+      if (roundedRectangle && editor.state.tool === 'rectangle') armSketchShapePreset(editor, 'rounded-rectangle')
       action.result(session !== editor.sessionGeneration ? ActionOutcome.cancelled : editor.state.tool !== beforeTool ? ActionOutcome.observed : ActionOutcome.unchanged, session !== editor.sessionGeneration ? ActionReason.staleSession : ActionReason.none)
     }
     else {
