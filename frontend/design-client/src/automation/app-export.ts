@@ -88,7 +88,7 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
       assets.push({ ...asset, id: prefix + asset.id, path: `assets/${prefix}${asset.path.slice('assets/'.length)}` })
     }
     for (const warning of code.warnings) if (!warnings.some(w => w.code === warning.code && w.nodeId === warning.nodeId)) warnings.push(warning.code === 'INTERACTIONS_NOT_EXPORTED' ? { ...warning, message: 'Native animation/prototype interactions are not automatically translated. Only the explicit app definition supplies executable behavior.' } : warning)
-    const content = /<main class="design-scene">([\s\S]*)<\/main>/.exec(code.html)![1]
+    const content = /<main class="design-scene"[^>]*>([\s\S]*)<\/main>/.exec(code.html)![1]
     const html = content
       // Inline SVG paint servers reference generated ids in non-id attributes.
       .replace(/url\(#(design-node-\d+[a-z0-9-]*)\)/g, (_match, id: string) => `url(#${prefix}${id})`)
