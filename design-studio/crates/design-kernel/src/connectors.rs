@@ -20,6 +20,10 @@ pub struct Connector {
     pub from: Endpoint,
     pub to: Endpoint,
     pub style: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_position: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_background: Option<bool>,
 }
 pub fn validate(doc: &Document) -> Result<(), String> {
     for n in doc.nodes.values() {
@@ -28,6 +32,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 || n.kind != "vector"
                 || !matches!(c.style.as_str(), "straight" | "elbow")
                 || !n.children.is_empty()
+                || c.label_position
+                    .is_some_and(|p| !p.is_finite() || !(0. ..=1.).contains(&p))
             {
                 return Err("Invalid connector".into());
             }
@@ -195,6 +201,183 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         let binding = n.connector.as_mut().unwrap();
         binding.from.point = a;
         binding.to.point = b;
+    }
+    Ok(())
+}
+
+/// Sample a point at normalized arc-length fraction `t` (0..=1) along a connector's polyline.
+fn point_along_connector(network: &Network, t: f64) -> Point {
+    let t = t.clamp(0.0, 1.0);
+    if network.vertices.is_empty() {
+        return Point::new(0., 0.);
+    }
+    if network.vertices.len() == 1 {
+        let v = &network.vertices[0];
+        return Point::new(v.x, v.y);
+    }
+    let mut lengths = Vec::with_capacity(network.vertices.len().saturating_sub(1));
+    let mut total = 0.0;
+    for pair in network.vertices.windows(2) {
+        let seg = ((pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y)).max(0.0);
+        lengths.push(seg);
+        total += seg;
+    }
+    if total <= 1e-9 {
+        let first = &network.vertices[0];
+        let last = network.vertices.last().unwrap();
+        return Point::new((first.x + last.x) * 0.5, (first.y + last.y) * 0.5);
+    }
+    let target = total * t;
+    let mut acc = 0.0;
+    for (i, seg) in lengths.iter().enumerate() {
+        if acc + seg >= target || i + 1 == lengths.len() {
+            let frac = if *seg > 1e-9 {
+                ((target - acc) / seg).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let a = &network.vertices[i];
+            let b = &network.vertices[i + 1];
+            return Point::new(a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac);
+        }
+        acc += seg;
+    }
+    let last = network.vertices.last().unwrap();
+    Point::new(last.x, last.y)
+}
+
+fn connector_label_text(n: &crate::scene::Node) -> Option<&str> {
+    if n.connector.is_none() {
+        return None;
+    }
+    let trimmed = n.text.trim();
+    if trimmed.is_empty() || trimmed == "双击编辑文字" {
+        return None;
+    }
+    Some(n.text.as_str())
+}
+
+pub fn has_connector_labels(doc: &Document) -> bool {
+    doc.nodes
+        .values()
+        .any(|n| connector_label_text(n).is_some())
+}
+
+/// Expand connector text labels into disposable render-only pill + text children
+/// on the render snapshot. Authored connectors keep `children: []` and store
+/// their label characters on `node.text`.
+pub fn resolve_labels(
+    doc: &mut Document,
+    fonts: Option<&crate::font::Fonts>,
+) -> Result<(), String> {
+    if !has_connector_labels(doc) {
+        return Ok(());
+    }
+    let ids: Vec<String> = doc
+        .nodes
+        .values()
+        .filter(|n| connector_label_text(n).is_some())
+        .map(|n| n.id.clone())
+        .collect();
+    for id in ids {
+        let Some(source) = doc.nodes.get(&id).cloned() else {
+            continue;
+        };
+        let Some(conn) = source.connector.as_ref() else {
+            continue;
+        };
+        let anchor = if let Some(net) = source.network.as_deref() {
+            point_along_connector(net, conn.label_position.unwrap_or(0.5))
+        } else {
+            Point::new(source.width * 0.5, source.height * 0.5)
+        };
+        let font_size = if source.font_size.is_finite() && source.font_size >= 6.0 && source.font_size <= 256.0 {
+            source.font_size
+        } else {
+            14.0
+        };
+        let (measured_w, measured_h) = fonts
+            .and_then(|f| f.measure(&source.text, font_size).ok())
+            .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.)
+            .unwrap_or_else(|| {
+                let mut max_chars = 1usize;
+                let mut lines = 0usize;
+                for line in source.text.lines() {
+                    lines += 1;
+                    max_chars = max_chars.max(line.chars().count());
+                }
+                let lines = lines.max(1) as f64;
+                ((max_chars as f64 * font_size * 0.62).max(16.0), lines * font_size * 1.35)
+            });
+        let text_w = measured_w.ceil().max(12.0);
+        let text_h = measured_h.ceil().max(font_size * 1.2);
+        let pad_x = 8.0;
+        let pad_y = 4.0;
+        let pill_w = text_w + pad_x * 2.0;
+        let pill_h = text_h + pad_y * 2.0;
+        let show_bg = conn.label_background.unwrap_or(true);
+
+        let bg_id = crate::repeat::derived_id(&format!("connector-label.v1:{id}:bg"));
+        let text_id = crate::repeat::derived_id(&format!("connector-label.v1:{id}:text"));
+        if doc.nodes.contains_key(&bg_id) || doc.nodes.contains_key(&text_id) {
+            return Err("Connector label identifier collision".into());
+        }
+
+        let mut children = Vec::with_capacity(2);
+        if show_bg {
+            let mut bg = crate::facet::sample_node(&bg_id, "rectangle");
+            bg.name = format!("{} label background", source.name);
+            bg.transform = Transform([1., 0., 0., 1., anchor.x - pill_w * 0.5, anchor.y - pill_h * 0.5]);
+            bg.width = pill_w;
+            bg.height = pill_h;
+            bg.radii = [6.0; 4];
+            bg.fills = vec![serde_json::from_value(serde_json::json!({
+                "kind": "solid",
+                "color": "#ffffff"
+            }))
+            .map_err(|e| e.to_string())?];
+            let border_color = source
+                .strokes
+                .first()
+                .filter(|s| s.visible && s.paint.kind == "solid" && !s.paint.color.is_empty())
+                .map(|s| s.paint.color.as_str())
+                .unwrap_or("#d4d4d4");
+            bg.strokes = vec![serde_json::from_value(serde_json::json!({
+                "paint": { "kind": "solid", "color": border_color, "opacity": 0.45 },
+                "width": 1.0
+            }))
+            .map_err(|e| e.to_string())?];
+            doc.nodes.insert(bg_id.clone(), bg);
+            children.push(bg_id);
+        }
+
+        let mut text_node = crate::facet::sample_node(&text_id, "text");
+        text_node.name = format!("{} label", source.name);
+        text_node.transform = Transform([1., 0., 0., 1., anchor.x - text_w * 0.5, anchor.y - text_h * 0.5]);
+        text_node.width = text_w;
+        text_node.height = text_h;
+        text_node.text = source.text.clone();
+        text_node.font_size = font_size;
+        text_node.text_style = Some(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "align": "center",
+                "verticalAlign": "center",
+                "wrap": false
+            }))
+            .map_err(|e| e.to_string())?,
+        ));
+        text_node.fills = vec![serde_json::from_value(serde_json::json!({
+            "kind": "solid",
+            "color": "#1e1e1e"
+        }))
+        .map_err(|e| e.to_string())?];
+        text_node.strokes = Vec::new();
+        doc.nodes.insert(text_id.clone(), text_node);
+        children.push(text_id);
+
+        if let Some(parent) = doc.nodes.get_mut(&id) {
+            parent.children.extend(children);
+        }
     }
     Ok(())
 }
@@ -431,5 +614,48 @@ mod tests {
             (verts[0].x - verts[1].x).abs() < 1e-6 && (verts[1].y - verts[0].y).abs() > 1.0,
             "90-deg rotated anchor (1, 0.5) must exit vertically: {verts:?}"
         );
+    }
+
+    #[test]
+    fn connector_label_resolves_pill_and_text_along_path() {
+        use serde_json::json;
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 10,
+            "id": "d",
+            "name": "labeled-connector",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["link"]}],
+            "nodes": {
+                "link": {
+                    "id": "link",
+                    "kind": "vector",
+                    "name": "Connector",
+                    "text": "Yes",
+                    "width": 1.0,
+                    "height": 1.0,
+                    "strokes": [{"paint": {"kind": "solid", "color": "#333333"}, "width": 2.0}],
+                    "connector": {
+                        "from": {"point": {"x": 0.0, "y": 50.0}},
+                        "to": {"point": {"x": 200.0, "y": 50.0}},
+                        "style": "straight",
+                        "labelPosition": 0.5,
+                        "labelBackground": true
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        resolve_labels(&mut doc, None).unwrap();
+        let link = &doc.nodes["link"];
+        assert_eq!(link.children.len(), 2, "expected pill background + text label children");
+        let bg = &doc.nodes[&link.children[0]];
+        let txt = &doc.nodes[&link.children[1]];
+        assert_eq!(bg.kind, "rectangle");
+        assert_eq!(txt.kind, "text");
+        assert_eq!(txt.text, "Yes");
+        // Centered at local midpoint x=100
+        let txt_center_x = txt.transform.0[4] + txt.width * 0.5;
+        assert!((txt_center_x - 100.0).abs() < 1.0, "expected midpoint x≈100, got {txt_center_x}");
     }
 }

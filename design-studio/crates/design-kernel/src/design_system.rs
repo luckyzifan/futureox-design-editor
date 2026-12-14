@@ -1205,8 +1205,10 @@ pub(crate) fn resolve_node(
                     .get("includeAlignment")
                     .and_then(Value::as_bool)
                     == Some(false);
-                if exclude_alignment {
+                if exclude_alignment || shared.value.get("align").is_none() {
                     value["align"] = Value::String(local.align.clone());
+                }
+                if exclude_alignment || shared.value.get("verticalAlign").is_none() {
                     value["verticalAlign"] = Value::String(local.vertical_align.clone());
                 }
                 let has_sketch_fidelity = s
@@ -1921,6 +1923,38 @@ mod mode_scope_tests {
         let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
         assert_eq!(resolved.weight, 700.0);
         assert_eq!(resolved.align, "end");
+    }
+
+    #[test]
+    fn figma_text_style_without_align_preserves_target_alignment() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 6, "id": "d", "name": "FigmaTextAlign",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+            "nodes": {
+                "t": {"id": "t", "kind": "text", "name":"Label", "text": "Hi", "fontSize": 16.0,
+                    "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                    "textStyle": {"align": "center", "verticalAlign": "bottom", "weight": 400},
+                    "fills": [{"kind": "solid", "color": "#111111"}],
+                    "styleRefs": {"textStyle": "ts1"}}
+            },
+            "designSystem": {
+                "styles": {
+                    "ts1": {
+                        "name": "H1",
+                        "kind": "text",
+                        "value": {"fontSize": 24.0, "weight": 700, "wrap": false}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
+        assert_eq!(resolved.weight, 700.0);
+        assert_eq!(doc.nodes["t"].font_size, 24.0);
+        assert_eq!(resolved.align, "center");
+        assert_eq!(resolved.vertical_align, "bottom");
     }
 
     #[test]

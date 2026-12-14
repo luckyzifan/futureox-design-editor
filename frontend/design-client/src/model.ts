@@ -532,7 +532,7 @@ export type DesignNode = {
   guides?: RulerGuide[]
   textPath?: {network:Network;offset:number;normal:number;reverse:boolean}
   pathOffset?:number
-  connector?: {from:ConnectorEndpoint;to:ConnectorEndpoint;style:'straight'|'elbow'}
+  connector?: {from:ConnectorEndpoint;to:ConnectorEndpoint;style:'straight'|'elbow';labelPosition?:number;labelBackground?:boolean}
   board?: {kind:string;rows?:number;columns?:number;language?:string}
   repeat?: RepeatTransform
   layoutGrid?: LayoutGrid

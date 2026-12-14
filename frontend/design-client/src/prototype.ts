@@ -1467,6 +1467,16 @@ export function prototypeEvent(
           next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing})
           next.history.push(next.current)
           navigate(a.target!)
+          // #3153: `while-hovering` and `while-pressing` return to the original frame when the gesture ends.
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
+            synthesizedEndActions.push({
+              kind: 'back',
+              ...(a.transitionStyle ? { transitionStyle: a.transitionStyle } : {}),
+              ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+              ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
+              ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
+            })
+          }
           break
         case 'back':
           // Browser-style back peels the top overlay before leaving the page.
@@ -1519,6 +1529,10 @@ export function prototypeEvent(
           )
           next.transitionTarget = 'overlay'
           next.transitionSerial = serial
+          // #3153: `while-hovering` and `while-pressing` close the overlay when the gesture ends.
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
+            synthesizedEndActions.push({ kind: 'close-overlay' })
+          }
           break
         }
         case 'swap-overlay': {
@@ -1527,10 +1541,17 @@ export function prototypeEvent(
           if (a.transitionResetInteractiveComponents === true) {
             resetFrameInteractiveStates(doc, next, previousTop ? [previousTop, a.target!] : [a.target!])
           }
-          const overlayStyle = a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none')
-          const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
+          const wantsSmartAnimate = !!previousTop && previousTop !== a.target! && !a.transitionStyle &&
+            a.transitionShouldSmartAnimate !== false && next.transitionMs > 0
+          const planned = wantsSmartAnimate
+            ? planTransition(prototypeDocument(doc, next), previousTop!, a.target!)
+            : undefined
+          const overlayStyle = planned
+            ? undefined
+            : (a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none'))
+          const overlayDuration = !overlayStyle || overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
-          const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle !== 'none'
+          const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle && overlayStyle !== 'none'
             ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
             : undefined
           const withMotion = (base: NonNullable<PrototypeState['overlayPositions']>[number]) =>
@@ -1553,6 +1574,10 @@ export function prototypeEvent(
           // Scope swap-overlay animation strictly to the overlay, never the base screen.
           next.transitionTarget = 'overlay'
           next.transitionStyle = a.transitionStyle
+          next.transitionFrom = planned ? previousTop : undefined
+          next.transition = planned
+          next.changeToTransition = undefined
+          next.transitionFallback = !planned && wantsSmartAnimate ? 'opacity' : undefined
           if (a.transitionStyle === 'none') next.transitionMs = 0
           next.transitionSerial = serial
           break

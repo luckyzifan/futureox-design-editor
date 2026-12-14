@@ -147,7 +147,8 @@ export function TextStylePanel({
       const fonts = styleTextRange(n, targetRange.start, targetRange.end,
         { paragraph: { ...existing, ...patch } }, sourceFonts(draft, n))
       storeRemappedSourceFonts(draft, n.id, fonts)
-      if (uiMode === 'figma' && beforeRuns !== JSON.stringify(n.textRuns))
+      const alignmentOnly = Object.keys(patch).length > 0 && Object.keys(patch).every(k => k === 'align')
+      if (uiMode === 'figma' && !alignmentOnly && beforeRuns !== JSON.stringify(n.textRuns))
         detachSharedStyleFieldInDraft(n, 'textStyle')
     }, '修改段落样式')
   }
@@ -221,7 +222,10 @@ export function TextStylePanel({
         }
         // A local typography edit replaces a linked Figma text style in the
         // same history entry instead of being overwritten by resolve_node.
-        if (uiMode === 'figma' && (beforeStyle !== JSON.stringify(n.textStyle) || beforeSize !== n.fontSize))
+        // Figma text styles do not carry horizontal or vertical alignment (#3142).
+        const patchKeys = Object.keys(patch)
+        const alignmentOnly = patchKeys.length > 0 && patchKeys.every(k => k === 'align' || k === 'verticalAlign')
+        if (uiMode === 'figma' && !alignmentOnly && (beforeStyle !== JSON.stringify(n.textStyle) || beforeSize !== n.fontSize))
           detachSharedStyleFieldInDraft(n, 'textStyle')
       },
       '修改文字排版',

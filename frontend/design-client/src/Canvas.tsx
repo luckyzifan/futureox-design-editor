@@ -241,7 +241,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // other cause lays out for the real view. `state.view` is then this view.
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
-  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
+  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
@@ -1608,8 +1608,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     [entries, state.doc])
   const componentSetEntries = useMemo(() => uiMode === 'figma'
     ? entries.filter(entry => state.doc.nodes[entry.id]?.componentSet) : [], [uiMode, entries, state.doc])
-  const maskEntries = useMemo(() => uiMode === 'figma'
-    ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, entries, state.doc])
+  const maskEntries = useMemo(() => uiMode === 'figma' && figmaMaskOutlines
+    ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, figmaMaskOutlines, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
   const consumedFitSession = useRef(-1)
@@ -6567,6 +6567,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             boardTextCreatedFor.current = null
             setTextEdit(null)
             if (restoreCanvasFocus && ownsFocus) host.current?.focus({ preventScroll: true })
+          }}
+          onNavigateCell={(nextTextId) => {
+            if (!ownsTextEntry(textEntry)) return
+            textCreatedFor.current = null
+            boardTextCreatedFor.current = null
+            editor.select([nextTextId])
+            setTextEdit(nextTextId)
           }}
           discardIfEmpty={textCreatedFor.current === textEdit}
           newLayer={textCreatedFor.current === textEdit || boardTextCreatedFor.current === textEdit}

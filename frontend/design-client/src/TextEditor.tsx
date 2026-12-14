@@ -26,6 +26,7 @@ import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
 import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
+import { findTableCellContext, stepTableCellTextId } from './board-tools'
 
 function textLayerTitle(text: string) {
   return text.split(/\r?\n/, 1)[0].trim()
@@ -228,6 +229,7 @@ export function CanvasTextEditor({
   matrix,
   viewport = { width: 1000, height: 800 },
   onClose,
+  onNavigateCell,
   isCurrent,
   discardIfEmpty = false,
   newLayer = false,
@@ -239,6 +241,7 @@ export function CanvasTextEditor({
   matrix: Matrix
   viewport?: { width: number; height: number }
   onClose: (restoreCanvasFocus?: boolean) => void
+  onNavigateCell?: (nextTextId: string) => void
   isCurrent?: () => boolean
   /** A layer created by the text tool is removed when the field stays empty. */
   discardIfEmpty?: boolean
@@ -1276,10 +1279,25 @@ export function CanvasTextEditor({
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
             // Tab inside a list indents its paragraphs. It must never move
             // focus out of the editor and close the edit session.
-            if (!textSelectionIsList(latest.current, range)) return
-            e.preventDefault()
-            if (e.repeat || done.current || (isCurrent && !isCurrent())) return
-            if (flushDraft(e.currentTarget) && commitListIndent(editor, node.id, range, e.shiftKey ? -1 : 1)) adopt(range)
+            if (textSelectionIsList(latest.current, range)) {
+              e.preventDefault()
+              if (e.repeat || done.current || (isCurrent && !isCurrent())) return
+              if (flushDraft(e.currentTarget) && commitListIndent(editor, node.id, range, e.shiftKey ? -1 : 1)) adopt(range)
+              return
+            }
+            if (findTableCellContext(editor.state.doc, node.id)) {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.repeat || done.current || (isCurrent && !isCurrent())) return
+              if (!flushDraft(e.currentTarget)) return
+              const nextCellTextId = stepTableCellTextId(editor, node.id, e.shiftKey ? -1 : 1, snapshot.locale)
+              if (nextCellTextId && onNavigateCell) {
+                done.current = true
+                pendingEditsChanged(editor)
+                onNavigateCell(nextCellTextId)
+              }
+              return
+            }
             return
           }
           if (primary && !e.altKey && letter === 'z') {
@@ -1300,7 +1318,7 @@ export function CanvasTextEditor({
             uiMode: snapshot.uiMode, keyboardLayout: snapshot.figmaKeyboardLayout,
             profileExplicit: isShortcutProfileExplicit(),
           })?.command
-          if (shortcut && isFigmaTextCommand(shortcut)) {
+          if (shortcut && isFigmaTextCommand(shortcut) && !snapshot.figmaIgnoreTextShortcuts) {
             e.preventDefault()
             if ((e.repeat && !figmaTextCommandRepeats(shortcut)) || done.current || (isCurrent && !isCurrent())) return
             applyTypography(shortcut, e.currentTarget)

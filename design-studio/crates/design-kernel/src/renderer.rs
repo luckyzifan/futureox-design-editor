@@ -3973,6 +3973,7 @@ impl Engine {
             crate::curve_boolean::resolve(&mut sampled)?;
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
+            crate::connectors::resolve_labels(&mut sampled, Some(&self.fonts))?;
             if self.has_sketch_masks() {
                 crate::sketch_masks::resolve(&mut sampled, &self.fonts)?;
             }
@@ -3995,6 +3996,7 @@ impl Engine {
             });
             crate::repeat::resolve(&mut base)?;
             crate::vector_brush::resolve_layers(&mut base)?;
+            crate::connectors::resolve_labels(&mut base, Some(&self.fonts))?;
             if self.has_sketch_masks() {
                 crate::sketch_masks::resolve(&mut base, &self.fonts)?;
             }
@@ -4214,6 +4216,7 @@ impl Engine {
             if let Err(error) = resolved
                 .and_then(|()| crate::repeat::resolve(doc))
                 .and_then(|()| crate::vector_brush::resolve_layers(doc))
+                .and_then(|()| crate::connectors::resolve_labels(doc, Some(&self.fonts)))
                 .and_then(|()| {
                     let pre_rich = (colr_candidates
                         || doc.nodes.values().any(|n| {

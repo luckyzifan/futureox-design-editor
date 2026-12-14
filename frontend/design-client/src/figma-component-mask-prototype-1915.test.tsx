@@ -104,10 +104,17 @@ test('masked siblings indent with an upward crop arrow and the canvas shows a gr
   mask.maskType = 'alpha'
   mask.maskChain = 'start'
   const doc = await renderCanvas([mask, clipped])
+  // Figma hides mask outlines by default; enabling View > Mask outlines reveals green dashed outlines (#3117).
+  expect(document.querySelector('[data-testid="mask-outline"]')).toBeNull()
+  await act(async () => {
+    interfacePreference.set({ figmaMaskOutlines: true })
+    for (let i = 0; i < 4; i++) await Promise.resolve()
+  })
   const outline = document.querySelector('[data-testid="mask-outline"]')
   expect(outline?.getAttribute('data-node-id')).toBe(mask.id)
   expect(outline?.getAttribute('stroke')).toBe(MASK_OUTLINE_GREEN)
   expect(outline?.getAttribute('stroke-dasharray')).toBe('4 3')
+  interfacePreference.set({ figmaMaskOutlines: false })
   await act(async () => { root.render(<Layers editor={editor} showPages={false} />); for (let i = 0; i < 4; i++) await Promise.resolve() })
   const maskRow = document.querySelector<HTMLElement>(`[data-testid="layer-${mask.id}"]`)!
   const clippedRow = document.querySelector<HTMLElement>(`[data-testid="layer-${clipped.id}"]`)!
