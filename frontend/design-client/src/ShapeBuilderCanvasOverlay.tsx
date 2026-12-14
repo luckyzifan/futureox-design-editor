@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { allParents, networkD } from './geometry'
 import type { DesignDocument, Point } from './model'
-import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import {
   shapeRegionLabel,
   shapeSelectionSummary,
@@ -15,17 +14,14 @@ import {
   ShapeBuilderCancelledError,
   type ShapeBuilderMode,
   type ShapeBuilderPreview,
-  type ShapeBuilderRegion,
   type ShapeBuilderTransport,
 } from './shape-builder'
 import { shapeBuilderSegmentRegions } from './shape-builder-picking'
 import './shape-builder.css'
 
-interface WorkingSessionState {
+interface LiveTargetState {
   doc: DesignDocument
   ids: string[]
-  dirty: boolean
-  lastMode: ShapeBuilderMode
 }
 
 function ownsTextInput(target: EventTarget | null): boolean {
@@ -35,25 +31,11 @@ function ownsTextInput(target: EventTarget | null): boolean {
   )
 }
 
-function regionPreviewFill(doc: DesignDocument, preview: ShapeBuilderPreview, region: ShapeBuilderRegion): string {
-  const style = region.styleSource
-  const source = style ? preview.nodes[style.node] : preview.nodes[Math.max(...region.sources)]
-  if (!source) return 'rgba(59, 130, 246, 0.22)'
-  if (style?.stroke !== undefined && source.strokes[style.stroke]?.paint.visible) {
-    return source.strokes[style.stroke].paint.color || '#334155'
-  }
-  const topFill = [...source.fills].reverse().find((p) => p.visible)
-  if (!topFill) return 'rgba(59, 130, 246, 0.22)'
-  if (topFill.kind === 'solid') return topFill.color
-  if (topFill.stops?.length) return topFill.stops[0].color
-  return topFill.color || 'rgba(59, 130, 246, 0.28)'
-  void doc
-}
-
-/** Direct main-canvas Shape Builder tool overlay (G9 compliant).
+/** Direct main-canvas Shape Builder tool overlay (Figma Draw live-commit model).
  * Operates in live world/camera space while preserving surrounding artboards,
- * layers, pan, and zoom. Commits as one atomic Editor undo entry on Enter or
- * tool exit; Escape cancels with zero document mutation. */
+ * layers, pan, and zoom. Each completed merge/erase gesture commits immediately
+ * as one atomic undoable Editor edit; Escape cancels an active drag trail or
+ * exits cleanly to Select keeping all completed work. */
 export function ShapeBuilderCanvasOverlay({
   editor,
   view,
@@ -75,25 +57,22 @@ export function ShapeBuilderCanvasOverlay({
     sessionRef.current = createShapeBuilderSession(transport)
   }
 
+  const aliveRef = useRef(true)
+  const committingRef = useRef(false)
   const originRef = useRef({
-    doc: editor.state.doc,
-    ids: editor.state.selection,
     page: editor.state.page,
     session: editor.sessionGeneration,
   })
+  const sessionStepsRef = useRef(0)
+  const sessionRedoRef = useRef(0)
+  const [sessionSteps, setSessionSteps] = useState(0)
 
-  const [working, setWorking] = useState<WorkingSessionState>(() => ({
+  const [target, setTarget] = useState<LiveTargetState>(() => ({
     doc: editor.state.doc,
     ids: editor.state.selection,
-    dirty: false,
-    lastMode: 'merge',
   }))
-  const workingRef = useRef(working)
-  workingRef.current = working
-  const draftHistoryRef = useRef<{ past: WorkingSessionState[]; future: WorkingSessionState[] }>({
-    past: [],
-    future: [],
-  })
+  const targetRef = useRef(target)
+  targetRef.current = target
 
   const initialPreviewRef = useRef<{ value: ShapeBuilderPreview | null; error: string } | null>(null)
   if (!initialPreviewRef.current) {
@@ -140,52 +119,60 @@ export function ShapeBuilderCanvasOverlay({
   const activeMode: ShapeBuilderMode = gestureMode ?? (altHeld ? 'erase' : 'merge')
   const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
 
-  // Re-sync origin when selection or document changes while no uncommitted edits exist.
+  const cancelActiveSweep = useCallback(() => {
+    draggingRef.current = false
+    lastWorldPointRef.current = null
+    gestureModeRef.current = null
+    setGestureMode(null)
+    sweptRef.current = []
+    setSweptIds([])
+    setTrail([])
+  }, [])
+
+  // Keep live target synced with editor doc/selection; external document/page/session changes reset session undo depth.
   useEffect(() => {
     return editor.subscribe(() => {
-      if (workingRef.current.dirty) return
-      const cur = originRef.current
-      if (
-        cur.doc === editor.state.doc &&
-        cur.page === editor.state.page &&
-        cur.session === editor.sessionGeneration &&
-        cur.ids.length === editor.state.selection.length &&
-        cur.ids.every((id, i) => id === editor.state.selection[i])
-      ) {
-        return
+      if (committingRef.current) return
+      const curOrigin = originRef.current
+      const curTarget = targetRef.current
+      const docChanged = curTarget.doc !== editor.state.doc
+      const pageOrSessionChanged =
+        curOrigin.page !== editor.state.page || curOrigin.session !== editor.sessionGeneration
+      const selectionChanged =
+        curTarget.ids.length !== editor.state.selection.length ||
+        curTarget.ids.some((id, i) => id !== editor.state.selection[i])
+      if (!docChanged && !pageOrSessionChanged && !selectionChanged) return
+      if (docChanged || pageOrSessionChanged) {
+        sessionStepsRef.current = 0
+        sessionRedoRef.current = 0
+        setSessionSteps(0)
+        originRef.current = {
+          page: editor.state.page,
+          session: editor.sessionGeneration,
+        }
       }
-      originRef.current = {
-        doc: editor.state.doc,
-        ids: editor.state.selection,
-        page: editor.state.page,
-        session: editor.sessionGeneration,
-      }
-      draftHistoryRef.current = { past: [], future: [] }
-      setWorking({
-        doc: editor.state.doc,
-        ids: editor.state.selection,
-        dirty: false,
-        lastMode: 'merge',
-      })
+      const next = { doc: editor.state.doc, ids: editor.state.selection }
+      targetRef.current = next
+      setTarget(next)
     })
   }, [editor])
 
-  // Cancellable region decomposition whenever working doc/ids change.
+  // Cancellable region decomposition whenever live doc/selection changes.
   useEffect(() => {
     const session = sessionRef.current!
-    if (!working.ids.length) {
+    if (!target.ids.length) {
       session.cancel()
       setComputing(false)
       setPreview(null)
       setHoverId(null)
       setSweptIds([])
-      setError(working.dirty ? '' : '请选择 1–64 个不重复的形状')
+      setError(sessionStepsRef.current > 0 ? '' : '请选择 1–64 个不重复的形状')
       return
     }
     let active = true
     setComputing(true)
     session
-      .preview(working.doc, working.ids)
+      .preview(target.doc, target.ids)
       .then((next) => {
         if (!active) return
         setPreview(next)
@@ -201,179 +188,97 @@ export function ShapeBuilderCanvasOverlay({
     return () => {
       active = false
     }
-  }, [working.doc, working.ids, working.dirty])
+  }, [target.doc, target.ids])
 
   useEffect(() => {
+    aliveRef.current = true
     const session = sessionRef.current
     return () => {
+      aliveRef.current = false
       session?.dispose()
     }
   }, [])
 
-  const commitToEditor = useCallback((): boolean => {
-    const state = workingRef.current
-    if (!state.dirty) return true
-    const origin = originRef.current
-    if (
-      editor.state.doc !== origin.doc ||
-      editor.state.page !== origin.page ||
-      editor.sessionGeneration !== origin.session
-    ) {
-      setError('文档已变化，请关闭后重新打开')
-      return false
-    }
-    if (editor.interactionActive || editor.state.busy) {
-      setError('请先结束当前编辑再应用形状构建')
-      return false
-    }
-    const parents = allParents(origin.doc)
-    const parent = parents.get(origin.ids[0])
-    if (!parent) {
-      setError('形状构建需要同一容器中的图层')
-      return false
-    }
-    const originSiblings =
-      origin.doc.nodes[parent]?.children ||
-      origin.doc.pages.find((p) => p.id === parent)?.children
-    if (!originSiblings) {
-      setError('形状构建需要同一容器中的图层')
-      return false
-    }
-    const orderedOriginIds = [...origin.ids].sort(
-      (a, b) => originSiblings.indexOf(a) - originSiblings.indexOf(b),
-    )
-    const insertAt = Math.min(...orderedOriginIds.map((id) => originSiblings.indexOf(id)))
-    const finalNodes = state.ids.map((id) => cloneValue(state.doc.nodes[id])).filter(Boolean)
-    const targetSchema = state.doc.schemaVersion
-    const label =
-      state.lastMode === 'erase' ? '形状构建：删除区域' : '形状构建：合并区域'
-
-    const result = editor.change(
-      label,
-      (draft) => {
-        if (targetSchema > draft.schemaVersion) {
-          draft.schemaVersion = targetSchema
-        }
-        const siblings =
-          draft.nodes[parent]?.children ||
-          draft.pages.find((p) => p.id === parent)!.children
-        const keep = siblings.filter((id) => !orderedOriginIds.includes(id))
-        keep.splice(
-          Math.max(0, Math.min(insertAt, keep.length)),
-          0,
-          ...finalNodes.map((n) => n.id),
-        )
-        siblings.splice(0, siblings.length, ...keep)
-        for (const id of orderedOriginIds) delete draft.nodes[id]
-        for (const n of finalNodes) draft.nodes[n.id] = n
-      },
-      finalNodes.map((n) => n.id),
-    )
-
-    if (result.status !== 'committed') {
-      setError(result.status === 'rejected' ? result.message : '请先结束当前编辑')
-      return false
-    }
-
-    originRef.current = {
-      doc: editor.state.doc,
-      ids: editor.state.selection,
-      page: editor.state.page,
-      session: editor.sessionGeneration,
-    }
-    workingRef.current = {
-      doc: editor.state.doc,
-      ids: editor.state.selection,
-      dirty: false,
-      lastMode: state.lastMode,
-    }
-    draftHistoryRef.current = { past: [], future: [] }
-    setWorking(workingRef.current)
-    pendingEditsChanged(editor)
-    return true
-  }, [editor])
-
-  const undoDraft = useCallback(() => {
-    const history = draftHistoryRef.current
-    if (!history.past.length) return
+  const undoSessionStep = useCallback(() => {
+    if (sessionStepsRef.current <= 0 || !editor.canUndo) return
     sessionRef.current?.cancel()
-    draggingRef.current = false
-    lastWorldPointRef.current = null
-    gestureModeRef.current = null
-    setGestureMode(null)
-    sweptRef.current = []
-    setSweptIds([])
-    setTrail([])
+    cancelActiveSweep()
     setHoverId(null)
     setError('')
-    const previous = history.past.pop()!
-    history.future.push(workingRef.current)
-    workingRef.current = previous
-    setWorking(previous)
-    pendingEditsChanged(editor)
-  }, [editor])
+    committingRef.current = true
+    try {
+      editor.undo()
+      if (editor.state.tool !== 'shape-builder') editor.set({ tool: 'shape-builder' })
+    } finally {
+      committingRef.current = false
+    }
+    sessionStepsRef.current -= 1
+    sessionRedoRef.current += 1
+    setSessionSteps(sessionStepsRef.current)
+    const next = { doc: editor.state.doc, ids: editor.state.selection }
+    targetRef.current = next
+    setTarget(next)
+  }, [editor, cancelActiveSweep])
 
-  const redoDraft = useCallback(() => {
-    const history = draftHistoryRef.current
-    if (!history.future.length) return
+  const redoSessionStep = useCallback(() => {
+    if (sessionRedoRef.current <= 0 || !editor.canRedo) return
     sessionRef.current?.cancel()
-    draggingRef.current = false
-    lastWorldPointRef.current = null
-    gestureModeRef.current = null
-    setGestureMode(null)
-    sweptRef.current = []
-    setSweptIds([])
-    setTrail([])
+    cancelActiveSweep()
     setHoverId(null)
     setError('')
-    const next = history.future.pop()!
-    history.past.push(workingRef.current)
-    workingRef.current = next
-    setWorking(next)
-    pendingEditsChanged(editor)
-  }, [editor])
-
-  const cancelSession = useCallback(() => {
-    sessionRef.current?.cancel()
-    draggingRef.current = false
-    lastWorldPointRef.current = null
-    setGestureMode(null)
-    setSweptIds([])
-    setTrail([])
-    setHoverId(null)
-    draftHistoryRef.current = { past: [], future: [] }
-    const origin = originRef.current
-    workingRef.current = {
-      doc: origin.doc,
-      ids: origin.ids,
-      dirty: false,
-      lastMode: 'merge',
+    committingRef.current = true
+    try {
+      editor.redo()
+      if (editor.state.tool !== 'shape-builder') editor.set({ tool: 'shape-builder' })
+    } finally {
+      committingRef.current = false
     }
-    setWorking(workingRef.current)
-    pendingEditsChanged(editor)
+    sessionStepsRef.current += 1
+    sessionRedoRef.current -= 1
+    setSessionSteps(sessionStepsRef.current)
+    const next = { doc: editor.state.doc, ids: editor.state.selection }
+    targetRef.current = next
+    setTarget(next)
+  }, [editor, cancelActiveSweep])
+
+  const exitKeepWork = useCallback(() => {
+    sessionRef.current?.cancel()
+    cancelActiveSweep()
+    setHoverId(null)
     editor.set({ tool: 'select' })
-  }, [editor])
+  }, [editor, cancelActiveSweep])
 
-  const commitAndExit = useCallback(() => {
-    if (commitToEditor()) {
-      editor.set({ tool: 'select' })
+  const revertAndExit = useCallback(() => {
+    sessionRef.current?.cancel()
+    cancelActiveSweep()
+    setHoverId(null)
+    setError('')
+    const stepsToRevert = sessionStepsRef.current
+    sessionStepsRef.current = 0
+    sessionRedoRef.current = 0
+    setSessionSteps(0)
+    if (stepsToRevert > 0) {
+      committingRef.current = true
+      try {
+        for (let i = 0; i < stepsToRevert && editor.canUndo; i++) {
+          editor.undo()
+        }
+      } finally {
+        committingRef.current = false
+      }
     }
-  }, [commitToEditor, editor])
+    editor.set({ tool: 'select' })
+  }, [editor, cancelActiveSweep])
 
-  // Register pending edit so tool switches (e.g. pressing V) and save/export commit atomically!
-  useLayoutEffect(() => {
-    return registerPendingEdit(editor, {
-      dirty: () => workingRef.current.dirty,
-      commit: () => commitToEditor(),
-    })
-  }, [editor, commitToEditor])
-
-  // Capture-phase keyboard handler for Escape, Enter, and Alt modifier indicator.
+  // Capture-phase keyboard handler for Escape, Enter, session Cmd+Z/Shift+Cmd+Z, and Alt modifier indicator.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
         setAltHeld(true)
-        if (draggingRef.current) setGestureMode('erase')
+        if (draggingRef.current) {
+          gestureModeRef.current = 'erase'
+          setGestureMode('erase')
+        }
         return
       }
       if (e.key === 'Escape') {
@@ -382,29 +287,33 @@ export function ShapeBuilderCanvasOverlay({
         if (upperModal) return
         e.preventDefault()
         e.stopImmediatePropagation()
-        cancelSession()
+        if (draggingRef.current) {
+          cancelActiveSweep()
+        } else {
+          exitKeepWork()
+        }
         return
       }
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !ownsTextInput(e.target)) {
         e.preventDefault()
         e.stopImmediatePropagation()
-        commitAndExit()
+        exitKeepWork()
         return
       }
-      // Intercept Mod+Z / Shift+Mod+Z / Ctrl+Y so undo/redo acts on the Shape
-      // Builder gesture draft stack and never leaks through to outer editor.undo().
+      // Intercept Mod+Z / Shift+Mod+Z / Ctrl+Y so undo/redo steps through Shape
+      // Builder commits and never leaks into pre-session outer editor history.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !ownsTextInput(e.target)) {
         const key = e.key.toLowerCase()
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault()
           e.stopImmediatePropagation()
-          undoDraft()
+          undoSessionStep()
           return
         }
         if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey && e.ctrlKey && !e.metaKey)) {
           e.preventDefault()
           e.stopImmediatePropagation()
-          redoDraft()
+          redoSessionStep()
           return
         }
       }
@@ -412,7 +321,10 @@ export function ShapeBuilderCanvasOverlay({
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
         setAltHeld(false)
-        if (draggingRef.current) setGestureMode('merge')
+        if (draggingRef.current) {
+          gestureModeRef.current = 'merge'
+          setGestureMode('merge')
+        }
       }
     }
     const onBlur = () => setAltHeld(false)
@@ -424,7 +336,7 @@ export function ShapeBuilderCanvasOverlay({
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [cancelSession, commitAndExit, undoDraft, redoDraft])
+  }, [cancelActiveSweep, exitKeepWork, undoSessionStep, redoSessionStep])
 
   const clientToWorld = (e: { clientX: number; clientY: number }): Point | null => {
     const rect = svgRef.current?.getBoundingClientRect()
@@ -450,11 +362,7 @@ export function ShapeBuilderCanvasOverlay({
         setSweptIds(next)
       }
     } catch (err) {
-      draggingRef.current = false
-      lastWorldPointRef.current = null
-      setGestureMode(null)
-      setSweptIds([])
-      setTrail([])
+      cancelActiveSweep()
       setError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -464,34 +372,96 @@ export function ShapeBuilderCanvasOverlay({
     const chosen = sweptRef.current
     const mode: ShapeBuilderMode = finalAltKey ? 'erase' : (gestureModeRef.current ?? 'merge')
     const curPreview = previewRef.current
-    const curWorking = workingRef.current
+    const beforeDoc = editor.state.doc
+    const beforeIds = editor.state.selection
+    const beforePage = editor.state.page
+    const beforeSession = editor.sessionGeneration
 
-    draggingRef.current = false
-    lastWorldPointRef.current = null
-    gestureModeRef.current = null
-    setGestureMode(null)
-    sweptRef.current = []
-    setSweptIds([])
-    setTrail([])
+    cancelActiveSweep()
 
-    if (!chosen.length || !curPreview) return
+    if (!chosen.length || !curPreview || !beforeIds.length) return
+    if (editor.interactionActive || editor.state.busy) {
+      setError('请先结束当前编辑再应用形状构建')
+      return
+    }
 
     try {
       setComputing(true)
-      const applied = await sessionRef.current!.apply(curWorking.doc, curPreview, chosen, mode)
-      const nextState: WorkingSessionState = {
-        doc: applied.doc,
-        ids: applied.ids,
-        dirty: true,
-        lastMode: mode,
+      const applied = await sessionRef.current!.apply(beforeDoc, curPreview, chosen, mode)
+      if (!aliveRef.current) return
+      if (
+        editor.state.doc !== beforeDoc ||
+        editor.state.page !== beforePage ||
+        editor.sessionGeneration !== beforeSession
+      ) {
+        setComputing(false)
+        setError('文档已变化，请关闭后重新打开')
+        return
       }
-      const history = draftHistoryRef.current
-      history.past.push(curWorking)
-      if (history.past.length > 64) history.past.shift()
-      history.future = []
-      workingRef.current = nextState
-      setWorking(nextState)
-      pendingEditsChanged(editor)
+      if (editor.interactionActive || editor.state.busy) {
+        setComputing(false)
+        setError('请先结束当前编辑再应用形状构建')
+        return
+      }
+      const parents = allParents(beforeDoc)
+      const parent = parents.get(beforeIds[0])
+      const originSiblings = parent
+        ? (beforeDoc.nodes[parent]?.children ||
+            beforeDoc.pages.find((p) => p.id === parent)?.children)
+        : undefined
+      if (!parent || !originSiblings) {
+        setComputing(false)
+        setError('形状构建需要同一容器中的图层')
+        return
+      }
+      const orderedOriginIds = [...beforeIds].sort(
+        (a, b) => originSiblings.indexOf(a) - originSiblings.indexOf(b),
+      )
+      const insertAt = Math.min(...orderedOriginIds.map((id) => originSiblings.indexOf(id)))
+      const finalNodes = applied.ids.map((id) => cloneValue(applied.doc.nodes[id])).filter(Boolean)
+      const targetSchema = applied.doc.schemaVersion
+      const label = mode === 'erase' ? '形状构建：删除区域' : '形状构建：合并区域'
+
+      committingRef.current = true
+      let result: ReturnType<Editor['change']>
+      try {
+        result = editor.change(
+          label,
+          (draft) => {
+            if (targetSchema > draft.schemaVersion) {
+              draft.schemaVersion = targetSchema
+            }
+            const siblings =
+              draft.nodes[parent]?.children ||
+              draft.pages.find((p) => p.id === parent)!.children
+            const keep = siblings.filter((id) => !orderedOriginIds.includes(id))
+            keep.splice(
+              Math.max(0, Math.min(insertAt, keep.length)),
+              0,
+              ...finalNodes.map((n) => n.id),
+            )
+            siblings.splice(0, siblings.length, ...keep)
+            for (const id of orderedOriginIds) delete draft.nodes[id]
+            for (const n of finalNodes) draft.nodes[n.id] = n
+          },
+          finalNodes.map((n) => n.id),
+        )
+      } finally {
+        committingRef.current = false
+      }
+
+      if (result.status !== 'committed') {
+        setComputing(false)
+        setError(result.status === 'rejected' ? result.message : '请先结束当前编辑')
+        return
+      }
+
+      sessionStepsRef.current += 1
+      sessionRedoRef.current = 0
+      setSessionSteps(sessionStepsRef.current)
+      const nextTarget = { doc: editor.state.doc, ids: editor.state.selection }
+      targetRef.current = nextTarget
+      setTarget(nextTarget)
       setError('')
     } catch (err) {
       if (err instanceof ShapeBuilderCancelledError) return
@@ -565,11 +535,7 @@ export function ShapeBuilderCanvasOverlay({
           void finishGesture(e.altKey)
         }}
         onPointerCancel={() => {
-          draggingRef.current = false
-          lastWorldPointRef.current = null
-          setGestureMode(null)
-          setSweptIds([])
-          setTrail([])
+          cancelActiveSweep()
         }}
         onPointerLeave={() => {
           if (!draggingRef.current) setHoverId(null)
@@ -582,9 +548,6 @@ export function ShapeBuilderCanvasOverlay({
           {preview?.regions.map((region) => {
             const isSwept = sweptSet.has(region.id)
             const isHovered = hoverId === region.id
-            const baseFill = working.dirty
-              ? regionPreviewFill(working.doc, preview, region)
-              : 'rgba(148, 163, 184, 0.08)'
             const fill = isSwept
               ? activeMode === 'erase'
                 ? 'rgba(244, 63, 94, 0.44)'
@@ -593,7 +556,7 @@ export function ShapeBuilderCanvasOverlay({
                 ? activeMode === 'erase'
                   ? 'rgba(244, 63, 94, 0.28)'
                   : 'rgba(37, 99, 235, 0.24)'
-                : baseFill
+                : 'rgba(148, 163, 184, 0.08)'
             const stroke = isSwept || isHovered
               ? activeMode === 'erase'
                 ? '#e11d48'
@@ -609,11 +572,11 @@ export function ShapeBuilderCanvasOverlay({
                 d={networkD(region.network)}
                 fillRule="evenodd"
                 fill={fill}
-                fillOpacity={working.dirty && !isSwept && !isHovered ? 0.78 : 1}
+                fillOpacity={1}
                 stroke={stroke}
                 strokeWidth={(isSwept || isHovered ? 2 : 1.15) / zoom}
                 strokeDasharray={
-                  !working.dirty && !isSwept && !isHovered
+                  !isSwept && !isHovered
                     ? `${4 / zoom} ${3 / zoom}`
                     : undefined
                 }
@@ -669,18 +632,19 @@ export function ShapeBuilderCanvasOverlay({
         <button
           type="button"
           data-testid="shape-builder-cancel"
-          onClick={cancelSession}
+          disabled={computing}
+          onClick={revertAndExit}
         >
-          {tr('取消')} (Esc)
+          {sessionSteps > 0 ? (en ? 'Revert' : '撤销修改') : tr('取消')}
         </button>
         <button
           type="button"
           data-testid="shape-builder-commit"
           data-primary="true"
-          disabled={!working.dirty || computing}
-          onClick={commitAndExit}
+          disabled={computing}
+          onClick={exitKeepWork}
         >
-          {tr('完成')} (Enter)
+          {tr('完成')} (Enter / Esc)
         </button>
       </div>
     </div>

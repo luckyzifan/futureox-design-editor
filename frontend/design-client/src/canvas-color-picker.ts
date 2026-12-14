@@ -96,7 +96,9 @@ export function sampleColorLabel(color: string, model: SampleColorModel): string
   return `${model.toLowerCase()}(${Math.round(hue)}, ${Math.round(saturation*100)}%, ${Math.round((model==='HSB'?max:light)*100)}%)`
 }
 
+let nextRequestId = 0
 type Request = {
+  id: number
   session: number; page: string; version: number
   lease?: PropertyPreviewLease
   onPreview?: (color: string) => void
@@ -109,6 +111,20 @@ export function cancelCanvasColorPicker(editor: Editor) {
   const active = pending.get(editor)
   active?.onCancelPreview?.()
   active?.finish()
+}
+function previewCanvasColorFor(editor: Editor, expected: Request | null, color: string) {
+  if (!expected || pending.get(editor) !== expected) return
+  previewCanvasColor(editor, color)
+}
+function acceptCanvasColorFor(editor: Editor, expected: Request | null, color: string): boolean {
+  if (!expected || pending.get(editor) !== expected) return false
+  acceptCanvasColor(editor, color)
+  return true
+}
+function cancelCanvasColorPickerFor(editor: Editor, expected: Request | null): boolean {
+  if (!expected || pending.get(editor) !== expected) return false
+  cancelCanvasColorPicker(editor)
+  return true
 }
 export function previewCanvasColor(editor: Editor, color: string) {
   if (!isValidSampledColor(color)) return
@@ -143,6 +159,7 @@ export function requestCanvasColor(
   if(signal?.aborted)return Promise.reject(new DOMException('Cancelled','AbortError'))
   return new Promise((resolve,reject)=>{
     const owner:Request={
+      id: ++nextRequestId,
       session:editor.sessionGeneration,
       page:editor.state.page,
       version:editor.state.version,
@@ -413,89 +430,185 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     if(editor.state.tool!=='eyedropper'){setHover(null);pointer.current=null}
   },[editor,editor.state.tool,editor.state.page,editor.state.version,editor.sessionGeneration])
   useEffect(()=>{
-    let alive=true,previewBusy=false,sampling=false,queued:{x:number;y:number}|null=null,spaceDown=false
-    let drag: null | {
+    type DragState = {
       pointerId: number
       mode: 'callback' | 'standalone'
+      request: Request | null
       lastColor: string | null
       committedInitial: boolean
       initialVersion: number
       previewing: boolean
+      released: boolean
       ids: string[]
       channel: PaintChannel
       stopContext: GradientStopContext | null
       session: number
       page: string
-    } = null
+    }
+    type AsyncRun = {
+      token: number
+      request: Request | null
+      drag: DragState | null
+    }
+    type QueuedPoint = { x: number; y: number; request: Request | null }
+    let alive = true
+    let activePreview: AsyncRun | null = null
+    let activeSample: AsyncRun | null = null
+    let nextPreviewToken = 0
+    let nextSampleToken = 0
+    let queued: QueuedPoint | null = null
+    let spaceDown = false
+    let drag: DragState | null = null
+
+    const currentRequest = () => pending.get(editor) ?? null
+    const peekQueued = (): QueuedPoint | null => queued
+    const clearQueuedFor = (req: Request | null) => {
+      if (queued && queued.request === req) queued = null
+    }
+    const syncActiveDrag = (): DragState | null => {
+      if (drag && drag.request !== null && pending.get(editor) !== drag.request) {
+        drag = null
+      }
+      return drag
+    }
+    const isPreviewBusy = () => activePreview !== null && activePreview.request === currentRequest()
+    const isSampleBusy = () => activeSample !== null && activeSample.request === currentRequest()
+
     const documentSpace = () => editor.state.doc.colorManagement?.documentSpace
     const displayCell = (color: string) => HEX6.test(color) ? color : (displayColorHex(color) ?? color)
-    const updateLoupe = async (x: number, y: number): Promise<string | null> => {
+    const updateLoupe = async (x: number, y: number, expectedRequest?: Request | null): Promise<string | null> => {
       const target = host.current
       if (!target) return null
       const color = await canvasContentPixelAt(target, x, y, documentSpace())
+      if (!alive || editor.state.tool !== 'eyedropper') return null
+      if (expectedRequest !== undefined && currentRequest() !== expectedRequest) return null
       const centerHex = displayCell(color)
       let cells: string[]
       try { cells = canvasPixelGrid(target, x, y) } catch { cells = Array(LOUPE_SPAN * LOUPE_SPAN).fill(centerHex) }
       cells[(LOUPE_SPAN * LOUPE_SPAN - 1) / 2] = centerHex
-      if (alive && editor.state.tool === 'eyedropper') {
-        const r = target.getBoundingClientRect()
-        const rawX = x - r.left, rawY = y - r.top
-        const clampedX = r.width > 104 ? Math.max(52, Math.min(rawX, r.width - 52)) : rawX
-        const clampedY = r.height > 128 ? Math.max(52, Math.min(rawY, r.height - 76)) : rawY
-        setHover({ x: clampedX, y: clampedY, color, cells })
-      }
+      const r = target.getBoundingClientRect()
+      const rawX = x - r.left, rawY = y - r.top
+      const clampedX = r.width > 104 ? Math.max(52, Math.min(rawX, r.width - 52)) : rawX
+      const clampedY = r.height > 128 ? Math.max(52, Math.min(rawY, r.height - 76)) : rawY
+      setHover({ x: clampedX, y: clampedY, color, cells })
       return color
     }
     const pumpPreview=async()=>{
-      if(previewBusy||sampling)return
-      previewBusy=true
-      try{while(alive&&queued&&editor.state.tool==='eyedropper'&&!sampling){
-        const p=queued;queued=null
+      if(isPreviewBusy()||isSampleBusy())return
+      const run: AsyncRun = { token: ++nextPreviewToken, request: currentRequest(), drag: syncActiveDrag() }
+      activePreview = run
+      try{while(alive&&activePreview===run&&peekQueued()&&editor.state.tool==='eyedropper'&&!isSampleBusy()){
+        const nextQueued = peekQueued()!
+        const activeReq = currentRequest()
+        if (run.request !== activeReq) {
+          if (drag && drag.request === run.request) drag = null
+          clearQueuedFor(run.request)
+          return
+        }
+        if (nextQueued.request !== activeReq) {
+          queued = null
+          break
+        }
+        const p = nextQueued; queued = null
+        const loopDrag = syncActiveDrag()
+        run.drag = loopDrag
         try{
-          const color = await updateLoupe(p.x, p.y)
-          if (color && drag && alive && !queued) {
-            drag.lastColor = color
-            if (drag.mode === 'callback') {
-              previewCanvasColor(editor, color)
-            } else if (drag.ids.length > 0 && drag.session === editor.sessionGeneration && drag.page === editor.state.page) {
-              if (drag.committedInitial && !drag.previewing && editor.state.version === drag.initialVersion && editor.canUndo) {
+          const color = await updateLoupe(p.x, p.y, run.request)
+          if (!alive || activePreview !== run) return
+          const settledReq = currentRequest()
+          if (run.request !== settledReq) {
+            if (drag && drag.request === run.request) drag = null
+            clearQueuedFor(run.request)
+            return
+          }
+          const currentDrag = syncActiveDrag()
+          const latestQueued = peekQueued()
+          const hasQueuedForRun = latestQueued !== null && latestQueued.request === run.request
+          if (color && currentDrag && alive && !hasQueuedForRun) {
+            currentDrag.lastColor = color
+            if (currentDrag.mode === 'callback') {
+              if (currentDrag.request !== settledReq) {
+                if (drag === currentDrag) drag = null
+                return
+              }
+              if (currentDrag.released) {
+                const reqToAccept = currentDrag.request
+                drag = null
+                acceptCanvasColorFor(editor, reqToAccept, color)
+                return
+              }
+              previewCanvasColorFor(editor, currentDrag.request, color)
+            } else if (!currentDrag.released && currentDrag.ids.length > 0 && currentDrag.session === editor.sessionGeneration && currentDrag.page === editor.state.page) {
+              if (currentDrag.committedInitial && !currentDrag.previewing && editor.state.version === currentDrag.initialVersion && editor.canUndo) {
                 editor.undo()
-                drag.committedInitial = false
+                currentDrag.committedInitial = false
               }
-              if (!drag.previewing && !editor.interactionActive) {
+              if (!currentDrag.previewing && !editor.interactionActive) {
                 editor.begin('画布取色')
-                drag.previewing = editor.interactionActive
+                currentDrag.previewing = editor.interactionActive
               }
-              if (drag.previewing) {
-                previewSampledColorOnSelection(editor, drag.ids, color, drag.channel, drag.stopContext)
+              if (currentDrag.previewing) {
+                previewSampledColorOnSelection(editor, currentDrag.ids, color, currentDrag.channel, currentDrag.stopContext)
               }
             }
+          } else if (currentDrag && currentDrag.mode === 'callback' && currentDrag.released && !hasQueuedForRun) {
+            const reqToCancel = currentDrag.request
+            drag = null
+            cancelCanvasColorPickerFor(editor, reqToCancel)
           }
-        }catch{if(alive&&!queued&&!drag)setHover(null)}
-      }}finally{previewBusy=false}
+        }catch{
+          if (!alive || activePreview !== run) return
+          if (run.request !== currentRequest()) {
+            if (drag && drag.request === run.request) drag = null
+            clearQueuedFor(run.request)
+            return
+          }
+          const currentDrag = syncActiveDrag()
+          if (currentDrag && currentDrag.mode === 'callback' && currentDrag.released && currentDrag.request === run.request) {
+            const reqToCancel = currentDrag.request
+            drag = null
+            cancelCanvasColorPickerFor(editor, reqToCancel)
+          } else if (alive && !peekQueued() && !currentDrag) setHover(null)
+        }
+      }}finally{if(activePreview===run)activePreview=null}
     }
     const preview=(x:number,y:number)=>{
       if(!host.current)return
+      const currentDrag = syncActiveDrag()
       pointer.current={x,y}
-      queued={x,y};void pumpPreview()
+      queued={x,y,request:currentDrag ? currentDrag.request : currentRequest()}
+      void pumpPreview()
     }
     const sample=async(x:number,y:number)=>{
-      if(!host.current||sampling)return
-      sampling=true;queued=null
+      if(!host.current||isSampleBusy())return
+      queued=null
       if(!pending.has(editor))void pickSelectionColor(editor).catch(e=>{if(e?.name!=='AbortError')editor.notify(e instanceof Error ? e.message : String(e))})
+      const requestOwner = currentRequest()
+      if (!requestOwner) return
+      const sampleRun: AsyncRun = { token: ++nextSampleToken, request: requestOwner, drag: null }
+      activeSample = sampleRun
       const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page
       try{
         const color = await canvasContentPixelAt(host.current, x, y, documentSpace())
-        if(alive&&session===editor.sessionGeneration&&version===editor.state.version&&page===editor.state.page&&editor.state.tool==='eyedropper')acceptCanvasColor(editor,color)
-      }catch(e){if(alive)editor.notify(e instanceof Error ? e.message : String(e))}finally{sampling=false;if(alive&&queued)void pumpPreview()}
+        if(alive&&pending.get(editor)===requestOwner&&session===editor.sessionGeneration&&version===editor.state.version&&page===editor.state.page&&editor.state.tool==='eyedropper')acceptCanvasColorFor(editor,requestOwner,color)
+      }catch(e){if(alive&&pending.get(editor)===requestOwner)editor.notify(e instanceof Error ? e.message : String(e))}finally{if(activeSample===sampleRun)activeSample=null;const nextQueued=peekQueued();if(alive&&nextQueued&&nextQueued.request===currentRequest())void pumpPreview()}
     }
     const finishDrag = (commit: boolean) => {
-      const current = drag
-      drag = null
+      const current = syncActiveDrag()
       if (!current) return
+      const hasQueuedForCurrent = queued !== null && queued.request === current.request
+      if (commit && current.mode === 'callback' && !current.lastColor && (isPreviewBusy() || hasQueuedForCurrent)) {
+        current.released = true
+        return
+      }
+      if (commit && current.mode === 'standalone' && !current.lastColor && !current.committedInitial && isSampleBusy()) {
+        current.released = true
+        return
+      }
+      drag = null
       if (current.mode === 'callback') {
-        if (commit && current.lastColor) acceptCanvasColor(editor, current.lastColor)
-        else cancelCanvasColorPicker(editor)
+        if (commit && current.lastColor) acceptCanvasColorFor(editor, current.request, current.lastColor)
+        else cancelCanvasColorPickerFor(editor, current.request)
         return
       }
       if (current.previewing) {
@@ -511,18 +624,22 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       } else if (!commit && current.committedInitial && editor.state.version === current.initialVersion && editor.canUndo) {
         editor.undo()
       }
-      if (!commit) cancelCanvasColorPicker(editor)
-      if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
+      if (!commit && current.request) cancelCanvasColorPickerFor(editor, current.request)
+      if (editor.state.tool === 'eyedropper' && !pending.has(editor) && (!commit || current.committedInitial || current.previewing || !isSampleBusy())) {
+        editor.set({ tool: 'select' })
+      }
     }
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
-      if (drag && event.pointerId !== drag.pointerId) return
-      if(!drag && (spaceDown||!isCanvasColorSampleTarget(host.current,event.target))){queued=null;setHover(null);return}
+      const currentDrag = syncActiveDrag()
+      if (currentDrag && (currentDrag.released || event.pointerId !== currentDrag.pointerId)) return
+      if(!currentDrag && (spaceDown||!isCanvasColorSampleTarget(host.current,event.target))){queued=null;setHover(null);return}
       preview(event.clientX,event.clientY)
     }
     const down=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||event.button!==0||!host.current)return
       if(spaceDown)return
+      syncActiveDrag()
       const target=event.target
       const targetEl = target as Element | null
       if (targetEl?.closest?.('[data-property-preview]')) return
@@ -531,11 +648,14 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if (outside) {
         if (supportsScreenEyeDropper()) {
           event.preventDefault(); event.stopImmediatePropagation()
+          const requestOwner = currentRequest()
+          const session = editor.sessionGeneration, version = editor.state.version, page = editor.state.page
           void requestScreenColor().then(res => {
             if (!alive) return
             const picked = sampledColorValue(res)
-            if (pending.has(editor)) acceptCanvasColor(editor, picked)
-            else {
+            if (requestOwner) {
+              acceptCanvasColorFor(editor, requestOwner, picked)
+            } else if (!pending.has(editor) && session === editor.sessionGeneration && version === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
               const ids = editor.topSelection()
               const channel = sampledPaintChannel(editor, event.shiftKey)
               const stopContext = rememberedGradientStop(editor)
@@ -544,7 +664,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
               }
               editor.set({ tool: 'select' })
             }
-          }).catch(e => { if (alive && (e as Error)?.name !== 'AbortError') editor.notify(String(e)) })
+          }).catch(e => { if (alive && (e as Error)?.name !== 'AbortError' && (!requestOwner || pending.get(editor) === requestOwner)) editor.notify(String(e)) })
           return
         }
         if (pending.get(editor)?.lease) return
@@ -563,10 +683,12 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         drag = {
           pointerId: event.pointerId,
           mode: 'callback',
+          request: activeReq,
           lastColor: null,
           committedInitial: false,
           initialVersion: editor.state.version,
           previewing: true,
+          released: false,
           ids: [],
           channel: 'fill',
           stopContext: null,
@@ -576,66 +698,120 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         preview(event.clientX, event.clientY)
         return
       }
+      if (!pending.has(editor)) {
+        void pickSelectionColor(editor).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
+      }
+      const requestOwner = currentRequest()
+      if (!requestOwner) return
       const ids = editor.topSelection()
       const channel = sampledPaintChannel(editor, event.shiftKey)
       const stopContext = rememberedGradientStop(editor)
       const session = editor.sessionGeneration
       const page = editor.state.page
       const beforeVersion = editor.state.version
-      drag = {
+      const activeDrag: DragState = {
         pointerId: event.pointerId,
         mode: 'standalone',
+        request: requestOwner,
         lastColor: null,
         committedInitial: false,
         initialVersion: beforeVersion,
         previewing: false,
+        released: false,
         ids,
         channel,
         stopContext,
         session,
         page,
       }
+      drag = activeDrag
+      const sampleRun: AsyncRun = { token: ++nextSampleToken, request: requestOwner, drag: activeDrag }
+      activeSample = sampleRun
+      queued = null
       void (async () => {
-        sampling = true
-        queued = null
         try {
-          if (!pending.has(editor)) void pickSelectionColor(editor).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
-          const color = await updateLoupe(event.clientX, event.clientY)
-          if (!color || !alive || !drag || drag.pointerId !== event.pointerId) return
-          drag.lastColor = color
+          let color = await updateLoupe(event.clientX, event.clientY, requestOwner)
+          const latestQueued = peekQueued()
+          const pendingPoint = latestQueued && latestQueued.request === requestOwner ? latestQueued : null
+          if (activeDrag.released && pendingPoint && alive && drag === activeDrag && pending.get(editor) === requestOwner) {
+            queued = null
+            const movedColor = await updateLoupe(pendingPoint.x, pendingPoint.y, requestOwner)
+            if (movedColor) color = movedColor
+          }
+          if (!alive || pending.get(editor) !== requestOwner) {
+            if (drag === activeDrag) drag = null
+            clearQueuedFor(requestOwner)
+            return
+          }
+          if (!color || drag !== activeDrag) {
+            if (drag === activeDrag && activeDrag.released) {
+              drag = null
+              cancelCanvasColorPickerFor(editor, requestOwner)
+              if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
+            }
+            return
+          }
+          activeDrag.lastColor = color
           if (session === editor.sessionGeneration && beforeVersion === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
-            acceptCanvasColor(editor, color)
+            const releasedBeforeSample = activeDrag.released
+            if (releasedBeforeSample) {
+              drag = null
+            }
+            const accepted = acceptCanvasColorFor(editor, requestOwner, color)
+            if (!accepted) {
+              if (drag === activeDrag) drag = null
+              return
+            }
+            if (releasedBeforeSample) {
+              return
+            }
             // Keep eyedropper active while the pointer stays pressed so press-and-drag coalesces smoothly.
             await Promise.resolve()
-            if (drag && drag.pointerId === event.pointerId && alive) {
-              drag.committedInitial = editor.state.version > beforeVersion
-              drag.initialVersion = editor.state.version
+            if (drag === activeDrag && !activeDrag.released && alive && !pending.has(editor)) {
+              activeDrag.request = null
+              activeDrag.committedInitial = editor.state.version > beforeVersion
+              activeDrag.initialVersion = editor.state.version
               if (editor.state.tool !== 'eyedropper') editor.set({ tool: 'eyedropper' })
             }
+          } else if (activeDrag.released) {
+            drag = null
+            cancelCanvasColorPickerFor(editor, requestOwner)
+            if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
           }
         } catch (e) {
-          if (alive) editor.notify(e instanceof Error ? e.message : String(e))
-          drag = null
+          const stillCurrent = alive && pending.get(editor) === requestOwner
+          if (stillCurrent) editor.notify(e instanceof Error ? e.message : String(e))
+          if (drag === activeDrag) {
+            drag = null
+            if (activeDrag.released && stillCurrent) {
+              cancelCanvasColorPickerFor(editor, requestOwner)
+              if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
+            }
+          }
         } finally {
-          sampling = false
-          if (alive && queued) void pumpPreview()
+          if (activeSample === sampleRun) activeSample = null
+          const nextQueued = peekQueued()
+          if (alive && nextQueued && nextQueued.request === currentRequest() && (!drag || !drag.released)) void pumpPreview()
         }
       })()
     }
     const up=(event:PointerEvent)=>{
-      if (!drag || event.pointerId !== drag.pointerId) return
+      const currentDrag = syncActiveDrag()
+      if (!currentDrag || currentDrag.released || event.pointerId !== currentDrag.pointerId) return
       event.preventDefault(); event.stopImmediatePropagation()
       finishDrag(true)
     }
     const cancel=(event:PointerEvent)=>{
-      if (!drag || event.pointerId !== drag.pointerId) return
+      const currentDrag = syncActiveDrag()
+      if (!currentDrag || event.pointerId !== currentDrag.pointerId) return
       finishDrag(false)
     }
     const key=(event:KeyboardEvent)=>{
       if(event.code==='Space'||event.key===' '){spaceDown=true;queued=null;setHover(null);return}
       const lease=pending.get(editor)?.lease
       if(lease && (event.target as Element)?.closest?.('[data-property-preview]'))return
-      if (drag && event.key === 'Escape') {
+      const currentDrag = syncActiveDrag()
+      if (currentDrag && event.key === 'Escape') {
         event.preventDefault(); event.stopImmediatePropagation()
         finishDrag(false)
         return
