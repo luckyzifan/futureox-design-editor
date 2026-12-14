@@ -154,9 +154,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       {
         label: 'Interface Scale',
         submenu: [
-          { label: 'Make Bigger', click: () => sendCommand('interface-scale-in') },
-          { label: 'Make Smaller', click: () => sendCommand('interface-scale-out') },
-          { id: 'interface-scale-reset', label: 'Reset to Default', click: () => sendCommand('interface-scale-reset') },
+          { label: 'Make Bigger', ...(figmaMenu ? { accelerator: crossPlatformAccelerator('Alt+Shift+Command+=', 'Ctrl+Shift+Alt+=', platform) } : {}), registerAccelerator: false, click: () => sendCommand('interface-scale-in') },
+          { label: 'Make Smaller', ...(figmaMenu ? { accelerator: crossPlatformAccelerator('Alt+Shift+Command+-', 'Ctrl+Shift+Alt+-', platform) } : {}), registerAccelerator: false, click: () => sendCommand('interface-scale-out') },
+          { id: 'interface-scale-reset', label: 'Reset to Default', ...(figmaMenu ? { accelerator: crossPlatformAccelerator('Alt+Shift+Command+0', 'Ctrl+Shift+Alt+0', platform) } : {}), registerAccelerator: false, click: () => sendCommand('interface-scale-reset') },
         ],
       },
       { type: 'separator' },

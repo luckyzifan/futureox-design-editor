@@ -303,6 +303,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
   const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
+  // Figma Option+3 selects the Libraries entry inside the assets panel.
+  const [librariesPanelRequest, setLibrariesPanelRequest] = useState(0)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
   const [showPresentationMenu, setShowPresentationMenu] = useState(false)
   const [variableWorkspace, setVariableWorkspace] = useState<'expanded' | 'floating' | null>(null)
@@ -512,14 +514,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiHidden(value => !value)
     return true
   }, [editor])
-  // ⌘K and the canvas shortcut route chrome toggles through the mounted App.
-  useEffect(() => {
-    registerChromeCommands({
-      'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
-      'minimize-ui': () => toggleUi(),
-    })
-    return () => registerChromeCommands(undefined)
-  }, [uiMode, toggleUi, toggleFigmaChrome])
+  const changeInterfaceScale = useCallback((command: 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset') => {
+    const cur = interfacePreference.getSnapshot().interfaceScale ?? 1
+    const next = command === 'interface-scale-reset' ? 1 : command === 'interface-scale-in' ? cur + 0.1 : cur - 0.1
+    interfacePreference.set({ interfaceScale: next })
+    return true
+  }, [])
   useEffect(() => {
     document.documentElement.lang = locale
     document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
@@ -1266,14 +1266,68 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     detail => openAgentDock(detail),
   ), [editor, ready, showHome, source, switching])
   useEffect(() => {
-    if (uiMode !== 'figma') return
+    const panelShortcutBlocked = () =>
+      uiMode !== 'figma' || showHome || !ready || switching || desktopStatus.transitioning || largeDocument ||
+      !!source || editor.interactionActive || editor.state.busy ||
+      editor.propertyPreviewActive || hasPendingEdits(editor) ||
+      shortcutTargetOwnsKeyboard(document.activeElement) ||
+      document.querySelector('.file-menu, .workspace-actions[open], .view-menu[open]') !== null ||
+      [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])'))
+    const showLeftPanel = (section: WorkspaceSection, libraries = false) => {
+      if (panelShortcutBlocked()) return false
+      setShowToolPanel(false)
+      setVariableWorkspace(null)
+      setWorkspaceSection(section)
+      setShowLayers(true)
+      setUiMinimized(false)
+      setUiHidden(false)
+      if (libraries) setLibrariesPanelRequest(request => request + 1)
+      return true
+    }
+    // Option+8/9/0 select the right panel. Inspect is this product's Dev Mode
+    // inspector; the design and prototype chords leave that view so the chosen
+    // tab is actually visible.
+    const showRightPanel = (tab: 'design' | 'prototype' | 'inspect') => {
+      if (panelShortcutBlocked()) return false
+      setShowInspector(true)
+      setUiMinimized(false)
+      setUiHidden(false)
+      if (tab === 'inspect') setFigmaDevMode(true)
+      else { setFigmaDevMode(false); setPropertiesTab(tab) }
+      return true
+    }
+    const panelCommands: Readonly<Record<string, () => boolean>> = {
+      '1': () => showLeftPanel('layers'),
+      '2': () => showLeftPanel('assets'),
+      '3': () => showLeftPanel('assets', true),
+      '8': () => showRightPanel('design'),
+      '9': () => showRightPanel('prototype'),
+      '0': () => showRightPanel('inspect'),
+    }
+    registerChromeCommands({
+      'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
+      'minimize-ui': () => toggleUi(),
+      'show-layers-panel': () => showLeftPanel('layers'),
+      'show-assets-panel': () => showLeftPanel('assets'),
+      'show-libraries-panel': () => showLeftPanel('assets', true),
+      'show-design-panel': () => showRightPanel('design'),
+      'show-prototype-panel': () => showRightPanel('prototype'),
+      'show-inspect-panel': () => showRightPanel('inspect'),
+      'interface-scale-in': () => changeInterfaceScale('interface-scale-in'),
+      'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
+      'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
+    })
     const onKey = (event: KeyboardEvent) => {
       const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      const altPage = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey ? /^Digit([123])$/.exec(event.code) : null
+      const altPanel = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey ? /^Digit([012389])$/.exec(event.code) : null
       const backslash = event.code === 'Backslash' && (event.key === '\\' || event.key === '\u001c')
       const germanHide = germanFigmaKeyboard && (event.code === 'Period' || event.code === 'Backquote')
       const hideAll = primary && !event.altKey && !event.shiftKey && (backslash || germanHide)
-      if (!altPage && !hideAll) return
+      const scaleChord = event.altKey && event.shiftKey && (event.metaKey !== event.ctrlKey) &&
+        (event.code === 'Equal' || event.code === 'Minus' || event.code === 'Digit0')
+      const scale = scaleChord ? resolveShortcut(event, shortcutContext)?.command : undefined
+      const scaleCommand = scale === 'interface-scale-in' || scale === 'interface-scale-out' || scale === 'interface-scale-reset' ? scale : null
+      if (!altPanel && !scaleCommand && !hideAll) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
           document.querySelector('.file-menu, .workspace-actions[open], .view-menu[open]') ||
@@ -1283,20 +1337,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.propertyPreviewActive || hasPendingEdits(editor)) return
       // de-QWERTZ already uses this physical key for the pixel grid.
       if (hideAll && resolveShortcut(event, shortcutContext)) return
+      if (scaleCommand) {
+        event.preventDefault()
+        event.stopPropagation()
+        changeInterfaceScale(scaleCommand)
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       if (hideAll) { setUiHidden(value => !value); return }
-      if (altPage![1] === '3') { openLibraries(); return }
-      setShowToolPanel(false)
-      setVariableWorkspace(null)
-      setWorkspaceSection(altPage![1] === '2' ? 'assets' : 'layers')
-      setShowLayers(true)
-      setUiMinimized(false)
-      setUiHidden(false)
+      panelCommands[altPanel![1]]?.()
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, openLibraries])
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      registerChromeCommands(undefined)
+    }
+  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2231,9 +2288,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         requestReopenClosedTab()
       }
       else if (name === 'interface-scale-in' || name === 'interface-scale-out' || name === 'interface-scale-reset') {
-        const cur = interfacePreference.getSnapshot().interfaceScale ?? 1
-        const next = name === 'interface-scale-reset' ? 1 : name === 'interface-scale-in' ? cur + 0.1 : cur - 0.1
-        interfacePreference.set({ interfaceScale: next })
+        changeInterfaceScale(name)
       }
       else {
         const command = resolveDesktopEditorCommand(name)
@@ -2377,7 +2432,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
     await handleDelegatedNativeOpen(payload)
   }
@@ -3645,6 +3700,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
+            focusLibrariesRequest={librariesPanelRequest}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
