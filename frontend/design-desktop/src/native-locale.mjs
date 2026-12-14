@@ -76,6 +76,7 @@ const menuLabels = {
   'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
   'Select Matching Layers': '选择匹配的图层', 'Select Containing Component': '选择包含的组件', 'Deselect': '取消选择',
+  'Data': '数据', 'Clip Content': '裁剪内容', 'Rasterize & Convert': '栅格化与转换',
   'Collapse All Groups': '折叠所有编组', 'Layer Selection': '显示图层选框', 'Layer Highlight': '显示图层高亮',
   'All Guides': '显示所有参考线', 'Lock Guides': '锁定参考线', 'Reset Ruler Origin': '重设标尺原点', 'Canvas': '画布', 'Canvas Display': '画布显示', 'Assets': '资源',
   'Show Rulers': '显示标尺', 'Show Grid': '显示网格', 'Grid Settings…': '网格设置…',

@@ -918,6 +918,135 @@ export function FigmaFontPicker({
   )
 }
 
+/** Linux's native <select> popup is OS-drawn: it can paint past the window and
+ * cannot scroll. This listbox stays inside the viewport and scrolls itself
+ * (#3027, #3028). Arrow keys only move the highlight; Enter/click commits, so
+ * an abandoned navigation never becomes an unundoable style edit (#3026). */
+export function LinuxFontStyleMenu({
+  label,
+  styles,
+  selectedKey,
+  disabled = false,
+  testId = 'figma-font-style-select',
+  variant = 'inspector',
+  onChoose,
+}: {
+  label: string
+  styles: readonly { key: string; label: string }[]
+  selectedKey: string
+  disabled?: boolean
+  testId?: string
+  variant?: 'inspector' | 'toolbar'
+  onChoose: (key: string) => void
+}) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const [placement, setPlacement] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
+  const [active, setActive] = useState(0)
+  const open = placement !== null
+  const selected = styles.find(style => style.key === selectedKey)
+
+  const show = useCallback((direction: 1 | -1 = 1) => {
+    const triggerButton = trigger.current
+    if (!triggerButton || !styles.length) return
+    const rect = triggerButton.getBoundingClientRect()
+    const width = Math.max(rect.width, 208)
+    const wanted = styles.length * 27 + 8
+    const below = window.innerHeight - rect.bottom - 12
+    const above = rect.top - 12
+    const maxHeight = Math.max(80, Math.min(wanted, Math.max(below, above)))
+    const opensBelow = below >= Math.min(wanted, maxHeight) || below >= above
+    const top = opensBelow ? rect.bottom + 4 : Math.max(8, rect.top - maxHeight - 4)
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const selectedIndex = Math.max(0, styles.findIndex(style => style.key === selectedKey))
+    setPlacement({ left, top, width, maxHeight })
+    setActive(direction === 1 ? selectedIndex : styles.length - 1)
+  }, [selectedKey, styles])
+
+  const close = useCallback((restoreFocus = false) => {
+    setPlacement(null)
+    if (restoreFocus) trigger.current?.focus({ preventScroll: true })
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && (menu.current?.contains(target) || trigger.current?.contains(target))) return
+      close()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [open, close])
+
+  useEffect(() => {
+    if (!open) return
+    const button = menu.current?.querySelector<HTMLButtonElement>(`[data-style-index="${active}"]`)
+    button?.focus({ preventScroll: true })
+    button?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, active])
+
+  const choose = (key: string) => {
+    close(true)
+    onChoose(key)
+  }
+
+  return <>
+    <button
+      ref={trigger}
+      type="button"
+      aria-label={label}
+      data-testid={testId}
+      className={`figma-font-style-select figma-font-style-select-${variant} figma-font-style-trigger`}
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      disabled={disabled || styles.length === 0}
+      onClick={() => open ? close() : show()}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        event.preventDefault()
+        if (open) setActive(index => Math.max(0, Math.min(styles.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+        else show(event.key === 'ArrowDown' ? 1 : -1)
+      }}
+    >
+      <span className="figma-font-style-label">{selected?.label ?? ''}</span>
+      <span aria-hidden="true" className="figma-font-style-chevron">▾</span>
+    </button>
+    {open && createPortal(<div
+      ref={menu}
+      role="listbox"
+      aria-label={label}
+      className="figma-font-style-menu"
+      style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) }
+        else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          setActive(index => event.key === 'Home' ? 0 : event.key === 'End' ? styles.length - 1
+            : Math.max(0, Math.min(styles.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          const option = styles[active]
+          if (option) choose(option.key)
+        }
+      }}
+    >
+      {styles.map((style, index) => <button
+        key={style.key}
+        type="button"
+        role="option"
+        aria-selected={style.key === selectedKey}
+        data-style-index={index}
+        data-style-key={style.key}
+        tabIndex={index === active ? 0 : -1}
+        className={index === active ? 'is-active' : undefined}
+        onMouseEnter={() => setActive(index)}
+        onClick={() => choose(style.key)}
+      >{style.label}</button>)}
+    </div>, document.body)}
+  </>
+}
+
 export function FigmaFontStyleSelect({
   editor,
   docFonts,
@@ -964,29 +1093,37 @@ export function FigmaFontStyleSelect({
   const styles = activeFamily?.styles ?? []
   const selectedKey = activeStyle?.key ?? styles[0]?.key ?? ''
 
+  const chooseStyle = async (nextKey: string) => {
+    const option = styles.find((item) => item.key === nextKey)
+    if (!option) return
+    if (variant === 'inspector' && !commitPendingEdits(editor)) return
+    const request = owner.begin(editor)
+    try {
+      const resolved = await resolveFontStyleResource(option, request, mergedFonts)
+      request.assertCurrent()
+      await onSelectResolved(resolved)
+    } catch (err) {
+      if (request.isCurrent()) editor.notify(String(err))
+    } finally {
+      request.finish()
+    }
+  }
+  const label = variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')
+  const testId = variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'
+  // Native select popups are OS-drawn on Linux and cannot be clamped or
+  // scrolled inside the window; that platform gets the in-app listbox.
+  if (typeof navigator !== 'undefined' && /Linux/.test(navigator.platform))
+    return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey}
+      disabled={disabled || styles.length === 0} testId={testId} variant={variant}
+      onChoose={(key) => void chooseStyle(key)} />
   return (
     <select
-      aria-label={variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')}
-      data-testid={variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'}
+      aria-label={label}
+      data-testid={testId}
       className={`figma-font-style-select figma-font-style-select-${variant}`}
       disabled={disabled || styles.length === 0}
       value={selectedKey}
-      onChange={async (e) => {
-        const nextKey = e.currentTarget.value
-        const option = styles.find((item) => item.key === nextKey)
-        if (!option) return
-        if (variant === 'inspector' && !commitPendingEdits(editor)) return
-        const request = owner.begin(editor)
-        try {
-          const resolved = await resolveFontStyleResource(option, request, mergedFonts)
-          request.assertCurrent()
-          await onSelectResolved(resolved)
-        } catch (err) {
-          if (request.isCurrent()) editor.notify(String(err))
-        } finally {
-          request.finish()
-        }
-      }}
+      onChange={(e) => void chooseStyle(e.currentTarget.value)}
     >
       {styles.map((styleOption) => (
         <option key={styleOption.key} value={styleOption.key}>
