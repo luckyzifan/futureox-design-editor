@@ -86,6 +86,21 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(editor.state.doc).toEqual(before)
 })
 
+test('page actions from the options button are capped to the room below the trigger', async () => {
+  const [page] = userPages(editor.state.doc)
+  await renderPages()
+  const trigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${page.id}"] button.page-options`)!
+  trigger.getBoundingClientRect = () => ({
+    left: 100, top: 700, right: 124, bottom: 728, width: 24, height: 28, x: 100, y: 700, toJSON: () => ({}),
+  }) as DOMRect
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  // jsdom window is 768px tall and the page menu is estimated at 180px tall.
+  expect(menu.style.top).toBe('580px')
+  expect(menu.style.maxHeight).toBe('180px')
+  expect(menu.style.overflowY).toBe('auto')
+})
+
 test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, stays on the active page with selection/view intact, and supports undo', async which => {
   interfacePreference.set({ uiMode: 'figma' })
   const [overview, secondary] = userPages(editor.state.doc)
