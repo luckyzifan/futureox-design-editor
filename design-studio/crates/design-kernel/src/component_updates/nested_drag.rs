@@ -192,10 +192,22 @@ pub(crate) fn translation(
     doc: &Document,
     patch: &DocumentPatch,
 ) -> Option<BTreeMap<String, crate::math::Transform>> {
-    if !patch.fields.is_empty()
-        || patch.nodes.is_empty()
-        || patch.nodes.len() > 16
-        || !doc.animations.is_empty()
+    if !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len() > 16 {
+        return None;
+    }
+    // Every node this proof admits is an instance; anything else makes the
+    // loop below return `None`. The engine consults this proof for every patch
+    // it cannot retain as a pose, so decline a patch that touches no instance
+    // before scanning the document or building its parent map.
+    if !patch.nodes.iter().all(|(id, next)| {
+        doc.nodes
+            .get(id)
+            .zip(next.as_ref())
+            .is_some_and(|(old, _)| old.instance.is_some())
+    }) {
+        return None;
+    }
+    if !doc.animations.is_empty()
         || doc.prototype.is_some()
         || crate::repeat::has_repeats(doc)
         || crate::spatial::has_spatial(doc)
