@@ -141,3 +141,19 @@ test('menus flip above the trigger when the viewport cannot hold them below', ()
   const below = clampAnchoredMenu({ left: 20, top: 40, right: 80, bottom: 72 }, { width: 180, height: 120 }, { prefer: 'below', viewport })
   expect(below.top).toBeGreaterThan(72)
 })
+
+test('a downward menu is clamped to the space it actually has, not a fixed 120px reserve', () => {
+  const viewport = { width: 1280, height: 768 }
+  const anchor = { left: 20, top: 700, right: 80, bottom: 732 }
+  const placement = clampAnchoredMenu(anchor, { width: 180, height: 241 }, { prefer: 'below', viewport })
+  expect(placement.top).toBe(768 - 8 - 241)
+  expect(placement.top + 241).toBeLessThanOrEqual(viewport.height - 8)
+  expect(placement.maxHeight).toBe(241)
+})
+
+test('a downward menu taller than the viewport keeps both margins and exposes a scroll height', () => {
+  const viewport = { width: 1280, height: 768 }
+  const placement = clampAnchoredMenu({ left: 20, top: 700, right: 80, bottom: 732 }, { width: 180, height: 1200 }, { prefer: 'below', viewport })
+  expect(placement.top).toBe(8)
+  expect(placement.maxHeight).toBe(752)
+})

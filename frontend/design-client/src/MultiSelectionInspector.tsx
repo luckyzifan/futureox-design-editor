@@ -117,7 +117,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const removeStacks = useSketchStyleOptions(sketch)
   const en = locale === 'en'
   const exportPresets = useExportPresets()
-  const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
+  const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
@@ -326,7 +326,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           if (booleanOpen) { setBooleanMenu(null); return }
           const box = event.currentTarget.getBoundingClientRect()
           const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
-          setBooleanMenu({ left: pos.left, top: pos.top })
+          setBooleanMenu({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight })
         }}
       >
         <span aria-hidden="true">◫</span>
@@ -338,7 +338,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           data-ui-mode={uiMode}
           role="menu"
           aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
-          style={{ position: 'fixed', left: booleanMenu.left, top: booleanMenu.top, right: 'auto' }}
+          style={{ position: 'fixed', left: booleanMenu.left, top: booleanMenu.top, right: 'auto', maxHeight: booleanMenu.maxHeight, overflowY: 'auto' }}
           onKeyDown={event => {
             if (event.key === 'Escape') {
               event.preventDefault(); event.stopPropagation()

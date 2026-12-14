@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { usePanelSnapshot } from './deferred-panel-release'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
@@ -10,13 +10,36 @@ import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
 import { userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
-import { clampContextMenu } from './canvas-menu-model'
+import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
 import './design-ai/design-agent.css'
 
 export type PageLinkResolver = (page: { id: string; name: string; children: string[] }) => string | undefined
+
+/**
+ * The page menu scrolls inside the room left below its trigger and ends on a
+ * whole row, the same #2969 rule the canvas context menu uses. jsdom has no
+ * layout engine, so an unmeasured menu keeps the room returned by the anchor
+ * clamp.
+ */
+function useWholeRowMenuHeight(menu: RefObject<HTMLElement | null>, room: number | undefined) {
+  const [bound, setBound] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const element = menu.current
+    if (!element || room === undefined) { setBound(null); return }
+    let next: number | null = null
+    if (element.scrollHeight > room) {
+      const style = window.getComputedStyle(element)
+      const frame = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+      const rows = Array.from(element.children, row => row instanceof HTMLElement ? { top: row.offsetTop, height: row.offsetHeight } : { top: 0, height: 0 })
+      if (rows.some(row => row.height > 0)) next = wholeRowsHeight(rows, room - frame) + frame
+    }
+    setBound(old => old === next ? old : next)
+  })
+  return room === undefined ? undefined : (bound ?? room)
+}
 
 export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink, onCopyPageLink }: {
   editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean; defaultExpanded?: boolean
@@ -54,6 +77,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const [menu, setMenu] = useState<{ id: string; session: number; document: string; x: number; y: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuReturnFocus = useRef<HTMLElement | null>(null)
+  const pageMenuRoom = menu && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - menu.y - 8) : undefined
+  const pageMenuMaxHeight = useWholeRowMenuHeight(menuRef, pageMenuRoom)
   const closeMenu = (restoreFocus = false) => {
     setMenu(null)
     if (!restoreFocus) return
@@ -314,7 +339,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
     {menu && createPortal(<div ref={menuRef} className="page-menu" data-ui-mode={uiMode} role="menu" aria-label={text.pageActions} tabIndex={-1}
-      style={{ position: 'fixed', left: Math.max(8, Math.min(menu.x, (typeof window === 'undefined' ? menu.x : window.innerWidth) - 180)), top: Math.max(8, Math.min(menu.y, (typeof window === 'undefined' ? menu.y : window.innerHeight) - 44)) }} onKeyDown={event => {
+      style={{ position: 'fixed', left: Math.max(8, Math.min(menu.x, (typeof window === 'undefined' ? menu.x : window.innerWidth) - 180)), top: Math.max(8, Math.min(menu.y, (typeof window === 'undefined' ? menu.y : window.innerHeight) - 44)), maxHeight: pageMenuMaxHeight, overflowY: 'auto' }} onKeyDown={event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
           if (items.length) {
