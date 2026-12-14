@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
 import { EventEmitter } from 'node:events'
+import { buildViewMenu } from '../src/application-menu.mjs'
 
 test('native menu localization preserves commands, accelerators, roles and unknown/authored labels', async () => {
   const { localizeNativeMenu } = await import('../src/native-locale.mjs')
@@ -61,6 +62,20 @@ test('native menuLabels source has no shadowed duplicate keys', async () => {
     seen.add(key)
   }
   assert.deepEqual(duplicates, [])
+})
+
+test('Interface Scale and Sketch corners preserve their English reset labels with distinct translations', async () => {
+  const { localizeNativeMenu } = await import('../src/native-locale.mjs')
+  const commands = []
+  const view = buildViewMenu({ platform: 'linux', sendCommand: command => commands.push(command) })
+  const scale = view.submenu.find(item => item.label === 'Interface Scale')
+  const corner = { label: 'Reset to Default', click: () => commands.push('sketch-corners-reset') }
+  const template = [scale.submenu.at(-1), corner]
+  assert.deepEqual(localizeNativeMenu(template, 'en').map(item => item.label), ['Reset to Default', 'Reset to Default'])
+  const zh = localizeNativeMenu(template, 'zh-CN')
+  assert.deepEqual(zh.map(item => item.label), ['重置界面缩放', '恢复为默认值'])
+  zh.forEach(item => item.click())
+  assert.deepEqual(commands, ['interface-scale-reset', 'sketch-corners-reset'])
 })
 
 for (const reply of [{ status: 'ok' }, { status: 'error', code: 'INVALID_REQUEST', message: 'Invalid locale' }, { status: 'cancelled' }]) {

@@ -66,7 +66,7 @@ const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
   'Reopen Closed Tab': '重新打开已关闭的标签页',
-  'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'Reset to Default': '重置界面缩放',
+  'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'interface-scale-reset': '重置界面缩放',
   'Move Tab to New Window': '将标签页移至新窗口', 'Merge All Windows': '合并所有窗口',
   'Open Pending Finder File': '打开等待中的访达文件',
   'Open Pending Explorer File': '打开等待中的文件资源管理器文件',
@@ -93,7 +93,7 @@ const menuLabels = {
   'Close Window': '关闭窗口',
   'Clear Recent': '清除最近记录', 'Save As…': '另存为…', 'Recover unsaved design…': '恢复未保存的设计…', 'Command Bar': '命令栏',
   'Show or Hide Agents': '显示或隐藏代理', 'Start or Resume Session': '开始或恢复会话',
-  'Components': '组件', 'Text Styles': '文本样式', 'Layer Styles': '图层样式', 'Colors': '颜色', 'Frame Templates': '画框模板', 'Graphic Templates': '图形模板',
+  'Browse Assets': '浏览资源', 'Components': '组件', 'Text Styles': '文本样式', 'Layer Styles': '图层样式', 'Colors': '颜色', 'Frame Templates': '画框模板', 'Graphic Templates': '图形模板',
   'Show as Grid': '显示为网格', 'Show as List': '显示为列表', 'Show Prototyping': '显示原型',
   'Frame Template…': '画框模板…', 'Graphic Template…': '图形模板…',
   'Show in Assets View': '在资源视图中显示', 'Reset Overrides': '重设覆盖', 'Unlink from Library': '与组件库取消关联', 'View External Components…': '查看外部组件…',
@@ -215,8 +215,9 @@ export function localizeNativeMenu(template, locale) {
     const copy = { ...item }
     const preserveLabel = copy.preserveLabel === true
     delete copy.preserveLabel
-    if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, item.label))
-      copy.label = locale === 'zh-CN' ? menuLabels[item.label] : item.label === 'Settings… / 设置' ? 'Settings…' : item.label
+    const labelKey = Object.hasOwn(menuLabels, item.id) ? item.id : item.label
+    if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, labelKey))
+      copy.label = locale === 'zh-CN' ? menuLabels[labelKey] : item.label === 'Settings… / 设置' ? 'Settings…' : item.label
     else if (!item.label && Object.hasOwn(roles, item.role)) copy.label = roles[item.role][locale === 'zh-CN' ? 0 : 1]
     if (Array.isArray(item.submenu)) copy.submenu = localizeNativeMenu(item.submenu, locale)
     return copy

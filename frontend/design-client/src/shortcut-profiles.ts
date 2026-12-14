@@ -223,7 +223,19 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
       { command: 'select-all-top-level', combo: 'Mod+Shift+A' },
     )
-    if (desktop) bindings.unshift({ command: 'fit-frame-content', combo: 'Mod+Shift+F' }, { command: 'new-page', combo: 'Mod+Shift+N' }, { command: 'zoom-100', combo: 'Mod+0' }, { command: 'zoom-fit', combo: 'Mod+1' }, { command: 'zoom-selection', combo: 'Mod+2' }, { command: 'center-selection', combo: 'Mod+3' }, { command: 'frame-selection', combo: 'Mod+F' })
+    if (desktop) {
+      bindings.unshift(
+        { command: 'fit-frame-content', combo: 'Mod+Shift+F' },
+        { command: 'new-page', combo: 'Mod+Shift+N' },
+        { command: 'zoom-100', combo: 'Mod+0' },
+        { command: 'center-selection', combo: 'Mod+3' },
+        { command: 'frame-selection', combo: 'Mod+F' },
+      )
+      // Off macOS, Sketch's Ctrl+1/2 open Canvas/Assets. Zoom uses the Shift chords.
+      if (platform === 'mac' || uiMode !== 'sketch') bindings.unshift(
+        { command: 'zoom-fit', combo: 'Mod+1' }, { command: 'zoom-selection', combo: 'Mod+2' },
+      )
+    }
   } else {
     if (platform === 'mac') bindings.unshift({ command: 'toggle-outlines', combo: 'Mod+Shift+O' })
     bindings.push(

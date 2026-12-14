@@ -488,6 +488,7 @@ export interface DesktopBridge {
     openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
     claimWrite?(value:{documentId:string}):Promise<DesktopResult<{writable:boolean}>>
   }
+  readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
@@ -545,7 +546,7 @@ export interface DesktopBridge {
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>
   printDocument?(request: DesktopPrintRequest): Promise<DesktopResult<{ displayName?: string }>>
-  rendererReady?(): Promise<DesktopResult<{ hasPendingOpen?: true }>>
+  rendererReady?(locale?: 'zh-CN' | 'en'): Promise<DesktopResult<{ hasPendingOpen?: true }>>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
     list(): Promise<DesktopResult<DesktopFontListing>>

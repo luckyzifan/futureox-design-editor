@@ -108,7 +108,7 @@ export function buildApplicationMenuTemplate({
           { label: 'Command Bar', registerAccelerator: false,
             accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
           ...(sketchMenu ? [
-            { label: 'Show or Hide Agents', accelerator: 'Control+J', registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
+            { label: 'Show or Hide Agents', accelerator: crossPlatformAccelerator('Control+J', 'Control+Alt+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
             { label: 'Start or Resume Session', accelerator: crossPlatformAccelerator('Command+J', 'CmdOrCtrl+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },
           ] : []),
         ] : []),

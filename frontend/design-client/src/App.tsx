@@ -1760,7 +1760,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (!ready || !desktop?.rendererReady) return
     let active = true
-    void desktop.rendererReady().then(async result => {
+    void desktop.rendererReady(interfacePreference.getSnapshot().locale).then(async result => {
       if (!active) return
       if (result.status === 'error' || result.status === 'conflict') {
         editor.notify(result.message)

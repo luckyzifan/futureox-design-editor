@@ -376,6 +376,7 @@ test('#2250: system locale fallback (en-US, de-DE, zh-CN), authoritative saved p
     const state = await startDesktopHost({ platform: 'win32', appLocale })
     try {
       assert.ok(state.menu.some(item => item.label === expectedFileMenu), `appLocale=${appLocale}`)
+      assert.ok(!state.window.options.webPreferences.additionalArguments.some(arg => arg.startsWith('--core-interface-locale=')))
       assert.equal(state.prompts[0].title, expectedWorkspaceTitle, `workspace startup title for ${appLocale}`)
       const expectedJumpTitle = expectedFileMenu === 'File' ? 'New Design' : '新建设计'
       assert.equal(state.userTasks[0]?.title, expectedJumpTitle, `Jump List title for ${appLocale}`)
@@ -388,12 +389,25 @@ test('#2250: system locale fallback (en-US, de-DE, zh-CN), authoritative saved p
   const prefState = await startDesktopHost({ platform: 'win32', appLocale: 'en-US', savedLocale: 'zh-CN' })
   try {
     assert.ok(prefState.menu.some(item => item.label === '文件'))
+    assert.ok(prefState.window.options.webPreferences.additionalArguments.includes('--core-interface-locale=zh-CN'))
     assert.equal(prefState.prompts[0].title, '选择本地工作区')
     assert.deepEqual(await prefState.invoke('set-interface-locale', 'en'), { status: 'ok' })
     assert.ok(prefState.menu.some(item => item.label === 'File'))
     assert.equal(await readInterfaceLocale(path.join(prefState.root, 'interface-locale-v1.json')), 'en')
   } finally {
     await prefState.dispose()
+  }
+
+  const freshLinux = await startDesktopHost({ platform: 'linux', appLocale: 'en-US' })
+  try {
+    assert.equal(freshLinux.menu[0].label, 'File')
+    assert.equal((await freshLinux.invoke('renderer-ready', 'zh-CN')).status, 'ok')
+    assert.equal(freshLinux.menu[0].label, '文件')
+    assert.equal(await readInterfaceLocale(path.join(freshLinux.root, 'interface-locale-v1.json')), null)
+    assert.equal((await freshLinux.invoke('renderer-ready', 'de')).status, 'error')
+    assert.equal(freshLinux.menu[0].label, '文件')
+  } finally {
+    await freshLinux.dispose()
   }
 
   // Zero "Finder" wording anywhere on win32 or linux (even when pending file item is visible).
