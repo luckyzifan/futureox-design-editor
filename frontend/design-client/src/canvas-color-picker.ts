@@ -403,6 +403,22 @@ export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentS
   throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
 }
 
+type PickerDrag = {
+  pointerId: number
+  mode: 'callback' | 'standalone'
+  lastColor: string | null
+  committedInitial: boolean
+  initialVersion: number
+  previewing: boolean
+  sampleInFlight: boolean
+  released: boolean
+  ids: string[]
+  channel: PaintChannel
+  stopContext: GradientStopContext | null
+  session: number
+  page: string
+}
+
 export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement|null>) {
   const [hover,setHover]=useState<{x:number;y:number;color:string;cells:string[]}|null>(null)
   const [model,setModel]=useState<SampleColorModel>(models.get(editor)||'HEX')
@@ -414,19 +430,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
   },[editor,editor.state.tool,editor.state.page,editor.state.version,editor.sessionGeneration])
   useEffect(()=>{
     let alive=true,previewBusy=false,sampling=false,queued:{x:number;y:number}|null=null,spaceDown=false
-    let drag: null | {
-      pointerId: number
-      mode: 'callback' | 'standalone'
-      lastColor: string | null
-      committedInitial: boolean
-      initialVersion: number
-      previewing: boolean
-      ids: string[]
-      channel: PaintChannel
-      stopContext: GradientStopContext | null
-      session: number
-      page: string
-    } = null
+    let drag: PickerDrag | null = null
     const documentSpace = () => editor.state.doc.colorManagement?.documentSpace
     const displayCell = (color: string) => HEX6.test(color) ? color : (displayColorHex(color) ?? color)
     const updateLoupe = async (x: number, y: number): Promise<string | null> => {
@@ -451,27 +455,38 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       previewBusy=true
       try{while(alive&&queued&&editor.state.tool==='eyedropper'&&!sampling){
         const p=queued;queued=null
+        const active=drag
         try{
           const color = await updateLoupe(p.x, p.y)
-          if (color && drag && alive && !queued) {
-            drag.lastColor = color
-            if (drag.mode === 'callback') {
+          if (active && active === drag) active.sampleInFlight = false
+          if (!color && active === drag && active?.released) finishDrag(false)
+          if (color && active && active === drag && alive && !queued) {
+            active.lastColor = color
+            // A normal click releases while the readback is still in flight.
+            // Commit that one sample instead of dropping it and leaving the
+            // picker request (and the eyedropper tool) pending forever.
+            if (active.released) finishDrag(true)
+            else if (active.mode === 'callback') {
               previewCanvasColor(editor, color)
-            } else if (drag.ids.length > 0 && drag.session === editor.sessionGeneration && drag.page === editor.state.page) {
-              if (drag.committedInitial && !drag.previewing && editor.state.version === drag.initialVersion && editor.canUndo) {
+            } else if (active.ids.length > 0 && active.session === editor.sessionGeneration && active.page === editor.state.page) {
+              if (active.committedInitial && !active.previewing && editor.state.version === active.initialVersion && editor.canUndo) {
                 editor.undo()
-                drag.committedInitial = false
+                active.committedInitial = false
               }
-              if (!drag.previewing && !editor.interactionActive) {
+              if (!active.previewing && !editor.interactionActive) {
                 editor.begin('画布取色')
-                drag.previewing = editor.interactionActive
+                active.previewing = editor.interactionActive
               }
-              if (drag.previewing) {
-                previewSampledColorOnSelection(editor, drag.ids, color, drag.channel, drag.stopContext)
+              if (active.previewing) {
+                previewSampledColorOnSelection(editor, active.ids, color, active.channel, active.stopContext)
               }
             }
           }
-        }catch{if(alive&&!queued&&!drag)setHover(null)}
+        }catch{
+          if (active && active === drag) active.sampleInFlight = false
+          if (active === drag && active?.released) finishDrag(false)
+          else if(alive&&!queued&&!drag)setHover(null)
+        }
       }}finally{previewBusy=false}
     }
     const preview=(x:number,y:number)=>{
@@ -491,12 +506,24 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     }
     const finishDrag = (commit: boolean) => {
       const current = drag
-      drag = null
       if (!current) return
+      // A normal click releases before the asynchronous published-pixel
+      // readback resolves. Keep the gesture until that sample arrives so the
+      // click commits its color and the picker settles exactly once.
+      if (commit && !current.lastColor && current.sampleInFlight) {
+        current.released = true
+        return
+      }
+      drag = null
       if (current.mode === 'callback') {
         if (commit && current.lastColor) acceptCanvasColor(editor, current.lastColor)
         else cancelCanvasColorPicker(editor)
         return
+      }
+      let settled = false
+      if (commit && current.lastColor && pending.has(editor)) {
+        acceptCanvasColor(editor, current.lastColor)
+        settled = true
       }
       if (current.previewing) {
         if (commit) {
@@ -512,7 +539,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         editor.undo()
       }
       if (!commit) cancelCanvasColorPicker(editor)
-      if (editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
+      if (!settled && editor.state.tool === 'eyedropper' && !pending.has(editor)) editor.set({ tool: 'select' })
     }
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
@@ -560,19 +587,22 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       event.preventDefault(); event.stopImmediatePropagation()
       const activeReq = pending.get(editor)
       if (activeReq?.onPreview) {
-        drag = {
+        const gesture: PickerDrag = {
           pointerId: event.pointerId,
           mode: 'callback',
           lastColor: null,
           committedInitial: false,
           initialVersion: editor.state.version,
           previewing: true,
+          sampleInFlight: true,
+          released: false,
           ids: [],
           channel: 'fill',
           stopContext: null,
           session: editor.sessionGeneration,
           page: editor.state.page,
         }
+        drag = gesture
         preview(event.clientX, event.clientY)
         return
       }
@@ -582,41 +612,56 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       const session = editor.sessionGeneration
       const page = editor.state.page
       const beforeVersion = editor.state.version
-      drag = {
+      const gesture: PickerDrag = {
         pointerId: event.pointerId,
         mode: 'standalone',
         lastColor: null,
         committedInitial: false,
         initialVersion: beforeVersion,
         previewing: false,
+        sampleInFlight: true,
+        released: false,
         ids,
         channel,
         stopContext,
         session,
         page,
       }
+      drag = gesture
       void (async () => {
         sampling = true
         queued = null
         try {
           if (!pending.has(editor)) void pickSelectionColor(editor).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
           const color = await updateLoupe(event.clientX, event.clientY)
-          if (!color || !alive || !drag || drag.pointerId !== event.pointerId) return
-          drag.lastColor = color
+          if (!color || !alive) {
+            if (alive && drag === gesture) finishDrag(false)
+            return
+          }
+          if (drag !== gesture) return
+          gesture.lastColor = color
+          if (gesture.released) {
+            if (session === editor.sessionGeneration && beforeVersion === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') finishDrag(true)
+            else finishDrag(false)
+            return
+          }
           if (session === editor.sessionGeneration && beforeVersion === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
             acceptCanvasColor(editor, color)
             // Keep eyedropper active while the pointer stays pressed so press-and-drag coalesces smoothly.
             await Promise.resolve()
-            if (drag && drag.pointerId === event.pointerId && alive) {
-              drag.committedInitial = editor.state.version > beforeVersion
-              drag.initialVersion = editor.state.version
+            if (drag === gesture && alive) {
+              gesture.committedInitial = editor.state.version > beforeVersion
+              gesture.initialVersion = editor.state.version
               if (editor.state.tool !== 'eyedropper') editor.set({ tool: 'eyedropper' })
             }
           }
         } catch (e) {
-          if (alive) editor.notify(e instanceof Error ? e.message : String(e))
-          drag = null
+          if (alive) {
+            editor.notify(e instanceof Error ? e.message : String(e))
+            if (drag === gesture) finishDrag(false)
+          }
         } finally {
+          gesture.sampleInFlight = false
           sampling = false
           if (alive && queued) void pumpPreview()
         }
