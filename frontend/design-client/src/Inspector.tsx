@@ -535,10 +535,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const primitiveCount = primitiveShape && <NumberField historyLabel="顶点数量" diagnosticFamily={2} unit="number"
     label={uiMode === 'figma' && locale === 'en' ? 'Count' : tr('顶点数量')}
     value={n.points} min={3} max={MAX_SHAPE_POINTS}
+    sliderLabel={uiMode === 'sketch' ? tr('顶点数量滑块') : undefined}
     onChange={value => update(node => { node.points = Math.round(value) })} />
   const primitiveRatio = n.kind === 'star' && <NumberField historyLabel="内半径 %" diagnosticFamily={2} unit="percent"
     label={uiMode === 'figma' && locale === 'en' ? 'Ratio' : tr('内半径 %')}
     value={n.innerRadius * 100} min={0} max={100}
+    sliderLabel={uiMode === 'sketch' ? tr('内半径滑块') : undefined}
     onChange={value => update(node => { node.innerRadius = value / 100 })} />
   const primitiveCorner = primitiveShape && !n.network && <div className="geometry-primitive-corner"><UnitNumberField unitDescription={styleDescription}
     historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={units.style}

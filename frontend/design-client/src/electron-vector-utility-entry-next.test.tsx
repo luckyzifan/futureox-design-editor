@@ -171,6 +171,22 @@ test('set-tool-pen: Shift snaps to 45 degrees, Option breaks the mirror, and clo
   expect(closed.network!.edges).toHaveLength(3)
   expect(closed.fills.some(fill => fill.visible && fill.color === '#818cf8')).toBe(true)
 })
+test('#3041 a closed Sketch pen path keeps its stroke and adds no fill', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
+    await render([])
+    await activate('set-tool-pen')
+    await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
+    await act(async () => key('Enter'))
+    const closed = editor.state.doc.nodes[editor.state.selection[0]]
+    expect(closed.network!.edges).toHaveLength(3)
+    expect(closed.fills.filter(fill => fill.visible)).toHaveLength(0)
+    expect(closed.strokes.filter(item => item.visible && item.width > 0)).toHaveLength(1)
+  } finally {
+    await act(async () => { interfacePreference.reset() })
+  }
+})
+
 test('set-tool-pen: clicking the starting anchor closes, commits, exits pen, and subsequent clicks never append (#2291)', async () => {
   interfacePreference.reset()
   await render([])

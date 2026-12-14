@@ -353,6 +353,34 @@ describe('#2796 Inspector & effect popover overlap, Sketch 4-side borders, Repea
     expect(mount.querySelector('.vector-brush-panel')).not.toBeNull()
   })
 
+  test('2796.6 Sketch polygon and star expose native Points/Ratio sliders while Figma keeps number-only fields', () => {
+    interfacePreference.set({ uiMode: 'sketch' })
+    const editor = new Editor(blank())
+    const polygon = node('polygon', 0, 0, 180, 140)
+    const star = node('star', 220, 0, 180, 140)
+    const pageId = editor.state.page
+    editor.change('add primitives', document => {
+      document.nodes[polygon.id] = polygon
+      document.nodes[star.id] = star
+      document.pages.find(page => page.id === pageId)!.children.push(polygon.id, star.id)
+    })
+    editor.select([polygon.id])
+    render(<Inspector editor={editor} />)
+    let ranges = [...mount.querySelectorAll<HTMLInputElement>('input[type="range"]')].map(input => input.getAttribute('aria-label'))
+    expect(ranges).toContain('顶点数量滑块')
+    expect(ranges).not.toContain('内半径滑块')
+    editor.select([star.id])
+    render(<Inspector editor={editor} />)
+    ranges = [...mount.querySelectorAll<HTMLInputElement>('input[type="range"]')].map(input => input.getAttribute('aria-label'))
+    expect(ranges).toContain('顶点数量滑块')
+    expect(ranges).toContain('内半径滑块')
+    interfacePreference.set({ uiMode: 'figma' })
+    render(<Inspector editor={editor} />)
+    ranges = [...mount.querySelectorAll<HTMLInputElement>('input[type="range"]')].map(input => input.getAttribute('aria-label'))
+    expect(ranges).not.toContain('顶点数量滑块')
+    expect(ranges).not.toContain('内半径滑块')
+  })
+
   test('2796.5 StrokeProfilePanel translates Dynamic stroke & width-point fields into English without CJK leakage', () => {
     interfacePreference.set({ locale: 'en', uiMode: 'figma' })
     const doc = blank()
