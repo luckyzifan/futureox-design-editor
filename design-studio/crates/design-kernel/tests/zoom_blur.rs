@@ -323,8 +323,19 @@ fn distant_zoom_blur_does_not_retarget_figma_export_samples() {
     let mut inside = fixture();
     inside.nodes.get_mut("n").unwrap().transform = futureox_design_kernel::math::Transform([0.92, 0.28, -0.28, 0.96, 10.5, 6.25]);
     let inside_png = export(&inside, "figma");
-    assert_eq!(inside_png.len(), 6740);
-    assert_eq!(fnv(&inside_png), 0x5d8025f11895b508, "in-bounds zoom blur export changed sample graph");
+    // Encoded length and metadata follow the PNG color-tag policy (sRGB + pHYs
+    // instead of a duplicated sRGB iCCP). The decoded pixels are the approved
+    // 96×80 reference and must stay byte-exact, so check them before the
+    // encoder-level golden.
+    let decoded = image::load_from_memory(&inside_png).unwrap().into_rgba8();
+    assert_eq!(decoded.dimensions(), (96, 80));
+    assert_eq!(
+        fnv(decoded.as_raw()),
+        0x6faf28cf13ea798b,
+        "in-bounds zoom blur export changed decoded pixels"
+    );
+    assert_eq!(inside_png.len(), 6414);
+    assert_eq!(fnv(&inside_png), 0xf3643c2450eded74, "in-bounds zoom blur export changed encoded PNG");
 }
 
 fn scaled_zoom_document(neighbor: serde_json::Value, children: Vec<&str>) -> serde_json::Value {
