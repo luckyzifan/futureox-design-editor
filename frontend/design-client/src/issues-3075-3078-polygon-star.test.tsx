@@ -7,10 +7,22 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { regularShapeCountHandlePoint, regularShapePoints } from './geometry'
+import { regularShapeCornerRadiusLimit, regularShapeCountHandlePoint, regularShapePoints } from './geometry'
+import { Inspector } from './Inspector'
+import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignDocument, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
+
+const bootstrap = await vi.hoisted(async () => {
+  // @ts-expect-error jsdom is a test-only runtime dependency.
+  const { JSDOM } = await import('jsdom')
+  const initial = new JSDOM('<!doctype html><html><body></body></html>')
+  for (const name of ['window', 'document', 'navigator'])
+    vi.stubGlobal(name, name === 'window' ? initial.window : initial.window[name])
+  return initial
+})
+bootstrap.window.close()
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -41,6 +53,7 @@ beforeEach(() => {
     clientWidth: { configurable: true, get: () => 1000 }, clientHeight: { configurable: true, get: () => 800 },
   })
   vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON() {} })
+  for (const name of ['attachEvent', 'detachEvent'] as const) dom.window.HTMLElement.prototype[name] = () => {}
   dom.window.Element.prototype.setPointerCapture = () => {}
   dom.window.Element.prototype.hasPointerCapture = () => false
   dom.window.Element.prototype.releasePointerCapture = () => {}
@@ -174,3 +187,58 @@ for (const [name, transform] of rotatedTransforms) {
     await endHandle(x + step.dx, y + step.dy)
   })
 }
+
+test('#3077 the corner-radius limit follows the kernel fillet geometry', () => {
+  // The 100x80 triangle is not equilateral after the box scaling: its right
+  // vertex is the sharper one, so it sets the tangent cap
+  // tan(halfAngle) * shortestEdge / 2.
+  const limit = regularShapeCornerRadiusLimit(100, 80, 3, 'polygon')
+  expect(limit).toBeCloseTo(18.924988295882716, 9)
+  // Smoothing spreads the fillet, so the same edge cap consumes half the radius.
+  expect(regularShapeCornerRadiusLimit(100, 80, 3, 'polygon', 0, 1)).toBeCloseTo(limit / 2, 9)
+  expect(regularShapeCornerRadiusLimit(100, 80, 3, 'polygon', 0, 2)).toBeCloseTo(limit / 2, 9)
+  // A five-point star is capped by its sharp outer points, not the inner ones.
+  expect(regularShapeCornerRadiusLimit(100, 100, 5, 'star', 0.382)).toBeCloseTo(5.902297180780654, 9)
+  expect(regularShapeCornerRadiusLimit(0, 0, 3, 'polygon')).toBe(0)
+})
+
+test('#3077 a corner-radius drag clamps at the geometric maximum without a reverse dead zone', async () => {
+  const polygon = polygonAt(40, 40, 100, 80, 3)
+  await render([polygon])
+  await act(async () => editor.select([polygon.id]))
+  await act(async () => editor.hoverLayer(polygon.id, 'canvas'))
+  const limit = regularShapeCornerRadiusLimit(100, 80, 3, 'polygon')
+  const { x, y } = await beginHandle('shape-cornerRadius-handle')
+  await act(async () => pointer('pointermove', x, y + 200))
+  await flush()
+  expect(editor.state.doc.nodes[polygon.id].cornerRadius).toBeCloseTo(limit, 6)
+  // Pulling back into the drawable range must respond at once. Before the
+  // clamp the authored value was 200, so the shape stayed pinned at its drawn
+  // maximum through this pull (the reverse-pull dead zone).
+  await act(async () => pointer('pointermove', x, y + 10))
+  await flush()
+  expect(editor.state.doc.nodes[polygon.id].cornerRadius).toBeCloseTo(10, 6)
+  await endHandle(x, y + 10)
+})
+
+for (const uiMode of ['figma', 'sketch'] as const) {
+  test(`#3077 the ${uiMode} inspector exposes polygon/star corner smoothing`, async () => {
+    interfacePreference.set({ uiMode })
+    const polygon = polygonAt(0, 0, 100, 80, 5)
+    const doc = blank('polygon smoothing'); doc.schemaVersion = 7
+    doc.nodes = { [polygon.id]: polygon }; doc.pages[0].children = [polygon.id]
+    editor.load(doc); editor.select([polygon.id])
+    await act(async () => { root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>); for (let i = 0; i < 4; i++) await Promise.resolve() })
+    const input = mount.querySelector<HTMLInputElement>('input[aria-label="圆角平滑 %"]')
+    expect(input, `${uiMode} smoothing field`).not.toBeNull()
+    expect(input!.value).toBe('0')
+    await act(async () => {
+      input!.focus()
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, '40')
+      input!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    expect(editor.state.doc.nodes[polygon.id].smoothing).toBeCloseTo(0.4, 6)
+  })
+}
+

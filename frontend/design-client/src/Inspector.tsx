@@ -546,6 +546,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={units.style}
     label={uiMode === 'figma' && locale === 'en' ? 'Corner radius' : tr('顶点圆角')} min={0} value={n.cornerRadius ?? 0}
     onChange={value => update(node => { node.cornerRadius = value })} /></div>
+  // Polygon/star rounding reads the same authored `smoothing` field as the
+  // rectangle corner controls; the kernel feeds it to
+  // `rounded_polygon_radii_smoothed` for these kinds.
+  const primitiveSmoothing = primitiveShape && !n.network && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+    unit="percent" label={tr("圆角平滑 %")} caption={locale === 'en' ? 'Smooth' : '平滑'}
+    sliderLabel={uiMode === 'sketch' ? (locale === 'en' ? 'Smoothing' : '平滑度') : undefined}
+    value={n.smoothing * 100} min={0} max={100}
+    onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} />
   const dimensions = <>
     <div className="geometry-dimensions">
       {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="width" kinds={['number']}
@@ -565,7 +573,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
     </div>
     {primitiveShape && <div className="geometry-primitive-fields" role="group"
-      aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
+      aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}{primitiveSmoothing}</div>}
     {container(n) && n.kind === 'frame' && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
       <label className="check-row geometry-clip">
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
