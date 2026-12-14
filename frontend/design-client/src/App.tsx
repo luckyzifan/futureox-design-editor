@@ -620,6 +620,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setShowColor(true)
     }
   }, [editor])
+  const handleOpenPageVariables = useCallback(() => {
+    if (!editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
+      setShowCommands(false)
+      setShowToolPanel(false)
+      setVariableWorkspace('floating')
+    }
+  }, [editor])
   const handleOpenPageStyles = useCallback(() => {
     setShowTools('styles')
   }, [])
@@ -2856,6 +2863,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
               onOpenDocumentFonts={sketchDocumentInspector ? handleOpenDocumentFonts : undefined}
+              onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageVariables : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
               onRelaunchPlugin={handleRelaunchPlugin} />

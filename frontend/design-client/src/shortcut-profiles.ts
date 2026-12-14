@@ -106,6 +106,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && figmaDraw) {
     tools.set('set-tool-shape-builder', 'M')
+    tools.set('set-tool-width', 'Shift+W')
   }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]

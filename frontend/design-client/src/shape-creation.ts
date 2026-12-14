@@ -32,7 +32,7 @@ export const CLICK_DEFAULT_SIZE = 100
  * completion, text edit) still return to selection at their own call sites. */
 const armedCreationTools = new Set([
   'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
-  'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'table', 'code-block', 'sites-responsive-set',
+  'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'sites-responsive-set',
   'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle',
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',

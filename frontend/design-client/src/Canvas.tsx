@@ -2234,19 +2234,34 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const cutMatrix = (id: string) => displayedSnapshot?.document === editor.state.doc
     ? getDisplayedScene()?.entry(id)?.matrix ?? null : null
-  // Figma places a sticky note and immediately edits its text. The note root
-  // stays selected so Escape-then-typing still targets the same note.
+  // Figma/FigJam places a sticky note, table, or code block and immediately
+  // enters text editing. The root remains selected so Escape-then-typing
+  // or subsequent clicks interact with the placed object cleanly.
   const beginBoardTextEdit = useCallback((placement: BoardPlacement) => {
-    if (placement.tool !== 'sticky') return
-    const note = editor.state.doc.nodes[placement.created.root]
-    const text = note?.children
-      .map(id => editor.state.doc.nodes[id])
-      .find(child => child?.kind === 'text' && !child.locked)
+    if (placement.tool !== 'sticky' && placement.tool !== 'table' && placement.tool !== 'code-block') return
+    const root = editor.state.doc.nodes[placement.created.root]
+    if (!root) return
+    const text = placement.tool === 'table'
+      ? root.children
+          .map(id => editor.state.doc.nodes[id])
+          .find(cell => cell && !cell.locked)
+          ?.children
+          .map(id => editor.state.doc.nodes[id])
+          .find(child => child?.kind === 'text' && !child.locked)
+      : root.children
+          .map(id => editor.state.doc.nodes[id])
+          .find(child => child?.kind === 'text' && !child.locked)
     if (!text) return
     boardTextCreatedFor.current = text.id
     setTextEdit(text.id)
   }, [editor, setTextEdit])
-  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit)
+  const beginTextPathEdit = useCallback((id: string) => {
+    const text = editor.state.doc.nodes[id]
+    if (!text || text.kind !== 'text' || text.locked) return
+    boardTextCreatedFor.current = text.id
+    setTextEdit(text.id)
+  }, [editor, setTextEdit])
+  const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit,beginTextPathEdit)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
     if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {
@@ -5980,7 +5995,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }}
       onPointerMove={queuePointerMove}
       onPointerLeave={() => {
-        if (!drag.current) { cancelQueuedMove(); cursorPoint.current = null; setCursor(null) }
+        if (!drag.current) { cancelQueuedMove(); cursorPoint.current = null; setCursor(null); utility.leave() }
         editor.pointerLocation = null; editor.pointerScreen = null; hoverPoint.current = null; editor.hoverLayer(null, 'canvas')
       }}
       onPointerUp={end}

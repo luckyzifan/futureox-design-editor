@@ -40,7 +40,15 @@ export async function activateTool(editor:Editor,tool:Tool){
   try{await(loading??=loadCodeFont(editor.state.doc).finally(()=>{loading=undefined}));if(editor.sessionGeneration!==generation||owners.get(editor)!==owner){action.result(ActionOutcome.cancelled,ActionReason.superseded);return;}const font=codeFontResource(),existing=editor.state.doc.fonts?.[font.id];if(existing&&existing.data!==font.resource.data)throw new Error('等宽字体标识冲突');if(!existing&&Object.keys(editor.state.doc.fonts||{}).length>=32)throw new Error('文档已达到32份字体资源上限');editor.set({busy:false,message:'代码块：拖动创建'});action.result(ActionOutcome.observed)}
   catch(e){action.result(ActionOutcome.rejected,ActionReason.validation);if(editor.sessionGeneration===generation&&owners.get(editor)===owner)editor.set({tool:'select',busy:false,message:String(e)})}
   finally{if(owners.get(editor)===owner)owners.delete(editor)}
- }else {
+ } else if (tool === 'width') {
+  const selected = editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
+  const strokeCount = selected?.strokes.length ?? 0
+  const visibleIndex = selected?.strokes.findIndex(s => s.visible && s.width > 0) ?? -1
+  const nextWidthStroke = editor.state.widthStroke >= 0 && editor.state.widthStroke < strokeCount
+    ? editor.state.widthStroke
+    : (visibleIndex >= 0 ? visibleIndex : 0)
+  editor.set({ tool, widthStroke: nextWidthStroke })
+ } else {
   editor.set({tool})
  }
  } finally {action.finish()}

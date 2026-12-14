@@ -1056,6 +1056,7 @@ export function commandSearchEntries(
     const other = otherTools.find(item => item.id === tool.id)?.label
     const aliases = other && other !== tool.label ? [other] : []
     if (tool.id === 'set-tool-cut') aliases.push('Cut path', '裁切路径')
+    if (tool.id === 'set-tool-width') aliases.push('可变宽度', '描边宽度', '宽度工具', 'Variable width', 'Stroke width', 'Width tool')
     const keys = tool.id === 'set-tool-cut' ? {} : presentedShortcut(tool.id, layoutContext)
     push({
       id: tool.id, label: tool.label, aliases, group: 'tools', ...keys,

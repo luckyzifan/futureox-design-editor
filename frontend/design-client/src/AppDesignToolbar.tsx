@@ -245,6 +245,16 @@ export function AppDesignToolbar({
               className={s.tool === 'shape-builder' ? 'active' : undefined}
               onClick={() => chooseTool('shape-builder')}><SbIcon size={18} aria-hidden="true" /></button>
           })()}
+          {figmaDraw && (() => {
+            const widthLabel = localizedToolLabel('width', locale, '宽度')
+            const widthKey = toolShortcutLabel('width', shortcutContext)
+            const WidthIcon = toolGlyph.width
+            return <button type="button" data-testid="draw-width-tool" aria-label={widthLabel}
+              aria-pressed={s.tool === 'width'} aria-keyshortcuts={widthKey || undefined}
+              data-tooltip={widthKey ? `${widthLabel} (${widthKey})` : widthLabel}
+              className={s.tool === 'width' ? 'active' : undefined}
+              onClick={() => chooseTool('width')}><WidthIcon size={18} aria-hidden="true" /></button>
+          })()}
           <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={18} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
             primary={figmaDraw ? undefined : { label: drawingTool.label, title: `${drawingTool.label}${drawingTool.key ? ` (${drawingTool.key})` : ''}`, active: s.tool === drawingTool.id, onClick: () => chooseTool(drawingTool.id) }}>
             {drawingTools.map(({ id, label, key, icon: Icon }) => (

@@ -212,7 +212,7 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
     expect(editor.canUndo).toBe(false)
   })
 
-  test('main-canvas world/camera hover, drag sweep merge, Alt erase, Enter single-undo commit, and Escape zero-mutation cancel', async () => {
+  test('main-canvas world/camera hover, drag sweep merge, Alt erase, live commits, Escape keeping work, and explicit Revert', async () => {
     const doc = blank('Main Canvas Session')
     // Clipped Artboard/Frame + unselected reference layer that MUST stay intact
     const background = node('frame', -50, -50, 400, 300)
@@ -263,7 +263,7 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
     })
     expect(document.querySelectorAll('[data-region-hovered="true"]')).toHaveLength(1)
 
-    // 2) Drag sweep across left + overlap regions merges them live in session
+    // 2) Drag sweep across left + overlap regions commits immediately to editor.state.doc (#3109)
     await act(async () => {
       dispatchCanvasPointer(svg, 'pointerdown', -15, 10, view, false)
       dispatchCanvasPointer(svg, 'pointermove', 35, 10, view, false)
@@ -277,11 +277,14 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
     })
     await flushMicrotasks()
 
-    // Document is still untouched prior to commit, while session now has 4 live regions
-    expect(editor.state.doc).toBe(before)
+    // Live commit updated editor.state.doc immediately with 4 regions
+    expect(editor.state.doc).not.toBe(before)
+    expect(editor.canUndo).toBe(true)
+    const afterMergeDoc = editor.state.doc
+    expect(editor.state.doc.nodes[background.id].children).toHaveLength(5) // refBadge + 4 live regions
     expect(document.querySelectorAll('[data-region-id]')).toHaveLength(4)
 
-    // 3) Hold Alt/Option and click rightmost region (local 170..200 -> world 120..150) to erase in SAME session
+    // 3) Hold Alt/Option and click rightmost region (local 170..200 -> world 120..150) to erase live in SAME session
     await act(async () => {
       dispatchCanvasPointer(svg, 'pointerdown', 135, 10, view, true)
       dispatchCanvasPointer(svg, 'pointerup', 135, 10, view, true)
@@ -289,9 +292,10 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
       await Promise.resolve()
     })
     await flushMicrotasks()
+    expect(editor.state.doc).not.toBe(afterMergeDoc)
     expect(document.querySelectorAll('[data-region-id]')).toHaveLength(3)
 
-    // 4) Press Enter -> commits ONE atomic undoable history entry and returns to select
+    // 4) Press Enter -> exits cleanly to select keeping all live commits
     await act(async () => {
       window.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
@@ -314,12 +318,15 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
       expect((solidSvg.result as { content: string }).content).toContain('<path')
     }
 
-    // Single undo restores exact original document with zero extra history entries
+    // Two per-gesture undo steps step cleanly back: erase -> merge -> exact original document
+    editor.undo()
+    expect(editor.state.doc).toBe(afterMergeDoc)
     editor.undo()
     expect(editor.state.doc).toBe(before)
     expect(editor.canUndo).toBe(false)
 
-    // 5) Re-enter Shape Builder, sweep, then press Escape -> zero document mutation!
+    // 5) Re-enter Shape Builder, sweep to merge live, press Escape mid-drag (cancels trail only),
+    //    then press Escape while idle -> exits cleanly to select KEEPING completed merge (#3109)
     editor.select([a.id, b.id, c.id])
     editor.set({ tool: 'shape-builder' })
     await act(async () => {
@@ -332,15 +339,61 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
     await act(async () => {
       dispatchCanvasPointer(svg2, 'pointerdown', -15, 10, view, false)
       dispatchCanvasPointer(svg2, 'pointermove', 45, 10, view, false)
+    })
+    // Escape mid-sweep cancels ONLY the active drag trail and stays in shape-builder
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    })
+    expect(editor.state.tool).toBe('shape-builder')
+    expect(editor.state.doc).toBe(before)
+    expect(document.querySelector('[data-testid="shape-builder-sweep-trail"]')).toBeNull()
+
+    // Now complete a merge sweep, then press Escape while idle -> keeps the merge!
+    await act(async () => {
+      dispatchCanvasPointer(svg2, 'pointerdown', -15, 10, view, false)
+      dispatchCanvasPointer(svg2, 'pointermove', 45, 10, view, false)
       dispatchCanvasPointer(svg2, 'pointerup', 45, 10, view, false)
       await Promise.resolve()
       await Promise.resolve()
     })
     await flushMicrotasks()
+    const mergedDoc = editor.state.doc
+    expect(mergedDoc).not.toBe(before)
     await act(async () => {
       window.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
+    })
+    expect(editor.state.tool).toBe('select')
+    expect(editor.state.doc).toBe(mergedDoc)
+    expect(editor.canUndo).toBe(true)
+
+    // 6) Explicit Cancel/Revert button undoes session steps and restores pre-session state
+    editor.undo()
+    expect(editor.state.doc).toBe(before)
+    editor.select([a.id, b.id, c.id])
+    editor.set({ tool: 'shape-builder' })
+    await act(async () => {
+      root.render(
+        <ShapeBuilderCanvasOverlay key="revert-session" editor={editor} view={view} size={{ width: 800, height: 600 }} />,
+      )
+    })
+    await flushMicrotasks()
+    const svg3 = document.querySelector<SVGSVGElement>('[data-testid="shape-builder-canvas-svg"]')!
+    await act(async () => {
+      dispatchCanvasPointer(svg3, 'pointerdown', -15, 10, view, false)
+      dispatchCanvasPointer(svg3, 'pointermove', 45, 10, view, false)
+      dispatchCanvasPointer(svg3, 'pointerup', 45, 10, view, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await flushMicrotasks()
+    expect(editor.state.doc).not.toBe(before)
+    const cancelBtn = document.querySelector<HTMLButtonElement>('[data-testid="shape-builder-cancel"]')!
+    await act(async () => {
+      cancelBtn.click()
     })
     expect(editor.state.tool).toBe('select')
     expect(editor.state.doc).toBe(before)

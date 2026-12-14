@@ -87,7 +87,7 @@ import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
 import React, { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair, SlidersHorizontal } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -147,7 +147,7 @@ function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot)
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -158,6 +158,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenDocumentColors?: () => void
   onOpenDocumentFonts?: () => void
   onPreviewSketchStart?: (id: string) => void
+  onOpenPageVariables?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
@@ -323,6 +324,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         )}
         {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}
         {uiMode === 'figma' && s.tool === 'pencil' && <PencilCapSection editor={editor} cap={s.pencil.cap ?? 'round'} />}
+        {onOpenPageVariables && <section data-property-section="variables" className="page-inspector-action">
+          <h3>{locale === 'en' ? 'Local variables' : '本地变量'}
+            <button type="button" aria-label={locale === 'en' ? 'Open local variables' : '打开本地变量'} onClick={onOpenPageVariables}>
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            </button>
+          </h3>
+        </section>}
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
           <h3>{locale === 'en' ? 'Styles' : '样式'}
             <button type="button" aria-label={locale === 'en' ? 'Manage local styles' : '管理本地样式'} onClick={onOpenPageStyles}>

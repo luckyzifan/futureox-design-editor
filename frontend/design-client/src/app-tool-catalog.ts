@@ -34,7 +34,7 @@ export const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = 
 ]
 
 export const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
-export const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
+export const figmaDrawUtilityTools = ['shape-builder', 'width', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
 export const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
 export const figmaToolbarTools = new Set<Tool>([
   ...toolItems.filter(({ id }) => !figmaDrawPaintTools.has(id)).map(({ id }) => id),
