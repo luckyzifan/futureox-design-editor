@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AppWindow,
   ArrowDown,
   BookOpen,
   Camera,
@@ -85,6 +86,7 @@ import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
+import { assistantWindowHost } from '../assistant-window'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
@@ -279,6 +281,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [unsupportedDiagnostic, setUnsupportedDiagnostic] = useState<UnsupportedFeatureDiagnostic | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  const [poppedOut, setPoppedOut] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [taskGroup, setTaskGroup] = useState<string | null>('tidy')
   // Layers the user removed from the *next* prompt only. The canvas selection
@@ -1498,6 +1501,49 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
     void send(text, pageId, { selection: contextSelection })
   }
+  const submitComposerRef = useRef<(text: string) => void>(() => {})
+  submitComposerRef.current = submitComposer
+  const assistantSnapshot = () => ({
+    locale: (locale === 'en' ? 'en' : 'zh-CN') as 'en' | 'zh-CN',
+    title: tr('设计助手'),
+    context: [editor.state.doc.name, page?.name,
+      editor.state.selection.length
+        ? editor.state.selection.map(id => editor.state.doc.nodes[id]?.name).filter(Boolean).slice(0, 4).join(', ') ||
+          (locale === 'en' ? `${editor.state.selection.length} selected` : `已选 ${editor.state.selection.length} 层`)
+        : undefined]
+      .filter(Boolean).join(' · ').slice(0, 600),
+    messages: rows
+      .filter(row => row.role === 'user' || row.role === 'agent')
+      .slice(-120)
+      .map(row => ({ id: row.id, role: row.role === 'user' ? 'user' as const : 'assistant' as const, text: row.text.slice(0, 20000) })),
+    draft: input.slice(0, 20000),
+    busy,
+  })
+  useEffect(() => {
+    const host = assistantWindowHost()
+    if (!host) return
+    return host.subscribe(event => {
+      if (event.kind === 'prompt') submitComposerRef.current(event.text)
+      else if (event.kind === 'draft') setInput(event.text)
+      else if (event.kind === 'closed') setPoppedOut(false)
+    })
+  }, [])
+  useEffect(() => {
+    const host = assistantWindowHost()
+    if (!host || !poppedOut) return
+    const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
+    return () => clearTimeout(timer)
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length])
+  const popOutAssistant = async () => {
+    const host = assistantWindowHost()
+    if (!host) return
+    try {
+      const result = await host.open(assistantSnapshot())
+      if (result.status === 'ok') setPoppedOut(true)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '无法打开独立助手窗口')
+    }
+  }
 
   // Auto-dispatch next pending queued message once the current turn finishes
   useEffect(() => {
@@ -1791,6 +1837,21 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             {floating ? <PanelRight size={13} /> : <ExternalLink size={13} />}
           </button>
         )}
+        {assistantWindowHost() && <button
+          type="button"
+          className="nomi-header-icon-btn"
+          data-testid="assistant-popout"
+          aria-label={poppedOut
+            ? (locale === 'en' ? 'Close the separate assistant window' : '关闭独立助手窗口')
+            : (locale === 'en' ? 'Open the assistant in a separate window' : '在独立窗口中打开设计助手')}
+          title={poppedOut
+            ? (locale === 'en' ? 'Return to sidebar' : '停靠回侧栏')
+            : (locale === 'en' ? 'Open in separate window' : '在独立窗口中打开')}
+          aria-pressed={poppedOut}
+          onClick={() => { if (poppedOut) { void assistantWindowHost()?.close(); setPoppedOut(false) } else void popOutAssistant() }}
+        >
+          <AppWindow size={13} />
+        </button>}
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
         <button type="button" aria-pressed="true" onClick={onClose}>{tr('切换')}</button>
       </header>

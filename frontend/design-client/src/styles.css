@@ -2945,10 +2945,10 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-mode { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) 48px auto; gap: 4px; align-items: center; }
 .property-color-mode > button { height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: #f3f3f3; transition: background-color 120ms ease; }
 .property-color-mode > button:hover:not(:disabled) { background: #e6e6e6; }
-.property-color-menu { position: absolute; left: 0; bottom: 34px; z-index: 2; display: grid; min-width: 88px; padding: 4px; border-radius: 8px; background: var(--workspace-panel, #1e1e1e); color: var(--workspace-text, #fff); box-shadow: 0 8px 24px #0005; }
+.property-color-menu { position: absolute; left: 0; bottom: 34px; z-index: 2; display: grid; min-width: 88px; padding: 4px; border-radius: var(--overlay-radius, 8px); background: var(--workspace-panel, var(--overlay-panel, #ffffff)); color: var(--workspace-text, #fff); box-shadow: 0 8px 24px #0005; }
 .property-color-menu button { border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; padding: 6px 8px; transition: background-color 120ms ease; }
 .property-color-menu button:not([aria-selected="true"]):hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
-.property-color-menu button[aria-selected="true"] { background: var(--workspace-accent, #0d99ff); color: #fff; }
+.property-color-menu button[aria-selected="true"] { background: var(--workspace-accent, var(--overlay-accent, #595bff)); color: #fff; }
 .property-color-channels { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .property-color-channels label { min-width: 0; }
 .property-color-channels input { width: 100%; min-width: 0; padding: 0 4px; }

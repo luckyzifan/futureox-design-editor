@@ -425,7 +425,13 @@ fn issue_2687_fig_round_trip_preserves_annotations_and_ruler_units_wired() {
     assert_eq!(ann.kind, "annotation");
     assert!(ann.node_id.is_some());
     assert_eq!(ann.messages[0].text, "Use primary token");
-    assert_eq!(ann.category.as_ref().map(|c| c.label.as_str()), Some("Development"));
+    assert_eq!(
+        ann.category.as_ref().and_then(|c| match c {
+            futureox_design_kernel::reviews::ReviewCategory::Object(cat) => Some(cat.label.as_str()),
+            futureox_design_kernel::reviews::ReviewCategory::Id(_) => None,
+        }),
+        Some("Development")
+    );
     assert_eq!(ann.properties, vec!["width", "height", "fills"]);
 
     // Verify design-geometry ruler_units is wired through design-kernel.

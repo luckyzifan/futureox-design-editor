@@ -110,7 +110,7 @@ fn is_line_cap(cap: &str) -> bool {
 
 /// Find the `(start_vertex_index, end_vertex_index)` of a single connected open chain
 /// in the exact traversal order produced by `Network::paths()`.
-fn single_open_chain_endpoints(network: &Network) -> Option<(usize, usize)> {
+pub(crate) fn single_open_chain_endpoints(network: &Network) -> Option<(usize, usize)> {
     let nv = network.vertices.len();
     if nv < 2 || network.edges.is_empty() {
         return None;

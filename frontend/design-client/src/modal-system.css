@@ -20,6 +20,13 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-shared-style-popover,
+  .property-color-popover,
+  .tool-popover-content,
+  .file-menu,
+  .sketch-fade-popup,
+  .canvas-context-menu,
+  .gradient-stop-context-menu,
   .nomi-settings-backdrop,
   .nomi-settings-modal,
   .nomi-model-popover,
@@ -57,6 +64,13 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-shared-style-popover,
+  .property-color-popover,
+  .tool-popover-content,
+  .file-menu,
+  .sketch-fade-popup,
+  .canvas-context-menu,
+  .gradient-stop-context-menu,
   .nomi-settings-backdrop,
   .nomi-settings-modal,
   .nomi-model-popover,
@@ -94,6 +108,13 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-shared-style-popover,
+  .property-color-popover,
+  .tool-popover-content,
+  .file-menu,
+  .sketch-fade-popup,
+  .canvas-context-menu,
+  .gradient-stop-context-menu,
   .nomi-settings-backdrop,
   .nomi-settings-modal,
   .nomi-model-popover,
@@ -1848,4 +1869,126 @@ fieldset.dialog-card > legend + * {
 /* Top-Layer popovers beyond the base list, including the Nomi settings sheet. */
 body:has(:is(.modal-backdrop, .feature-backdrop, .settings-backdrop, .frame-preset-backdrop, .sketch-grid-backdrop, .nomi-settings-backdrop)) :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-context-menu, .figma-shared-style-popover, .page-menu) {
   z-index: 1600;
+}
+
+/* Body-portaled overlay tokens (#2850). Every menu, picker and popover shares
+   one surface/accent family and a two-step radius ladder instead of mixing
+   four dark greys (Sketch) or six/eight radii across both layouts. */
+body[data-ui-mode="figma"] :is(
+  .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
+  .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
+  .gradient-stop-context-menu, .figma-font-popover
+) {
+  --overlay-radius: 8px;
+  --overlay-radius-lg: 12px;
+  --overlay-panel: var(--workspace-panel);
+  --overlay-text: var(--workspace-text);
+  --overlay-muted: var(--workspace-muted);
+  --overlay-border: var(--workspace-border);
+  --overlay-hover: var(--workspace-hover);
+  --overlay-field: var(--workspace-field);
+  --overlay-accent: var(--workspace-accent);
+  --overlay-selected: var(--workspace-selected);
+}
+
+:root:not([data-sketch-appearance="dark"]) body[data-ui-mode="sketch"] :is(
+  .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
+  .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+) {
+  --overlay-radius: 8px;
+  --overlay-radius-lg: 12px;
+  --overlay-panel: #ffffff;
+  --overlay-text: #1c212b;
+  --overlay-muted: #555e6b;
+  --overlay-border: #dfe3eb;
+  --overlay-hover: #f2f4f8;
+  --overlay-field: #f3f5f8;
+  --overlay-accent: #595bff;
+  --overlay-accent-hover: #484ae6;
+  --overlay-selected: #ececfe;
+}
+
+:root[data-sketch-appearance="dark"] body[data-ui-mode="sketch"] :is(
+  .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
+  .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+) {
+  --overlay-radius: 8px;
+  --overlay-radius-lg: 12px;
+  --overlay-panel: #242426;
+  --overlay-text: #f3f3f6;
+  --overlay-muted: #aeaeb5;
+  --overlay-border: #3a3a3d;
+  --overlay-hover: #36363a;
+  --overlay-field: #2e2e31;
+  --overlay-accent: #595bff;
+  --overlay-accent-hover: #484ae6;
+  --overlay-selected: #383842;
+}
+
+:is(body[data-ui-mode="sketch"]) :is(
+  .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
+  .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+) {
+  --workspace-panel: var(--overlay-panel);
+  --workspace-text: var(--overlay-text);
+  --workspace-muted: var(--overlay-muted);
+  --workspace-border: var(--overlay-border);
+  --workspace-hover: var(--overlay-hover);
+  --workspace-field: var(--overlay-field);
+  --workspace-accent: var(--overlay-accent);
+  --workspace-accent-hover: var(--overlay-accent-hover);
+  --workspace-selected: var(--overlay-selected);
+  --workspace-selected-ink: var(--overlay-text);
+  --context-menu-surface: var(--overlay-panel);
+  --context-menu-text: var(--overlay-text);
+  --context-menu-highlight: var(--overlay-accent);
+  --menu-accent: var(--overlay-accent);
+  background: var(--overlay-panel);
+  color: var(--overlay-text);
+  border-color: var(--overlay-border);
+  border-radius: var(--overlay-radius);
+}
+
+:is(body[data-ui-mode="sketch"]) :is(
+  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .sketch-fade-popup
+) {
+  border-radius: var(--overlay-radius-lg);
+}
+
+:is(body[data-ui-mode="sketch"]) .sketch-fade-mode button[aria-pressed="true"] {
+  background: var(--overlay-accent);
+  color: #ffffff;
+}
+
+:is(body[data-ui-mode="sketch"]) :is(.property-color-menu) button[aria-selected="true"],
+:is(body[data-ui-mode="sketch"]) :is(.property-color-menu) button[aria-pressed="true"] {
+  background: var(--overlay-accent);
+  color: #ffffff;
+}
+
+body[data-ui-mode="figma"] :is(
+  .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
+  .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
+  .gradient-stop-context-menu, .figma-font-popover
+) {
+  border-radius: var(--overlay-radius);
+}
+
+:is(body[data-ui-mode="figma"], body[data-ui-mode="sketch"]) :is(
+  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .sketch-fade-popup
+) {
+  border-radius: var(--overlay-radius-lg);
+}
+
+/* The palette menu lives inside a picker that already owns the surface token.
+   Keep its own fallbacks in the mode palette instead of Figma blue/black. */
+.property-color-menu {
+  border-radius: var(--overlay-radius, 8px);
+  background: var(--workspace-panel, var(--overlay-panel, #ffffff));
+}
+.property-color-menu button[aria-selected="true"] {
+  background: var(--workspace-accent, var(--overlay-accent, #595bff));
 }

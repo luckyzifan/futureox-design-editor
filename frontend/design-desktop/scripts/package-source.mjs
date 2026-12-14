@@ -9,7 +9,7 @@ const retiredPosix = ['pet/renderer', 'pet/controller.mjs', 'pet/preload.cjs']
 
 // Production documents under renderer/. Match the full relative path
 // and case consistently during staging, preflight and ASAR inventory.
-export const RENDERER_DOCUMENTS = Object.freeze(['index.html', 'prototype.html'])
+export const RENDERER_DOCUMENTS = Object.freeze(['index.html', 'prototype.html', 'assistant.html'])
 
 export const WITHHELD_RENDERER_HTML = Object.freeze([
   'figma-blur-verify.html',

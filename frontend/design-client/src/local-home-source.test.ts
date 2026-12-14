@@ -43,3 +43,18 @@ test.each(['new','open','openPending'])('native Home %s respects every command o
 test('Home admission excludes hidden editor and settings commands; local preferences have their independent entry',()=>{
  for(const name of ['save','saveAs','recover','undo','redo','delete','settings'])expect(admitHomeDocumentCommand(name,available)).toBe(false)
 })
+
+test('permanent delete and empty-trash route only when the host advertises the capability',async()=>{
+ const base=desktop()
+ expect(localHomeSource(base,web()).ops?.purge).toBeUndefined()
+ expect(localHomeSource(base,web()).ops?.emptyTrash).toBeUndefined()
+ const purgeWorkspaceFile=vi.fn(async()=>({status:'ok' as const,id:'local-a',name:'A',revision:3,hash:'h',updatedAt:1,deleted:true}))
+ const emptyWorkspaceTrash=vi.fn(async()=>({purged:2,reclaimedBytes:4096}))
+ const native={...base,purgeWorkspaceFile,emptyWorkspaceTrash} as unknown as Parameters<typeof localHomeSource>[0]
+ const source=localHomeSource(native,web())
+ expect(await source.ops!.purge!('local-a',3)).toBe(true)
+ expect(purgeWorkspaceFile).toHaveBeenCalledWith({id:'local-a',revision:3})
+ expect(await source.ops!.emptyTrash!()).toEqual({purged:2,reclaimedBytes:4096})
+ vi.mocked(purgeWorkspaceFile).mockResolvedValue({status:'error',code:'WORKSPACE_NOT_TRASHED',message:'请先移入回收站'} as never)
+ await expect(source.ops!.purge!('local-a',3)).rejects.toThrow('请先移入回收站')
+})

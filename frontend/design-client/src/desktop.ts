@@ -102,6 +102,10 @@ export interface WorkspaceBridge {
   commitDeflate?(request: { documentDeflate: Uint8Array; expectedRevision: number | null; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
   commitDelta?(request: { id: string; expectedRevision: number; mutationId: string; delta: WorkspaceSaveDelta }): Promise<DesktopResult<WorkspaceDocument>>
   trash(request: { id: string; expectedRevision: number; mutationId: string; deleted?: boolean }): Promise<DesktopResult<WorkspaceDocument>>
+  /** Permanently deletes a trashed document and its revision/asset rows. */
+  purge?(request: { id: string; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
+  /** Permanently deletes every trashed document and VACUUMs the local store. */
+  emptyTrash?(): Promise<DesktopResult<{ documents: WorkspaceDocument[]; reclaimedBytes?: number; bytesBefore?: number; bytesAfter?: number }>>
   revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   labelRevision?(request: { id: string; revision: number; title: string; note?: string }): Promise<DesktopResult<{ id: string; revision: number; milestoneTitle?: string; milestoneNote?: string | null; isMilestone: boolean }>>
@@ -367,6 +371,8 @@ export interface DesktopBridge {
   /** Presentation-only native chrome sync. The host validates the value. */
   setAppearance?(appearance: 'light' | 'dark' | 'system'): Promise<DesktopResult>
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
+  /** Dedicated OS-level assistant window that mirrors the current chat. */
+  readonly assistantWindow?: import('./assistant-window-contract').AssistantWindowHost
   readonly designAgent?: {
     status(): Promise<DesktopResult<{
       providers: Array<{

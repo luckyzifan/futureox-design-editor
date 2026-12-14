@@ -201,6 +201,13 @@ contextBridge.exposeInMainWorld(
       subscribe: callback => subscribe('design-desktop:prototype-event', callback,
         value => typeof value?.owner === 'string' && ['closed', 'settings', 'reveal', 'flag'].includes(value.kind)),
     }),
+    assistantWindow: Object.freeze({
+      open: value => invoke('assistant-open', value),
+      update: value => invoke('assistant-update', value),
+      close: () => invoke('assistant-close', undefined),
+      subscribe: callback => subscribe('design-desktop:assistant-event', callback,
+        value => typeof value?.kind === 'string' && ['prompt', 'draft', 'close', 'closed'].includes(value.kind)),
+    }),
     designAi: Object.freeze({
       status: () => invoke('design-ai-status'),
       configure: value => invoke('design-ai-configure', value),
@@ -371,6 +378,8 @@ contextBridge.exposeInMainWorld(
       commitDeflate: (value) => invoke('workspace-commit', value),
       commitDelta: (value) => invoke('workspace-commit-delta', value),
       trash: (value) => invoke('workspace-trash', value),
+      purge: (value) => invoke('workspace-purge', value),
+      emptyTrash: () => invoke('workspace-empty-trash'),
       revisions: (value) => invoke('workspace-revisions', value),
       restore: (value) => invoke('workspace-restore', value),
       labelRevision: (value) => invoke('workspace-label-revision', value),

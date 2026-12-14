@@ -293,3 +293,27 @@ test('#2623 installed library pages stay out of the page list and uninstall remo
   expect(Object.keys(target.nodes)).toEqual([local.id])
   expect(() => validateDocument(target)).not.toThrow()
 })
+
+test('#2621 an unlocked empty-alpha mask group stays selectable after deselection', () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const doc = blank('empty mask hit'), group = node('group', 0, 0, 64, 64)
+  const mask = node('rectangle', 0, 0, 64, 64), content = node('rectangle', 0, 0, 64, 64)
+  mask.mask = true
+  mask.fills = []
+  content.fills = []
+  group.children = [mask.id, content.id]
+  doc.nodes = { [group.id]: group, [mask.id]: mask, [content.id]: content }
+  doc.pages[0].children = [group.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([])
+    expect(editor.hit({ x: 32, y: 32 }, false)).toBe(group.id)
+    editor.select([group.id])
+    editor.select([])
+    expect(editor.hit({ x: 32, y: 32 }, false)).toBe(group.id)
+    // Outside the mask bounds nothing is picked.
+    expect(editor.hit({ x: 90, y: 90 }, false)).toBe(null)
+  } finally {
+    editor.dispose()
+  }
+})

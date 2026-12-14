@@ -377,6 +377,35 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                     .await?,
             )
         }
+        "workspace.purge" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Purge {
+                id: String,
+                expected_revision: i64,
+                mutation_id: String,
+                #[serde(default)]
+                session_id: Option<String>,
+            }
+            let request = parse_params::<Purge>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
+            output(
+                backend
+                    .workspace()?
+                    .purge(&request.id, request.expected_revision, &request.mutation_id)
+                    .await?,
+            )
+        }
+        "workspace.emptyTrash" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct EmptyTrash {}
+            parse_params::<EmptyTrash>(params)?;
+            output(backend.workspace()?.empty_trash().await?)
+        }
         "workspace.revisions" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]

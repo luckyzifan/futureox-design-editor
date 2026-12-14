@@ -3879,3 +3879,130 @@ mod conversion_tests {
         );
     }
 }
+
+    #[test]
+    fn start_and_end_markers_round_trip_through_endpoint_vertex_styles() {
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 40,
+            "id": "markers",
+            "name": "Marker roundtrip",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["v"]}],
+            "nodes": {
+                "v": {
+                    "id": "v", "kind": "vector", "width": 120, "height": 80,
+                    "transform": [1, 0, 0, 1, 12, 8],
+                    "network": {
+                        "vertices": [{"id": "v0", "x": 0, "y": 0}, {"id": "v1", "x": 120, "y": 80}],
+                        "edges": [{"id": "e0", "from": "v0", "to": "v1"}],
+                        "fillRule": "evenodd"
+                    },
+                    "strokes": [{
+                        "paint": {"kind": "solid", "color": "#000000"},
+                        "width": 2, "align": "center", "cap": "butt",
+                        "startMarker": "arrow", "endMarker": "circle"
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let vector = reopened.nodes.values().find(|node| node.kind == "vector").expect("vector node");
+        assert_eq!(vector.strokes[0].start_marker, crate::stroke::Marker::Arrow);
+        assert_eq!(vector.strokes[0].end_marker, crate::stroke::Marker::Circle);
+        assert_eq!(vector.strokes[0].cap, "butt");
+        // The imported form is itself exportable with the same markers.
+        let vector_id = vector.id.clone();
+        let again = import_fig_native(&export_fig(&reopened).unwrap()).unwrap();
+        let again_vector = again.nodes.values().find(|node| node.kind == "vector").expect("vector node");
+        assert_eq!(again_vector.id, vector_id);
+        assert_eq!(again_vector.strokes[0].start_marker, crate::stroke::Marker::Arrow);
+        assert_eq!(again_vector.strokes[0].end_marker, crate::stroke::Marker::Circle);
+    }
+
+    #[test]
+    fn horizontal_double_arrow_lines_promote_to_an_exact_vector_path() {
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 40,
+            "id": "line-markers",
+            "name": "Line markers",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["line"]}],
+            "nodes": {
+                "line": {
+                    "id": "line", "kind": "line", "width": 120, "height": 0.01,
+                    "transform": [1, 0, 0, 1, 12, 20],
+                    "strokes": [{
+                        "paint": {"kind": "solid", "color": "#000000"},
+                        "width": 2, "cap": "butt",
+                        "startMarker": "arrow", "endMarker": "arrow"
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let node = reopened.nodes.values().find(|node| node.kind != "page").expect("imported line");
+        assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::Arrow);
+        assert_eq!(node.strokes[0].end_marker, crate::stroke::Marker::Arrow);
+        assert!(node.network.is_some() || node.vector_geometry.is_some());
+    }
+
+    #[test]
+    fn closed_paths_keep_their_existing_single_end_marker_export() {
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 40,
+            "id": "closed-marker",
+            "name": "Closed marker",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["v"]}],
+            "nodes": {
+                "v": {
+                    "id": "v", "kind": "vector", "width": 80, "height": 80,
+                    "network": {
+                        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 80, "y": 0}, {"id": "c", "x": 40, "y": 80}],
+                        "edges": [{"id": "ab", "from": "a", "to": "b"}, {"id": "bc", "from": "b", "to": "c"}, {"id": "ca", "from": "c", "to": "a"}],
+                        "fillRule": "nonzero"
+                    },
+                    "strokes": [{
+                        "paint": {"kind": "solid", "color": "#000000"},
+                        "width": 2, "cap": "butt", "endMarker": "arrow"
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let vector = reopened.nodes.values().find(|node| node.kind == "vector").expect("vector node");
+        assert_eq!(vector.strokes[0].end_marker, crate::stroke::Marker::Arrow);
+        assert_eq!(vector.strokes[0].start_marker, crate::stroke::Marker::None);
+    }
+
+    #[test]
+    fn markers_with_a_round_cap_on_both_ends_stay_fail_closed() {
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 40,
+            "id": "markers-conflict",
+            "name": "Marker conflict",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["v"]}],
+            "nodes": {
+                "v": {
+                    "id": "v", "kind": "vector", "width": 120, "height": 80,
+                    "network": {
+                        "vertices": [{"id": "v0", "x": 0, "y": 0}, {"id": "v1", "x": 120, "y": 80}],
+                        "edges": [{"id": "e0", "from": "v0", "to": "v1"}],
+                        "fillRule": "evenodd"
+                    },
+                    "strokes": [{
+                        "paint": {"kind": "solid", "color": "#000000"},
+                        "width": 2, "cap": "round",
+                        "startMarker": "arrow", "endMarker": "circle"
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let error = crate::fig::export_fig(&doc).expect_err("round cap cannot carry two markers");
+        assert!(format!("{error:?}").contains("round or square"), "{error:?}");
+    }

@@ -19,7 +19,7 @@ export async function writeDesktopFixture(core) {
   const suffix = process.platform === 'win32' ? '.exe' : ''
   const files = [
     'main.mjs', 'preload.cjs',
-    'renderer/index.html', 'renderer/prototype.html', 'renderer/kernel/design_kernel_bg.wasm',
+    'renderer/index.html', 'renderer/prototype.html', 'renderer/assistant.html', 'renderer/kernel/design_kernel_bg.wasm',
     'renderer/fonts/NotoSansSC.ttf', 'fonts/NotoSansSC.ttf', 'fonts/OFL.txt', 'fonts/source.json',
     'sidecar/futureox-design-desktop-backend' + suffix, 'bin/design-prepare' + suffix,
     'bin/design-render' + suffix, 'bin/futureox-design-agent' + suffix,

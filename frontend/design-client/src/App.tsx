@@ -203,6 +203,8 @@ import {
   localList,
   localSelect,
   localTrash,
+  localPurge,
+  localEmptyTrash,
   localSave,
   SaveCoordinator,
   type LocalRecord,
@@ -2500,6 +2502,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const fileSource = localHomeSource(desktopSession, {
     list: localList,
+    listDeleted: async () => (await localList()).filter(entry => entry.deleted),
+    ops: {
+      purge: async (id, revision) => {
+        const entry = (await localList()).find(item => item.id === id)
+        if (!entry || entry.revision !== revision || !entry.deleted) return false
+        return localPurge(id)
+      },
+      emptyTrash: async () => {
+        const result = await localEmptyTrash()
+        return { purged: result.documents.length, reclaimedBytes: 0 }
+      },
+    },
     open: async id => {
       if (!ready || switching || editor.interactionActive || !commitPendingEdits(editor)) return false
       const request = fileImports.begin(editor)
@@ -2514,7 +2528,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   })
   async function readHomeDocument(entry: HomeEntry) {
     const current = editor.authoredDocument
-    if (current.id === entry.id && (!desktopSession || !desktopSession.dirty && desktopSession.status.revision === entry.revision)) return current
+    // A dirty current document is the freshest Home export even before its
+    // autosave lands; reading the SQLite head here exported the stale row.
+    if (current.id === entry.id && (!desktopSession || desktopSession.status.revision === entry.revision)) {
+      commitPendingEdits(editor)
+      return editor.authoredDocument
+    }
     if (desktopSession) {
       const peeked = await desktopSession.peekWorkspaceDocument(entry.id)
       return peeked?.revision === entry.revision ? peeked.document : undefined

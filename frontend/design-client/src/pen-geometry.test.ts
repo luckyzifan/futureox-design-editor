@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { changeCurveModes, constrainToAngles, deleteAndHealVertex, dragBezierHandle, mirrorAcross, penHandleMove, penPointerDown, popPenPoint, toggleAnchorSmoothing, type PenDraft } from './pen-geometry'
+import { changeCurveModes, constrainToAngles, deleteAndHealVertex, dragBezierHandle, mirrorAcross, penHandleMove, penPointerDown, popPenPoint, recordPenStep, redoPenDraft, toggleAnchorSmoothing, translatePenAnchor, undoPenDraft, type PenDraft } from './pen-geometry'
 import type { Network } from './model'
 
 const empty = (): PenDraft => ({ network: { vertices: [], edges: [], fillRule: 'evenodd' }, last: null, first: null })
@@ -167,4 +167,60 @@ test('#2618 double-click toggles a corner anchor to mirrored handles and back', 
   expect(toggleAnchorSmoothing(network, 'b')).toBe(true)
   expect(network.edges.every(edge => !edge.c1 && !edge.c2)).toBe(true)
   expect(network.curveModes?.b).toBe('straight')
+})
+
+test('drawing-time undo uses a draft snapshot stack and never eats the authored base', () => {
+  const base = empty()
+  const first = recordPenStep(base, penPointerDown(base, { x: 0, y: 0 }, false, 8).draft)
+  const second = recordPenStep(first, penPointerDown(first, { x: 100, y: 0 }, false, 8).draft)
+  const curved = penHandleMove(second, second.last!, { x: 100, y: 0 }, { x: 140, y: 30 }, false, false, 2)
+  const third = recordPenStep(second, penPointerDown(curved, { x: 150, y: 90 }, false, 8).draft)
+  expect(third.network.vertices).toHaveLength(3)
+  expect(third.network.edges).toHaveLength(2)
+
+  const backToSecond = undoPenDraft(third)!
+  expect(backToSecond.network.vertices).toHaveLength(2)
+  expect(backToSecond.network.edges).toHaveLength(1)
+  expect(backToSecond.last).toBe(second.last)
+  const backToFirst = undoPenDraft(backToSecond)!
+  expect(backToFirst.network.vertices).toHaveLength(1)
+  const backToBase = undoPenDraft(backToFirst)!
+  expect(backToBase.network.vertices).toHaveLength(0)
+  expect(undoPenDraft(backToBase)).toBeNull()
+
+  const replayed = redoPenDraft(redoPenDraft(redoPenDraft(backToBase)!)!)!
+  expect(replayed.network.vertices).toHaveLength(3)
+  expect(replayed.network.edges).toHaveLength(2)
+  expect(replayed.network.edges[0].c2).toEqual({ x: 60, y: -30 })
+  expect(replayed.network.edges[1].c1).toEqual({ x: 140, y: 30 })
+})
+
+test('a draft undo after adding a curve restores the exact authored handle', () => {
+  let draft = empty()
+  draft = recordPenStep(draft, penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft)
+  draft = recordPenStep(draft, penPointerDown(draft, { x: 100, y: 0 }, false, 8).draft)
+  // A separate handle gesture starts by pressing the anchor again, which is
+  // the draft state its undo must restore.
+  const anchored = recordPenStep(draft, penPointerDown(draft, { x: 100, y: 0 }, false, 8).draft)
+  const curved = penHandleMove(anchored, anchored.last!, { x: 100, y: 0 }, { x: 140, y: 50 }, false, false, 2)
+  expect(curved.outgoing).toEqual({ x: 140, y: 50 })
+  expect(curved.network.edges[0].c2).toEqual({ x: 60, y: -50 })
+  const undone = undoPenDraft(curved)!
+  expect(undone.outgoing).toBeUndefined()
+  expect(undone.network.edges[0].c2).toBeUndefined()
+  expect(undone.network.vertices).toHaveLength(2)
+})
+
+test('Space translates a pen anchor and both incident handles rigidly', () => {
+  let draft = empty()
+  draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft
+  draft = penPointerDown(draft, { x: 100, y: 0 }, false, 8).draft
+  draft = penHandleMove(draft, draft.last!, { x: 100, y: 0 }, { x: 140, y: 40 }, false, false, 2)
+  const moved = translatePenAnchor(draft, draft.last!, { x: 10, y: -5 })
+  const vertex = moved.network.vertices.find(v => v.id === draft.last)!
+  expect(vertex).toMatchObject({ x: 110, y: -5 })
+  expect(moved.network.edges[0].c2).toEqual({ x: 70, y: -45 })
+  expect(moved.network.edges[0].c1).toBeUndefined()
+  expect(moved.outgoing).toEqual({ x: 150, y: 35 })
+  expect(translatePenAnchor(moved, draft.last!, { x: 0, y: 0 })).toBe(moved)
 })

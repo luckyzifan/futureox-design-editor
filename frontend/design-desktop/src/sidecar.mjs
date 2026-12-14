@@ -29,6 +29,7 @@ const responseReservations = new Map([
   ['workspace.duplicateRevision', DOCUMENT_TRANSFER_BYTES],
   ['workspace.observe', 16 * 1024 * 1024],
   ['workspace.list', 8 * 1024 * 1024],
+  ['workspace.emptyTrash', 2 * 1024 * 1024],
   ['fonts.list', 1024 * 1024],
   ['fonts.read', 32 * 1024 * 1024],
   ['workspace.revisions', 2 * 1024 * 1024],
@@ -37,7 +38,7 @@ const responseReservations = new Map([
   ['plugin.storage.read', 8 * 1024 * 1024 + 64 * 1024],
 ])
 const responseReservation = (method) => responseReservations.get(method) || 4096
-const writeMethods = new Set(['automation.config.set', 'automation.audit.append', 'automation.task.put', 'sketch.session.resizeLegacyContainer', 'sketch.session.setTextOverride', 'sketch.session.setLeafFrame', 'sketch.session.saveAs', 'sketch.session.undo', 'sketch.session.redo', 'sketch.session.open', 'sketch.session.rename', 'sketch.session.close', 'save', 'recovery.write', 'recovery.remove', 'catalog.register', 'catalog.scan', 'workspace.commit', 'workspace.trash', 'workspace.restore', 'workspace.labelRevision', 'workspace.createMilestone', 'workspace.duplicateRevision'])
+const writeMethods = new Set(['automation.config.set', 'automation.audit.append', 'automation.task.put', 'sketch.session.resizeLegacyContainer', 'sketch.session.setTextOverride', 'sketch.session.setLeafFrame', 'sketch.session.saveAs', 'sketch.session.undo', 'sketch.session.redo', 'sketch.session.open', 'sketch.session.rename', 'sketch.session.close', 'save', 'recovery.write', 'recovery.remove', 'catalog.register', 'catalog.scan', 'workspace.commit', 'workspace.trash', 'workspace.purge', 'workspace.emptyTrash', 'workspace.restore', 'workspace.labelRevision', 'workspace.createMilestone', 'workspace.duplicateRevision'])
 writeMethods.add('plugin.storage.write')
 
 for(const method of ['large.open','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo','large.export'])writeMethods.add(method)

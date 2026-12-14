@@ -149,7 +149,7 @@ import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
-import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
@@ -2279,7 +2279,33 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         if (source)
           editor.update([p.id], (n) => {
             n.kind = 'vector'
-            n.network = structuredClone(p.network)
+            let network = structuredClone(p.network)
+            // Continuing an existing vector may branch or extend beyond its
+            // authored box. Grow/shift the local box while keeping the world
+            // geometry fixed; previously the box and translation never moved.
+            const probe = node('vector', 0, 0, 1, 1)
+            probe.network = structuredClone(network)
+            const boundsNow = kernelBounds(probe) || bounds(network.vertices)
+            const minX = Math.min(0, boundsNow.x)
+            const minY = Math.min(0, boundsNow.y)
+            const maxX = Math.max(n.width, boundsNow.x + boundsNow.width)
+            const maxY = Math.max(n.height, boundsNow.y + boundsNow.height)
+            const eps = 1e-6
+            if (minX < -eps || minY < -eps || maxX > n.width + eps || maxY > n.height + eps) {
+              const shift = { x: -minX, y: -minY }
+              for (const vertex of network.vertices) {
+                vertex.x += shift.x
+                vertex.y += shift.y
+              }
+              for (const edge of network.edges) {
+                for (const control of [edge.c1, edge.c2])
+                  if (control) { control.x += shift.x; control.y += shift.y }
+              }
+              n.transform = multiply(n.transform, translate(minX, minY))
+              n.width = Math.max(0.01, maxX - minX)
+              n.height = Math.max(0.01, maxY - minY)
+            }
+            n.network = network
             delete n.vectorGeometry
             delete n.arc
             delete n.cornerRadius
@@ -2687,7 +2713,8 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         if (e.key !== 'Escape' && e.code !== 'Space') return
       }
       if ((drag.current || pencil.current) && !['Escape', 'Shift', 'Alt'].includes(e.key) && e.code !== 'Space' &&
-          !(pencil.current && mod && e.key.toLowerCase() === 'z')) {
+          !(pencil.current && mod && e.key.toLowerCase() === 'z') &&
+          !(penRef.current && mod && e.key.toLowerCase() === 'z')) {
         e.preventDefault()
         return
       }
@@ -2897,13 +2924,16 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         if (editor.selectSibling(e.shiftKey ? -1 : 1) || hasSelection) e.preventDefault()
         return
       }
-      if (penRef.current && mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      if (penRef.current && mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
-        const next = popPenPoint(penRef.current)
-        if (!next.network.vertices.length) { penRef.current = null; setPen(null) }
-        else { penRef.current = next; setPen(next) }
         if (drag.current?.kind === 'vertex' && !drag.current.node) drag.current = null
-        pendingEditsChanged(editor)
+        const next = e.shiftKey ? redoPenDraft(penRef.current) : undoPenDraft(penRef.current)
+        if (next) {
+          // Keep the empty draft alive so ⌘⇧Z can replay the first point.
+          penRef.current = next
+          setPen(next)
+          pendingEditsChanged(editor)
+        }
         return
       }
       // Open command search before any pen commit. The chord itself must not edit the document.
@@ -3588,7 +3618,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         pendingEditsChanged(editor)
         return
       }
-      const next: Pen = { ...draft, ...placed.draft }
+      const next: Pen = recordPenStep(draft, { ...draft, ...placed.draft })
       setPen(next)
       penRef.current = next
       pendingEditsChanged(editor)
@@ -3607,6 +3637,9 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
         matrices: {},
         box: emptyBox,
         vertex: placed.dragVertex,
+        // Space pressed mid-gesture translates the anchor by whole pointer
+        // deltas; the last local sample is the delta origin.
+        pointer: local,
         originSelection: [],
       }
       beginDragTrace(drag.current, e)
@@ -4696,9 +4729,31 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       const pen = penRef.current
       const matrix = pen.id ? worldMatrix(editor.state.doc, pen.id) : identity()
       let local = pen.id ? apply(inverse(matrix), p) : p
+      if (space.current) {
+        // Figma/Sketch: hold Space while dragging a handle to move the anchor
+        // instead. Handles travel rigidly with the point. The pointer delta is
+        // accumulated in local units, so rotated/scaled frames stay exact.
+        const previous = d.pointer ?? local
+        const delta = { x: local.x - previous.x, y: local.y - previous.y }
+        d.pointer = local
+        if (d.vertex && (delta.x !== 0 || delta.y !== 0)) {
+          const moved = translatePenAnchor(pen, d.vertex, delta)
+          if (moved !== pen) {
+            d.start = { x: d.start.x + delta.x, y: d.start.y + delta.y }
+            setPen(moved)
+            penRef.current = moved
+          }
+        }
+        rememberPenKeys(e.shiftKey, e.altKey)
+        return
+      }
       const vertex = pen.network.vertices.find(item => item.id === d.vertex)
       if (e.shiftKey && vertex) local = apply(inverse(matrix), constrainToAngles(apply(matrix, vertex), p))
-      const next = penHandleMove(pen, d.vertex!, d.start, local, e.altKey, false, 2 / zoom)
+      // Releasing Alt inside the same gesture must not re-mirror the handle
+      // that Alt just broke.
+      if (e.altKey) d.penAltBreak = true
+      const next = penHandleMove(pen, d.vertex!, d.start, local, e.altKey || !!d.penAltBreak, false, 2 / zoom)
+      d.pointer = local
       if (next !== pen) { setPen(next); penRef.current = next }
       rememberPenKeys(e.shiftKey, e.altKey)
       return
@@ -5787,7 +5842,7 @@ export const Canvas = memo(function Canvas({ editor, checkVisual, vectorToolbarD
       className={`canvas canvas-${state.tool}${state.tool==='zoom'&&measureKeys.alt?' canvas-zoom-out':''}${(ownedDrag?.duplicating ||
         (measureKeys.alt && state.tool === 'select' && !spaceHeld && !ownedDrag?.moveFromAnywhere &&
           (!drag.current || drag.current.kind === 'move') &&
-          !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
+          !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld && !pen ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
       data-testid="canvas" data-pen-affordance={affordance || undefined} aria-busy={state.busy}
       data-design-check-preview={!!checkPreview && checkPreview === presented?.document || undefined}
       data-document-id={state.doc.id}

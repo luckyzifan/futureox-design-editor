@@ -523,7 +523,7 @@ async fn version_five_resource_migration_preserves_receipts_and_admits_resources
             .fetch_one(&mut conn)
             .await
             .unwrap(),
-        6
+        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
     );
     assert!(
         sqlx::query("PRAGMA foreign_key_check")

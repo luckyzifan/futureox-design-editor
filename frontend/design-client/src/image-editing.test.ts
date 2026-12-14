@@ -24,7 +24,7 @@ import {
   resizeCropBounds,
   updateImageAdjustField,
 } from './image-editing'
-import { allParents } from './geometry'
+import { allParents, worldMatrix } from './geometry'
 import { boxFromPoints } from './ImageCropAndPlaceOverlay'
 import { panImageTransform } from './image-crop'
 
@@ -233,6 +233,41 @@ describe('image-editing (#1927)', () => {
     expect(editor.state.doc.nodes[frame.id].fills).toEqual([{ ...boardFill }])
     editor.undo(); editor.undo()
     expect(editor.state.doc).toEqual(before)
+  })
+
+  test('placing into a rotated or flipped frame keeps the image in frame-local axes', () => {
+    const transforms: Array<[number, number, number, number, number, number]> = [
+      [Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, 260, 40],
+      [-1, 0, 0, 1, 520, 0],
+    ]
+    for (const transform of transforms) {
+      const doc = blank('place-in-posed-frame')
+      const frame = node('frame', 0, 0, 240, 160)
+      frame.transform = [...transform]
+      doc.nodes[frame.id] = frame
+      doc.pages[0].children = [frame.id]
+      const editor = new Editor(doc)
+      editors.push(editor)
+      const centre = { x: frame.transform[0] * 120 + frame.transform[2] * 80 + frame.transform[4],
+        y: frame.transform[1] * 120 + frame.transform[3] * 80 + frame.transform[5] }
+      const id = placeImageInRect(editor, { uri: PNG_1X1, width: 160, height: 80, name: 'posed.png' },
+        { x: centre.x - 50, y: centre.y - 25, width: 100, height: 50 })!
+      expect(id).toBeTruthy()
+      expect(allParents(editor.state.doc).get(id)).toBe(frame.id)
+      const placed = editor.state.doc.nodes[id]
+      // No counter-rotation or mirror was baked into the child.
+      expect(placed.transform[1]).toBe(0)
+      expect(placed.transform[2]).toBe(0)
+      expect(placed.transform[0] * placed.transform[3] - placed.transform[1] * placed.transform[2]).toBeGreaterThan(0)
+      expect(placed.width).toBeCloseTo(100, 6)
+      expect(placed.height).toBeCloseTo(50, 6)
+      const world = worldMatrix(editor.state.doc, id)
+      // The placed image still covers the world point the user dropped on.
+      expect(world[0] * placed.width / 2 + world[2] * placed.height / 2 + world[4]).toBeCloseTo(centre.x, 6)
+      expect(world[1] * placed.width / 2 + world[3] * placed.height / 2 + world[5]).toBeCloseTo(centre.y, 6)
+      editor.undo()
+      expect(editor.state.doc.nodes[frame.id].children).toEqual([])
+    }
   })
 
   test('drag placement keeps the source aspect ratio and a modifier frees it', () => {
