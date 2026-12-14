@@ -861,23 +861,27 @@ export class Editor {
   /** Committed camera for canvas children that follow every view write. The
    * identity changes with each camera commit, pan or zoom alike. */
   viewSnapshot = () => this.state.view
-  private pencilColorTuned = false
+  private pencilAppearanceTuned = false
   private applyingPencilLayout = false
   set(patch: Partial<EditorState>) {
     if (patch.pencil && !this.applyingPencilLayout && this.pencilAppearanceEdited(this.state.pencil, patch.pencil))
-      this.pencilColorTuned = true
+      this.pencilAppearanceTuned = true
     this.setState(patch)
   }
   private pencilAppearanceEdited(previous: PencilSettings, next: PencilSettings) {
-    return previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
+    return previous.width !== next.width ||
+      previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
   }
-  /** Untouched pencil color follows the layout. A hand-set or sampled color stays. */
+  /** Untouched pencil width and color follow the layout. A hand-set or sampled
+   * appearance stays, including the width after the user edits only color. */
   applyPencilLayout(uiMode: 'figma' | 'sketch') {
-    if (this.disposed || this.pencilColorTuned) return
+    if (this.disposed || this.pencilAppearanceTuned) return
     const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : '#000000'
-    if (this.state.pencil.color.toLowerCase() === color.toLowerCase()) return
+    // Figma's pencil is a round 3px black stroke; Sketch keeps its 1px pencil.
+    const width = uiMode === 'sketch' ? 1 : 3
+    if (this.state.pencil.color.toLowerCase() === color.toLowerCase() && this.state.pencil.width === width) return
     this.applyingPencilLayout = true
-    try { this.set({ pencil: { ...this.state.pencil, color } }) }
+    try { this.set({ pencil: { ...this.state.pencil, color, width } }) }
     finally { this.applyingPencilLayout = false }
   }
   /** Only accepted commit publications opt into this notification-error channel.
