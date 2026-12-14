@@ -43,6 +43,7 @@ import {
 import {
   compactLlmMessages,
   estimateMessageTokens,
+  hasExternalMcpTaint,
   runDesignJuryCritique,
   runStreamingAgentTurn,
   sanitizeLlmMessages,
@@ -149,6 +150,8 @@ type QueuedMessage = {
   text: string
   pageId: string
   images?: ToolExecutionImage[]
+  selection: string[]
+  skillNote?: string
 }
 
 type SavedSession = {
@@ -160,6 +163,8 @@ type SavedSession = {
   updatedAt: number
   /** Conversations are scoped to the file they were started in. */
   documentId: string
+  /** True once this conversation received untrusted external MCP tool output. */
+  sessionTainted?: boolean
 }
 
 type EditDraft = {
@@ -309,6 +314,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
   const session = useRef(`page-${crypto.randomUUID()}`)
   const llmMessages = useRef<LlmMessage[]>([])
+  const sessionAutoApprovedRef = useRef(false)
+  const sessionTaintedRef = useRef(false)
   const gateRef = useRef(new DesignToolGate())
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -456,14 +463,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const persistCurrentSession = useCallback((nextRows: Row[], nextUsage: StreamUsage, documentId = editor.state.doc.id) => {
     if (!nextRows.length) return
     const firstUser = nextRows.find(r => r.role === 'user')?.text || '设计对话'
+    const cleanMessages = sanitizeLlmMessages(llmMessages.current)
     const entry: SavedSession = {
       id: session.current,
       title: firstUser.slice(0, 28),
       rows: nextRows,
-      llmMessages: llmMessages.current,
+      llmMessages: cleanMessages,
       usage: nextUsage,
       updatedAt: Date.now(),
       documentId,
+      ...(sessionTaintedRef.current || hasExternalMcpTaint(cleanMessages) ? { sessionTainted: true } : {}),
     }
     commitSavedSessions([entry, ...savedSessionsRef.current.filter(s => s.id !== entry.id)])
   }, [commitSavedSessions, editor])
@@ -494,8 +503,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const restored = savedSessionsRef.current
       .filter(item => item.documentId === documentId)
       .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    const restoredMessages = sanitizeLlmMessages(restored?.llmMessages ?? [])
     session.current = restored?.id ?? `page-${crypto.randomUUID()}`
-    llmMessages.current = restored?.llmMessages ?? []
+    llmMessages.current = restoredMessages
+    sessionAutoApprovedRef.current = false
+    sessionTaintedRef.current = Boolean(restored?.sessionTainted) || hasExternalMcpTaint(restoredMessages)
     setRows(restored?.rows ?? [])
     setSessionUsage(restored?.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setInput(docDrafts.current.get(documentId) ?? '')
@@ -677,6 +689,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     session.current = `page-${crypto.randomUUID()}`
     history.current = []
     llmMessages.current = []
+    sessionAutoApprovedRef.current = false
+    sessionTaintedRef.current = false
     gateRef.current.reset()
     setRows([])
     setInput('')
@@ -873,10 +887,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           providerId: activeProvider?.id,
           model: activeModel || undefined,
           targetPageId: page.id,
-          priorMessages: llmMessages.current,
+          priorMessages: sanitizeLlmMessages(llmMessages.current),
           bridge,
           gate: gateRef.current,
           permissionMode,
+          sessionAutoApproved: sessionAutoApprovedRef.current,
+          sessionTainted: sessionTaintedRef.current,
           useKnowledgeBase,
           autoCompactTokens,
           signal: controller.signal,
@@ -928,7 +944,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           },
         })
         if (ticket !== generation.current) return true
-        llmMessages.current = juryResult.messages
+        llmMessages.current = sanitizeLlmMessages(juryResult.messages)
+        if (juryResult.sessionAutoApproved !== undefined) sessionAutoApprovedRef.current = juryResult.sessionAutoApproved
+        if (juryResult.sessionTainted || hasExternalMcpTaint(llmMessages.current)) sessionTaintedRef.current = true
         const nextUsage: StreamUsage = {
           inputTokens: sessionUsage.inputTokens + juryResult.usage.inputTokens,
           outputTokens: sessionUsage.outputTokens + juryResult.usage.outputTokens,
@@ -1184,7 +1202,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const send = useCallback(async (
     message: string,
     pageId = target,
-    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[]; editCut?: { rows: Row[]; llmMessages: LlmMessage[] }; selection?: readonly string[] },
+    options?: {
+      useLocalRules?: boolean
+      images?: ToolExecutionImage[]
+      editCut?: { rows: Row[]; llmMessages: LlmMessage[] }
+      selection?: readonly string[]
+      skillNote?: string
+    },
   ) => {
     const text = message.trim()
     if (!text) return
@@ -1193,9 +1217,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (busy) {
       if (text.startsWith('/')) return
       const queuedImages = options?.images ?? [...attachments]
-      setPendingQueue(prev => [...prev, { id: `q-${crypto.randomUUID()}`, text, pageId, ...(queuedImages.length ? { images: queuedImages } : {}) }])
+      const queuedSelection = (options?.selection ?? editor.state.selection).slice()
+      const queuedSkillNote = options?.skillNote ?? (activeSkillNote || undefined)
+      setPendingQueue(prev => [
+        ...prev,
+        {
+          id: `q-${crypto.randomUUID()}`,
+          text,
+          pageId,
+          selection: queuedSelection,
+          ...(queuedImages.length ? { images: queuedImages } : {}),
+          ...(queuedSkillNote ? { skillNote: queuedSkillNote } : {}),
+        },
+      ])
       setInput('')
       setAttachments([])
+      if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
       return
     }
 
@@ -1220,7 +1257,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const ticket = generation.current
     const sessionId = session.current
     const pendingImages = options?.images ?? [...attachments]
-    const skillPrefix = activeSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${activeSkillNote}"]\n` : ''
+    const effectiveSkillNote = options?.skillNote ?? activeSkillNote
+    const skillPrefix = effectiveSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${effectiveSkillNote}"]\n` : ''
     const referencedIds = parseLayerRefs(text).map(ref => ref.id)
     const layerContext = buildLayerContextBlock(editor.state.doc, options?.selection ?? editor.state.selection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
@@ -1228,7 +1266,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const editCut = options?.editCut
 
     if (editCut) {
-      llmMessages.current = editCut.llmMessages
+      const cutMessages = sanitizeLlmMessages(editCut.llmMessages)
+      llmMessages.current = cutMessages
+      sessionTaintedRef.current = hasExternalMcpTaint(cutMessages)
       setEditingDraft(null)
     }
     pageDrafts.current.delete(pageId)
@@ -1241,7 +1281,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setCursorPos(0)
     setAttachments([])
     setTurnChangeIds([])
-    if (activeSkillNote) setActiveSkillNote('')
+    if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
 
     // Streaming live-MCP path for configured models
     if (canUseStreamingMcp(options?.useLocalRules)) {
@@ -1270,12 +1310,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           providerId: activeProvider?.id,
           model: activeModel || undefined,
           targetPageId: pageId,
-          priorMessages: llmMessages.current,
+          priorMessages: sanitizeLlmMessages(llmMessages.current),
           userMessage: effectiveMessage,
           images: pendingImages,
           bridge,
           gate: gateRef.current,
           permissionMode,
+          sessionAutoApproved: sessionAutoApprovedRef.current,
+          sessionTainted: sessionTaintedRef.current,
           useKnowledgeBase,
           autoCompactTokens,
           signal: controller.signal,
@@ -1347,7 +1389,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         })
 
         if (ticket !== generation.current) return
-        llmMessages.current = result.messages
+        llmMessages.current = sanitizeLlmMessages(result.messages)
+        if (result.sessionAutoApproved !== undefined) sessionAutoApprovedRef.current = result.sessionAutoApproved
+        if (result.sessionTainted || hasExternalMcpTaint(llmMessages.current)) sessionTaintedRef.current = true
         history.current = [...history.current, text].slice(-12)
 
         const nextUsage: StreamUsage = {
@@ -1562,7 +1606,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (busy || pendingQueue.length === 0) return
     const [next, ...rest] = pendingQueue
     setPendingQueue(rest)
-    void send(next.text, next.pageId, { images: next.images })
+    void send(next.text, next.pageId, {
+      images: next.images,
+      selection: next.selection,
+      ...(next.skillNote ? { skillNote: next.skillNote } : {}),
+    })
   }, [busy, pendingQueue, send])
 
   const appliedTarget = useRef<AgentTargetDetail | null>(null)
@@ -1599,9 +1647,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
   const loadSession = (saved: SavedSession) => {
     if (busy || saved.documentId !== editor.state.doc.id) return
+    const restoredMessages = sanitizeLlmMessages(saved.llmMessages || [])
     generation.current += 1
     session.current = saved.id
-    llmMessages.current = saved.llmMessages || []
+    llmMessages.current = restoredMessages
+    sessionAutoApprovedRef.current = false
+    sessionTaintedRef.current = Boolean(saved.sessionTainted) || hasExternalMcpTaint(restoredMessages)
     setRows(saved.rows || [])
     setSessionUsage(saved.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setError('')
@@ -1707,7 +1758,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         seenUsers += 1
       }
     }
-    llmMessages.current = llmMessages.current.slice(0, cutIdx)
+    const cutMessages = sanitizeLlmMessages(llmMessages.current.slice(0, cutIdx))
+    llmMessages.current = cutMessages
+    sessionTaintedRef.current = hasExternalMcpTaint(cutMessages)
     setRows(keptRows)
     void send(promptText)
   }
@@ -1724,7 +1777,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (seen > userCount) { cutIdx = i; break }
       }
     }
-    const forkedMessages = llmMessages.current.slice(0, cutIdx)
+    const forkedMessages = sanitizeLlmMessages(llmMessages.current.slice(0, cutIdx))
+    const forkedTainted = hasExternalMcpTaint(forkedMessages)
     const forkedId = `fork-${crypto.randomUUID()}`
     const firstUser = slicedRows.find(r => r.role === 'user')?.text || '设计分支'
     const forked: SavedSession = {
@@ -1735,9 +1789,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       usage: { ...sessionUsage },
       updatedAt: Date.now(),
       documentId: editor.state.doc.id,
+      ...(forkedTainted ? { sessionTainted: true } : {}),
     }
     session.current = forkedId
     llmMessages.current = forkedMessages
+    sessionAutoApprovedRef.current = false
+    sessionTaintedRef.current = forkedTainted
     setRows(slicedRows)
     setEditingDraft(null)
     commitSavedSessions([forked, ...savedSessionsRef.current.filter(item => item.id !== forked.id)])
@@ -2133,23 +2190,33 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </article>
           ))}
 
-          {pendingQueue.map(item => (
-            <div key={item.id} className="nomi-pending" aria-label="已排队消息">
-              <div className="nomi-pending-bubble">
-                <span>{item.text}</span>
-                <span className="nomi-pending-meta">
-                  已排队
-                  <button
-                    type="button"
-                    className="nomi-pending-cancel"
-                    onClick={() => setPendingQueue(prev => prev.filter(q => q.id !== item.id))}
-                  >
-                    取消
-                  </button>
-                </span>
+          {pendingQueue.map(item => {
+            const queuedLayerNames = item.selection
+              .map(id => snapshot.doc.nodes[id]?.name || id)
+              .filter(Boolean)
+            return (
+              <div key={item.id} className="nomi-pending" aria-label="已排队消息">
+                <div className="nomi-pending-bubble">
+                  <span>{item.text}</span>
+                  <span className="nomi-pending-meta">
+                    {queuedLayerNames.length > 0 && (
+                      <span className="nomi-pending-selection" data-queued-selection={item.selection.join(',')}>
+                        {queuedLayerNames.slice(0, 2).join('、')}{queuedLayerNames.length > 2 ? ` +${queuedLayerNames.length - 2}` : ''}
+                      </span>
+                    )}
+                    已排队
+                    <button
+                      type="button"
+                      className="nomi-pending-cancel"
+                      onClick={() => setPendingQueue(prev => prev.filter(q => q.id !== item.id))}
+                    >
+                      取消
+                    </button>
+                  </span>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
 
           {pendingPermission && (
             <PermissionCard prompt={pendingPermission} onDecide={handlePermissionDecision} />

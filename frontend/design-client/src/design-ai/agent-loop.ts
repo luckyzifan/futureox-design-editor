@@ -69,10 +69,12 @@ export function sanitizeLlmMessages(messages: LlmMessage[]): LlmMessage[] {
     if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
       const callIds = new Set(msg.toolCalls.map(tc => tc.id))
       const toolReplies: LlmMessage[] = []
+      const seenReplyIds = new Set<string>()
       let j = i + 1
       while (j < messages.length && messages[j]?.role === 'tool') {
         const reply = messages[j]
-        if (!reply.toolCallId || callIds.has(reply.toolCallId)) {
+        if (reply.toolCallId && callIds.has(reply.toolCallId) && !seenReplyIds.has(reply.toolCallId)) {
+          seenReplyIds.add(reply.toolCallId)
           toolReplies.push(reply)
         }
         j += 1
@@ -208,6 +210,45 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   }
 }
 
+/**
+ * Detects whether prior conversation messages contain untrusted output from an
+ * external MCP server (`mcp__*` tool results or a compacted summary referencing
+ * one), ignoring calls that were blocked locally before execution.
+ */
+export function hasExternalMcpTaint(
+  messages: LlmMessage[],
+  bridge?: Pick<DesignMcpBridge, 'findTool'>,
+): boolean {
+  const callNameById = new Map<string, string>()
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue
+    if (msg.role === 'assistant' && Array.isArray(msg.toolCalls)) {
+      for (const tc of msg.toolCalls) {
+        if (tc.id && tc.name) callNameById.set(tc.id, tc.name)
+      }
+    } else if (msg.role === 'tool') {
+      const name = msg.toolName || (msg.toolCallId ? callNameById.get(msg.toolCallId) : undefined) || ''
+      const isExternal = name.startsWith('mcp__') || (name ? bridge?.findTool(name)?.source === 'external-mcp' : false)
+      if (!isExternal) continue
+      let locallyBlocked = false
+      try {
+        const parsed = JSON.parse(msg.content) as { ok?: unknown; denied?: unknown; cancelled?: unknown }
+        if (parsed && parsed.ok === false && (parsed.denied === true || parsed.cancelled === true)) {
+          locallyBlocked = true
+        }
+      } catch {}
+      if (!locallyBlocked) return true
+    } else if (
+      msg.role === 'user' &&
+      msg.content.startsWith('[上下文已自动压缩') &&
+      /\bmcp__[a-zA-Z0-9_-]+__/.test(msg.content)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export interface StreamUsage {
   inputTokens: number
   outputTokens: number
@@ -239,6 +280,8 @@ export interface PermissionPrompt {
   arguments: Record<string, unknown>
   reason: string
   expiresAt: number
+  /** False for external MCP calls and tainted sessions where "Allow for this session" is disallowed. */
+  allowSession?: boolean
 }
 
 export interface LlmMessage {
@@ -283,6 +326,8 @@ export interface AgentLoopResult {
   redactedCount?: number
   changes: DesignChangeItem[]
   critique?: ParsedPanelistOutput
+  sessionAutoApproved?: boolean
+  sessionTainted?: boolean
   cancelled?: boolean
   error?: { code: string; status?: number; message: string }
 }
@@ -492,6 +537,7 @@ export async function runStreamingAgentTurn(opts: {
   gate: DesignToolGate
   permissionMode: PermissionMode
   sessionAutoApproved?: boolean
+  sessionTainted?: boolean
   useKnowledgeBase?: boolean
   autoCompactTokens?: number
   signal: AbortSignal
@@ -513,8 +559,9 @@ export async function runStreamingAgentTurn(opts: {
   await bridge.refreshContextCaches(opts.userMessage, Boolean(opts.useKnowledgeBase))
   gate.unlockFromText(opts.userMessage)
 
+  const cleanPrior = sanitizeLlmMessages(opts.priorMessages)
   let messages: LlmMessage[] = [
-    ...opts.priorMessages,
+    ...cleanPrior,
     {
       role: 'user',
       content: opts.userMessage,
@@ -523,7 +570,7 @@ export async function runStreamingAgentTurn(opts: {
   ]
 
   let sessionApproved = Boolean(opts.sessionAutoApproved)
-  let sessionTainted = false
+  let sessionTainted = Boolean(opts.sessionTainted) || hasExternalMcpTaint(cleanPrior, bridge)
   const allTools: AgentToolRecord[] = []
   const allChanges: DesignChangeItem[] = []
   let combinedText = ''
@@ -537,7 +584,22 @@ export async function runStreamingAgentTurn(opts: {
 
   for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
     if (signal.aborted) {
-      return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, fallbackFrom, redactedCount, changes: allChanges, cancelled: true }
+      return {
+        ok: false,
+        text: combinedText,
+        reasoning: combinedReasoning,
+        tools: allTools,
+        messages: sanitizeLlmMessages(messages),
+        usage: totalUsage,
+        provider: providerName,
+        model: modelName,
+        fallbackFrom,
+        redactedCount,
+        changes: allChanges,
+        sessionAutoApproved: sessionApproved,
+        sessionTainted,
+        cancelled: true,
+      }
     }
 
     if (compactLimit > 0 && estimateMessageTokens(messages) > compactLimit) {
@@ -550,6 +612,7 @@ export async function runStreamingAgentTurn(opts: {
 
     const activeTools = bridge.activeTools(gate)
     const system = bridge.buildSystemPrompt(targetPageId, gate)
+    const wireMessages = sanitizeLlmMessages(messages)
     const stepResult = await runSingleStreamStep(
       desktop,
       endpoint,
@@ -558,7 +621,7 @@ export async function runStreamingAgentTurn(opts: {
         ...(providerId ? { providerId } : {}),
         ...(model ? { model } : {}),
         system,
-        messages,
+        messages: wireMessages,
         tools: activeTools.map(t => ({
           name: t.name,
           description: t.description,
@@ -598,13 +661,15 @@ export async function runStreamingAgentTurn(opts: {
         text: combinedText + stepResult.text,
         reasoning: combinedReasoning + stepResult.reasoning,
         tools: allTools,
-        messages,
+        messages: sanitizeLlmMessages(messages),
         usage: totalUsage,
         provider: providerName,
         model: modelName,
         fallbackFrom,
         redactedCount,
         changes: allChanges,
+        sessionAutoApproved: sessionApproved,
+        sessionTainted,
         cancelled: error.code === 'cancelled',
         error,
       }
@@ -633,13 +698,15 @@ export async function runStreamingAgentTurn(opts: {
         text: combinedText,
         reasoning: combinedReasoning,
         tools: allTools,
-        messages,
+        messages: sanitizeLlmMessages(messages),
         usage: totalUsage,
         provider: providerName,
         model: modelName,
         fallbackFrom,
         redactedCount,
         changes: allChanges,
+        sessionAutoApproved: sessionApproved,
+        sessionTainted,
         ...(parsedCritique && parsedCritique.entries.length > 0 ? { critique: parsedCritique } : {}),
       }
     }
@@ -648,7 +715,33 @@ export async function runStreamingAgentTurn(opts: {
     let cursor = 0
     while (cursor < stepResult.toolCalls.length) {
       if (signal.aborted) {
-        return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, fallbackFrom, redactedCount, changes: allChanges, cancelled: true }
+        // Close every remaining unexecuted tool_call with a matching cancelled
+        // tool reply so subsequent turns and retries never hit HTTP 400.
+        for (let remainingIdx = cursor; remainingIdx < stepResult.toolCalls.length; remainingIdx += 1) {
+          const remaining = stepResult.toolCalls[remainingIdx]
+          messages.push({
+            role: 'tool',
+            toolCallId: remaining.id,
+            toolName: remaining.name,
+            content: JSON.stringify({ ok: false, cancelled: true }),
+          })
+        }
+        return {
+          ok: false,
+          text: combinedText,
+          reasoning: combinedReasoning,
+          tools: allTools,
+          messages: sanitizeLlmMessages(messages),
+          usage: totalUsage,
+          provider: providerName,
+          model: modelName,
+          fallbackFrom,
+          redactedCount,
+          changes: allChanges,
+          sessionAutoApproved: sessionApproved,
+          sessionTainted,
+          cancelled: true,
+        }
       }
 
       const isSafeAutoSpec = (spec: ReturnType<DesignMcpBridge['findTool']>): boolean => {
@@ -782,9 +875,19 @@ export async function runStreamingAgentTurn(opts: {
                   ? '当前会话已受外部数据影响，助手请求修改当前设计画布'
                   : '助手请求修改当前设计画布',
               expiresAt: Date.now() + 60_000,
+              allowSession: !isExternal && !sessionTainted,
             })
           } catch {
             decision = 'deny'
+          }
+          if (signal.aborted) {
+            rec.status = 'denied'
+            rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
+            rec.error = '已停止生成。'
+            rec.output = JSON.stringify({ ok: false, cancelled: true })
+            callbacks.onToolUpdate?.({ ...rec })
+            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+            continue
           }
           if (decision === 'allow-session' && !isExternal && !sessionTainted) {
             sessionApproved = true
@@ -834,13 +937,15 @@ export async function runStreamingAgentTurn(opts: {
     text: combinedText || `已完成 ${MAX_AGENT_STEPS} 步工具调用。`,
     reasoning: combinedReasoning,
     tools: allTools,
-    messages,
+    messages: sanitizeLlmMessages(messages),
     usage: totalUsage,
     provider: providerName,
     model: modelName,
     fallbackFrom,
     redactedCount,
     changes: allChanges,
+    sessionAutoApproved: sessionApproved,
+    sessionTainted,
     ...(parsedCritique && parsedCritique.entries.length > 0 ? { critique: parsedCritique } : {}),
   }
 }
@@ -870,6 +975,8 @@ export interface DesignJuryResult {
   readonly messages: LlmMessage[]
   readonly usage: StreamUsage
   readonly changes: DesignChangeItem[]
+  readonly sessionAutoApproved?: boolean
+  readonly sessionTainted?: boolean
   readonly cancelled?: boolean
   readonly error?: { code: string; status?: number; message: string }
 }
@@ -949,6 +1056,7 @@ export async function runDesignJuryCritique(opts: {
   gate: DesignToolGate
   permissionMode: PermissionMode
   sessionAutoApproved?: boolean
+  sessionTainted?: boolean
   useKnowledgeBase?: boolean
   autoCompactTokens?: number
   signal: AbortSignal
@@ -972,7 +1080,9 @@ export async function runDesignJuryCritique(opts: {
   )
   const ratchet = createCritiqueRatchet<DesignJurySnapshot>({ threshold, maxRounds })
 
-  let messages = [...opts.priorMessages]
+  let messages = sanitizeLlmMessages(opts.priorMessages)
+  let sessionAutoApproved = Boolean(opts.sessionAutoApproved)
+  let sessionTainted = Boolean(opts.sessionTainted) || hasExternalMcpTaint(messages, opts.bridge)
   const totalUsage: StreamUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
   const allChanges: DesignChangeItem[] = []
   const rounds: JuryRoundUpdate[] = []
@@ -988,9 +1098,11 @@ export async function runDesignJuryCritique(opts: {
         seeded,
         decision: ratchet.abort('interrupted'),
         rounds,
-        messages,
+        messages: sanitizeLlmMessages(messages),
         usage: totalUsage,
         changes: allChanges,
+        sessionAutoApproved,
+        sessionTainted,
         cancelled: true,
       }
     }
@@ -1031,14 +1143,17 @@ export async function runDesignJuryCritique(opts: {
       bridge: opts.bridge,
       gate: opts.gate,
       permissionMode: opts.permissionMode,
-      sessionAutoApproved: opts.sessionAutoApproved,
+      sessionAutoApproved,
+      sessionTainted,
       useKnowledgeBase: opts.useKnowledgeBase,
       autoCompactTokens: opts.autoCompactTokens,
       signal: opts.signal,
       callbacks: opts.callbacks,
     })
 
-    messages = turnResult.messages
+    messages = sanitizeLlmMessages(turnResult.messages)
+    if (turnResult.sessionAutoApproved !== undefined) sessionAutoApproved = turnResult.sessionAutoApproved
+    if (turnResult.sessionTainted || hasExternalMcpTaint(messages, opts.bridge)) sessionTainted = true
     totalUsage.inputTokens += turnResult.usage.inputTokens
     totalUsage.outputTokens += turnResult.usage.outputTokens
     totalUsage.totalTokens += turnResult.usage.totalTokens
@@ -1055,6 +1170,8 @@ export async function runDesignJuryCritique(opts: {
         messages,
         usage: totalUsage,
         changes: allChanges,
+        sessionAutoApproved,
+        sessionTainted,
         cancelled: true,
       }
     }
@@ -1069,6 +1186,8 @@ export async function runDesignJuryCritique(opts: {
         messages,
         usage: totalUsage,
         changes: allChanges,
+        sessionAutoApproved,
+        sessionTainted,
         error: turnResult.error,
       }
     }
@@ -1104,6 +1223,8 @@ export async function runDesignJuryCritique(opts: {
         messages,
         usage: totalUsage,
         changes: allChanges,
+        sessionAutoApproved,
+        sessionTainted,
       }
     }
   }
@@ -1121,5 +1242,7 @@ export async function runDesignJuryCritique(opts: {
     messages,
     usage: totalUsage,
     changes: allChanges,
+    sessionAutoApproved,
+    sessionTainted,
   }
 }

@@ -481,16 +481,45 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         try {
           const file = store()
           const saved = file ? await readSaved(file) : null
-          await request('POST', '/v1/providers', value)
+          const requestBody = value && typeof value === 'object' ? { ...value } : value
+          if (requestBody && typeof requestBody === 'object') delete requestBody.clear_secret
+          await request('POST', '/v1/providers', requestBody)
           if (file) {
-            const existed = saved.providers.some(item => item?.id === value?.id)
+            const existing = saved.providers.find(item => item?.id === value?.id)
+            const persisted = value && typeof value === 'object' ? { ...value } : value
+            if (persisted && typeof persisted === 'object') {
+              const explicitClear = persisted.clear_secret === true
+              delete persisted.clear_secret
+              if (existing && persisted.kind !== 'local' && !explicitClear) {
+                const incomingSecret = typeof persisted.secret === 'string' ? persisted.secret.trim() : ''
+                const incomingSecrets = Array.isArray(persisted.secrets)
+                  ? persisted.secrets.filter(s => typeof s === 'string' && s.trim().length > 0)
+                  : []
+                if (!incomingSecret && incomingSecrets.length === 0) {
+                  if (typeof existing.secret === 'string' && existing.secret.trim()) {
+                    persisted.secret = existing.secret
+                  }
+                  if (Array.isArray(existing.secrets) && existing.secrets.some(s => typeof s === 'string' && s.trim().length > 0)) {
+                    persisted.secrets = existing.secrets
+                  }
+                }
+              }
+              if (
+                existing &&
+                (!Array.isArray(persisted.models) || persisted.models.length === 0) &&
+                Array.isArray(existing.models) &&
+                existing.models.length > 0
+              ) {
+                persisted.models = existing.models
+              }
+            }
             const providers = saved.providers.filter(item => item?.id !== value?.id)
-            providers.push(value)
+            providers.push(persisted)
             try {
               await writeSaved(file, { providers, active: value.id })
             } catch {
               try {
-                if (!existed && typeof value?.id === 'string' && value.id) {
+                if (!existing && typeof value?.id === 'string' && value.id) {
                   await postDirect('/v1/providers/remove', { id: value.id }).catch(() => {})
                 }
                 await replay(saved)
