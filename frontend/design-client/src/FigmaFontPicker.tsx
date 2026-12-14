@@ -29,6 +29,7 @@ import {
   type UnifiedFontStyleOption,
 } from './font-family-groups'
 import { FONT_IMPORT_ACCEPT, type FontUploadFile } from './font-file-import'
+import { FontStyleMenu } from './FontStyleMenu'
 import type { FontResource } from './font-matching'
 import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
 import type { DesignDocument } from './model'
@@ -963,37 +964,35 @@ export function FigmaFontStyleSelect({
 
   const styles = activeFamily?.styles ?? []
   const selectedKey = activeStyle?.key ?? styles[0]?.key ?? ''
+  const label = variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')
+
+  const chooseStyle = async (key: string) => {
+    const option = styles.find((item) => item.key === key)
+    if (!option) return
+    if (variant === 'inspector' && !commitPendingEdits(editor)) return
+    const request = owner.begin(editor)
+    try {
+      const resolved = await resolveFontStyleResource(option, request, mergedFonts)
+      request.assertCurrent()
+      await onSelectResolved(resolved)
+    } catch (err) {
+      if (request.isCurrent()) editor.notify(String(err))
+    } finally {
+      request.finish()
+    }
+  }
 
   return (
-    <select
-      aria-label={variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')}
-      data-testid={variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'}
+    <FontStyleMenu
+      items={styles.map((styleOption) => ({ key: styleOption.key, label: styleOption.label }))}
+      valueKey={selectedKey}
+      onSelect={(key) => void chooseStyle(key)}
+      label={label}
+      triggerTestId={variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'}
+      menuTestId={variant === 'toolbar' ? 'rich-text-font-style-menu' : 'figma-font-style-menu'}
       className={`figma-font-style-select figma-font-style-select-${variant}`}
-      disabled={disabled || styles.length === 0}
-      value={selectedKey}
-      onChange={async (e) => {
-        const nextKey = e.currentTarget.value
-        const option = styles.find((item) => item.key === nextKey)
-        if (!option) return
-        if (variant === 'inspector' && !commitPendingEdits(editor)) return
-        const request = owner.begin(editor)
-        try {
-          const resolved = await resolveFontStyleResource(option, request, mergedFonts)
-          request.assertCurrent()
-          await onSelectResolved(resolved)
-        } catch (err) {
-          if (request.isCurrent()) editor.notify(String(err))
-        } finally {
-          request.finish()
-        }
-      }}
-    >
-      {styles.map((styleOption) => (
-        <option key={styleOption.key} value={styleOption.key}>
-          {styleOption.label}
-        </option>
-      ))}
-    </select>
+      disabled={disabled}
+    />
   )
 }
 

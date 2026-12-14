@@ -576,8 +576,8 @@ test('Electron desktop font catalog recognizes installed Sketch system fonts wit
   expect(document.querySelector('[aria-label="原字体匹配状态"]')).toBeNull()
   const trigger = document.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
   expect(trigger.textContent).toContain('PingFang SC')
-  const styleSelect = document.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')!
-  expect(styleSelect.selectedOptions[0]?.textContent).toBe('Medium')
+  const styleTrigger = document.querySelector<HTMLButtonElement>('[data-testid="figma-font-style-select"]')!
+  expect(styleTrigger.textContent).toContain('Medium')
 
   // 2. Host machine font bytes were NOT silently read or embedded into doc.fonts!
   expect(read).not.toHaveBeenCalled()

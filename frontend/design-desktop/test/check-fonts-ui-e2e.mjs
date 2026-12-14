@@ -215,14 +215,13 @@ try {
   assert.notEqual(jbRegularDigest, defaultDigest, 'Expected canvas pixels to change after applying JetBrains Mono')
   checks.push('Step 2: Figma mode selected JetBrains Mono via searchable picker (HTTP 200 + visible pixel change)')
 
-  // 3) Switch style to Bold Italic (700 italic) via FigmaFontStyleSelect
-  const styleSelect = page.getByTestId('figma-font-style-select')
-  const boldItalicVal = await styleSelect.evaluate((el) => {
-    const opt = Array.from(el.options).find((o) => o.text.trim() === 'Bold Italic')
-    return opt?.value ?? ''
-  })
-  assert.ok(boldItalicVal, 'Expected Bold Italic option in FigmaFontStyleSelect for JetBrains Mono')
-  await styleSelect.selectOption(boldItalicVal)
+  // 3) Switch style to Bold Italic (700 italic) via the app-owned style list
+  const styleTrigger = page.getByTestId('figma-font-style-select')
+  await styleTrigger.click()
+  const styleMenu = page.getByTestId('figma-font-style-menu')
+  const boldItalicOption = styleMenu.getByRole('option', { name: 'Bold Italic', exact: true })
+  await expect(boldItalicOption).toBeVisible()
+  await boldItalicOption.click()
 
   doc = await waitSaved((d) => {
     const ts = d.nodes[textId]?.textStyle
@@ -286,12 +285,11 @@ try {
     const fid = d.nodes[textId]?.textStyle?.fontId
     return Boolean(fid && d.fonts?.[fid]?.family?.startsWith('Roboto'))
   })
-  const mediumVal = await page.getByTestId('figma-font-style-select').evaluate((el) => {
-    const opt = Array.from(el.options).find((o) => o.text.trim() === 'Medium')
-    return opt?.value ?? ''
-  })
-  assert.ok(mediumVal, 'Expected Medium option for Roboto')
-  await page.getByTestId('figma-font-style-select').selectOption(mediumVal)
+  await page.getByTestId('figma-font-style-select').click()
+  const mediumOption = page.getByTestId('figma-font-style-menu')
+    .getByRole('option', { name: 'Medium', exact: true })
+  await expect(mediumOption).toBeVisible()
+  await mediumOption.click()
   doc = await waitSaved((d) => {
     const ts = d.nodes[textId]?.textStyle
     const fam = ts?.fontId ? d.fonts?.[ts.fontId]?.family ?? '' : ''

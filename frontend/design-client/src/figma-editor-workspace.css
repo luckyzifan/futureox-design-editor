@@ -1672,7 +1672,8 @@
   margin-top: 5px;
   align-items: center;
 }
-.figma-type-weight-size > select {
+.figma-type-weight-size > select,
+.figma-type-weight-size > .figma-font-style-select {
   width: 100%;
   min-width: 0;
   height: 28px;

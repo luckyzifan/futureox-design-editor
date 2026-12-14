@@ -193,16 +193,17 @@ test('Unified Figma font picker integrates built-in + document + Electron local 
   expect(read).toHaveBeenCalledWith({ id: 'pf-regular' })
   expect(trigger.textContent).toContain('PingFang SC')
 
-  // Secondary Style / Weight select now shows Light, Regular, Semibold for PingFang SC!
-  const styleSelect = mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')!
-  const styleLabels = [...styleSelect.querySelectorAll('option')].map((o) => o.textContent)
+  // Secondary Style / Weight menu now shows Light, Regular, Semibold for PingFang SC!
+  const styleTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-style-select"]')!
+  await act(async () => styleTrigger.click())
+  const styleMenu = document.querySelector<HTMLElement>('[data-testid="figma-font-style-menu"]')!
+  const styleLabels = [...styleMenu.querySelectorAll('[role="option"]')]
+    .map((o) => o.querySelector('.figma-font-style-menu-label')?.textContent?.trim())
   expect(styleLabels).toEqual(['Light', 'Regular', 'Semibold'])
 
-  const semiboldOption = [...styleSelect.querySelectorAll('option')].find((o) => o.textContent === 'Semibold')!
-  await act(async () => {
-    styleSelect.value = semiboldOption.value
-    styleSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  const semiboldOption = [...styleMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .find((o) => o.querySelector('.figma-font-style-menu-label')?.textContent?.trim() === 'Semibold')!
+  await act(async () => semiboldOption.click())
   await settle(() => editor.state.doc.nodes[t.id].textStyle?.weight === 600)
   expect(read).toHaveBeenCalledWith({ id: 'pf-semibold' })
   expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(2)
@@ -415,7 +416,7 @@ test('Sketch mode shares unified font picker, loads previews lazily on open, exp
   // Sketch mode renders the unified searchable font picker and style/weight selector
   const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
   expect(trigger).toBeTruthy()
-  expect(mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')).toBeTruthy()
+  expect(mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-style-select"]')).toBeTruthy()
   // Lazy previews: zero bundled FontFace registrations before the picker is opened
   expect(createdFontFaces).toHaveLength(0)
 
@@ -439,9 +440,13 @@ test('Sketch mode shares unified font picker, loads previews lazily on open, exp
   const robotoId = editor.state.doc.nodes[t.id].textStyle!.fontId
   expect(editor.state.doc.fonts?.[robotoId]?.postscript).toBe('Roboto-Regular')
   // Variable font exposes full Figma/Sketch weight + italic presets
-  const styleSelect = mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')!
-  const styleLabels = [...styleSelect.querySelectorAll('option')].map((o) => o.textContent)
+  const styleTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-style-select"]')!
+  await act(async () => styleTrigger.click())
+  const styleMenu = document.querySelector<HTMLElement>('[data-testid="figma-font-style-menu"]')!
+  const styleLabels = [...styleMenu.querySelectorAll('[role="option"]')]
+    .map((o) => o.querySelector('.figma-font-style-menu-label')?.textContent?.trim())
   expect(styleLabels).toEqual(expect.arrayContaining(['Thin', 'Regular', 'Medium', 'SemiBold', 'Bold', 'Black', 'Italic', 'Bold Italic']))
+  await act(async () => styleTrigger.click())
 
   // Switch to JetBrains Mono -> previously attached unused Roboto bundled font is pruned automatically
   await act(async () => trigger.click())

@@ -20,6 +20,7 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-font-style-menu,
   .figma-shared-style-popover,
   .property-color-popover,
   .tool-popover-content,
@@ -64,6 +65,7 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-font-style-menu,
   .figma-shared-style-popover,
   .property-color-popover,
   .tool-popover-content,
@@ -108,6 +110,7 @@ body[data-ui-mode="figma"] :is(
   .rotate-copies-floating-layer,
   .multi-boolean-menu,
   .figma-font-popover,
+  .figma-font-style-menu,
   .figma-shared-style-popover,
   .property-color-popover,
   .tool-popover-content,
@@ -1559,6 +1562,10 @@ fieldset.dialog-card > legend + * {
 }
 
 .figma-font-style-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   height: 28px;
@@ -1568,7 +1575,40 @@ fieldset.dialog-card > legend + * {
   background: var(--workspace-field, #f5f5f5);
   color: var(--workspace-text, #1e1e1e);
   font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
   box-sizing: border-box;
+}
+
+.figma-font-style-select:hover:not(:disabled) {
+  border-color: var(--workspace-border, #d0d5dd);
+  background: var(--workspace-hover, #efefef);
+}
+
+.figma-font-style-select:focus-visible,
+.figma-font-style-select[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--workspace-accent, #0d99ff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, #0d99ff) 18%, transparent);
+}
+
+.figma-font-style-select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.figma-font-style-select-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.figma-font-style-select-chevron {
+  flex-shrink: 0;
+  font-size: 9px;
+  color: var(--workspace-muted, #666666);
 }
 
 .figma-font-style-select-toolbar {
@@ -1577,6 +1617,82 @@ fieldset.dialog-card > legend + * {
   height: 26px;
   font-size: 11px;
   background: var(--workspace-panel, #ffffff);
+}
+
+/* The generic rich-text button rule is more specific than the class above. */
+.rich-text-toolbar > .figma-font-style-select {
+  height: 26px;
+  padding: 0 7px;
+  background: var(--workspace-panel, #ffffff);
+}
+
+/* App-owned style list. A native select popup is drawn by the OS/Chromium
+   outside the DOM, so it could paint rows below the window and could not
+   scroll (#3027, #3028). The inline max-height ends on a whole row and this
+   box owns the wheel/keyboard scroll to the last style. */
+.figma-font-style-menu {
+  position: fixed;
+  z-index: 990;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 8px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  font-size: 11.5px;
+}
+
+.figma-font-style-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.figma-font-style-menu-row:hover:not(:disabled),
+.figma-font-style-menu-row:focus-visible {
+  outline: none;
+  background: var(--workspace-hover, #f3f4f6);
+}
+
+.figma-font-style-menu-row.is-selected {
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 10%, transparent);
+}
+
+.figma-font-style-menu-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--workspace-accent, #0d99ff);
+  font-size: 10px;
+}
+
+.figma-font-style-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .figma-font-popover {
@@ -1897,7 +2013,7 @@ body > :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-c
 body[data-ui-mode="figma"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .gradient-stop-context-menu, .figma-font-popover
+  .gradient-stop-context-menu, .figma-font-popover, .figma-font-style-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -1914,7 +2030,7 @@ body[data-ui-mode="figma"] :is(
 :root:not([data-sketch-appearance="dark"]) body[data-ui-mode="sketch"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover, .figma-font-style-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -1932,7 +2048,7 @@ body[data-ui-mode="figma"] :is(
 :root[data-sketch-appearance="dark"] body[data-ui-mode="sketch"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover, .figma-font-style-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -1950,7 +2066,7 @@ body[data-ui-mode="figma"] :is(
 :is(body[data-ui-mode="sketch"]) :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover, .figma-font-style-menu
 ) {
   --workspace-panel: var(--overlay-panel);
   --workspace-text: var(--overlay-text);
@@ -1973,7 +2089,7 @@ body[data-ui-mode="figma"] :is(
 }
 
 :is(body[data-ui-mode="sketch"]) :is(
-  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .sketch-fade-popup
+  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .figma-font-style-menu, .sketch-fade-popup
 ) {
   border-radius: var(--overlay-radius-lg);
 }
@@ -1992,13 +2108,13 @@ body[data-ui-mode="figma"] :is(
 body[data-ui-mode="figma"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .gradient-stop-context-menu, .figma-font-popover
+  .gradient-stop-context-menu, .figma-font-popover, .figma-font-style-menu
 ) {
   border-radius: var(--overlay-radius);
 }
 
 :is(body[data-ui-mode="figma"], body[data-ui-mode="sketch"]) :is(
-  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .sketch-fade-popup
+  .property-color-popover, .figma-shared-style-popover, .figma-font-popover, .figma-font-style-menu, .sketch-fade-popup
 ) {
   border-radius: var(--overlay-radius-lg);
 }
