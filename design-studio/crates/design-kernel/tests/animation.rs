@@ -62,17 +62,35 @@ fn animated() -> Document {
 
 #[test]
 fn compiled_tile_cache_isolated_by_animation_sample_and_restoration() {
-    let source=serde_json::to_string(&animated()).unwrap();
-    let mut cached=Engine::new();cached.load_document(&source).unwrap();
-    let viewport=futureox_design_kernel::math::Rect::new(0,0,128,96);
-    for time in [Some(0.),Some(500.),Some(1000.),None] {
-        let mut options:RenderOptions=serde_json::from_value(json!({"pageId":"p","width":128,"height":96,
-            "view":{"x":0.,"y":0.,"zoom":1.},"rasterProfile":"figmaSubpixel"})).unwrap();
-        options.animation=time.map(|time_ms|Sample{clip_id:"move".into(),time_ms});
-        let actual=cached.compile_gpu_region(&options,viewport,Some(viewport)).unwrap().into_packet().unwrap();
-        let mut fresh=Engine::new();fresh.load_document(&source).unwrap();
-        let expected=fresh.compile_gpu_region(&options,viewport,None).unwrap().into_packet().unwrap();
-        assert!(actual==expected,"stale compiled geometry for sample {time:?}");
+    let source = serde_json::to_string(&animated()).unwrap();
+    let mut cached = Engine::new();
+    cached.load_document(&source).unwrap();
+    let viewport = futureox_design_kernel::math::Rect::new(0, 0, 128, 96);
+    for time in [Some(0.), Some(500.), Some(1000.), None] {
+        let mut options: RenderOptions =
+            serde_json::from_value(json!({"pageId":"p","width":128,"height":96,
+            "view":{"x":0.,"y":0.,"zoom":1.},"rasterProfile":"figmaSubpixel"}))
+            .unwrap();
+        options.animation = time.map(|time_ms| Sample {
+            clip_id: "move".into(),
+            time_ms,
+        });
+        let actual = cached
+            .compile_gpu_region(&options, viewport, Some(viewport))
+            .unwrap()
+            .into_packet()
+            .unwrap();
+        let mut fresh = Engine::new();
+        fresh.load_document(&source).unwrap();
+        let expected = fresh
+            .compile_gpu_region(&options, viewport, None)
+            .unwrap()
+            .into_packet()
+            .unwrap();
+        assert!(
+            actual == expected,
+            "stale compiled geometry for sample {time:?}"
+        );
     }
 }
 #[test]
@@ -90,17 +108,39 @@ fn cpu_cull_classification_follows_animation_samples_and_the_authored_view() {
     let mut options: RenderOptions = serde_json::from_value(json!({
         "pageId":"p","width":64,"height":48,"view":{"x":0,"y":0,"zoom":1},
         "rasterProfile":"analytic","transparent":true
-    })).unwrap();
+    }))
+    .unwrap();
     let mut engine = Engine::new();
     engine.load_document(&source).unwrap();
-    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
-    options.animation = Some(Sample { clip_id: "move".into(), time_ms: 1000. });
+    assert!(
+        engine
+            .render_unretained(&options)
+            .unwrap()
+            .iter()
+            .all(|&value| value == 0)
+    );
+    options.animation = Some(Sample {
+        clip_id: "move".into(),
+        time_ms: 1000.,
+    });
     let visible = engine.render_unretained(&options).unwrap();
     assert!(visible[(12 * 64 + 16) * 4 + 3] > 0);
     options.animation.as_mut().unwrap().time_ms = 0.;
-    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+    assert!(
+        engine
+            .render_unretained(&options)
+            .unwrap()
+            .iter()
+            .all(|&value| value == 0)
+    );
     options.animation = None;
-    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+    assert!(
+        engine
+            .render_unretained(&options)
+            .unwrap()
+            .iter()
+            .all(|&value| value == 0)
+    );
 }
 
 #[test]
@@ -141,34 +181,63 @@ fn motion_path_and_text_sample_without_changing_static_pixels_or_roundtrip() {
     })).unwrap()];
     doc.validate().unwrap();
     let encoded = futureox_design_kernel::binfmt::encode(&doc);
-    assert_eq!(futureox_design_kernel::binfmt::decode(&encoded).unwrap(), doc);
+    assert_eq!(
+        futureox_design_kernel::binfmt::decode(&encoded).unwrap(),
+        doc
+    );
     let mut too_old = doc.clone();
     too_old.schema_version = 39;
     assert!(too_old.validate().unwrap_err().contains("schema 40"));
     let mut invalid = doc.clone();
     invalid.animations[0].motion.as_mut().unwrap().audio[0].offset_ms = 700.;
-    assert!(invalid.validate().unwrap_err().contains("Invalid motion audio"));
+    assert!(
+        invalid
+            .validate()
+            .unwrap_err()
+            .contains("Invalid motion audio")
+    );
 
     let mut engine = Engine::new();
-    engine.load_font(include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_font(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let mut options: RenderOptions = serde_json::from_value(json!({
         "pageId":"p","width":148,"height":140,"transparent":true,"view":{"x":0,"y":0,"zoom":1},
         "rasterProfile":"analytic"
-    })).unwrap();
+    }))
+    .unwrap();
     let reference = |pixels: &[u8], x: usize, y: usize| {
         let index = (y * 148 + x) * 4;
-        [pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
+        [
+            pixels[index],
+            pixels[index + 1],
+            pixels[index + 2],
+            pixels[index + 3],
+        ]
     };
     let unanimated = engine.render_unretained(&options).unwrap();
     let mut frames = Vec::new();
     for time_ms in [0., 500., 1000., 500.] {
-        options.animation = Some(Sample { clip_id: "motion".into(), time_ms });
+        options.animation = Some(Sample {
+            clip_id: "motion".into(),
+            time_ms,
+        });
         frames.push(engine.render_unretained(&options).unwrap());
     }
-    assert_eq!(reference(&frames[0], 27, 40), reference(&unanimated, 27, 40));
+    assert_eq!(
+        reference(&frames[0], 27, 40),
+        reference(&unanimated, 27, 40)
+    );
     assert_eq!(reference(&frames[0], 20, 12)[3], 0);
-    assert_eq!(reference(&frames[1], 20, 12), reference(&unanimated, 20, 12));
+    assert_eq!(
+        reference(&frames[1], 20, 12),
+        reference(&unanimated, 20, 12)
+    );
     assert_eq!(reference(&frames[1], 90, 12)[3], 0);
     assert_ne!(frames[0], frames[1]);
     assert_eq!(frames[2], unanimated);
@@ -217,10 +286,13 @@ fn transform_interpolation_preserves_rotation_and_base_document() {
 #[test]
 fn unmanaged_srgb_alpha_animation_preserves_transparency_without_parsing_as_hex() {
     let mut doc = animated();
-    doc.animations[0].tracks[0].keyframes[0].value.fills[0].color = "color(srgb 1 0 0 / 0.25)".into();
+    doc.animations[0].tracks[0].keyframes[0].value.fills[0].color =
+        "color(srgb 1 0 0 / 0.25)".into();
     doc.animations[0].tracks[0].keyframes[1].value.fills[0].color = "#ff0000".into();
     let sampled = sample(&doc, 500.);
-    let color = futureox_design_kernel::color::unmanaged_straight(&sampled.nodes["r"].fills[0].color).unwrap();
+    let color =
+        futureox_design_kernel::color::unmanaged_straight(&sampled.nodes["r"].fills[0].color)
+            .unwrap();
     assert_eq!(color, [1., 0., 0., 0.625]);
     assert!(sampled.color_management.is_none());
 }
@@ -408,7 +480,10 @@ fn spacing_document() -> (Document, Pose, Pose) {
     let fonts = futureox_design_kernel::font::Fonts::new();
     futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
     assert!((doc.nodes["board"].transform.0[4] + 109.).abs() < 1e-6);
-    assert!((doc.nodes["b"].transform.0[4] - 64.).abs() < 1e-6, "gap 24 places the second child");
+    assert!(
+        (doc.nodes["b"].transform.0[4] - 64.).abs() < 1e-6,
+        "gap 24 places the second child"
+    );
     let start = Pose::from(&doc.nodes["board"]);
     doc.nodes.get_mut("board").unwrap().transform.0[4] = -69.;
     let layout = doc.nodes.get_mut("board").unwrap().layout.as_mut().unwrap();
@@ -432,9 +507,21 @@ fn spacing_document() -> (Document, Pose, Pose) {
             node_id: "board".into(),
             rotation_turns: 0,
             keyframes: vec![
-                Keyframe { time_ms: 0., value: start.clone(), easing: Easing::Linear },
-                Keyframe { time_ms: 500., value: middle.clone(), easing: Easing::Linear },
-                Keyframe { time_ms: 1000., value: start.clone(), easing: Easing::Linear },
+                Keyframe {
+                    time_ms: 0.,
+                    value: start.clone(),
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    time_ms: 500.,
+                    value: middle.clone(),
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    time_ms: 1000.,
+                    value: start.clone(),
+                    easing: Easing::Linear,
+                },
             ],
         }],
     }];
@@ -451,17 +538,29 @@ fn recorded_layout_spacing_reflows_children_and_survives_reopen() {
     let at250 = at(250.);
     let at500 = at(500.);
     let at1000 = at(1000.);
-    assert_eq!(doc, original, "sampling must not rewrite the static document");
+    assert_eq!(
+        doc, original,
+        "sampling must not rewrite the static document"
+    );
     assert!((doc.nodes["board"].layout.as_ref().unwrap().gap - 72.).abs() < 1e-9);
-    assert_eq!(doc.nodes["board"].layout.as_ref().unwrap().padding, [0., 0., 0., 5.]);
+    assert_eq!(
+        doc.nodes["board"].layout.as_ref().unwrap().padding,
+        [0., 0., 0., 5.]
+    );
     // Static padding stays on the node. Only the keyframed gap changes.
     for sampled in [&at0, &at250, &at500, &at1000] {
         let layout = sampled.nodes["board"].layout.as_ref().unwrap();
         assert_eq!(layout.padding, [0., 0., 0., 5.]);
-        assert_eq!(layout.mode, futureox_design_kernel::layout::Flow::Horizontal);
+        assert_eq!(
+            layout.mode,
+            futureox_design_kernel::layout::Flow::Horizontal
+        );
     }
     let child_x = |doc: &Document| doc.nodes["b"].transform.0[4];
-    assert!((child_x(&at0) - 69.).abs() < 1e-6, "gap 24 plus static padding");
+    assert!(
+        (child_x(&at0) - 69.).abs() < 1e-6,
+        "gap 24 plus static padding"
+    );
     assert!((child_x(&at250) - 93.).abs() < 1e-6, "interpolated gap 48");
     assert!((child_x(&at500) - 117.).abs() < 1e-6, "gap 72");
     assert!((child_x(&at1000) - 69.).abs() < 1e-6);
@@ -486,7 +585,9 @@ fn recorded_layout_spacing_reflows_children_and_survives_reopen() {
     )
     .unwrap();
     assert_eq!(
-        restored.animations[0].tracks[0].keyframes[1].value.layout_gap,
+        restored.animations[0].tracks[0].keyframes[1]
+            .value
+            .layout_gap,
         Some(72.)
     );
     let mut legacy = doc.clone();
@@ -504,23 +605,33 @@ fn recorded_layout_spacing_reflows_children_and_survives_reopen() {
     too_old.schema_version = 36;
     assert!(too_old.validate().unwrap_err().contains("schema 37"));
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let mut options: RenderOptions = serde_json::from_value(json!({
         "pageId":"p","width":480,"height":120,"transparent":true,
         "view":{"x":-160.,"y":-16.,"zoom":1.},"rasterProfile":"figma"
     }))
     .unwrap();
     let mut pixels_at = |time: f64| {
-        options.animation = Some(Sample { clip_id: "move".into(), time_ms: time });
+        options.animation = Some(Sample {
+            clip_id: "move".into(),
+            time_ms: time,
+        });
         engine.render(&options).unwrap()
     };
     let preview_start = pixels_at(0.);
     let preview_mid = pixels_at(500.);
-    assert_ne!(preview_start, preview_mid, "preview time must move the spaced children");
+    assert_ne!(
+        preview_start, preview_mid,
+        "preview time must move the spaced children"
+    );
     let mut sampled = at(0.);
     sampled.animations.clear();
     let mut other = Engine::new();
-    other.load_document(&serde_json::to_string(&sampled).unwrap()).unwrap();
+    other
+        .load_document(&serde_json::to_string(&sampled).unwrap())
+        .unwrap();
     let mut plain = options.clone();
     plain.animation = None;
     assert_eq!(preview_start, other.render(&plain).unwrap());
@@ -538,9 +649,21 @@ fn spacing_reflow_keeps_existing_position_tracks() {
         node_id: "b".into(),
         rotation_turns: 0,
         keyframes: vec![
-            Keyframe { time_ms: 0., value: locked.clone(), easing: Easing::Linear },
-            Keyframe { time_ms: 500., value: locked.clone(), easing: Easing::Linear },
-            Keyframe { time_ms: 1000., value: locked, easing: Easing::Linear },
+            Keyframe {
+                time_ms: 0.,
+                value: locked.clone(),
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                time_ms: 500.,
+                value: locked.clone(),
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                time_ms: 1000.,
+                value: locked,
+                easing: Easing::Linear,
+            },
         ],
     });
     doc.validate().unwrap();
@@ -548,8 +671,14 @@ fn spacing_reflow_keeps_existing_position_tracks() {
     let at500 = sample(&doc, 500.);
     assert!((at0.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
     assert!((at500.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
-    assert!((at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6, "untracked child follows gap 24");
-    assert!((at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6, "untracked child follows gap 72");
+    assert!(
+        (at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6,
+        "untracked child follows gap 24"
+    );
+    assert!(
+        (at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6,
+        "untracked child follows gap 72"
+    );
     assert!((doc.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
 }
 
@@ -571,8 +700,16 @@ fn flip_keyframes_interpolate_through_a_collapsed_axis_and_keep_invertible_sampl
             node_id: "r".into(),
             rotation_turns: 0,
             keyframes: vec![
-                Keyframe { time_ms: 0., value: a.clone(), easing: Easing::Linear },
-                Keyframe { time_ms: 1000., value: b.clone(), easing: Easing::Linear },
+                Keyframe {
+                    time_ms: 0.,
+                    value: a.clone(),
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    time_ms: 1000.,
+                    value: b.clone(),
+                    easing: Easing::Linear,
+                },
             ],
         }],
     }];
@@ -580,7 +717,10 @@ fn flip_keyframes_interpolate_through_a_collapsed_axis_and_keep_invertible_sampl
     let at = |time_ms: f64| {
         animation::sample(
             &d,
-            &Sample { clip_id: "flip".into(), time_ms },
+            &Sample {
+                clip_id: "flip".into(),
+                time_ms,
+            },
         )
         .unwrap()
         .0
@@ -614,15 +754,26 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
             node_id: "r".into(),
             rotation_turns: 0,
             keyframes: vec![
-                Keyframe { time_ms: 0., value: a, easing: Easing::Linear },
-                Keyframe { time_ms: 1000., value: b, easing: Easing::Linear },
+                Keyframe {
+                    time_ms: 0.,
+                    value: a,
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    time_ms: 1000.,
+                    value: b,
+                    easing: Easing::Linear,
+                },
             ],
         }],
     }];
     d.validate().unwrap();
     let before = animation::sample(
         &d,
-        &Sample { clip_id: "fade".into(), time_ms: 999. },
+        &Sample {
+            clip_id: "fade".into(),
+            time_ms: 999.,
+        },
     )
     .unwrap()
     .0;
@@ -630,7 +781,10 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
     assert!((before.nodes["r"].opacity - 0.5005).abs() < 1e-3);
     let after = animation::sample(
         &d,
-        &Sample { clip_id: "fade".into(), time_ms: 1000. },
+        &Sample {
+            clip_id: "fade".into(),
+            time_ms: 1000.,
+        },
     )
     .unwrap()
     .0;

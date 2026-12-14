@@ -292,7 +292,11 @@ fn synthesized_end_actions(inter: &Interaction) -> bool {
         kind == "close-overlay"
     } else if inter.actions.iter().any(|action| action.kind == "navigate") {
         kind == "back"
-    } else if inter.actions.iter().any(|action| action.kind == "change-to") {
+    } else if inter
+        .actions
+        .iter()
+        .any(|action| action.kind == "change-to")
+    {
         kind == "change-to"
     } else {
         false
@@ -615,7 +619,12 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<V
         }
     }
 
-    if net.filled_faces.as_ref().is_some_and(|faces| faces.is_empty()) && !net.edges.is_empty() {
+    if net
+        .filled_faces
+        .as_ref()
+        .is_some_and(|faces| faces.is_empty())
+        && !net.edges.is_empty()
+    {
         return Err(Error::Unsupported(
             "FIG export cannot preserve a vector network with every fill face cleared".into(),
         ));
@@ -634,10 +643,7 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<V
         ));
     }
     for (index, v) in net.vertices.iter().enumerate() {
-        push_u32(
-            &mut out,
-            vertex_styles.map_or(0, |styles| styles[index]),
-        );
+        push_u32(&mut out, vertex_styles.map_or(0, |styles| styles[index]));
         push_f32(&mut out, v.x);
         push_f32(&mut out, v.y);
     }
@@ -1173,10 +1179,7 @@ impl<'a> FigExporter<'a> {
                 m.insert("image".into(), json!({ "hash": hash }));
                 let scale_mode = if let Some(tile) = &p.tile {
                     use crate::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
-                    if tile.size != [0., 0.]
-                        || tile.offset != [0., 0.]
-                        || p.transform.is_some()
-                    {
+                    if tile.size != [0., 0.] || tile.offset != [0., 0.] || p.transform.is_some() {
                         return Err(Error::Unsupported("FIG export cannot preserve a custom tile size, offset or image placement".into()));
                     }
                     // FIG stores tiling itself; the single-placement fit mode
@@ -1437,9 +1440,9 @@ impl<'a> FigExporter<'a> {
             .iter()
             .filter(|(_, used)| {
                 !used.is_empty()
-                    && used.iter().all(|field| {
-                        field == "opacity" || field.ends_with(".opacity")
-                    })
+                    && used
+                        .iter()
+                        .all(|field| field == "opacity" || field.ends_with(".opacity"))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1450,7 +1453,10 @@ impl<'a> FigExporter<'a> {
                 }
                 for value in variable.values.values() {
                     if let Some(alias) = value.get("alias").and_then(Value::as_str)
-                        && ds.variables.get(alias).is_some_and(|target| target.kind == "number")
+                        && ds
+                            .variables
+                            .get(alias)
+                            .is_some_and(|target| target.kind == "number")
                     {
                         opacity.insert(alias.to_string());
                     }
@@ -1493,7 +1499,9 @@ impl<'a> FigExporter<'a> {
                 .iter()
                 .enumerate()
                 .filter_map(|(mi, mode)| {
-                    let &m_gid = self.var_mode_guids.get(&(col_id.clone(), (*mode).clone()))?;
+                    let &m_gid = self
+                        .var_mode_guids
+                        .get(&(col_id.clone(), (*mode).clone()))?;
                     Some(json!({
                         "id": guid_json(m_gid),
                         "name": mode,
@@ -2311,7 +2319,9 @@ impl<'a> FigExporter<'a> {
                     && !net.edges.is_empty()
                     && net.vertices.iter().any(|vertex| vertex.y.abs() > 1e-6)
             }) || n.height > 0.01)
-                || n.strokes.iter().any(|stroke| !stroke.start_marker.is_none()));
+                || n.strokes
+                    .iter()
+                    .any(|stroke| !stroke.start_marker.is_none()));
         let fig_type = if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
@@ -2477,43 +2487,51 @@ impl<'a> FigExporter<'a> {
         if fig_type == "VECTOR" {
             // Legacy diagonal line nodes without a network still need their
             // real box diagonal instead of becoming a horizontal 0-height line.
-            let synthetic_line =
-                (n.kind == "line" && n.network.is_none()
-                    && (n.height > 0.01 || n.strokes.iter().any(|stroke| !stroke.start_marker.is_none())))
-                    .then(|| Network {
-                    filled_faces: None,
-                    curve_modes: None,
-                    vertices: vec![
-                        Vertex {
-                            id: "v0".into(),
-                            x: 0.,
-                            y: 0.,
-                        },
-                        Vertex {
-                            id: "v1".into(),
-                            x: n.width.max(0.),
-                            y: n.height.max(0.),
-                        },
-                    ],
-                    edges: vec![Edge {
-                        id: "e0".into(),
-                        from: "v0".into(),
-                        to: "v1".into(),
-                        c1: None,
-                        c2: None,
-                    }],
-                    fill_rule: "evenodd".into(),
-                });
+            let synthetic_line = (n.kind == "line"
+                && n.network.is_none()
+                && (n.height > 0.01
+                    || n.strokes
+                        .iter()
+                        .any(|stroke| !stroke.start_marker.is_none())))
+            .then(|| Network {
+                filled_faces: None,
+                curve_modes: None,
+                vertices: vec![
+                    Vertex {
+                        id: "v0".into(),
+                        x: 0.,
+                        y: 0.,
+                    },
+                    Vertex {
+                        id: "v1".into(),
+                        x: n.width.max(0.),
+                        y: n.height.max(0.),
+                    },
+                ],
+                edges: vec![Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: None,
+                    c2: None,
+                }],
+                fill_rule: "evenodd".into(),
+            });
             if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
                 if let Some(first) = n.strokes.first()
                     && (!first.start_marker.is_none()
-                        || matches!(first.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square))
+                        || matches!(
+                            first.end_marker,
+                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square
+                        ))
                 {
                     endpoint_styles = endpoint_cap_styles(net, first)?;
                 }
                 let blob_id = self.push_blob(encode_network_blob(
                     net,
-                    endpoint_styles.as_ref().map(|(styles, _)| styles.as_slice()),
+                    endpoint_styles
+                        .as_ref()
+                        .map(|(styles, _)| styles.as_slice()),
                 )?);
                 let mut vector_data = json!({
                     "vectorNetworkBlob": blob_id,
@@ -2868,11 +2886,8 @@ impl<'a> FigExporter<'a> {
             ) {
                 export_overrides.entry(path).or_default().extend(fields);
             }
-            let overrides = self.encode_instance_overrides(
-                &inst.component_id,
-                &export_overrides,
-                parent_node,
-            )?;
+            let overrides =
+                self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node)?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -3717,8 +3732,9 @@ impl<'a> FigExporter<'a> {
         fields: &BTreeMap<String, Value>,
         path: &str,
     ) -> Result<Node, Error> {
-        let mut value = serde_json::to_value(target)
-            .map_err(|_| Error::Unsupported(format!("FIG cannot preserve component override {path}")))?;
+        let mut value = serde_json::to_value(target).map_err(|_| {
+            Error::Unsupported(format!("FIG cannot preserve component override {path}"))
+        })?;
         let Some(object) = value.as_object_mut() else {
             return Err(Error::Unsupported(format!(
                 "FIG cannot preserve component override {path}"
@@ -3793,10 +3809,15 @@ impl<'a> FigExporter<'a> {
         for (path, fields) in overrides {
             let (guids, target) = self
                 .resolve_override_guid_path(comp_id, path, &swaps)
-                .ok_or_else(|| Error::Unsupported(format!("FIG cannot locate component override {path}")))?;
+                .ok_or_else(|| {
+                    Error::Unsupported(format!("FIG cannot locate component override {path}"))
+                })?;
             let scratch = self.override_scratch(target, fields, path)?;
-            let unsupported =
-                |key: &str| Error::Unsupported(format!("FIG cannot preserve component override {path}.{key}"));
+            let unsupported = |key: &str| {
+                Error::Unsupported(format!(
+                    "FIG cannot preserve component override {path}.{key}"
+                ))
+            };
             let mut ov = Map::new();
             ov.insert("guidPath".into(), json!({ "guids": guids }));
             let has_text = ["text", "fontSize", "textStyle", "textRuns"]
@@ -3832,13 +3853,23 @@ impl<'a> FigExporter<'a> {
                             .and_then(Value::as_object)
                             .cloned()
                             .unwrap_or_default();
-                        size.insert(if key == "width" { "x".into() } else { "y".into() }, json!(axis));
+                        size.insert(
+                            if key == "width" {
+                                "x".into()
+                            } else {
+                                "y".into()
+                            },
+                            json!(axis),
+                        );
                         ov.insert("size".into(), Value::Object(size));
                     }
                     "radii" => {
                         let radii: [f64; 4] =
                             serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
-                        if radii.iter().any(|radius| !radius.is_finite() || *radius < 0. || *radius > 1e7) {
+                        if radii
+                            .iter()
+                            .any(|radius| !radius.is_finite() || *radius < 0. || *radius > 1e7)
+                        {
                             return Err(unsupported(key));
                         }
                         for (name, index) in OVERRIDE_CORNER_KEYS {
@@ -3855,7 +3886,9 @@ impl<'a> FigExporter<'a> {
                     "smoothing" => {
                         let smoothing = value
                             .as_f64()
-                            .filter(|smoothing| smoothing.is_finite() && (0. ..=1.).contains(smoothing))
+                            .filter(|smoothing| {
+                                smoothing.is_finite() && (0. ..=1.).contains(smoothing)
+                            })
                             .ok_or_else(|| unsupported(key))?;
                         ov.insert("cornerSmoothing".into(), json!(smoothing));
                     }
@@ -3865,7 +3898,9 @@ impl<'a> FigExporter<'a> {
                             let bound = scratch
                                 .bindings
                                 .get(&format!("fills.{index}.color"))
-                                .or_else(|| (index == 0).then(|| scratch.bindings.get("fill")).flatten())
+                                .or_else(|| {
+                                    (index == 0).then(|| scratch.bindings.get("fill")).flatten()
+                                })
                                 .map(String::as_str);
                             paints.push(self.encode_paint(fill, bound)?);
                         }
@@ -3878,7 +3913,9 @@ impl<'a> FigExporter<'a> {
                         let effects = scratch
                             .effects
                             .iter()
-                            .map(|effect| self.encode_effect(effect, Some([scratch.width, scratch.height])))
+                            .map(|effect| {
+                                self.encode_effect(effect, Some([scratch.width, scratch.height]))
+                            })
                             .collect::<Result<Vec<_>, _>>()?;
                         ov.insert("effects".into(), Value::Array(effects));
                     }
@@ -4012,7 +4049,11 @@ impl<'a> FigExporter<'a> {
                         let fixed = value.as_bool().ok_or_else(|| unsupported(key))?;
                         ov.insert(
                             "scrollBehavior".into(),
-                            json!(if fixed { "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME" } else { "SCROLLS" }),
+                            json!(if fixed {
+                                "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"
+                            } else {
+                                "SCROLLS"
+                            }),
                         );
                     }
                     "stickyScroll" => {
@@ -4126,12 +4167,21 @@ impl<'a> FigExporter<'a> {
             out.insert(id_key.into(), json!({ "guid": guid_json(gid) }));
             out.insert(link_key.into(), json!({ "guid": guid_json(gid) }));
             if field == "strokes" {
-                out.insert("inheritFillStyleIDForStroke".into(), json!({ "guid": guid_json(gid) }));
+                out.insert(
+                    "inheritFillStyleIDForStroke".into(),
+                    json!({ "guid": guid_json(gid) }),
+                );
             }
             if field == "fills" && !refs.contains_key("effects") {
                 if let Some(effect) = parts.effect {
-                    out.insert("inheritEffectStyleID".into(), json!({ "guid": guid_json(effect) }));
-                    out.insert("styleIdForEffect".into(), json!({ "guid": guid_json(effect) }));
+                    out.insert(
+                        "inheritEffectStyleID".into(),
+                        json!({ "guid": guid_json(effect) }),
+                    );
+                    out.insert(
+                        "styleIdForEffect".into(),
+                        json!({ "guid": guid_json(effect) }),
+                    );
                 }
             }
         }
@@ -4144,9 +4194,11 @@ impl<'a> FigExporter<'a> {
         value: &Value,
         path: &str,
     ) -> Result<Vec<Value>, Error> {
-        let values = value
-            .as_object()
-            .ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve component override {path}.propertyValues")))?;
+        let values = value.as_object().ok_or_else(|| {
+            Error::Unsupported(format!(
+                "FIG cannot preserve component override {path}.propertyValues"
+            ))
+        })?;
         let component_id = target
             .instance
             .as_ref()
@@ -4169,7 +4221,10 @@ impl<'a> FigExporter<'a> {
                     "FIG cannot preserve component override {path}.propertyValues.{prop_id}"
                 )));
             };
-            let Some(&guid) = self.prop_guids.get(&(component_id.clone(), prop_id.clone())) else {
+            let Some(&guid) = self
+                .prop_guids
+                .get(&(component_id.clone(), prop_id.clone()))
+            else {
                 return Err(Error::Unsupported(format!(
                     "FIG cannot preserve component override {path}.propertyValues.{prop_id}"
                 )));
@@ -4182,8 +4237,16 @@ impl<'a> FigExporter<'a> {
                     json!({ "defID": guid_json(guid), "value": { "textValue": { "characters": literal.as_str().ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve component override {path}.propertyValues.{prop_id}")))? } } })
                 }
                 crate::components::PropertyKind::InstanceSwap => {
-                    let swapped = literal.as_str().ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve component override {path}.propertyValues.{prop_id}")))?;
-                    let swapped_guid = self.node_guids.get(swapped).copied().ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve component override {path}.propertyValues.{prop_id}")))?;
+                    let swapped = literal.as_str().ok_or_else(|| {
+                        Error::Unsupported(format!(
+                            "FIG cannot preserve component override {path}.propertyValues.{prop_id}"
+                        ))
+                    })?;
+                    let swapped_guid = self.node_guids.get(swapped).copied().ok_or_else(|| {
+                        Error::Unsupported(format!(
+                            "FIG cannot preserve component override {path}.propertyValues.{prop_id}"
+                        ))
+                    })?;
                     json!({ "defID": guid_json(guid), "value": { "guidValue": guid_json(swapped_guid) } })
                 }
             };
@@ -4467,10 +4530,7 @@ impl<'a> FigExporter<'a> {
                     if !x.is_finite() || !y.is_finite() {
                         return None;
                     }
-                    m.insert(
-                        "overlayRelativePosition".into(),
-                        json!({ "x": x, "y": y }),
-                    );
+                    m.insert("overlayRelativePosition".into(), json!({ "x": x, "y": y }));
                 }
             }
             "back" => {
@@ -4917,7 +4977,13 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         // A page with a Figma divider name is a page-list separator. Keep the
         // native flag alongside the name so round-trips do not turn it into a
         // canvas.
-        if page.children.is_empty() && !page.name.is_empty() && page.name.chars().all(|c| matches!(c, '*' | '-' | '–' | '—' | '_' | '=' | '~' | '·' | '•') || c.is_whitespace()) {
+        if page.children.is_empty()
+            && !page.name.is_empty()
+            && page.name.chars().all(|c| {
+                matches!(c, '*' | '-' | '–' | '—' | '_' | '=' | '~' | '·' | '•')
+                    || c.is_whitespace()
+            })
+        {
             canvas.insert("isPageDivider".into(), json!(true));
         }
         canvas.insert("opacity".into(), json!(1.0));

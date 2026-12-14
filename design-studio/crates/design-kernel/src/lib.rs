@@ -14,10 +14,10 @@ pub use futureox_design_geometry::analytic;
 pub mod animation;
 pub use futureox_design_model::animation_audio;
 pub use futureox_design_model::scene_hot_soa;
-pub mod animation_path_trim;
-pub mod animation_text;
 pub mod animation_bake;
+pub mod animation_path_trim;
 pub mod animation_plan;
+pub mod animation_text;
 pub use futureox_design_raster::area_program;
 pub mod authoring_shapes;
 pub mod binfmt;
@@ -417,7 +417,11 @@ pub fn hit_test_device(
             continue;
         }
         if node.clips_separate_stroke_to_fill() && !fill.is_empty() && stroke.align != "center" {
-            if if stroke.align == "inside" { inside } else { !inside } {
+            if if stroke.align == "inside" {
+                inside
+            } else {
+                !inside
+            } {
                 let mut outline = stroke::expand_clipped_to_fill(&lines, stroke, local_error, 0.)?;
                 for contour in &mut outline {
                     for p in &mut contour.points {
@@ -461,7 +465,13 @@ pub fn hit_test_device(
                 return Ok(true);
             }
         }
-        if !closed_lines.is_empty() && if stroke.align == "inside" { inside } else { !inside } {
+        if !closed_lines.is_empty()
+            && if stroke.align == "inside" {
+                inside
+            } else {
+                !inside
+            }
+        {
             let mut closed_outline = stroke::expand(&closed_lines, stroke, local_error, 0.)?;
             for contour in &mut closed_outline {
                 for p in &mut contour.points {
@@ -671,8 +681,12 @@ pub fn build_page_two_level_lbvh(
         let mut has_finite = false;
 
         // Pre-order painter walk over this top-level root cluster.
-        let mut stack: Vec<(&str, NodeId, NodeId, math::Transform)> =
-            vec![(root_raw.as_str(), NodeId::NONE, NodeId::NONE, math::Transform::default())];
+        let mut stack: Vec<(&str, NodeId, NodeId, math::Transform)> = vec![(
+            root_raw.as_str(),
+            NodeId::NONE,
+            NodeId::NONE,
+            math::Transform::default(),
+        )];
         while let Some((raw_id, parent_id, next_sib, parent_m)) = stack.pop() {
             let Some(n) = doc.nodes.get(raw_id) else {
                 continue;
@@ -830,7 +844,10 @@ pub fn geometry(json: &str) -> Result<String, String> {
                 let mut result =
                     if let Some(band) = individual_stroke::expand_node_stroke(n, s, 0.01, 0.)? {
                         boolean::boolean_with_rules(&[band], boolean::Operation::Union, &[false])?
-                    } else if n.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
+                    } else if n.clips_separate_stroke_to_fill()
+                        && !fill.is_empty()
+                        && s.align != "center"
+                    {
                         let outlines = stroke::expand_clipped_to_fill(&paths, s, 0.01, 0.)?;
                         let unioned = boolean::boolean(
                             &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
@@ -1270,8 +1287,8 @@ mod wasm {
         // Rust callers without resident fonts keep text on the deferred-text
         // path admitted by `Document::validate`; the renderer resolves the
         // same layers with its loaded font set.
-        let projections = crate::spatial::projections_deferred_text(&doc)
-            .map_err(|e| JsValue::from_str(&e))?;
+        let projections =
+            crate::spatial::projections_deferred_text(&doc).map_err(|e| JsValue::from_str(&e))?;
         // An immutable picking source can ask for the remaining wire bytes
         // instead of an empty map. Exclude transform-dependent validation:
         // projection, repeated/instanced geometry and animated transforms.
@@ -1306,9 +1323,13 @@ mod wasm {
             return Err(JsValue::from_str("Invalid spatial export roots"));
         }
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
-        let outlines =
-            crate::spatial::export_view(&mut doc, &selection, refine_inset_stroke.unwrap_or(false), None)
-                .map_err(|e| JsValue::from_str(&e))?;
+        let outlines = crate::spatial::export_view(
+            &mut doc,
+            &selection,
+            refine_inset_stroke.unwrap_or(false),
+            None,
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
         #[derive(serde::Serialize)]
         struct ExportView<'a> {
             document: &'a scene::Document,
@@ -2787,7 +2808,9 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn linear_grid(&mut self, xs: &[u32], ys: &[u32]) -> Result<Vec<f32>, JsValue> {
-            self.inner.linear_grid(xs, ys).map_err(|e| JsValue::from_str(&e))
+            self.inner
+                .linear_grid(xs, ys)
+                .map_err(|e| JsValue::from_str(&e))
         }
     }
     #[wasm_bindgen]
@@ -3054,9 +3077,7 @@ mod wasm {
             doc.validate().map_err(|e| JsValue::from_str(&e))?;
             let projections = crate::spatial::projections_with_fonts(&doc, &self.inner.fonts)
                 .map_err(|e| JsValue::from_str(&e))?;
-            if allow_flat_pose == Some(true)
-                && projections.is_empty()
-                && doc.animations.is_empty()
+            if allow_flat_pose == Some(true) && projections.is_empty() && doc.animations.is_empty()
             {
                 let remaining = capacity::document_byte_limit().saturating_sub(json.len());
                 if !crate::repeat::has_repeats(&doc) {
@@ -3464,8 +3485,12 @@ mod wasm {
             {
                 let value: serde_json::Value = serde_json::from_str(options)
                     .map_err(|e| JsValue::from_str(&format!("{e}")))?;
-                let pdf_media_width = value.get("pdfMediaWidth").and_then(serde_json::Value::as_f64);
-                let pdf_media_height = value.get("pdfMediaHeight").and_then(serde_json::Value::as_f64);
+                let pdf_media_width = value
+                    .get("pdfMediaWidth")
+                    .and_then(serde_json::Value::as_f64);
+                let pdf_media_height = value
+                    .get("pdfMediaHeight")
+                    .and_then(serde_json::Value::as_f64);
                 let options = self
                     .inner
                     .parse_options(value)
@@ -4851,8 +4876,10 @@ mod portable_wasm {
         if !value.is_finite() {
             return Err(JsValue::from_str("Non-finite ruler value"));
         }
-        let source = parse_ruler_unit(from).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
-        let target = parse_ruler_unit(to).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
+        let source =
+            parse_ruler_unit(from).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
+        let target =
+            parse_ruler_unit(to).ok_or_else(|| JsValue::from_str("Unsupported ruler unit"))?;
         Ok(convert_ruler_unit(value, source, target))
     }
     #[wasm_bindgen]
@@ -4932,15 +4959,36 @@ mod open_path_stroke_regression_2684 {
             let node: scene::Node = serde_json::from_value(node_json.clone()).unwrap();
 
             // 1. Hit testing must find the line at 1x stroke width for inside, outside, and center.
-            assert!(hit_test(&node, math::Point::new(50., 0.), 0.).unwrap(), "{align} hit_test center");
-            assert!(hit_test(&node, math::Point::new(50., 4.), 0.).unwrap(), "{align} hit_test 1x edge");
-            assert!(!hit_test(&node, math::Point::new(50., 8.), 0.).unwrap(), "{align} must not hit at 2x");
             assert!(
-                hit_test_device(&node, math::Point::new(70., 50.), math::Transform([1., 0., 0., 1., 20., 50.]), 0.).unwrap(),
+                hit_test(&node, math::Point::new(50., 0.), 0.).unwrap(),
+                "{align} hit_test center"
+            );
+            assert!(
+                hit_test(&node, math::Point::new(50., 4.), 0.).unwrap(),
+                "{align} hit_test 1x edge"
+            );
+            assert!(
+                !hit_test(&node, math::Point::new(50., 8.), 0.).unwrap(),
+                "{align} must not hit at 2x"
+            );
+            assert!(
+                hit_test_device(
+                    &node,
+                    math::Point::new(70., 50.),
+                    math::Transform([1., 0., 0., 1., 20., 50.]),
+                    0.
+                )
+                .unwrap(),
                 "{align} hit_test_device"
             );
             assert!(
-                !hit_test_device(&node, math::Point::new(70., 40.), math::Transform([1., 0., 0., 1., 20., 50.]), 0.).unwrap(),
+                !hit_test_device(
+                    &node,
+                    math::Point::new(70., 40.),
+                    math::Transform([1., 0., 0., 1., 20., 50.]),
+                    0.
+                )
+                .unwrap(),
                 "{align} hit_test_device must not hit at 2x"
             );
 
@@ -4959,26 +5007,54 @@ mod open_path_stroke_regression_2684 {
                 let i = (y * 140 + x) * 4;
                 [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
             };
-            assert_eq!(px(70, 50), [255, 0, 0, 255], "{align} center pixel must be red");
-            assert_eq!(px(70, 46), [255, 0, 0, 255], "{align} upper 1x pixel must be red");
-            assert_eq!(px(70, 54), [255, 0, 0, 255], "{align} lower 1x pixel must be red");
-            assert_eq!(px(70, 42)[3], 0, "{align} y=42 must be transparent (not 2x)");
-            assert_eq!(px(70, 58)[3], 0, "{align} y=58 must be transparent (not 2x)");
+            assert_eq!(
+                px(70, 50),
+                [255, 0, 0, 255],
+                "{align} center pixel must be red"
+            );
+            assert_eq!(
+                px(70, 46),
+                [255, 0, 0, 255],
+                "{align} upper 1x pixel must be red"
+            );
+            assert_eq!(
+                px(70, 54),
+                [255, 0, 0, 255],
+                "{align} lower 1x pixel must be red"
+            );
+            assert_eq!(
+                px(70, 42)[3],
+                0,
+                "{align} y=42 must be transparent (not 2x)"
+            );
+            assert_eq!(
+                px(70, 58)[3],
+                0,
+                "{align} y=58 must be transparent (not 2x)"
+            );
 
             // 3. Outline geometry must produce non-empty 10px-tall outline.
-            let outlined_json = geometry(
-                &json!({ "operation": "outline", "nodes": [node_json] }).to_string(),
-            )
-            .unwrap();
-            let outlined: Vec<Vec<Vec<math::Point>>> = serde_json::from_str(&outlined_json).unwrap();
+            let outlined_json =
+                geometry(&json!({ "operation": "outline", "nodes": [node_json] }).to_string())
+                    .unwrap();
+            let outlined: Vec<Vec<Vec<math::Point>>> =
+                serde_json::from_str(&outlined_json).unwrap();
             let pts: Vec<math::Point> = outlined.into_iter().flatten().flatten().collect();
             assert!(!pts.is_empty(), "{align} outline must not be empty");
             let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
             let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
             let min_y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
             let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-            assert!(((max_x - min_x) - 100.).abs() < 0.5, "{align} outline width={}", max_x - min_x);
-            assert!(((max_y - min_y) - 10.).abs() < 0.5, "{align} outline height={}", max_y - min_y);
+            assert!(
+                ((max_x - min_x) - 100.).abs() < 0.5,
+                "{align} outline width={}",
+                max_x - min_x
+            );
+            assert!(
+                ((max_y - min_y) - 10.).abs() < 0.5,
+                "{align} outline height={}",
+                max_y - min_y
+            );
         }
     }
 
@@ -5013,14 +5089,22 @@ mod open_path_stroke_regression_2684 {
             }
         });
         let mut engine = Engine::new();
-        engine.load_font(include_bytes!("../tests/RobotoMono-Regular.ttf")).unwrap();
+        engine
+            .load_font(include_bytes!("../tests/RobotoMono-Regular.ttf"))
+            .unwrap();
         engine.load_document(&doc.to_string()).unwrap();
         engine.resolve_layout().unwrap();
 
         // Resident hit-test hits inside [10..50, 20..50] and misses outside without JSON node roundtrip.
         let m = math::Transform([1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
-        assert!(hit_test_resident_device(&engine, "rect", math::Point::new(25.0, 35.0), m, 2.0).unwrap());
-        assert!(!hit_test_resident_device(&engine, "rect", math::Point::new(80.0, 35.0), m, 2.0).unwrap());
+        assert!(
+            hit_test_resident_device(&engine, "rect", math::Point::new(25.0, 35.0), m, 2.0)
+                .unwrap()
+        );
+        assert!(
+            !hit_test_resident_device(&engine, "rect", math::Point::new(80.0, 35.0), m, 2.0)
+                .unwrap()
+        );
 
         // Batch f64 slice pose update moves "rect" to (100, 200) without JSON serialization.
         assert!(
@@ -5032,7 +5116,9 @@ mod open_path_stroke_regression_2684 {
             .unwrap()
         );
         assert_eq!(
-            engine.source_doc.as_ref().unwrap().nodes["rect"].transform.0[4],
+            engine.source_doc.as_ref().unwrap().nodes["rect"]
+                .transform
+                .0[4],
             100.0
         );
         assert!(apply_interaction_transforms_slice(&mut engine, "rect", &[1.0, 2.0]).is_err());
@@ -5043,12 +5129,21 @@ mod open_path_stroke_regression_2684 {
         let updated = &engine.source_doc.as_ref().unwrap().nodes["txt"];
         assert_eq!(updated.text, "Hi 🚀✨ 世界");
         assert_eq!(updated.text_runs.len(), 2);
-        assert_eq!((updated.text_runs[0].start, updated.text_runs[0].end), (0, 7));
-        assert_eq!((updated.text_runs[1].start, updated.text_runs[1].end), (7, 9));
+        assert_eq!(
+            (updated.text_runs[0].start, updated.text_runs[0].end),
+            (0, 7)
+        );
+        assert_eq!(
+            (updated.text_runs[1].start, updated.text_runs[1].end),
+            (7, 9)
+        );
 
         // Mid-codepoint invalid UTF-8 byte boundary fails closed without mutating text.
         let emoji_mid = "Hi ".len() + 1;
         assert!(patch_text_node_utf8(&mut engine, "txt", emoji_mid, emoji_mid + 1, "x").is_err());
-        assert_eq!(engine.source_doc.as_ref().unwrap().nodes["txt"].text, "Hi 🚀✨ 世界");
+        assert_eq!(
+            engine.source_doc.as_ref().unwrap().nodes["txt"].text,
+            "Hi 🚀✨ 世界"
+        );
     }
 }

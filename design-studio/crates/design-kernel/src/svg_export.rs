@@ -167,7 +167,8 @@ fn path_data(path: &Path) -> String {
                 let pieces = (sweep.abs() / std::f64::consts::PI).ceil().max(1.) as usize;
                 for i in 1..=pieces {
                     let a = start + sweep * i as f64 / pieces as f64;
-                    let p = center + crate::math::Point::new(radius.x * a.cos(), radius.y * a.sin());
+                    let p =
+                        center + crate::math::Point::new(radius.x * a.cos(), radius.y * a.sin());
                     if radius.x == 0. || radius.y == 0. {
                         out.push_str("L ");
                         coord(&mut out, p.x);
@@ -272,21 +273,37 @@ impl Writer {
         if !paint.visible {
             return Ok(None);
         }
-        if paint.color_interpolation.is_some() && matches!(paint.kind.as_str(), "linear"|"radial"|"angular"|"diamond") {
+        if paint.color_interpolation.is_some()
+            && matches!(
+                paint.kind.as_str(),
+                "linear" | "radial" | "angular" | "diamond"
+            )
+        {
             return Err("Use PNG to preserve Sketch gradient interpolation".into());
         }
         if paint.kind == "solid" {
-            return Ok(color_attr(&paint.color).map(|(color, alpha)| (color, alpha * paint.opacity)));
+            return Ok(
+                color_attr(&paint.color).map(|(color, alpha)| (color, alpha * paint.opacity))
+            );
         }
         if matches!(paint.kind.as_str(), "linear" | "radial" | "diamond") {
-            return Ok(self.write_gradient(paint).map(|id| (format!("url(#{id})"), paint.opacity)));
+            return Ok(self
+                .write_gradient(paint)
+                .map(|id| (format!("url(#{id})"), paint.opacity)));
         }
         if paint.kind == "angular" {
             let mid = paint.stops.get(paint.stops.len() / 2);
-            return Ok(mid.and_then(|stop| color_attr(&stop.color)).map(|(color, alpha)| (color, alpha * paint.opacity)));
+            return Ok(mid
+                .and_then(|stop| color_attr(&stop.color))
+                .map(|(color, alpha)| (color, alpha * paint.opacity)));
         }
         if paint.kind == "mesh" {
-            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, self.color_settings, 192, 192)?;
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
+                paint,
+                self.color_settings,
+                192,
+                192,
+            )?;
             let id = self.gradient_id();
             let _ = writeln!(
                 self.defs,
@@ -336,12 +353,30 @@ impl Writer {
         // kernel's width-derived marker geometry. `auto-start-reverse` turns
         // the end marker around at the start endpoint.
         let common = "viewBox=\"-3 -2 3 4\" markerWidth=\"3\" markerHeight=\"4\" refX=\"0\" refY=\"0\" orient=\"auto-start-reverse\" markerUnits=\"strokeWidth\"";
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-arrow\" {common}><path d=\"M -3 -1 L 0 0 L -3 1\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>");
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-triangle\" {common}><path d=\"M 0 0 L -3 1.732 L -3 -1.732 Z\" fill=\"context-stroke\"/></marker>");
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-circle\" {common}><circle cx=\"0\" cy=\"0\" r=\"1.5\" fill=\"context-stroke\"/></marker>");
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-diamond\" {common}><path d=\"M 0 1.5 L -1.5 0 L 0 -1.5 L 1.5 0 Z\" fill=\"context-stroke\"/></marker>");
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-square\" {common}><rect x=\"-1.5\" y=\"-1.5\" width=\"3\" height=\"3\" fill=\"context-stroke\"/></marker>");
-        let _ = writeln!(self.defs, "  <marker id=\"fx-marker-bar\" {common}><path d=\"M 0 -1.5 L 0 1.5\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>");
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-arrow\" {common}><path d=\"M -3 -1 L 0 0 L -3 1\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-triangle\" {common}><path d=\"M 0 0 L -3 1.732 L -3 -1.732 Z\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-circle\" {common}><circle cx=\"0\" cy=\"0\" r=\"1.5\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-diamond\" {common}><path d=\"M 0 1.5 L -1.5 0 L 0 -1.5 L 1.5 0 Z\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-square\" {common}><rect x=\"-1.5\" y=\"-1.5\" width=\"3\" height=\"3\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-bar\" {common}><path d=\"M 0 -1.5 L 0 1.5\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>"
+        );
     }
 
     fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke) -> Result<(), String> {
@@ -388,7 +423,10 @@ impl Writer {
         emit_opacity: bool,
         emit_transform: bool,
     ) -> Result<(), String> {
-        let has_individual = node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node,s).is_some());
+        let has_individual = node
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::weights_for(node, s).is_some());
         let d = path_data(path);
         if d.is_empty() {
             return Ok(());
@@ -419,14 +457,10 @@ impl Writer {
             if !filled {
                 let _ = write!(out, " fill=\"none\"");
             }
-            if !has_individual
-                && let Some(stroke) = node.strokes.iter().find(|s| s.visible)
-            {
+            if !has_individual && let Some(stroke) = node.strokes.iter().find(|s| s.visible) {
                 self.stroke_attrs(&mut out, stroke)?;
             }
-            if emit_transform
-                && let Some(transform) = transform_attr(&node.transform)
-            {
+            if emit_transform && let Some(transform) = transform_attr(&node.transform) {
                 let _ = write!(out, " transform=\"{transform}\"");
             }
             let _ = writeln!(out, "/>");
@@ -441,7 +475,11 @@ impl Writer {
         emit_opacity: bool,
         emit_transform: bool,
     ) -> Result<(), String> {
-        if !node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node, s).is_some()) {
+        if !node
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::weights_for(node, s).is_some())
+        {
             return Ok(());
         }
         for stroke in node
@@ -452,7 +490,8 @@ impl Writer {
             let Some((fill, opacity)) = self.paint_fill(&stroke.paint)? else {
                 continue;
             };
-            let weights = crate::individual_stroke::weights_for(node, stroke).unwrap_or([stroke.width; 4]);
+            let weights =
+                crate::individual_stroke::weights_for(node, stroke).unwrap_or([stroke.width; 4]);
             let d = if stroke.dash.trim().is_empty() {
                 let band = crate::individual_stroke::styled_band_path(
                     node.width,
@@ -469,11 +508,13 @@ impl Writer {
             } else {
                 let mut projected = stroke.clone();
                 projected.side_weights = Some(Box::new(weights));
-                let contours = crate::individual_stroke::expand_node_stroke(node, &projected, 0.01, 0.)?
-                    .ok_or("Invalid per-side stroke geometry")?;
+                let contours =
+                    crate::individual_stroke::expand_node_stroke(node, &projected, 0.01, 0.)?
+                        .ok_or("Invalid per-side stroke geometry")?;
                 let mut p = Path::default();
                 for c in contours {
-                    p.commands.extend(Path::polygon(&c.points, c.closed).commands);
+                    p.commands
+                        .extend(Path::polygon(&c.points, c.closed).commands);
                 }
                 path_data(&p)
             };
@@ -490,9 +531,7 @@ impl Writer {
             if opacity < 1. {
                 let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
             }
-            if emit_transform
-                && let Some(transform) = transform_attr(&node.transform)
-            {
+            if emit_transform && let Some(transform) = transform_attr(&node.transform) {
                 let _ = write!(out, " transform=\"{transform}\"");
             }
             let _ = writeln!(out, "/>");
@@ -547,9 +586,7 @@ impl Writer {
             );
         } else {
             let _ = write!(out, " x=\"0\" y=\"{}\"", g6(node.font_size));
-            if emit_transform
-                && let Some(transform) = transform_attr(&node.transform)
-            {
+            if emit_transform && let Some(transform) = transform_attr(&node.transform) {
                 let _ = write!(out, " transform=\"{transform}\"");
             }
         }
@@ -567,7 +604,7 @@ impl Writer {
         }
         // SVG group opacity/transform apply to the subtree once. Putting the
         // same attributes on the parent shape as well would apply them twice.
-        if node.sketch_fade.as_ref().is_some_and(|fade|fade.enabled) {
+        if node.sketch_fade.as_ref().is_some_and(|fade| fade.enabled) {
             return Err("Use PNG to preserve Sketch Fade".into());
         }
         let has_children = !node.children.is_empty();
@@ -673,7 +710,11 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
             max.0 = max.0.max(b.x + b.width);
             max.1 = max.1.max(b.y + b.height);
         }
-        if node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node, s).is_some()) {
+        if node
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::weights_for(node, s).is_some())
+        {
             for s in node
                 .strokes
                 .iter()
@@ -766,7 +807,8 @@ mod tests {
             children: nodes.iter().map(|n| n.id.clone()).collect(),
             background: "#ffffff".into(),
             guides: Vec::new(),
-         variable_modes: Default::default() };
+            variable_modes: Default::default(),
+        };
         serde_json::from_value(json!({
             "schemaVersion": 20,
             "id": "doc",
@@ -889,7 +931,10 @@ mod tests {
         let svg = export_svg(&doc_with_page(vec![rect]), "page").unwrap();
         assert!(svg.contains("<linearGradient id=\"gradient0\""), "{svg}");
         assert!(svg.contains("fill=\"url(#gradient0)\""), "{svg}");
-        assert!(svg.contains("x1=\"0.5\" y1=\"0\" x2=\"0.5\" y2=\"1\""), "{svg}");
+        assert!(
+            svg.contains("x1=\"0.5\" y1=\"0\" x2=\"0.5\" y2=\"1\""),
+            "{svg}"
+        );
     }
 
     #[test]
@@ -953,9 +998,15 @@ mod tests {
         );
         let svg = export_svg(&doc_with_page(vec![frame, child]), "page").unwrap();
         assert!(svg.contains("<g opacity=\"0.5\">"), "{svg}");
-        let frame_line = svg.lines().find(|line| line.contains("frame0_Root")).unwrap();
+        let frame_line = svg
+            .lines()
+            .find(|line| line.contains("frame0_Root"))
+            .unwrap();
         assert!(!frame_line.contains("opacity="), "{frame_line}");
-        let child_line = svg.lines().find(|line| line.contains("rect1_Child")).unwrap();
+        let child_line = svg
+            .lines()
+            .find(|line| line.contains("rect1_Child"))
+            .unwrap();
         assert!(child_line.contains("fill-opacity=\"0.5\""), "{child_line}");
         assert!(!child_line.contains(" opacity="), "{child_line}");
     }
@@ -1033,7 +1084,11 @@ mod tests {
     fn unknown_page_errors_and_invisible_nodes_are_skipped() {
         let doc = doc_with_page(vec![]);
         assert!(export_svg(&doc, "nope").is_err());
-        let hidden = node("rectangle", "Ghost", json!({"width": 5., "height": 5., "visible": false}));
+        let hidden = node(
+            "rectangle",
+            "Ghost",
+            json!({"width": 5., "height": 5., "visible": false}),
+        );
         let svg = export_svg(&doc_with_page(vec![hidden]), "page").unwrap();
         assert!(!svg.contains("rect0"));
     }
@@ -1073,13 +1128,25 @@ mod tests {
             }),
         );
         let svg = export_svg(&doc_with_page(vec![rect]), "page").unwrap();
-        let rect_line = svg.lines().find(|line| line.contains("rect0_GradHalf")).unwrap();
+        let rect_line = svg
+            .lines()
+            .find(|line| line.contains("rect0_GradHalf"))
+            .unwrap();
         assert!(rect_line.contains("fill-opacity=\"0.5\""), "{rect_line}");
         // Opaque stop 0 must NOT emit stop-opacity="0.5" (which squared opacity to 0.25!).
-        let stop0 = svg.lines().find(|line| line.contains("offset=\"0\"")).unwrap();
-        assert!(!stop0.contains("stop-opacity"), "stop 0 should not duplicate paint.opacity: {stop0}");
+        let stop0 = svg
+            .lines()
+            .find(|line| line.contains("offset=\"0\""))
+            .unwrap();
+        assert!(
+            !stop0.contains("stop-opacity"),
+            "stop 0 should not duplicate paint.opacity: {stop0}"
+        );
         // Half-alpha stop 1 (#0000ff80, alpha = 128/255 ≈ 0.501961) keeps ONLY stop alpha, not ~0.251!
-        let stop1 = svg.lines().find(|line| line.contains("offset=\"1\"")).unwrap();
+        let stop1 = svg
+            .lines()
+            .find(|line| line.contains("offset=\"1\""))
+            .unwrap();
         assert!(
             stop1.contains("stop-opacity=\"0.501961\""),
             "stop 1 should carry only stop alpha (~0.501961), got: {stop1}"
@@ -1113,7 +1180,10 @@ mod tests {
         assert!(!line_trans.contains("transform="), "{line_trans}");
         let line_rot = svg_text.lines().find(|l| l.contains("Rotated")).unwrap();
         assert!(line_rot.contains("x=\"0\" y=\"16\""), "{line_rot}");
-        assert!(line_rot.contains("transform=\"matrix(0 1 -1 0 30 40)\""), "{line_rot}");
+        assert!(
+            line_rot.contains("transform=\"matrix(0 1 -1 0 30 40)\""),
+            "{line_rot}"
+        );
 
         // Transformed + clipped container wraps children in <g transform> + <g clip-path> without duplicating parent transform.
         let child = node(
@@ -1138,11 +1208,23 @@ mod tests {
         let mut container_doc = doc_with_page(vec![frame.clone(), child.clone()]);
         container_doc.pages[0].children = vec![frame.id.clone()];
         let svg_cont = export_svg(&container_doc, "page").unwrap();
-        assert!(svg_cont.contains("<g transform=\"matrix(1 0 0 1 100 200)\">"), "{svg_cont}");
+        assert!(
+            svg_cont.contains("<g transform=\"matrix(1 0 0 1 100 200)\">"),
+            "{svg_cont}"
+        );
         assert!(svg_cont.contains("<clipPath id=\"clip0\">"), "{svg_cont}");
-        assert!(svg_cont.contains("<g clip-path=\"url(#clip0)\">"), "{svg_cont}");
-        let host_path = svg_cont.lines().find(|l| l.contains("frame0_Host")).unwrap();
-        assert!(!host_path.contains("transform="), "parent path must not duplicate group transform: {host_path}");
+        assert!(
+            svg_cont.contains("<g clip-path=\"url(#clip0)\">"),
+            "{svg_cont}"
+        );
+        let host_path = svg_cont
+            .lines()
+            .find(|l| l.contains("frame0_Host"))
+            .unwrap();
+        assert!(
+            !host_path.contains("transform="),
+            "parent path must not duplicate group transform: {host_path}"
+        );
 
         // stroke.dash must be XML-escaped and gradient paint.opacity must not apply twice.
         let dashed_grad = node(
@@ -1161,8 +1243,14 @@ mod tests {
             }),
         );
         let svg_esc = export_svg(&doc_with_page(vec![dashed_grad]), "page").unwrap();
-        assert!(svg_esc.contains("stroke-dasharray=\"4&quot;&lt;&amp;&gt;2\""), "{svg_esc}");
+        assert!(
+            svg_esc.contains("stroke-dasharray=\"4&quot;&lt;&amp;&gt;2\""),
+            "{svg_esc}"
+        );
         assert!(svg_esc.contains("fill-opacity=\"0.5\""), "{svg_esc}");
-        assert!(!svg_esc.contains("stop-opacity=\"0.5\""), "paint.opacity must not double-apply on stops: {svg_esc}");
+        assert!(
+            !svg_esc.contains("stop-opacity=\"0.5\""),
+            "paint.opacity must not double-apply on stops: {svg_esc}"
+        );
     }
 }

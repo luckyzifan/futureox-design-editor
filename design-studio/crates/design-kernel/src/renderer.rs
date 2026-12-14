@@ -1500,18 +1500,26 @@ impl Engine {
                     bindings.insert(key.into(), serde_json::json!("true"));
                 }
             }
-            if (node.backdrop_effect().is_some() || node.effects.iter().any(|effect| effect.visible))
+            if (node.backdrop_effect().is_some()
+                || node.effects.iter().any(|effect| effect.visible))
                 && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some()
             {
                 // The painter checks presence only. The raw archive payload
                 // belongs to the complete document's exporter.
                 bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
             }
-            if let Some(raw) = crate::interop::sketch_binding(source, node, "sketchLineSpacingBehaviour") {
+            if let Some(raw) =
+                crate::interop::sketch_binding(source, node, "sketchLineSpacingBehaviour")
+            {
                 bindings.insert("sketchLineSpacingBehaviour".into(), serde_json::json!(raw));
             }
-            if crate::interop::sketch_binding(source, node, "sketchSourceStyleFontDescriptor").is_some() {
-                bindings.insert("sketchSourceStyleFontDescriptor".into(), serde_json::json!(""));
+            if crate::interop::sketch_binding(source, node, "sketchSourceStyleFontDescriptor")
+                .is_some()
+            {
+                bindings.insert(
+                    "sketchSourceStyleFontDescriptor".into(),
+                    serde_json::json!(""),
+                );
             }
             if node
                 .fills
@@ -4337,7 +4345,13 @@ impl Engine {
         };
         let mut max_halo = 0.0f64;
         let mut seen = HashSet::<&str>::new();
-        fn walk<'a>(doc: &'a Document, id: &'a str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<&'a str>) -> bool {
+        fn walk<'a>(
+            doc: &'a Document,
+            id: &'a str,
+            scale: f64,
+            max_halo: &mut f64,
+            seen: &mut HashSet<&'a str>,
+        ) -> bool {
             if !seen.insert(id) {
                 return false;
             }
@@ -4357,7 +4371,9 @@ impl Engine {
                 return true;
             }
             *max_halo = max_halo.max(halo);
-            n.children.iter().any(|child| walk(doc, child, next, max_halo, seen))
+            n.children
+                .iter()
+                .any(|child| walk(doc, child, next, max_halo, seen))
         }
         let unbounded = page
             .children
@@ -4372,7 +4388,9 @@ impl Engine {
             let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
             // Target, layer, and two filter buffers. This is a lower bound on a
             // single effect stack, not a sum across sibling layers.
-            let oversized = pixels.saturating_mul(4).saturating_mul(std::mem::size_of::<Pixel>() as u64)
+            let oversized = pixels
+                .saturating_mul(4)
+                .saturating_mul(std::mem::size_of::<Pixel>() as u64)
                 > COMPOSITING_BYTES as u64
                 || pixels > 16_000_000;
             // A single analytic lens reads a certified subset of this rectangle.
@@ -6009,7 +6027,9 @@ impl Engine {
                 // the Gaussian's transparent boundary; a smaller one clips it.
                 let window = match root_capture {
                     Some((owner, capture))
-                        if owner == index && capture.input == target.rect && target.rect != viewport =>
+                        if owner == index
+                            && capture.input == target.rect
+                            && target.rect != viewport =>
                     {
                         NodeWindow::OwnedBackdrop {
                             viewport,
@@ -6036,7 +6056,9 @@ impl Engine {
                 coverage_compatible,
                 prepared,
             );
-        } else if self.display_degrade && let Some(epoch) = epoch {
+        } else if self.display_degrade
+            && let Some(epoch) = epoch
+        {
             self.degrade_prepared = Some(DegradePrepared {
                 epoch,
                 guard: prepare_guard,
@@ -7527,13 +7549,22 @@ impl Engine {
         value: &serde_json::Value,
     ) -> Result<(String, NestedSplitPart, Vec<String>), String> {
         let split = value.as_object().ok_or("Invalid nested split")?;
-        let allowed_keys = split.keys().all(|k| matches!(k.as_str(), "target" | "part" | "excludeAbove"));
+        let allowed_keys = split
+            .keys()
+            .all(|k| matches!(k.as_str(), "target" | "part" | "excludeAbove"));
         if !allowed_keys || split.len() < 2 || split.len() > 3 {
             return Err("Invalid nested split".into());
         }
-        let target = split.get("target").and_then(|v| v.as_str()).ok_or("Invalid nested split")?.to_owned();
+        let target = split
+            .get("target")
+            .and_then(|v| v.as_str())
+            .ok_or("Invalid nested split")?
+            .to_owned();
         let part = NestedSplitPart::parse(
-            split.get("part").and_then(|v| v.as_str()).ok_or("Invalid nested split")?,
+            split
+                .get("part")
+                .and_then(|v| v.as_str())
+                .ok_or("Invalid nested split")?,
         )?;
         let mut exclude_above = Vec::new();
         if let Some(raw) = split.get("excludeAbove") {
@@ -7560,16 +7591,29 @@ impl Engine {
         part: NestedSplitPart,
         exclude_above: &[String],
     ) -> Result<Engine, String> {
-        let source = self.source_doc.as_ref().ok_or("Load document before selecting a nested split")?;
-        let page = source.pages.iter().find(|page| page.id == page_id).ok_or("Unknown render page")?;
-        let target = source.nodes.get(target_id).ok_or("Unknown nested split target")?;
+        let source = self
+            .source_doc
+            .as_ref()
+            .ok_or("Load document before selecting a nested split")?;
+        let page = source
+            .pages
+            .iter()
+            .find(|page| page.id == page_id)
+            .ok_or("Unknown render page")?;
+        let target = source
+            .nodes
+            .get(target_id)
+            .ok_or("Unknown nested split target")?;
         if !target.visible {
             return Err("Nested split target must be visible".into());
         }
         let mut parent_of: HashMap<&str, (&str, usize)> = HashMap::new();
         for (pid, node) in &source.nodes {
             for (idx, cid) in node.children.iter().enumerate() {
-                if parent_of.insert(cid.as_str(), (pid.as_str(), idx)).is_some() {
+                if parent_of
+                    .insert(cid.as_str(), (pid.as_str(), idx))
+                    .is_some()
+                {
                     return Err("Duplicate parent in nested split".into());
                 }
             }
@@ -7588,7 +7632,10 @@ impl Engine {
             cursor = pid;
         }
         let root_id = cursor;
-        let root_positions: Vec<usize> = page.children.iter().enumerate()
+        let root_positions: Vec<usize> = page
+            .children
+            .iter()
+            .enumerate()
             .filter_map(|(i, id)| (id == root_id).then_some(i))
             .collect();
         if root_positions.len() != 1 {
@@ -7597,20 +7644,24 @@ impl Engine {
         let root_idx = root_positions[0];
         chain_rev.reverse();
         let chain = chain_rev;
-        let has_mask = |id: &str| {
-            source.nodes.get(id).is_some_and(|node| node.mask)
-        };
+        let has_mask = |id: &str| source.nodes.get(id).is_some_and(|node| node.mask);
         if page.children.iter().any(|id| has_mask(id)) {
             return Err("Nested split crosses a page mask".into());
         }
         for &(anc_id, child_idx) in &chain {
-            let anc = source.nodes.get(anc_id).ok_or("Missing nested split ancestor")?;
+            let anc = source
+                .nodes
+                .get(anc_id)
+                .ok_or("Missing nested split ancestor")?;
             let linear = anc.transform.0;
             let rounded_clip = anc.clip
                 && (anc.corner_radius > 0.
                     || anc.radii.iter().any(|&r| r > 0.)
                     || anc.corner_style.is_some()
-                    || anc.corner_styles.as_ref().is_some_and(|s| s.iter().any(Option::is_some)));
+                    || anc
+                        .corner_styles
+                        .as_ref()
+                        .is_some_and(|s| s.iter().any(Option::is_some)));
             if (anc.kind != "frame" && anc.kind != "group")
                 || !anc.visible
                 || anc.opacity != 1.
@@ -7623,17 +7674,27 @@ impl Engine {
                 || anc.effects.iter().any(|effect| effect.visible)
                 || crate::individual_stroke::node_has_visible_stroke(anc)
                 || rounded_clip
-                || linear[1] != 0. || linear[2] != 0. || linear[0] <= 0. || linear[3] <= 0.
+                || linear[1] != 0.
+                || linear[2] != 0.
+                || linear[0] <= 0.
+                || linear[3] <= 0.
                 || child_idx >= anc.children.len()
             {
-                return Err("Nested split ancestor is not an isolated axis-aligned container".into());
+                return Err(
+                    "Nested split ancestor is not an isolated axis-aligned container".into(),
+                );
             }
             if anc.children.iter().any(|id| has_mask(id)) {
                 return Err("Nested split crosses an ancestor mask".into());
             }
         }
-        let mut scoped = self.snapshot_static_worker().ok_or("Animated nested split is unsupported")?;
-        let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };
+        let mut scoped = self
+            .snapshot_static_worker()
+            .ok_or("Animated nested split is unsupported")?;
+        let mut patch = crate::editing::DocumentPatch {
+            fields: Default::default(),
+            nodes: Default::default(),
+        };
         let hide = |patch: &mut crate::editing::DocumentPatch, id: &str| {
             if let Some(node) = source.nodes.get(id) {
                 if node.visible {
@@ -7643,18 +7704,19 @@ impl Engine {
                 }
             }
         };
-        let strip_ancestor = |patch: &mut crate::editing::DocumentPatch, anc_id: &str, clear_clip: bool| {
-            if let Some(anc) = source.nodes.get(anc_id) {
-                let mut edited = anc.clone();
-                edited.fills.clear();
-                edited.strokes.clear();
-                edited.stroke_weights = None;
-                if clear_clip {
-                    edited.clip = false;
+        let strip_ancestor =
+            |patch: &mut crate::editing::DocumentPatch, anc_id: &str, clear_clip: bool| {
+                if let Some(anc) = source.nodes.get(anc_id) {
+                    let mut edited = anc.clone();
+                    edited.fills.clear();
+                    edited.strokes.clear();
+                    edited.stroke_weights = None;
+                    if clear_clip {
+                        edited.clip = false;
+                    }
+                    patch.nodes.insert(anc.id.clone(), Some(edited));
                 }
-                patch.nodes.insert(anc.id.clone(), Some(edited));
-            }
-        };
+            };
         let mut above_candidates: HashSet<&str> = HashSet::new();
         for id in &page.children[root_idx + 1..] {
             above_candidates.insert(id.as_str());
@@ -7683,7 +7745,11 @@ impl Engine {
                 } else {
                     for (depth, &(anc_id, child_idx)) in chain.iter().enumerate() {
                         let anc = &source.nodes[anc_id];
-                        let from = if depth + 1 == chain.len() { child_idx } else { child_idx + 1 };
+                        let from = if depth + 1 == chain.len() {
+                            child_idx
+                        } else {
+                            child_idx + 1
+                        };
                         for id in &anc.children[from..] {
                             if id == target_id || !exclude_set.contains(id.as_str()) {
                                 hide(&mut patch, id);
@@ -7717,7 +7783,11 @@ impl Engine {
                 } else {
                     for (depth, &(anc_id, child_idx)) in chain.iter().enumerate() {
                         let anc = &source.nodes[anc_id];
-                        let to = if depth + 1 == chain.len() { child_idx + 1 } else { child_idx };
+                        let to = if depth + 1 == chain.len() {
+                            child_idx + 1
+                        } else {
+                            child_idx
+                        };
                         for id in &anc.children[..to] {
                             hide(&mut patch, id);
                         }
@@ -7729,7 +7799,9 @@ impl Engine {
                 }
             }
         }
-        if !patch.nodes.is_empty() { scoped.apply_document_patch_with_damage(&patch)?; }
+        if !patch.nodes.is_empty() {
+            scoped.apply_document_patch_with_damage(&patch)?;
+        }
         Ok(scoped)
     }
     /// Renew a native lane certificate after ordered patches. Compare the full
@@ -8540,7 +8612,9 @@ impl Painter<'_> {
         }
         // A clipped, opaque container completely replaces the destination under
         // every covered sample. Painting it in place avoids four viewport copies.
-        let in_place = self.inherited_tints.is_empty() && clip.is_none() && paints_opaque_clip_in_place(self.doc, n);
+        let in_place = self.inherited_tints.is_empty()
+            && clip.is_none()
+            && paints_opaque_clip_in_place(self.doc, n);
         if in_place {
             for sample in 0..4 {
                 self.sample = Some(sample);
@@ -9202,7 +9276,13 @@ impl Painter<'_> {
             let break_at = break_index.max(mask_at + 1);
             let child_clip = if n.clip { Some(&fill) } else { None };
             // Siblings below the mask stay outside its coverage.
-            self.paint_siblings(&children[..mask_at], &mut layers, child_clip, geometric, None)?;
+            self.paint_siblings(
+                &children[..mask_at],
+                &mut layers,
+                child_clip,
+                geometric,
+                None,
+            )?;
             // An isolated, still-transparent carrier has no previous pixels
             // to save. Let the mask occupy its four planes until the children
             // are ready; each mask texel is consumed before being overwritten.
@@ -9284,7 +9364,13 @@ impl Painter<'_> {
             }
             // `Ignore Underlying Mask` and every layer above it are no longer
             // clamped by this mask.
-            self.paint_siblings(&children[break_at..], &mut layers, child_clip, geometric, None)?;
+            self.paint_siblings(
+                &children[break_at..],
+                &mut layers,
+                child_clip,
+                geometric,
+                None,
+            )?;
         } else if self.profile.is_device_export()
             && let Some(stroke) = n.projected_inset_stroke.as_deref()
         {
@@ -10473,9 +10559,12 @@ impl Painter<'_> {
                 } else {
                     let authored_radius = fx.blur_radius() * scale;
                     let device_blur = effects::DeviceLayerBlur::for_node(
-                        n, self.profile, self.compatible && self.doc.color_management.is_none(),
+                        n,
+                        self.profile,
+                        self.compatible && self.doc.color_management.is_none(),
                     );
-                    let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
+                    let tent_radius =
+                        device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
                     let blur_filter = self.blur_filter(tent_radius);
                     Arc::new(if let Some(plan) = device_blur {
                         plan.apply(resolved, authored_radius, &mut self.false_half_fixes)?
@@ -10501,9 +10590,12 @@ impl Painter<'_> {
                     } else {
                         let authored_radius = fx.blur_radius() * scale;
                         let device_blur = effects::DeviceLayerBlur::for_node(
-                            n, self.profile, self.compatible && self.doc.color_management.is_none(),
+                            n,
+                            self.profile,
+                            self.compatible && self.doc.color_management.is_none(),
                         );
-                        let tent_radius = device_blur.map_or(authored_radius, |plan| plan.radius(authored_radius));
+                        let tent_radius = device_blur
+                            .map_or(authored_radius, |plan| plan.radius(authored_radius));
                         Arc::new(self.blur_filter(tent_radius).apply(&resolved_mask)?)
                     };
                     *mask = std::array::from_fn(|_| filtered.clone());
@@ -10538,10 +10630,7 @@ impl Painter<'_> {
                     for y in resolved.rect.y..resolved.rect.bottom() {
                         for x in resolved.rect.x..resolved.rect.right() {
                             let idx = resolved.rect.index(x, y).expect("cast shadow index");
-                            let cov = (0..4)
-                                .map(|s| samples.at(s, x, y))
-                                .sum::<f32>()
-                                * 0.25;
+                            let cov = (0..4).map(|s| samples.at(s, x, y)).sum::<f32>() * 0.25;
                             let a = resolved.pixels[idx].0[3].max(cov).clamp(0., 1.);
                             surface.pixels[idx] = Pixel([a; 4]);
                         }
@@ -10570,8 +10659,7 @@ impl Painter<'_> {
                         },
                         self.coverage_compatible,
                         self.compatible,
-                    )?
-                {
+                    )? {
                     alpha
                 } else if paint_alpha < 1. {
                     effects::sketch_shadow_alpha(
@@ -10600,12 +10688,13 @@ impl Painter<'_> {
                 for (i, source) in planes.iter().enumerate() {
                     let silhouette = &shadow_basis[i];
                     if !geometric_knockout
-                        && let Some(previous) = planes[..i]
-                            .iter()
-                            .zip(&shadow_basis)
-                            .position(|(p, basis)| {
-                                Arc::ptr_eq(p, source) && Arc::ptr_eq(basis, silhouette)
-                            })
+                        && let Some(previous) =
+                            planes[..i]
+                                .iter()
+                                .zip(&shadow_basis)
+                                .position(|(p, basis)| {
+                                    Arc::ptr_eq(p, source) && Arc::ptr_eq(basis, silhouette)
+                                })
                     {
                         outputs.push(outputs[previous].clone());
                         continue;
@@ -10944,9 +11033,12 @@ impl Painter<'_> {
             && self.inherited_tints.is_empty()
             && !n.passes_backdrop()
             && !self.group_samples_backdrop(n)
-            && n.render_children()
-                .iter()
-                .all(|id| !matches!(self.doc.nodes[id].blend.as_str(), "plus-lighter" | "plus-darker"))
+            && n.render_children().iter().all(|id| {
+                !matches!(
+                    self.doc.nodes[id].blend.as_str(),
+                    "plus-lighter" | "plus-darker"
+                )
+            })
     }
     // The regional Gaussian proof is analytic and unmanaged. Unsupported
     // effects and mask subtrees keep their original full-domain evaluation.
@@ -11695,7 +11787,11 @@ impl Painter<'_> {
                     // proved the full Gaussian boundary and every ray's input.
                     let destination = effects::copy_region(target, viewport)?;
                     let capture = std::mem::replace(target, destination);
-                    effects::blur_owned_capture(capture, samples, fx.backdrop_radius() * scale / 2.)?
+                    effects::blur_owned_capture(
+                        capture,
+                        samples,
+                        fx.backdrop_radius() * scale / 2.,
+                    )?
                 } else if bounded {
                     let samples = if let Some((shape, glass)) =
                         crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
@@ -11935,8 +12031,8 @@ impl Painter<'_> {
             }
         }
         for (i, s) in n.strokes.iter().enumerate() {
-            let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some()
-                || prepared.fill.is_empty();
+            let pre_aligned =
+                crate::individual_stroke::weights_for(n, s).is_some() || prepared.fill.is_empty();
             if !crate::individual_stroke::stroke_has_ink(n, s) {
                 continue;
             }
@@ -12142,8 +12238,7 @@ impl Painter<'_> {
                                 effects::BlurFilter::Gaussian(fx.radius * scale / 2.),
                                 self.coverage_compatible,
                                 self.compatible,
-                            )?
-                        {
+                            )? {
                             alpha
                         } else {
                             effects::sketch_shadow_alpha(
@@ -12183,8 +12278,7 @@ impl Painter<'_> {
                                 self.blur_filter(fx.radius * scale),
                                 self.coverage_compatible,
                                 self.compatible,
-                            )?
-                        {
+                            )? {
                             alpha
                         } else {
                             self.shadow_mask(
@@ -12539,13 +12633,17 @@ mod r10_effects_rendering_tests {
         };
         for profile in ["figma", "analytic"] {
             let uniform4 = render_doc(
-                make_frame(json!({"kind": "blur", "radius": 4.0, "color": "#000000", "visible": true})),
+                make_frame(
+                    json!({"kind": "blur", "radius": 4.0, "color": "#000000", "visible": true}),
+                ),
                 100,
                 100,
                 profile,
             );
             let uniform24 = render_doc(
-                make_frame(json!({"kind": "blur", "radius": 24.0, "color": "#000000", "visible": true})),
+                make_frame(
+                    json!({"kind": "blur", "radius": 24.0, "color": "#000000", "visible": true}),
+                ),
                 100,
                 100,
                 profile,
@@ -12697,7 +12795,10 @@ mod r10_effects_rendering_tests {
         }))
         .unwrap();
         let outset = extreme.effect_outset(1.0);
-        assert!(outset.is_finite() && outset <= 3005.0, "unbounded outset={outset}");
+        assert!(
+            outset.is_finite() && outset <= 3005.0,
+            "unbounded outset={outset}"
+        );
     }
 
     #[test]
@@ -12723,7 +12824,11 @@ mod r10_effects_rendering_tests {
         let rgba = render_doc(doc, 64, 64, "figma");
         let max_g = rgba.chunks_exact(4).map(|p| p[1]).max().unwrap_or(0);
         let max_r = rgba.chunks_exact(4).map(|p| p[0]).max().unwrap_or(0);
-        assert_eq!((max_r, max_g), (0, 0), "duotone noise leaked with opacity=0");
+        assert_eq!(
+            (max_r, max_g),
+            (0, 0),
+            "duotone noise leaked with opacity=0"
+        );
     }
 
     #[test]

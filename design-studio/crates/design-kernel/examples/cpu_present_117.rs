@@ -35,7 +35,14 @@ fn substitute_fonts(doc: &mut Document) -> usize {
     replaced
 }
 
-fn options(page: &str, width: u32, height: u32, view_x: f64, view_y: f64, zoom: f64) -> RenderOptions {
+fn options(
+    page: &str,
+    width: u32,
+    height: u32,
+    view_x: f64,
+    view_y: f64,
+    zoom: f64,
+) -> RenderOptions {
     serde_json::from_value(json!({
         "pageId": page,
         "width": width,
@@ -66,7 +73,10 @@ fn diff(full: &[u8], bands: &[u8]) -> (usize, u8) {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn stitch(width: u32, height: u32, bands: &[(u32, u32, u32, u32, Vec<u8>)]) -> Vec<u8> {
@@ -118,7 +128,10 @@ fn main() {
         "/home/ubuntu/.cursor/projects/agent-repos-futureox-design-editor/uploads/117.sketch_9e6c.zip".into()
     });
     let bytes = std::fs::read(&path).expect("117.sketch");
-    assert!(!bytes.starts_with(b"version https://git-lfs.github.com"), "lfs pointer");
+    assert!(
+        !bytes.starts_with(b"version https://git-lfs.github.com"),
+        "lfs pointer"
+    );
     assert_eq!(bytes.len(), 5_013_257, "unexpected 117.sketch length");
     let font = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -134,13 +147,19 @@ fn main() {
     let blurs = doc
         .nodes
         .values()
-        .filter(|n| n.effects.iter().any(|e| e.visible && e.kind == "background-blur"))
+        .filter(|n| {
+            n.effects
+                .iter()
+                .any(|e| e.visible && e.kind == "background-blur")
+        })
         .count();
     let shadows = doc
         .nodes
         .values()
         .filter(|n| {
-            n.effects.iter().any(|e| e.visible && (e.kind == "drop-shadow" || e.kind == "inner-shadow"))
+            n.effects
+                .iter()
+                .any(|e| e.visible && (e.kind == "drop-shadow" || e.kind == "inner-shadow"))
         })
         .count();
     let substituted = substitute_fonts(&mut doc);
@@ -150,7 +169,13 @@ fn main() {
         let n = &doc.nodes[id];
         let area = n.width * n.height;
         if board.as_ref().is_none_or(|b| area > b.0 * b.1) {
-            board = Some((n.width, n.height, n.transform.0[4], n.transform.0[5], n.name.clone()));
+            board = Some((
+                n.width,
+                n.height,
+                n.transform.0[4],
+                n.transform.0[5],
+                n.name.clone(),
+            ));
         }
     }
     let (bw, bh, bx, by, bname) = board.expect("artboard");
@@ -165,13 +190,31 @@ fn main() {
     eprintln!("load_ms={:.1}", ms(loaded));
     engine.load_font(&font).unwrap();
 
-    let width = std::env::var("CPU_PRESENT_W").ok().and_then(|v| v.parse().ok()).unwrap_or(960);
-    let height = std::env::var("CPU_PRESENT_H").ok().and_then(|v| v.parse().ok()).unwrap_or(640);
-    let parts = std::env::var("CPU_PRESENT_BANDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4u32);
-    let zoom = std::env::var("CPU_PRESENT_ZOOM").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let width = std::env::var("CPU_PRESENT_W")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(960);
+    let height = std::env::var("CPU_PRESENT_H")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(640);
+    let parts = std::env::var("CPU_PRESENT_BANDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4u32);
+    let zoom = std::env::var("CPU_PRESENT_ZOOM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
     // Put the artboard's top-left on the device origin, then apply an optional pan.
-    let pan_x: f64 = std::env::var("CPU_PRESENT_PAN_X").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let pan_y: f64 = std::env::var("CPU_PRESENT_PAN_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let pan_x: f64 = std::env::var("CPU_PRESENT_PAN_X")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    let pan_y: f64 = std::env::var("CPU_PRESENT_PAN_Y")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
     let view_x = -bx * zoom + pan_x;
     let view_y = -by * zoom + pan_y;
     let frame = options(&page, width, height, view_x, view_y, zoom);
@@ -183,7 +226,11 @@ fn main() {
     // raster. `render_unretained` is the miss path a new pan/zoom actually paints.
     let cold_started = Instant::now();
     let cold = engine.render_unretained(&frame).expect("cold render");
-    eprintln!("cold_full_ms={:.1} sha256={}", ms(cold_started), hash(&cold));
+    eprintln!(
+        "cold_full_ms={:.1} sha256={}",
+        ms(cold_started),
+        hash(&cold)
+    );
     let started = Instant::now();
     let full = engine.render_unretained(&frame).expect("warm render");
     let full_ms = ms(started);
@@ -211,7 +258,9 @@ fn main() {
     let serial_started = Instant::now();
     for band in &bands {
         let t = Instant::now();
-        let bytes = engine.render_device_rect(&frame, band.0, band.1, band.2, band.3).expect("band");
+        let bytes = engine
+            .render_device_rect(&frame, band.0, band.1, band.2, band.3)
+            .expect("band");
         eprintln!("serial_band y={} h={} ms={:.1}", band.1, band.3, ms(t));
         serial.push((band.0, band.1, band.2, band.3, bytes));
     }
@@ -224,7 +273,11 @@ fn main() {
         return;
     }
 
-    let requests: Vec<_> = bands.iter().copied().map(|band| request(&frame, band)).collect();
+    let requests: Vec<_> = bands
+        .iter()
+        .copied()
+        .map(|band| request(&frame, band))
+        .collect();
     let spawn_started = Instant::now();
     let mut workers = Vec::new();
     for _ in 0..requests.len() {
@@ -232,7 +285,8 @@ fn main() {
     }
     let spawn_ms = ms(spawn_started);
     let parallel_started = Instant::now();
-    let mut slots: Vec<Option<Result<Vec<u8>, String>>> = (0..requests.len()).map(|_| None).collect();
+    let mut slots: Vec<Option<Result<Vec<u8>, String>>> =
+        (0..requests.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
         let mut joins = Vec::new();
         for (index, worker) in workers.into_iter().enumerate() {

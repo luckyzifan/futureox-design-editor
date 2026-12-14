@@ -115,9 +115,10 @@ fn valid_resource(kind: Kind, value: &str) -> bool {
     }
 }
 fn has_image_paints(value: &Value) -> bool {
-    value
-        .as_array()
-        .is_some_and(|arr| arr.iter().any(|p| p.as_object().is_some_and(|o| o.contains_key("image"))))
+    value.as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|p| p.as_object().is_some_and(|o| o.contains_key("image")))
+    })
 }
 fn has_pose_images(value: &Value) -> bool {
     value.get("fills").is_some_and(has_image_paints)
@@ -178,8 +179,7 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
                 .get("instance")
                 .and_then(|inst| inst.get("overrides"))
                 .and_then(Value::as_object);
-            let overrides_hit = overrides
-                .is_some_and(|ov| ov.values().any(has_pose_images));
+            let overrides_hit = overrides.is_some_and(|ov| ov.values().any(has_pose_images));
             if !pose_hit && !overrides_hit {
                 continue;
             }
@@ -187,9 +187,7 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
             if pose_hit {
                 pose(node, &pointer, &mut paths);
             }
-            if overrides_hit
-                && let Some(overrides) = overrides
-            {
+            if overrides_hit && let Some(overrides) = overrides {
                 for (key, fields) in overrides {
                     if has_pose_images(fields) {
                         pose(
@@ -276,7 +274,11 @@ pub fn encode(document: &Value) -> Result<Encoded> {
             document,
             resources: &[],
         };
-        let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+        let bytes = bounded_json(
+            &envelope,
+            snapshot_byte_limit(),
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+        )?;
         return Ok(Encoded { bytes, assets });
     }
     let mut cloned_doc = document.clone();
@@ -291,7 +293,11 @@ pub fn encode(document: &Value) -> Result<Encoded> {
         document: cloned_doc,
         resources: extracted,
     };
-    let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    let bytes = bounded_json(
+        &envelope,
+        snapshot_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     Ok(Encoded { bytes, assets })
 }
 #[allow(dead_code)]
@@ -360,7 +366,11 @@ pub fn encode_owned_with_known(
             kind,
         });
     }
-    let bytes = bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    let bytes = bounded_json(
+        &envelope,
+        snapshot_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     Ok(Encoded { bytes, assets })
 }
 
@@ -464,7 +474,11 @@ pub fn encode_in_place_with_known(
             document: &*document,
             resources: &resources,
         };
-        bounded_json(&envelope, snapshot_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)
+        bounded_json(
+            &envelope,
+            snapshot_byte_limit(),
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+        )
     };
 
     for (pointer, original) in restorations.into_iter().rev() {
@@ -533,7 +547,11 @@ pub async fn decode_with_pointer_assets(
     encoding: i64,
     id: &str,
     revision: i64,
-) -> Result<(Value, BTreeSet<(String, Kind)>, BTreeMap<String, (String, Kind)>)> {
+) -> Result<(
+    Value,
+    BTreeSet<(String, Kind)>,
+    BTreeMap<String, (String, Kind)>,
+)> {
     if bytes.len() > snapshot_byte_limit() {
         return Err(corrupt("Encoded snapshot exceeds its byte budget"));
     }

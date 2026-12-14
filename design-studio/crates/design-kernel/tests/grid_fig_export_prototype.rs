@@ -29,7 +29,8 @@ fn base_doc() -> Document {
             name: "Main Page".into(),
             children: Vec::new(),
             background: "#f8fafc".into(),
-         variable_modes: Default::default() }],
+            variable_modes: Default::default(),
+        }],
         nodes: Default::default(),
         fonts: BTreeMap::<String, FontResource>::new(),
         animations: Vec::new(),
@@ -40,8 +41,14 @@ fn base_doc() -> Document {
 fn native_fig_ids_survive_mixed_imported_and_new_layers_pages_and_variables() {
     let mut doc = base_doc();
     doc.pages[0].id = "fig-0-7".into();
-    doc.pages.push(Page { id: "new-page".into(), name: "New page".into(), children: vec![],
-        guides: vec![], background: "#ffffff".into() , variable_modes: Default::default() });
+    doc.pages.push(Page {
+        id: "new-page".into(),
+        name: "New page".into(),
+        children: vec![],
+        guides: vec![],
+        background: "#ffffff".into(),
+        variable_modes: Default::default(),
+    });
     for id in ["a-new-layer", "fig-0-2", "fig-1-1", "fig-9-1"] {
         let mut n = sample_node(id, "frame");
         n.name = id.into();
@@ -57,7 +64,10 @@ fn native_fig_ids_survive_mixed_imported_and_new_layers_pages_and_variables() {
     let mut seen = std::collections::HashSet::new();
     for record in message["nodeChanges"].as_array().unwrap() {
         let guid = &record["guid"];
-        let pair = (guid["sessionID"].as_u64().unwrap(), guid["localID"].as_u64().unwrap());
+        let pair = (
+            guid["sessionID"].as_u64().unwrap(),
+            guid["localID"].as_u64().unwrap(),
+        );
         assert!(seen.insert(pair), "duplicate FIG record GUID {pair:?}");
     }
     let reopened = fig::import_fig_native(&bytes).unwrap();
@@ -66,7 +76,17 @@ fn native_fig_ids_survive_mixed_imported_and_new_layers_pages_and_variables() {
     for id in ["fig-0-2", "fig-1-1", "fig-9-1"] {
         assert_eq!(reopened.nodes[id].name, id);
     }
-    assert_eq!(reopened.design_system.unwrap().variables.values().next().unwrap().name, "Gap");
+    assert_eq!(
+        reopened
+            .design_system
+            .unwrap()
+            .variables
+            .values()
+            .next()
+            .unwrap()
+            .name,
+        "Gap"
+    );
 }
 
 #[test]
@@ -190,15 +210,30 @@ fn heterogeneous_grid_tracks_and_explicit_cell_placement_resolve_exact_geometry(
 
     // Verify exact child placements & sizes
     let a = &doc.nodes["item-a"];
-    assert_eq!((a.transform.0[4], a.transform.0[5], a.width, a.height), (20.0 + 120.0 + 10.0 + 150.0 + 10.0, 20.0, 300.0, 60.0));
+    assert_eq!(
+        (a.transform.0[4], a.transform.0[5], a.width, a.height),
+        (20.0 + 120.0 + 10.0 + 150.0 + 10.0, 20.0, 300.0, 60.0)
+    );
     let b = &doc.nodes["item-b"];
-    assert_eq!((b.transform.0[4], b.transform.0[5], b.width, b.height), (20.0, 20.0, 280.0, 60.0));
+    assert_eq!(
+        (b.transform.0[4], b.transform.0[5], b.width, b.height),
+        (20.0, 20.0, 280.0, 60.0)
+    );
     let c = &doc.nodes["item-c"];
-    assert_eq!((c.transform.0[4], c.transform.0[5], c.width, c.height), (20.0, 20.0 + 60.0 + 12.0, 120.0, 90.0));
+    assert_eq!(
+        (c.transform.0[4], c.transform.0[5], c.width, c.height),
+        (20.0, 20.0 + 60.0 + 12.0, 120.0, 90.0)
+    );
     let d = &doc.nodes["item-d"];
-    assert_eq!((d.transform.0[4], d.transform.0[5], d.width, d.height), (20.0 + 120.0 + 10.0, 92.0, 460.0, 90.0));
+    assert_eq!(
+        (d.transform.0[4], d.transform.0[5], d.width, d.height),
+        (20.0 + 120.0 + 10.0, 92.0, 460.0, 90.0)
+    );
     let e = &doc.nodes["item-e"];
-    assert_eq!((e.transform.0[4], e.transform.0[5], e.width, e.height), (20.0, 92.0 + 90.0 + 12.0, 590.0, 186.0));
+    assert_eq!(
+        (e.transform.0[4], e.transform.0[5], e.width, e.height),
+        (20.0, 92.0 + 90.0 + 12.0, 590.0, 186.0)
+    );
 }
 
 #[test]
@@ -324,7 +359,8 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         color_interpolation: None,
         mesh: None,
     }];
-    comp.bindings.insert("fills.0.color".into(), "var-brand".into());
+    comp.bindings
+        .insert("fills.0.color".into(), "var-brand".into());
     comp.component = Some(Box::new(Component {
         slots: Default::default(),
         variants: Default::default(),
@@ -391,7 +427,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             stops: Vec::new(),
             image: None,
             video: None,
-        video_settings: None,
+            video_settings: None,
             fit: "cover".into(),
             blend: "normal".into(),
             adjust: None,
@@ -500,8 +536,14 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         visible: true,
         angle: 45.0,
         stops: vec![
-            Stop { offset: 0.0, color: "#3b82f6".into() },
-            Stop { offset: 1.0, color: "#8b5cf6".into() },
+            Stop {
+                offset: 0.0,
+                color: "#3b82f6".into(),
+            },
+            Stop {
+                offset: 1.0,
+                color: "#8b5cf6".into(),
+            },
         ],
         image: None,
         video: None,
@@ -529,14 +571,44 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     vec_shape.network = Some(
         Network {
             vertices: vec![
-                Vertex { id: "v0".into(), x: 0.0, y: 80.0 },
-                Vertex { id: "v1".into(), x: 50.0, y: 0.0 },
-                Vertex { id: "v2".into(), x: 100.0, y: 80.0 },
+                Vertex {
+                    id: "v0".into(),
+                    x: 0.0,
+                    y: 80.0,
+                },
+                Vertex {
+                    id: "v1".into(),
+                    x: 50.0,
+                    y: 0.0,
+                },
+                Vertex {
+                    id: "v2".into(),
+                    x: 100.0,
+                    y: 80.0,
+                },
             ],
             edges: vec![
-                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
-                Edge { id: "e1".into(), from: "v1".into(), to: "v2".into(), c1: None, c2: None },
-                Edge { id: "e2".into(), from: "v2".into(), to: "v0".into(), c1: None, c2: None },
+                Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: None,
+                    c2: None,
+                },
+                Edge {
+                    id: "e1".into(),
+                    from: "v1".into(),
+                    to: "v2".into(),
+                    c1: None,
+                    c2: None,
+                },
+                Edge {
+                    id: "e2".into(),
+                    from: "v2".into(),
+                    to: "v0".into(),
+                    c1: None,
+                    c2: None,
+                },
             ],
             fill_rule: "evenodd".into(),
             filled_faces: None,
@@ -596,7 +668,11 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     detail.width = 400.0;
     detail.height = 300.0;
 
-    doc.pages[0].children = vec!["comp-btn".into(), "hero-frame".into(), "detail-frame".into()];
+    doc.pages[0].children = vec![
+        "comp-btn".into(),
+        "hero-frame".into(),
+        "detail-frame".into(),
+    ];
     doc.nodes.insert("comp-btn".into(), comp);
     doc.nodes.insert("comp-label-node".into(), comp_label);
     doc.nodes.insert("hero-frame".into(), hero);
@@ -643,15 +719,29 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     });
 
     let fig_bytes = interop::export_fig(&doc).expect("export_fig succeeds");
-    assert!(fig_bytes.starts_with(b"PK\x03\x04"), "must be a valid ZIP archive");
+    assert!(
+        fig_bytes.starts_with(b"PK\x03\x04"),
+        "must be a valid ZIP archive"
+    );
     let (message, _, _) = fig::read_fig(&fig_bytes).unwrap();
-    let avatar = message["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "Avatar").unwrap();
-    assert_eq!(avatar["fillPaints"][0]["imageScaleMode"], "STRETCH", "native v106 crop uses the paint transform");
+    let avatar = message["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "Avatar")
+        .unwrap();
+    assert_eq!(
+        avatar["fillPaints"][0]["imageScaleMode"], "STRETCH",
+        "native v106 crop uses the paint transform"
+    );
 
     // Roundtrip back through native .fig report importer!
     let report = interop::import_fig_report(&fig_bytes).expect("re-import exported .fig");
     assert_eq!(report.document.name, "Authored Export Suite");
-    report.document.validate().expect("re-imported document validates");
+    report
+        .document
+        .validate()
+        .expect("re-imported document validates");
 
     let by_name = |name: &str| {
         report
@@ -662,7 +752,10 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             .unwrap_or_else(|| panic!("missing node {name}"))
     };
     let re_hero = by_name("Hero Grid");
-    assert_eq!(re_hero.stroke_weights.as_deref().copied(), Some([2.0, 0.0, 4.0, 0.0]));
+    assert_eq!(
+        re_hero.stroke_weights.as_deref().copied(),
+        Some([2.0, 0.0, 4.0, 0.0])
+    );
     assert!((re_hero.effects[0].opacity - 0.2).abs() < 1e-6);
     let re_layout = re_hero.layout.as_ref().expect("hero grid layout");
     assert_eq!(re_layout.mode, Flow::Grid);
@@ -677,7 +770,10 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     );
     assert_eq!(
         re_layout.grid_rows,
-        vec![GridTrack::Fixed { value: 100.0 }, GridTrack::Flex { value: 1.0 }]
+        vec![
+            GridTrack::Fixed { value: 100.0 },
+            GridTrack::Flex { value: 1.0 }
+        ]
     );
 
     let re_grad = by_name("Banner");
@@ -687,8 +783,17 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
 
     let re_avatar = by_name("Avatar");
     assert_eq!(re_avatar.fills[0].kind, "image");
-    assert_eq!(re_avatar.fills[0].transform, Some(Transform([0.5, 0., 0., 0.5, 8., 2.])));
-    assert!(re_avatar.fills[0].image.as_deref().unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(
+        re_avatar.fills[0].transform,
+        Some(Transform([0.5, 0., 0., 0.5, 8., 2.]))
+    );
+    assert!(
+        re_avatar.fills[0]
+            .image
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
 
     let re_btn = by_name("CTA Button");
     let instance = re_btn.instance.as_ref().expect("button instance");
@@ -699,12 +804,22 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     assert_eq!(re_btn.sizing_value().column_start, Some(3));
     assert_eq!(re_btn.sizing_value().row_start, Some(2));
 
-    let re_proto = report.document.prototype.as_ref().expect("prototype preserved");
+    let re_proto = report
+        .document
+        .prototype
+        .as_ref()
+        .expect("prototype preserved");
     let re_events = &re_proto.interactions[&re_btn.id];
     assert_eq!(re_events[0].actions[0].kind, "media");
-    assert_eq!(re_events[0].actions[0].media_action.as_deref(), Some("stop"));
+    assert_eq!(
+        re_events[0].actions[0].media_action.as_deref(),
+        Some("stop")
+    );
     assert_eq!(re_events[0].actions[1].kind, "navigate");
-    assert_eq!(re_events[0].actions[1].transition_reset_interactive_components, Some(true));
+    assert_eq!(
+        re_events[0].actions[1].transition_reset_interactive_components,
+        Some(true)
+    );
 
     // Also verify byte-level rewrite_fig works on our freshly exported .fig!
     let rewritten = fig::rewrite_fig(&fig_bytes).expect("rewrite_fig on exported .fig");
@@ -715,11 +830,21 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
 #[test]
 fn fig_page_export_limits_canvas_scope_and_rejects_missing_dependencies() {
     let mut doc = base_doc();
-    for (id, name, page) in [("first", "First layer", "page-1"), ("second", "Second layer", "page-2")] {
+    for (id, name, page) in [
+        ("first", "First layer", "page-1"),
+        ("second", "Second layer", "page-2"),
+    ] {
         let mut node = sample_node(id, "frame");
         node.name = name.into();
         if page == "page-2" {
-            doc.pages.push(Page { id: page.into(), name: "Other".into(), children: vec![], background: "#ffffff".into(), guides: vec![] , variable_modes: Default::default() });
+            doc.pages.push(Page {
+                id: page.into(),
+                name: "Other".into(),
+                children: vec![],
+                background: "#ffffff".into(),
+                guides: vec![],
+                variable_modes: Default::default(),
+            });
         }
         doc.pages.last_mut().unwrap().children.push(id.into());
         doc.nodes.insert(id.into(), node);
@@ -733,13 +858,30 @@ fn fig_page_export_limits_canvas_scope_and_rejects_missing_dependencies() {
     assert!(fig::export_fig_page(doc.clone(), "missing").is_err());
 
     doc.prototype = Some(Prototype {
-        interactions: BTreeMap::from([("second".into(), vec![Interaction {
-            trigger: "click".into(), delay_ms: 0, condition: None, key: None, end_actions: None,
-            actions: vec![Action { kind: "navigate".into(), target: Some("first".into()), ..Action::default() }]
-        }])]), ..Prototype::default()
+        interactions: BTreeMap::from([(
+            "second".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![Action {
+                    kind: "navigate".into(),
+                    target: Some("first".into()),
+                    ..Action::default()
+                }],
+            }],
+        )]),
+        ..Prototype::default()
     });
     doc.validate().unwrap();
-    assert!(fig::export_fig_page(doc, "page-2").unwrap_err().to_string().contains("outside its scope"));
+    assert!(
+        fig::export_fig_page(doc, "page-2")
+            .unwrap_err()
+            .to_string()
+            .contains("outside its scope")
+    );
 }
 
 #[test]
@@ -748,11 +890,24 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
     let mut node = sample_node("node", "frame");
     let stroke = serde_json::from_value::<Stroke>(json!({
         "id":"s1","width":1,"paint":{"id":"p1","kind":"solid","color":"#000000"}
-    })).unwrap();
-    node.strokes = vec![stroke.clone(), Stroke { id: "s2".into(), width: 3., ..stroke }];
+    }))
+    .unwrap();
+    node.strokes = vec![
+        stroke.clone(),
+        Stroke {
+            id: "s2".into(),
+            width: 3.,
+            ..stroke
+        },
+    ];
     doc.pages[0].children.push(node.id.clone());
     doc.nodes.insert(node.id.clone(), node);
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("stroke geometry"));
+    assert!(
+        fig::export_fig(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("stroke geometry")
+    );
     doc.schema_version = doc.schema_version.max(34);
     let node = doc.nodes.get_mut("node").unwrap();
     node.strokes.clear();
@@ -760,22 +915,49 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "video":"data:video/webm;base64,GkXfo0KChHdlYm0A"
     })).unwrap()];
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video paint"));
+    assert!(
+        fig::export_fig(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("video paint")
+    );
     doc.nodes.get_mut("node").unwrap().fills.clear();
     doc.prototype = Some(Prototype {
-        interactions: BTreeMap::from([("node".into(), vec![Interaction {
-            trigger:"click".into(), delay_ms:0, condition:None, key:None, end_actions:None,
-            actions: vec![Action { kind:"set-visibility".into(), target:Some("node".into()), value:Some(json!("hide")), ..Action::default() }]
-        }])]), ..Prototype::default()
+        interactions: BTreeMap::from([(
+            "node".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![Action {
+                    kind: "set-visibility".into(),
+                    target: Some("node".into()),
+                    value: Some(json!("hide")),
+                    ..Action::default()
+                }],
+            }],
+        )]),
+        ..Prototype::default()
     });
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
+    assert!(
+        fig::export_fig(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("set-visibility")
+    );
 }
 
 #[test]
 fn wrapped_baseline_rows_use_first_text_line_and_fit_both_sides_of_the_baseline() {
     let mut doc = base_doc();
     let mut fonts = Fonts::new();
-    fonts.load(include_bytes!("../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf")).unwrap();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
     let mut row = sample_node("row", "frame");
     row.width = 110.;
     row.layout = Some(Box::new(Layout {
@@ -787,7 +969,10 @@ fn wrapped_baseline_rows_use_first_text_line_and_fit_both_sides_of_the_baseline(
         padding: [3., 0., 4., 0.],
         ..Layout::default()
     }));
-    row.sizing = Some(Sizing { height: SizeMode::Hug, ..Sizing::default() });
+    row.sizing = Some(Sizing {
+        height: SizeMode::Hug,
+        ..Sizing::default()
+    });
     row.children = ["price", "unit", "badge"].map(String::from).to_vec();
     doc.pages[0].children.push(row.id.clone());
     doc.nodes.insert(row.id.clone(), row);
@@ -842,8 +1027,24 @@ fn fig_conditional_branches_keep_variables_nested_actions_and_destinations() {
         }]}]}})).unwrap());
     let bytes = fig::export_fig(&doc).unwrap();
     let reopened = fig::import_fig_native(&bytes).unwrap();
-    let id = |name: &str| reopened.nodes.values().find(|n| n.name == name).unwrap().id.as_str();
-    let variable = reopened.design_system.as_ref().unwrap().variables.iter().find(|(_,v)|v.name=="Count").unwrap().0;
+    let id = |name: &str| {
+        reopened
+            .nodes
+            .values()
+            .find(|n| n.name == name)
+            .unwrap()
+            .id
+            .as_str()
+    };
+    let variable = reopened
+        .design_system
+        .as_ref()
+        .unwrap()
+        .variables
+        .iter()
+        .find(|(_, v)| v.name == "Count")
+        .unwrap()
+        .0;
     let p = reopened.prototype.as_ref().unwrap();
     let branch = &p.interactions[id("Start")][0].actions[0];
     assert_eq!(branch.kind, "if");
@@ -854,15 +1055,41 @@ fn fig_conditional_branches_keep_variables_nested_actions_and_destinations() {
     assert_eq!(yes.len(), 2);
     assert_eq!(yes[0].kind, "set-variable");
     assert_eq!(yes[0].target_variable_mode_id.as_deref(), Some("Night"));
-    assert_eq!(serde_json::to_value(&yes[0].expression).unwrap()["op"], "add");
+    assert_eq!(
+        serde_json::to_value(&yes[0].expression).unwrap()["op"],
+        "add"
+    );
     assert_eq!(yes[1].target.as_deref(), Some(id("Yes")));
     let nested = &branch.else_actions.as_ref().unwrap()[0];
-    assert_eq!(serde_json::to_value(&nested.expression).unwrap()["op"], "not");
-    assert_eq!(nested.then_actions.as_ref().unwrap()[0].target.as_deref(), Some(id("No")));
+    assert_eq!(
+        serde_json::to_value(&nested.expression).unwrap()["op"],
+        "not"
+    );
+    assert_eq!(
+        nested.then_actions.as_ref().unwrap()[0].target.as_deref(),
+        Some(id("No"))
+    );
     assert!(nested.else_actions.as_ref().unwrap().is_empty());
-    let actions = &mut doc.prototype.as_mut().unwrap().interactions.get_mut("Start").unwrap()[0].actions;
-    actions[0].else_actions = Some(vec![Action { kind: "set-visibility".into(), target: Some("No".into()), value: Some(json!("hide")), ..Default::default() }]);
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
+    let actions = &mut doc
+        .prototype
+        .as_mut()
+        .unwrap()
+        .interactions
+        .get_mut("Start")
+        .unwrap()[0]
+        .actions;
+    actions[0].else_actions = Some(vec![Action {
+        kind: "set-visibility".into(),
+        target: Some("No".into()),
+        value: Some(json!("hide")),
+        ..Default::default()
+    }]);
+    assert!(
+        fig::export_fig(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("set-visibility")
+    );
 }
 
 #[test]
@@ -876,8 +1103,11 @@ fn conditional_else_does_not_consume_an_extra_level_of_the_fig_action_budget() {
         last = json!({"kind":"if","expression":{"kind":"literal","value":false},
             "thenActions":[{"kind":"back"}],"elseActions":[last]});
     }
-    doc.prototype = Some(serde_json::from_value(json!({"interactions":{
-        "start":[{"trigger":"click","actions":[last]}]}})).unwrap());
+    doc.prototype = Some(
+        serde_json::from_value(json!({"interactions":{
+        "start":[{"trigger":"click","actions":[last]}]}}))
+        .unwrap(),
+    );
     let reopened = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
     let scene = reopened.prototype.unwrap();
     let mut action = &scene.interactions.values().next().unwrap()[0].actions[0];
@@ -893,20 +1123,33 @@ fn layer_text_flow_survives_fig_export_without_a_line_cap() {
     let mut doc = base_doc();
     let mut text = sample_node("label", "text");
     text.text = "Caption".into();
-    text.text_style = Some(TextStyle {
-        wrap: true,
-        wrap_style: "balance".into(),
-        truncation: "ending".into(),
-        list_spacing: Some(0.),
-        variations: vec![futureox_design_kernel::font::TextVariation { tag: "slnt".into(), value: -8. }],
-        line_box_baseline: "sketch-font-leading".into(),
-        features: vec!["kern=0".into()],
-        ..Default::default()
-    }.into());
+    text.text_style = Some(
+        TextStyle {
+            wrap: true,
+            wrap_style: "balance".into(),
+            truncation: "ending".into(),
+            list_spacing: Some(0.),
+            variations: vec![futureox_design_kernel::font::TextVariation {
+                tag: "slnt".into(),
+                value: -8.,
+            }],
+            line_box_baseline: "sketch-font-leading".into(),
+            features: vec!["kern=0".into()],
+            ..Default::default()
+        }
+        .into(),
+    );
     doc.pages[0].children.push(text.id.clone());
     doc.nodes.insert(text.id.clone(), text);
     let result = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
-    let style = result.nodes.values().find(|n| n.kind == "text").unwrap().text_style.as_ref().unwrap();
+    let style = result
+        .nodes
+        .values()
+        .find(|n| n.kind == "text")
+        .unwrap()
+        .text_style
+        .as_ref()
+        .unwrap();
     assert_eq!(style.wrap_style, "balance");
     assert_eq!(style.truncation, "ending");
     assert_eq!(style.max_lines, None);
@@ -983,7 +1226,9 @@ fn per_run_opentype_features_and_width_height_export_constraints_round_trip_fig(
 
     let exported = fig::export_fig(&doc).unwrap();
     let reopened = fig::import_fig_native(&exported).unwrap();
-    reopened.validate().expect("reopened fig document validates");
+    reopened
+        .validate()
+        .expect("reopened fig document validates");
 
     let re_card = reopened.nodes.values().find(|n| n.kind == "frame").unwrap();
     assert_eq!(re_card.export_settings.len(), 3);
@@ -1000,7 +1245,10 @@ fn per_run_opentype_features_and_width_height_export_constraints_round_trip_fig(
     assert_eq!(re_label.text_runs.len(), 1);
     let run = &re_label.text_runs[0];
     assert_eq!((run.start, run.end), (2, 6));
-    let feats = run.features.as_ref().expect("per-run OpenType features preserved");
+    let feats = run
+        .features
+        .as_ref()
+        .expect("per-run OpenType features preserved");
     assert!(feats.contains(&"ss01".to_string()), "{feats:?}");
     assert!(feats.contains(&"-liga".to_string()), "{feats:?}");
 }
@@ -1030,9 +1278,16 @@ fn child_reorder_patch_localizes_damage_to_displaced_layer_only() {
     after.pages[0].children = vec!["b".into(), "c".into(), "a".into()];
     let patch = futureox_design_kernel::editing::DocumentPatch::between(&before, &after).unwrap();
     let damage = futureox_design_kernel::dirty_region::patch_damage(&before, &after, &patch);
-    assert!(!damage.full, "page root reorder must stay localized: {:?}", damage.reason);
+    assert!(
+        !damage.full,
+        "page root reorder must stay localized: {:?}",
+        damage.reason
+    );
     let bounds = damage.bounds.expect("finite damage bounds");
-    assert!(bounds[0] + bounds[2] < 300.0, "must not union stationary siblings at 2000/4000: {bounds:?}");
+    assert!(
+        bounds[0] + bounds[2] < 300.0,
+        "must not union stationary siblings at 2000/4000: {bounds:?}"
+    );
 }
 
 #[test]
@@ -1040,7 +1295,11 @@ fn sketch_imported_line_box_baseline_and_fixed_paragraph_export_to_fig_without_r
     use futureox_design_kernel::font::{TextParagraph, TextRun, TextStyle};
     use futureox_design_kernel::scene::ExportSetting;
 
-    for baseline in ["sketch-font-leading", "sketch-fixed-advance", "nearest-point"] {
+    for baseline in [
+        "sketch-font-leading",
+        "sketch-fixed-advance",
+        "nearest-point",
+    ] {
         let mut doc = base_doc();
         let mut text = sample_node("sketch_txt", "text");
         text.text = "Sketch 117 导出回归验证".into();

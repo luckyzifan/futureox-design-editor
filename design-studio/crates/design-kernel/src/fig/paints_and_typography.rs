@@ -585,7 +585,11 @@ pub(super) fn line_height_multiplier(number: &Value, font_size: f64) -> Option<f
     }
 }
 
-pub(super) fn has_fig_automatic_line_height(change: &Value, size: f64, trusted_generator: bool) -> bool {
+pub(super) fn has_fig_automatic_line_height(
+    change: &Value,
+    size: f64,
+    trusted_generator: bool,
+) -> bool {
     let height = &change["lineHeight"];
     if str_of(height, "units") != Some("PERCENT")
         || height["value"].as_f64() != Some(100.)

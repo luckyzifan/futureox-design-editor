@@ -2101,7 +2101,11 @@ pub(super) fn import_component_set_properties(
         let variants: Vec<String> = doc.nodes[&set_id]
             .children
             .iter()
-            .filter(|child| doc.nodes.get(*child).is_some_and(|node| node.component.is_some()))
+            .filter(|child| {
+                doc.nodes
+                    .get(*child)
+                    .is_some_and(|node| node.component.is_some())
+            })
             .cloned()
             .collect();
         if variants.is_empty() {
@@ -2118,8 +2122,16 @@ pub(super) fn import_component_set_properties(
                     continue;
                 };
                 (
-                    component.properties.keys().cloned().collect::<BTreeSet<String>>(),
-                    component.slots.keys().cloned().collect::<BTreeSet<String>>(),
+                    component
+                        .properties
+                        .keys()
+                        .cloned()
+                        .collect::<BTreeSet<String>>(),
+                    component
+                        .slots
+                        .keys()
+                        .cloned()
+                        .collect::<BTreeSet<String>>(),
                 )
             };
             let descendants = descendants(doc, variant)?;
@@ -2163,7 +2175,9 @@ pub(super) fn import_component_set_properties(
                     let Some(target) = target else { continue };
                     let target_key = {
                         let node = &doc.nodes[target];
-                        node.component_key.clone().unwrap_or_else(|| node.id.clone())
+                        node.component_key
+                            .clone()
+                            .unwrap_or_else(|| node.id.clone())
                     };
                     let name = str_of(def, "name")
                         .map(str::trim)
@@ -2262,7 +2276,9 @@ pub(super) fn import_component_set_properties(
                     .iter()
                     .map(|id| {
                         let node = &doc.nodes[id];
-                        node.component_key.clone().unwrap_or_else(|| node.id.clone())
+                        node.component_key
+                            .clone()
+                            .unwrap_or_else(|| node.id.clone())
                     })
                     .collect();
                 if let Some(component) = doc
@@ -2575,8 +2591,7 @@ pub(super) fn import(
                                 {
                                     return false;
                                 }
-                                let referenced =
-                                    str_of(reference, "componentPropNodeField");
+                                let referenced = str_of(reference, "componentPropNodeField");
                                 referenced == Some(field)
                                     // Figma 126 also spells the text ref as
                                     // `CHARACTERS`; both name NodeChange.textData.

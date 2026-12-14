@@ -4,7 +4,7 @@
 mod stretch;
 use crate::{
     math::{Point, Transform},
-    path::{area, winding, Command, Path},
+    path::{Command, Path, area, winding},
     scene::Network,
     stroke::WidthPoint,
 };
@@ -130,7 +130,9 @@ impl VectorBrush {
             return Err("Invalid vector brush parameters".into());
         }
         if let Some([x0, y0, x1, y1]) = self.source_bounds
-            && (![x0, y0, x1, y1].iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            && (![x0, y0, x1, y1]
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 1e7)
                 || x1 - x0 <= 1e-6
                 || y1 - y0 <= 1e-6)
         {
@@ -309,8 +311,9 @@ impl Curve {
             + p[1] * (3. * v * v * u)
             + p[2] * (3. * v * u * u)
             + p[3] * (u * u * u);
-        let mut t =
-            (p[1] - p[0]) * (3. * v * v) + (p[2] - p[1]) * (6. * v * u) + (p[3] - p[2]) * (3. * u * u);
+        let mut t = (p[1] - p[0]) * (3. * v * v)
+            + (p[2] - p[1]) * (6. * v * u)
+            + (p[3] - p[2]) * (3. * u * u);
         if t.length() < 1e-12 {
             t = if u < 0.5 { p[2] - p[0] } else { p[3] - p[1] };
             if t.length() < 1e-12 {
@@ -318,7 +321,14 @@ impl Curve {
             }
         }
         let len = t.length();
-        (at, if len > 0. { t * (1. / len) } else { Point::new(1., 0.) })
+        (
+            at,
+            if len > 0. {
+                t * (1. / len)
+            } else {
+                Point::new(1., 0.)
+            },
+        )
     }
     fn at_distance(self, mut d: f64, work: &mut usize) -> Result<(Point, Point), String> {
         let original = self;
@@ -428,7 +438,8 @@ impl Track {
                         }
                     }
                     let end_angle = start + sweep;
-                    pen = center + Point::new(radius.x * end_angle.cos(), radius.y * end_angle.sin());
+                    pen =
+                        center + Point::new(radius.x * end_angle.cos(), radius.y * end_angle.sin());
                 }
                 Command::SmoothCorner(_) => {
                     return Err("Unsupported vector brush guide command".into());
@@ -804,7 +815,11 @@ pub fn apply_dynamic_stroke(
             }
         } else {
             let tau = dynamic.smoothen / 6.;
-            let seg_count = if track.closed { pts.len() } else { pts.len() - 1 };
+            let seg_count = if track.closed {
+                pts.len()
+            } else {
+                pts.len() - 1
+            };
             let get = |idx: isize| -> Point {
                 if track.closed {
                     pts[idx.rem_euclid(pts.len() as isize) as usize]
@@ -879,7 +894,8 @@ fn build_tilt_effective_profile(
     if brush.tilt_samples.is_empty() || brush.tilt_scale.abs() <= 1e-9 {
         return base_profile.to_vec();
     }
-    let mut positions: Vec<f64> = Vec::with_capacity(33 + base_profile.len() + brush.tilt_samples.len());
+    let mut positions: Vec<f64> =
+        Vec::with_capacity(33 + base_profile.len() + brush.tilt_samples.len());
     for i in 0..=16 {
         positions.push(i as f64 / 16.0);
     }
@@ -1033,7 +1049,11 @@ fn single_source_paths(
     let mut saw_track = false;
 
     for sub in subpaths {
-        if sub.commands.iter().any(|c| matches!(c, Command::SmoothCorner(_))) {
+        if sub
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::SmoothCorner(_)))
+        {
             return Err("Unsupported vector brush guide command".into());
         }
         let mut track = match Track::new(sub, ARC_ERROR, &mut work) {
@@ -1232,8 +1252,13 @@ pub fn node_paths(
         return Err("Vector brush requires at least one nondegenerate guide contour".into());
     }
     if brush.layers.is_empty() {
-        let commands =
-            single_source_paths(&subpaths, &brush.source, brush.source_bounds, brush, width_profile)?;
+        let commands = single_source_paths(
+            &subpaths,
+            &brush.source,
+            brush.source_bounds,
+            brush,
+            width_profile,
+        )?;
         return Ok(Path {
             commands,
             ..Path::default()
@@ -1243,8 +1268,13 @@ pub fn node_paths(
     let shared_bounds = Some(compute_shared_layer_bounds(brush)?);
     let mut combined = Vec::new();
     for layer in &brush.layers {
-        let cmds =
-            single_source_paths(&subpaths, &layer.source, shared_bounds, brush, width_profile)?;
+        let cmds = single_source_paths(
+            &subpaths,
+            &layer.source,
+            shared_bounds,
+            brush,
+            width_profile,
+        )?;
         if combined.len() + cmds.len() > LIMIT {
             return Err("Vector brush output budget exceeded".into());
         }
@@ -1257,9 +1287,11 @@ pub fn node_paths(
 }
 
 pub fn has_layered_brushes(doc: &crate::scene::Document) -> bool {
-    doc.nodes
-        .values()
-        .any(|n| n.vector_brush.as_ref().is_some_and(|b| !b.layers.is_empty()))
+    doc.nodes.values().any(|n| {
+        n.vector_brush
+            .as_ref()
+            .is_some_and(|b| !b.layers.is_empty())
+    })
 }
 
 /// Expand multi-color compound vector brushes into disposable render-snapshot
@@ -1271,12 +1303,20 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
     let target_ids: Vec<String> = doc
         .nodes
         .iter()
-        .filter(|(_, n)| n.vector_brush.as_ref().is_some_and(|b| !b.layers.is_empty()))
+        .filter(|(_, n)| {
+            n.vector_brush
+                .as_ref()
+                .is_some_and(|b| !b.layers.is_empty())
+        })
         .map(|(id, _)| id.clone())
         .collect();
 
     for id in target_ids {
-        let node = doc.nodes.get(&id).cloned().ok_or("Missing layered brush node")?;
+        let node = doc
+            .nodes
+            .get(&id)
+            .cloned()
+            .ok_or("Missing layered brush node")?;
         let brush = node
             .vector_brush
             .as_deref()
@@ -1401,7 +1441,11 @@ mod tests {
         let path = Path {
             commands: vec![
                 Command::Move(Point::new(0., 0.)),
-                Command::Cubic(Point::new(0., 40.), Point::new(40., 40.), Point::new(40., 0.)),
+                Command::Cubic(
+                    Point::new(0., 40.),
+                    Point::new(40., 40.),
+                    Point::new(40., 0.),
+                ),
             ],
             ..Path::default()
         };

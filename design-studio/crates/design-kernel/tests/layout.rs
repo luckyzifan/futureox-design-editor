@@ -83,7 +83,11 @@ fn fill_splits_free_space_equally_until_a_minimum_or_maximum_binds() {
         b["sizing"] = json!({(axis):"fill",(min):100});
         let mut d = doc(frame, vec![a, b]);
         let extent = |d: &Document, id: &str| {
-            if flow == "horizontal" { d.nodes[id].width } else { d.nodes[id].height }
+            if flow == "horizontal" {
+                d.nodes[id].width
+            } else {
+                d.nodes[id].height
+            }
         };
         solve(&mut d);
         close(extent(&d, "a"), 150.);
@@ -94,7 +98,11 @@ fn fill_splits_free_space_equally_until_a_minimum_or_maximum_binds() {
 
         // For 150 units of space the second child reaches its minimum.
         let frame = d.nodes.get_mut("p").unwrap();
-        if flow == "horizontal" { frame.width = 150.; } else { frame.height = 150.; }
+        if flow == "horizontal" {
+            frame.width = 150.;
+        } else {
+            frame.height = 150.;
+        }
         solve(&mut d);
         close(extent(&d, "a"), 50.);
         close(extent(&d, "b"), 100.);
@@ -102,7 +110,8 @@ fn fill_splits_free_space_equally_until_a_minimum_or_maximum_binds() {
         // A capped third child can coexist with a minimum on the same line.
         let mut c = shape("c", 10., 10.);
         c["sizing"] = json!({(axis):"fill",(max):10});
-        d.nodes.insert("c".into(), serde_json::from_value(c).unwrap());
+        d.nodes
+            .insert("c".into(), serde_json::from_value(c).unwrap());
         d.nodes.get_mut("p").unwrap().children.push("c".into());
         solve(&mut d);
         close(extent(&d, "a"), 40.);
@@ -133,7 +142,8 @@ fn absolute_stack_child_follows_parent_resize_constraints() {
     let mut end_badge = shape("badge", 20., 20.);
     end_badge["transform"] = json!([1, 0, 0, 1, 270, 10]);
     end_badge["sizing"] = json!({"absolute":true});
-    end_badge["constraints"] = json!({"horizontal":"end","vertical":"start","referenceWidth":300,"referenceHeight":100});
+    end_badge["constraints"] =
+        json!({"horizontal":"end","vertical":"start","referenceWidth":300,"referenceHeight":100});
 
     let mut scaled = shape("scaled", 60., 20.);
     scaled["transform"] = json!([1, 0, 0, 1, 30, 10]);
@@ -143,9 +153,13 @@ fn absolute_stack_child_follows_parent_resize_constraints() {
     let mut stretched = shape("stretched", 260., 20.);
     stretched["transform"] = json!([1, 0, 0, 1, 20, 10]);
     stretched["sizing"] = json!({"absolute":true});
-    stretched["constraints"] = json!({"horizontal":"stretch","vertical":"end","referenceWidth":300,"referenceHeight":100});
+    stretched["constraints"] =
+        json!({"horizontal":"stretch","vertical":"end","referenceWidth":300,"referenceHeight":100});
 
-    let mut d = doc(parent(300., 100., "horizontal"), vec![shape("flow", 40., 20.), end_badge, scaled, stretched]);
+    let mut d = doc(
+        parent(300., 100., "horizontal"),
+        vec![shape("flow", 40., 20.), end_badge, scaled, stretched],
+    );
     solve(&mut d);
     close(d.nodes["badge"].transform.0[4], 270.);
 
@@ -182,7 +196,11 @@ fn absolute_non_stack_child_still_follows_end_pin() {
     close(d.nodes["absolute"].transform.0[4], -180.);
     close(d.nodes["absolute"].width, 50.);
     assert_eq!(
-        d.nodes["absolute"].constraints.as_ref().unwrap().reference_width,
+        d.nodes["absolute"]
+            .constraints
+            .as_ref()
+            .unwrap()
+            .reference_width,
         Some(200.)
     );
 }
@@ -451,7 +469,8 @@ fn explicit_grid_tracks_honor_stretch_preserve_hug_and_include_borders() {
     gp["layout"]["align"] = json!("stretch");
     gp["layout"]["bordersAffectLayout"] = json!(true);
     gp["layout"]["gridColumns"] = json!([{"mode":"flex","value":1},{"mode":"flex","value":1}]);
-    gp["strokes"] = json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
+    gp["strokes"] =
+        json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
     let mut gd = doc(gp, vec![shape("g1", 60., 40.), shape("g2", 60., 40.)]);
     gd.schema_version = 38;
     solve(&mut gd);
@@ -469,7 +488,8 @@ fn borders_affect_layout_accounts_for_container_inner_stroke_and_per_side_child_
     p["layout"]["padding"] = json!([0, 0, 0, 0]);
     p["layout"]["gap"] = json!(0);
     p["layout"]["bordersAffectLayout"] = json!(true);
-    p["strokes"] = json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
+    p["strokes"] =
+        json!([{"width":12,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
     let mut d = doc(p, vec![shape("a", 50., 40.)]);
     d.schema_version = 30;
     solve(&mut d);
@@ -489,7 +509,8 @@ fn borders_affect_layout_accounts_for_container_inner_stroke_and_per_side_child_
     p2["layout"]["bordersAffectLayout"] = json!(true);
     p2["sizing"] = json!({"width":"hug","height":"hug"});
     let mut bottom_only = shape("b1", 50., 40.);
-    bottom_only["strokes"] = json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
+    bottom_only["strokes"] =
+        json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
     bottom_only["strokeWeights"] = json!([0, 0, 10, 0]);
     let mut d2 = doc(p2, vec![bottom_only, shape("b2", 50., 40.)]);
     d2.schema_version = 38;
@@ -530,7 +551,10 @@ fn rotated_aspect_locked_child_stretches_along_parent_axis_not_perpendicular() {
     close(d.nodes["r"].transform.0[4], 210.);
     close(d.nodes["r"].transform.0[5], 80.);
     // Idempotent on re-solve
-    assert_eq!(layout::changes(&serde_json::to_string(&d).unwrap(), &Fonts::new()).unwrap(), "{}");
+    assert_eq!(
+        layout::changes(&serde_json::to_string(&d).unwrap(), &Fonts::new()).unwrap(),
+        "{}"
+    );
 }
 
 #[test]
@@ -544,7 +568,8 @@ fn uniform_grid_justify_borders_and_authored_hug_stay_stable_across_solves() {
     p["layout"]["bordersAffectLayout"] = json!(true);
     p["sizing"] = json!({"width":"fixed","height":"hug"});
     let mut bottom_only = shape("b1", 50., 40.);
-    bottom_only["strokes"] = json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
+    bottom_only["strokes"] =
+        json!([{"width":10,"align":"outside","paint":{"kind":"solid","color":"#000000"}}]);
     bottom_only["strokeWeights"] = json!([0, 0, 10, 0]);
     let mut d = doc(p, vec![bottom_only, shape("b2", 50., 40.)]);
     d.schema_version = 38;

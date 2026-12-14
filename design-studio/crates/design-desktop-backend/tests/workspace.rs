@@ -48,7 +48,10 @@ async fn windows_drive_workspace_reopens_the_same_sqlite_document() {
     let ordinary = PathBuf::from(directory).join("workspace.sqlite3");
     assert_ne!(ordinary.parent().unwrap(), f.0);
     let store = WorkspaceStore::open(&ordinary).await.unwrap();
-    let saved = store.commit(&document(), None, "ordinary-drive").await.unwrap();
+    let saved = store
+        .commit(&document(), None, "ordinary-drive")
+        .await
+        .unwrap();
     store.close().await;
     for path in [f.db(), ordinary] {
         let reopened = WorkspaceStore::open(&path).await.unwrap();
@@ -74,7 +77,10 @@ async fn request(backend: Arc<Backend>, method: &str, params: Value) -> protocol
 async fn history_cursor_keeps_descending_pages_and_skips_the_cursor_revision() {
     let fixture = Fixture::new();
     let store = WorkspaceStore::open(&fixture.db()).await.unwrap();
-    store.commit(&document(), None, "history-fixture").await.unwrap();
+    store
+        .commit(&document(), None, "history-fixture")
+        .await
+        .unwrap();
     let mut connection = fixture.connection().await;
     sqlx::query(
         "WITH RECURSIVE sequence(revision) AS (
@@ -84,16 +90,27 @@ async fn history_cursor_keeps_descending_pages_and_skips_the_cursor_revision() {
          FROM revisions r CROSS JOIN sequence WHERE r.document_id=? AND r.revision=1",
     ).bind(ID).execute(&mut connection).await.unwrap();
     sqlx::query("UPDATE documents SET head_revision=2050 WHERE id=?")
-        .bind(ID).execute(&mut connection).await.unwrap();
+        .bind(ID)
+        .execute(&mut connection)
+        .await
+        .unwrap();
 
     let mut cursor = None;
     let mut revisions = Vec::new();
     for _ in 0..3 {
         let result = store.revisions(ID, cursor).await.unwrap();
-        revisions.extend(result["revisions"].as_array().unwrap().iter().map(|row| row["revision"].as_i64().unwrap()));
+        revisions.extend(
+            result["revisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["revision"].as_i64().unwrap()),
+        );
         cursor = result["nextBeforeRevision"].as_i64();
         assert_eq!(result["hasMore"].as_bool(), Some(cursor.is_some()));
-        if cursor.is_none() { break; }
+        if cursor.is_none() {
+            break;
+        }
     }
     assert!(cursor.is_none());
     assert_eq!(revisions, (1..=2050).rev().collect::<Vec<_>>());
@@ -383,9 +400,10 @@ async fn future_corrupt_and_unrelated_databases_are_retained_without_reset() {
     assert_eq!(fs::read(&broken).unwrap(), b"retained invalid database");
     let unrelated = f.0.join("unrelated.sqlite3");
     fs::write(&unrelated, []).unwrap();
-    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&unrelated))
-        .await
-        .unwrap();
+    let mut conn =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&unrelated))
+            .await
+            .unwrap();
     conn.execute("CREATE TABLE keep_me(value TEXT)")
         .await
         .unwrap();
@@ -804,11 +822,23 @@ async fn permanent_delete_and_empty_trash_remove_rows_assets_and_history() {
     );
     // An unknown mutation for a document that no longer exists fails closed.
     assert_eq!(
-        store.purge(ID, trashed.revision, "other").await.unwrap_err().code,
+        store
+            .purge(ID, trashed.revision, "other")
+            .await
+            .unwrap_err()
+            .code,
         "WORKSPACE_NOT_FOUND"
     );
-    assert_eq!(store.read(ID, None).await.unwrap_err().code, "WORKSPACE_NOT_FOUND");
-    assert!(store.list(true).await.unwrap()["documents"].as_array().unwrap().is_empty());
+    assert_eq!(
+        store.read(ID, None).await.unwrap_err().code,
+        "WORKSPACE_NOT_FOUND"
+    );
+    assert!(
+        store.list(true).await.unwrap()["documents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let second = "10000000-0000-0000-0000-000000000003";
     let mut other = document();
@@ -820,7 +850,12 @@ async fn permanent_delete_and_empty_trash_remove_rows_assets_and_history() {
     assert_eq!(emptied["documents"][0]["id"], json!(second));
     assert!(emptied["reclaimedBytes"].as_u64().is_some());
     assert!(emptied["bytesAfter"].as_u64().unwrap() <= emptied["bytesBefore"].as_u64().unwrap());
-    assert!(store.list(true).await.unwrap()["documents"].as_array().unwrap().is_empty());
+    assert!(
+        store.list(true).await.unwrap()["documents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert!(f.db().is_file());
     let mut connection = f.connection().await;
     let revisions: i64 = sqlx::query_scalar("SELECT count(*) FROM revisions")

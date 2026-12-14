@@ -1370,7 +1370,10 @@ mod tests {
         for _ in 0..32 {
             let mut array = Dictionary::new();
             array.insert("$class".into(), array_class.clone());
-            array.insert("NS.objects".into(), Plist::Array(vec![current.clone(), current.clone()]));
+            array.insert(
+                "NS.objects".into(),
+                Plist::Array(vec![current.clone(), current.clone()]),
+            );
             current = push(&mut objects, Plist::Dictionary(array));
         }
         let mut document = Dictionary::new();
@@ -1386,8 +1389,14 @@ mod tests {
         archive.insert("$objects".into(), Plist::Array(objects));
         archive.insert("$top".into(), Plist::Dictionary(top));
         let mut bplist = Vec::new();
-        Plist::Dictionary(archive).to_writer_binary(&mut bplist).unwrap();
-        assert!(bplist.len() < 4 * 1024, "attack fixture grew to {} bytes", bplist.len());
+        Plist::Dictionary(archive)
+            .to_writer_binary(&mut bplist)
+            .unwrap();
+        assert!(
+            bplist.len() < 4 * 1024,
+            "attack fixture grew to {} bytes",
+            bplist.len()
+        );
 
         let page_size = 8192usize;
         let mut sqlite = vec![0u8; page_size * 2];
@@ -1409,7 +1418,13 @@ mod tests {
         };
         let sql = b"CREATE TABLE payload (name text, value blob)";
         let mut header = Vec::new();
-        for field in [13 + 5 * 2, 13 + 7 * 2, 13 + 7 * 2, 1, 13 + (sql.len() as u64) * 2] {
+        for field in [
+            13 + 5 * 2,
+            13 + 7 * 2,
+            13 + 7 * 2,
+            1,
+            13 + (sql.len() as u64) * 2,
+        ] {
             header.extend(varint(field));
         }
         let mut record = varint((header.len() + 1) as u64);
@@ -1446,6 +1461,9 @@ mod tests {
         sqlite[page + payload_offset..page + page_size].copy_from_slice(&payload_cell);
 
         let err = read_sqlite_sketch(&sqlite).unwrap_err();
-        assert!(matches!(err, Error::Limit(_)), "expected Limit error, got {err:?}");
+        assert!(
+            matches!(err, Error::Limit(_)),
+            "expected Limit error, got {err:?}"
+        );
     }
 }

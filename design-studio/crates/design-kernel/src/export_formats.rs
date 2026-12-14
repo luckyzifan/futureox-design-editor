@@ -110,7 +110,8 @@ fn jpeg_roundtrip_flat_blocks(rgb: &mut [u8], width: u32, height: u32) {
                 }
             }
             if flat {
-                let key = u32::from(first[0]) | u32::from(first[1]) << 8 | u32::from(first[2]) << 16;
+                let key =
+                    u32::from(first[0]) | u32::from(first[1]) << 8 | u32::from(first[2]) << 16;
                 let value = if let Some(value) = cache.get(&key) {
                     *value
                 } else {
@@ -181,9 +182,11 @@ pub fn transcode_with_options(
         info.bit_depth = png::BitDepth::Eight;
         info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
         info.pixel_dims = crate::export::png_pixel_dims(scale);
-        let encoder = png::Encoder::with_info(&mut bytes, info)
-            .map_err(|error| error.to_string())?;
-        encoder.write_header().and_then(|mut writer| writer.write_image_data(&rgba))
+        let encoder =
+            png::Encoder::with_info(&mut bytes, info).map_err(|error| error.to_string())?;
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&rgba))
             .map_err(|error| error.to_string())?;
         return Ok(bytes);
     }
@@ -1026,7 +1029,10 @@ pub(crate) mod tests {
 
         let icc = crate::export::srgb_icc_profile().unwrap();
         let tagged = tag_webp_srgb(&webp, 4, 4, &icc, false).unwrap();
-        assert_ne!(tagged, webp, "must not skip ICCP injection due to 'ICCP' inside VP8L bytes");
+        assert_ne!(
+            tagged, webp,
+            "must not skip ICCP injection due to 'ICCP' inside VP8L bytes"
+        );
         // Verify real RIFF chunks contain VP8X and ICCP at chunk header positions.
         let mut tags = Vec::new();
         let mut at = 12;
@@ -1049,7 +1055,10 @@ pub(crate) mod tests {
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
         let icc = crate::export::srgb_icc_profile().unwrap();
         let tagged = tag_jpeg_srgb(&jpeg, &icc).unwrap();
-        assert_ne!(tagged, jpeg, "must not skip APP2 injection due to scan bytes");
+        assert_ne!(
+            tagged, jpeg,
+            "must not skip APP2 injection due to scan bytes"
+        );
         assert!(jpeg_has_icc_app2(&tagged));
         assert_eq!(tag_jpeg_srgb(&tagged, &icc).unwrap(), tagged);
     }
@@ -1058,7 +1067,12 @@ pub(crate) mod tests {
     fn tiff_dpi_scales_with_export_scale_2660() {
         let png = crate::export::encode_rgba(2, 2, &[255; 16]).unwrap();
         let profile = crate::export::srgb_icc_profile().unwrap();
-        for (scale, expected) in [(1.0, (72, 1)), (1.5, (108, 1)), (2.0, (144, 1)), (3.0, (216, 1))] {
+        for (scale, expected) in [
+            (1.0, (72, 1)),
+            (1.5, (108, 1)),
+            (2.0, (144, 1)),
+            (3.0, (216, 1)),
+        ] {
             let tiff = transcode(&png, "tiff", scale).unwrap();
             assert_tiff_contract(&tiff, 2, 2, &[255; 16], &profile, expected);
         }
@@ -1068,7 +1082,7 @@ pub(crate) mod tests {
     fn jpeg_matte_color_defaults_to_white_and_composites_custom_matte_over_alpha() {
         let pixels = vec![
             255, 0, 0, 255, // opaque red
-            0, 0, 0, 0,     // fully transparent -> matte
+            0, 0, 0, 0, // fully transparent -> matte
             0, 255, 0, 128, // 50% green over matte
             10, 20, 30, 255,
         ];
@@ -1078,10 +1092,15 @@ pub(crate) mod tests {
             .unwrap();
 
         let default_jpeg = transcode(&png, "jpeg", 1.0).unwrap();
-        let white_matte = transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([255, 255, 255])).unwrap();
-        assert_eq!(default_jpeg, white_matte, "default matte must remain byte-identical white");
+        let white_matte =
+            transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([255, 255, 255])).unwrap();
+        assert_eq!(
+            default_jpeg, white_matte,
+            "default matte must remain byte-identical white"
+        );
 
-        let dark_matte = transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([16, 24, 180])).unwrap();
+        let dark_matte =
+            transcode_with_options(&png, "jpeg", 1.0, Some(100), Some([16, 24, 180])).unwrap();
         assert!(dark_matte.windows(12).any(|w| w == b"ICC_PROFILE\0"));
         let decoded = image::load_from_memory(&dark_matte).unwrap().to_rgb8();
         let transparent_pixel = decoded.get_pixel(1, 0).0;
@@ -1111,7 +1130,9 @@ mod jpeg_roundtrip_tests {
     }
 
     fn solid_rgba(rgb: [u8; 3], width: u32, height: u32) -> Vec<u8> {
-        (0..width * height).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect()
+        (0..width * height)
+            .flat_map(|_| [rgb[0], rgb[1], rgb[2], 255])
+            .collect()
     }
 
     fn decode(bytes: &[u8]) -> image::RgbImage {
@@ -1119,7 +1140,10 @@ mod jpeg_roundtrip_tests {
     }
 
     fn standard(rgba: &[u8], width: u32, height: u32, quality: u8) -> image::RgbImage {
-        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let rgb: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
         let mut bytes = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
             .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
@@ -1130,9 +1154,12 @@ mod jpeg_roundtrip_tests {
     fn max_error(source: &[u8], decoded: &image::RgbImage) -> u8 {
         let mut worst = 0u8;
         for (at, chunk) in source.chunks_exact(4).enumerate() {
-            let pixel = decoded.get_pixel((at as u32) % decoded.width(), (at as u32) / decoded.width()).0;
+            let pixel = decoded
+                .get_pixel((at as u32) % decoded.width(), (at as u32) / decoded.width())
+                .0;
             for channel in 0..3 {
-                worst = worst.max((i32::from(pixel[channel]) - i32::from(chunk[channel])).abs() as u8);
+                worst =
+                    worst.max((i32::from(pixel[channel]) - i32::from(chunk[channel])).abs() as u8);
             }
         }
         worst
@@ -1166,7 +1193,11 @@ mod jpeg_roundtrip_tests {
                     16..=23 => [245, 69, 56],
                     24..=31 => [8 + (x - 24) as u8 * 12, 56, 171],
                     32..=39 => [227, 184 - (y as u8 % 8) * 4, 64],
-                    _ => [((x * 37 + y * 11) % 256) as u8, (y * 61 % 256) as u8, ((x * 13 + y) % 256) as u8],
+                    _ => [
+                        ((x * 37 + y * 11) % 256) as u8,
+                        (y * 61 % 256) as u8,
+                        ((x * 13 + y) % 256) as u8,
+                    ],
                 };
                 rgba.extend_from_slice(&[r, g, b, 255]);
             }
@@ -1175,7 +1206,10 @@ mod jpeg_roundtrip_tests {
         let decoded = decode(&bytes);
         let compensated = max_error(&rgba, &decoded);
         let baseline = max_error(&rgba, &standard(&rgba, width, height, 100));
-        assert!(compensated <= baseline, "compensated {compensated} baseline {baseline}");
+        assert!(
+            compensated <= baseline,
+            "compensated {compensated} baseline {baseline}"
+        );
         // Flat tiles are exact or one code away; edges keep the encoder's own
         // DCT rounding instead of gaining pre-shift error.
         for y in 0..height {
@@ -1206,7 +1240,8 @@ mod jpeg_roundtrip_tests {
         // Quality 90 keeps the previous encoder input: same decoded bytes as
         // the direct image encoder for the same RGB.
         let rgba = solid_rgba([124, 92, 214], 16, 16);
-        let ours = decode(&transcode_with_quality(&png(16, 16, &rgba), "jpeg", 1.0, Some(90)).unwrap());
+        let ours =
+            decode(&transcode_with_quality(&png(16, 16, &rgba), "jpeg", 1.0, Some(90)).unwrap());
         assert_eq!(ours, standard(&rgba, 16, 16, 90));
     }
 }

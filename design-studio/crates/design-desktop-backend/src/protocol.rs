@@ -59,7 +59,10 @@ pub(crate) fn parse_frame(frame: &[u8]) -> std::result::Result<Request, Response
     if frame.len() > MAX_FRAME_BYTES {
         return Err(failed(
             Value::Null,
-            BackendError::new(futureox_design_foundation::error_codes::FRAME_TOO_LARGE, "IPC frame exceeds 64 MiB"),
+            BackendError::new(
+                futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
+                "IPC frame exceeds 64 MiB",
+            ),
         ));
     }
     parse_admitted_frame(frame)
@@ -99,7 +102,10 @@ pub(crate) fn parse_admitted_frame(frame: &[u8]) -> std::result::Result<Request,
                 .map(|head| head.id)
                 .filter(|id| valid_id(id))
                 .unwrap_or(Value::Null);
-            return Err(failed(id, BackendError::new("INVALID_REQUEST", e.to_string())));
+            return Err(failed(
+                id,
+                BackendError::new("INVALID_REQUEST", e.to_string()),
+            ));
         }
     };
     if !valid_id(&request.id) {
@@ -186,7 +192,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 operation: crate::plugin_storage::Operation,
             }
             let request = parse_params::<Request>(params)?;
-            backend.plugin_storage()?.perform(&request.scope, request.operation, method == "plugin.storage.write").await
+            backend
+                .plugin_storage()?
+                .perform(
+                    &request.scope,
+                    request.operation,
+                    method == "plugin.storage.write",
+                )
+                .await
         }
         method if method.starts_with("automation.") => {
             let method = method.to_owned();
@@ -240,7 +253,9 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             let request = parse_params::<List>(params)?;
             let workspace = backend.workspace()?;
             if request.limit.is_some() {
-                workspace.list_limited(request.include_deleted, request.limit).await
+                workspace
+                    .list_limited(request.include_deleted, request.limit)
+                    .await
             } else {
                 workspace.list(request.include_deleted).await
             }
@@ -248,10 +263,19 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
         "workspace.head" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
-            struct Head { id: String }
+            struct Head {
+                id: String,
+            }
             let request = parse_params::<Head>(params)?;
-            output(backend.workspace()?.head_metadata(&request.id).await?
-                .ok_or_else(|| BackendError::new("WORKSPACE_NOT_FOUND", "Local document not found"))?)
+            output(
+                backend
+                    .workspace()?
+                    .head_metadata(&request.id)
+                    .await?
+                    .ok_or_else(|| {
+                        BackendError::new("WORKSPACE_NOT_FOUND", "Local document not found")
+                    })?,
+            )
         }
         "workspace.open" => {
             #[derive(Deserialize)]
@@ -278,7 +302,10 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             }
             let request = parse_params::<OpenCurrent>(params)?;
             let workspace = backend.workspace()?;
-            if let Some(entry) = workspace.unchanged_head(&request.id, request.revision, &request.hash).await? {
+            if let Some(entry) = workspace
+                .unchanged_head(&request.id, request.revision, &request.hash)
+                .await?
+            {
                 output(entry)
             } else {
                 output(workspace.read(&request.id, None).await?)
@@ -292,7 +319,10 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 mutation_id: String,
             }
             let request = parse_params::<Mutation>(params)?;
-            let revision = backend.workspace()?.mutation_revision(&request.id, &request.mutation_id).await?;
+            let revision = backend
+                .workspace()?
+                .mutation_revision(&request.id, &request.mutation_id)
+                .await?;
             Ok(json!({"revision": revision}))
         }
         "workspace.commitDelta" => {
@@ -311,9 +341,17 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 .workspace()?
                 .authorize_document_write(&request.id, request.session_id.as_deref())
                 .await?;
-            output(backend.workspace()?.commit_delta(
-                &request.id, request.expected_revision, &request.mutation_id, request.delta,
-            ).await?)
+            output(
+                backend
+                    .workspace()?
+                    .commit_delta(
+                        &request.id,
+                        request.expected_revision,
+                        &request.mutation_id,
+                        request.delta,
+                    )
+                    .await?,
+            )
         }
         "workspace.commit" => {
             #[derive(Deserialize)]
@@ -459,7 +497,12 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             let request = parse_params::<LabelRevision>(params)?;
             backend
                 .workspace()?
-                .label_revision(&request.id, request.revision, &request.title, request.note.as_deref())
+                .label_revision(
+                    &request.id,
+                    request.revision,
+                    &request.title,
+                    request.note.as_deref(),
+                )
                 .await
         }
         "workspace.createMilestone" => {
@@ -547,7 +590,7 @@ fn encode_video(params: &RawValue, cancel: &std::sync::atomic::AtomicBool) -> Re
             return Err(BackendError::new(
                 "INVALID_REQUEST",
                 "container must be mp4 or webm",
-            ))
+            ));
         }
     };
     let receipt = futureox_design_kernel::ffmpeg_encode::encode_png_sequence_with_audio(
@@ -936,7 +979,10 @@ pub fn serve(
             }
             failed(
                 Value::Null,
-                BackendError::new(futureox_design_foundation::error_codes::FRAME_TOO_LARGE, "IPC frame exceeds 64 MiB"),
+                BackendError::new(
+                    futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
+                    "IPC frame exceeds 64 MiB",
+                ),
             )
         } else {
             let Some(frame) =

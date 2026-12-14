@@ -43,7 +43,11 @@ const SKETCH_LAYER_GAUSSIAN_MODE: f32 = 98.;
 fn blend(mode: &str) -> Result<f32, String> {
     // Figma's Plus Darker shares linear burn's additive-subtract math, so the
     // authored name maps to the existing shader path instead of a new mode.
-    let mode = if mode == "plus-darker" { "linear-burn" } else { mode };
+    let mode = if mode == "plus-darker" {
+        "linear-burn"
+    } else {
+        mode
+    };
     BLENDS
         .iter()
         .position(|m| *m == mode)
@@ -116,7 +120,11 @@ fn has_blended_outer_shadow(n: &GpuNode) -> bool {
     }
     saw_blended
 }
-fn configure_noise_uniforms(scene: &GpuScene, fx: &Effect, u: &mut [f32; 256]) -> Result<(), String> {
+fn configure_noise_uniforms(
+    scene: &GpuScene,
+    fx: &Effect,
+    u: &mut [f32; 256],
+) -> Result<(), String> {
     let Some(np) = &fx.noise else {
         return Ok(());
     };
@@ -141,7 +149,12 @@ fn configure_noise_uniforms(scene: &GpuScene, fx: &Effect, u: &mut [f32; 256]) -
     let seed = np.seed.unwrap_or(7);
     let blend_code = blend(fx.effective_blend())?;
     u[28..32].copy_from_slice(&[0., primary_rgb[0], primary_rgb[1], primary_rgb[2]]);
-    u[32..36].copy_from_slice(&[primary_alpha, secondary_rgb[0], secondary_rgb[1], secondary_rgb[2]]);
+    u[32..36].copy_from_slice(&[
+        primary_alpha,
+        secondary_rgb[0],
+        secondary_rgb[1],
+        secondary_rgb[2],
+    ]);
     u[36..40].copy_from_slice(&[
         secondary_alpha,
         np.noise_size[0] as f32,
@@ -208,9 +221,19 @@ fn area_program_first(scene: &GpuScene, p: &GpuPath) -> Option<u32> {
 /// sampled interval program, or the legacy winding program (`analytic`).
 #[derive(Clone, Copy)]
 enum BatchShape {
-    Rect { bounds: [f32; 4], even_odd: bool },
-    Area { first: u32 },
-    Winding { first: u32, count: u32, bands: f32, even_odd: bool },
+    Rect {
+        bounds: [f32; 4],
+        even_odd: bool,
+    },
+    Area {
+        first: u32,
+    },
+    Winding {
+        first: u32,
+        count: u32,
+        bands: f32,
+        even_odd: bool,
+    },
 }
 #[derive(Clone, Copy)]
 struct BatchInstance {
@@ -274,12 +297,11 @@ fn leaf_instances(
         let Some(first) = area_program_first(scene, &stroke.path) else {
             return Ok(false);
         };
-        let color =
-            futureox_design_kernel::paint::solid_rgba8(
-                &stroke.paint.color,
-                stroke.paint.opacity as f32,
-            )?
-            .0;
+        let color = futureox_design_kernel::paint::solid_rgba8(
+            &stroke.paint.color,
+            stroke.paint.opacity as f32,
+        )?
+        .0;
         // A translucent stroke layers through the mask pipeline's rounded
         // alpha multiply, which does not reproduce the premultiplied bytes at
         // partial coherent coverage (measured: blue 90 vs 85 at alpha 48).
@@ -312,11 +334,8 @@ fn leaf_instances(
     } else {
         return Ok(false);
     };
-    let fill_color = futureox_design_kernel::paint::solid_rgba8(
-        &paint.color,
-        paint.opacity as f32,
-    )?
-    .0;
+    let fill_color =
+        futureox_design_kernel::paint::solid_rgba8(&paint.color, paint.opacity as f32)?.0;
     out.push(BatchInstance {
         rect: n.fill.rect,
         shape: fill_shape,
@@ -405,7 +424,7 @@ fn rect_box(scene: &GpuScene, n: &GpuNode) -> Option<[f32; 4]> {
         && bounds[2] <= rect.w as f32
         && bounds[3] <= rect.h as f32
         && bounds.iter().all(|v| v.abs() <= 16_777_216.))
-        .then_some(bounds)
+    .then_some(bounds)
 }
 pub(crate) fn render(
     frame: &mut Frame<'_>,
@@ -443,7 +462,12 @@ pub(crate) fn render(
     // allocate residency once: float scenes may shelf-pack small levels into
     // zero-padded atlas pages (byte scenes keep standalone textures because
     // their inline-coordinate branches address textures directly).
-    let mut wanted: Vec<(String, u32, String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)> = Vec::new();
+    let mut wanted: Vec<(
+        String,
+        u32,
+        String,
+        Option<futureox_design_kernel::image_adjust::ImageAdjust>,
+    )> = Vec::new();
     let mut seen = HashSet::new();
     for n in scene.nodes.values() {
         for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
@@ -475,7 +499,11 @@ pub(crate) fn render(
         // upload, exactly like the hosted renderer's texture bake. The CPU
         // adjusts premultiplied samples with the same ImageAdjust core.
         let baked = adjust.filter(|a| !a.is_identity()).map(|a| {
-            adjusted_image_pixels(&source, &a, scene.color_management.is_some_and(|s| !s.uses_encoded_p3()))
+            adjusted_image_pixels(
+                &source,
+                &a,
+                scene.color_management.is_some_and(|s| !s.uses_encoded_p3()),
+            )
         });
         let pixels: &[Pixel] = baked.as_deref().unwrap_or(source.pixels.as_slice());
         let small = source.rect.w <= ATLAS_MAX_IMAGE && source.rect.h <= ATLAS_MAX_IMAGE;
@@ -503,7 +531,10 @@ pub(crate) fn render(
         }
     }
     if atlas && scene.float_compositing {
-        let packable: Vec<(String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)> = wanted
+        let packable: Vec<(
+            String,
+            Option<futureox_design_kernel::image_adjust::ImageAdjust>,
+        )> = wanted
             .iter()
             .filter(|(key, _, _, _)| {
                 let (uri, level) = image_key_parts(key);
@@ -652,7 +683,15 @@ enum BlurKernelKey {
     Box(u32),
     Tent(u64),
     SmallGaussian(u64),
-    SketchGaussian(u32, u32, i32, usize, [u64; 2], Option<[u64; 6]>, Option<[u32; 2]>),
+    SketchGaussian(
+        u32,
+        u32,
+        i32,
+        usize,
+        [u64; 2],
+        Option<[u64; 6]>,
+        Option<[u32; 2]>,
+    ),
 }
 struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
@@ -664,8 +703,8 @@ struct Compositor<'a, 'b, 'c> {
     mips: bool,
     blur_kernels: HashMap<BlurKernelKey, Surface>,
     certified_blur_kernels: HashMap<BlurKernelKey, Surface>,
-    motion_kernels: HashMap<[u64;6],Surface>,
-    zoom_kernels: HashMap<[u64;16],Surface>,
+    motion_kernels: HashMap<[u64; 6], Surface>,
+    zoom_kernels: HashMap<[u64; 16], Surface>,
     image_grids: HashMap<ImageGridKey, (usize, Surface)>,
     gradient_grids: HashMap<GradientGridKey, Surface>,
     texture_math: Option<Surface>,
@@ -687,7 +726,10 @@ const ATLAS_PAD: u32 = 1;
 fn pack_atlas_pages(
     c: &mut Compositor<'_, '_, '_>,
     decoder: &mut Images,
-    keys: &[(String, Option<futureox_design_kernel::image_adjust::ImageAdjust>)],
+    keys: &[(
+        String,
+        Option<futureox_design_kernel::image_adjust::ImageAdjust>,
+    )],
     linear: bool,
 ) -> Result<(), String> {
     let sources: Vec<(
@@ -786,7 +828,9 @@ fn image_key_parts(key: &str) -> (&str, u32) {
 }
 /// Stable cache tag for an authored image adjustment. Identity and absent both
 /// share the unadjusted texture.
-fn image_adjust_tag(adjust: Option<&futureox_design_kernel::image_adjust::ImageAdjust>) -> Option<String> {
+fn image_adjust_tag(
+    adjust: Option<&futureox_design_kernel::image_adjust::ImageAdjust>,
+) -> Option<String> {
     let adjust = adjust.filter(|a| !a.is_identity())?;
     serde_json::to_string(adjust).ok()
 }
@@ -807,11 +851,7 @@ fn adjusted_image_pixels(
             if alpha <= 0. {
                 return *pixel;
             }
-            let straight = [
-                pixel.0[0] / alpha,
-                pixel.0[1] / alpha,
-                pixel.0[2] / alpha,
-            ];
+            let straight = [pixel.0[0] / alpha, pixel.0[1] / alpha, pixel.0[2] / alpha];
             let straight = if linear {
                 adjust.apply_linear(straight)
             } else {
@@ -828,13 +868,18 @@ fn adjusted_image_pixels(
 }
 impl Compositor<'_, '_, '_> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
-        if n.sketch_layer_gaussian.as_ref().is_some_and(SketchLayerGaussian::reads_bitmap) {
+        if n.sketch_layer_gaussian
+            .as_ref()
+            .is_some_and(SketchLayerGaussian::reads_bitmap)
+        {
             return 0;
         }
         if !self.mips {
             return if p.sketch_bitmap_sampling {
-                futureox_design_kernel::paint::sketch_bitmap_mip_level(n.rect, n.matrix, n.size, dims, &p.paint)
-                    .unwrap_or(0)
+                futureox_design_kernel::paint::sketch_bitmap_mip_level(
+                    n.rect, n.matrix, n.size, dims, &p.paint,
+                )
+                .unwrap_or(0)
             } else {
                 0
             };
@@ -946,7 +991,10 @@ impl Compositor<'_, '_, '_> {
         }
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
             let sketch_backdrop = fx.sketch_backdrop
-                || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some());
+                || fx
+                    .gradient_blur
+                    .as_ref()
+                    .is_some_and(|g| g.sketch.is_some());
             let clamp_sdr = sketch_backdrop && self.scene.color_management.is_none();
             if let Some((bounds, ramp)) = n
                 .rotated_backdrop_bounds
@@ -954,11 +1002,13 @@ impl Compositor<'_, '_, '_> {
                 .filter(|_| fx.radius > 0.)
             {
                 let sigma = fx.sketch_backdrop_sigma(n.matrix.max_scale());
-                let reach = futureox_design_kernel::sketch_progressive_blur::read_reach(ramp, sigma);
-                let capture = futureox_design_kernel::sketch_progressive_blur::rotated_local_capture_rect(
-                    n.matrix, n.inverse, n.size, n.rect, reach,
-                )
-                .ok_or("Invalid rotated Sketch backdrop capture")?;
+                let reach =
+                    futureox_design_kernel::sketch_progressive_blur::read_reach(ramp, sigma);
+                let capture =
+                    futureox_design_kernel::sketch_progressive_blur::rotated_local_capture_rect(
+                        n.matrix, n.inverse, n.size, n.rect, reach,
+                    )
+                    .ok_or("Invalid rotated Sketch backdrop capture")?;
                 let [a, b, c, d, tx, ty] = n.matrix.0;
                 let [sx, sy] = [a.hypot(b), c.hypot(d)];
                 let copy = self.frame.run(26., capture, &[backdrop], |u| {
@@ -968,9 +1018,16 @@ impl Compositor<'_, '_, '_> {
                     u[48..52].copy_from_slice(&[a as f32, b as f32, c as f32, d as f32]);
                     u[52..55].copy_from_slice(&[1., 1., 1.]);
                 })?;
-                let local_matrix = futureox_design_kernel::math::Transform([sx, 0., 0., sy, 0., 0.]);
+                let local_matrix =
+                    futureox_design_kernel::math::Transform([sx, 0., 0., sy, 0., 0.]);
                 let mixed = match self.sketch_blur_ramp_with_matrix(
-                    copy, n, local_matrix, fx, sigma, true, [0., 0.],
+                    copy,
+                    n,
+                    local_matrix,
+                    fx,
+                    sigma,
+                    true,
+                    [0., 0.],
                 ) {
                     Ok(s) => s,
                     Err(e) => {
@@ -981,13 +1038,15 @@ impl Compositor<'_, '_, '_> {
                 if mixed.id != copy.id {
                     self.frame.release(&[copy]);
                 }
-                let blurred = match self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        self.frame.release(&[mixed]);
-                        return Err(e);
-                    }
-                };
+                let blurred =
+                    match self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            self.frame.release(&[mixed]);
+                            return Err(e);
+                        }
+                    };
                 if mixed.id != blurred.id {
                     self.frame.release(&[mixed]);
                 }
@@ -1024,12 +1083,18 @@ impl Compositor<'_, '_, '_> {
                     }
                     self.frame.draw(copy, u, &[backdrop], false, None)?;
                     self.backdrop_blur(copy, n, fx, true, n.backdrop_box)?
-                } else if fx.kind == "background-blur" && fx.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none()) {
+                } else if fx.kind == "background-blur"
+                    && fx
+                        .gradient_blur
+                        .as_ref()
+                        .is_some_and(|gradient| gradient.sketch.is_none())
+                {
                     let copy = self.copy(backdrop, n.rect)?;
                     self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
                 } else {
                     let copy = self.copy(backdrop, n.rect)?;
-                    let raw = self.blur(copy, fx.backdrop_radius() * n.matrix.max_scale(), false)?;
+                    let raw =
+                        self.blur(copy, fx.backdrop_radius() * n.matrix.max_scale(), false)?;
                     let mixed = self.gradient_blur(copy, raw, n, fx)?;
                     if mixed.id != raw.id && raw.id != copy.id {
                         self.frame.release(&[raw]);
@@ -1039,7 +1104,8 @@ impl Compositor<'_, '_, '_> {
                     }
                     mixed
                 };
-                let blurred = self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)?;
+                let blurred =
+                    self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)?;
                 if mixed.id != blurred.id {
                     self.frame.release(&[mixed]);
                 }
@@ -1146,7 +1212,8 @@ impl Compositor<'_, '_, '_> {
             }
         }
         if !has_children {
-            let all_tints: Vec<GpuPaint> = inherited_tints.iter()
+            let all_tints: Vec<GpuPaint> = inherited_tints
+                .iter()
                 .chain(own_tints.iter())
                 .cloned()
                 .collect();
@@ -1185,12 +1252,20 @@ impl Compositor<'_, '_, '_> {
             }
             if fx.kind == "color-controls" {
                 let next = self.color_controls(layer, fx.color_controls.as_ref())?;
-                if next.id != layer.id { self.frame.release(&[layer]); }
+                if next.id != layer.id {
+                    self.frame.release(&[layer]);
+                }
                 layer = next;
-            } else if matches!(fx.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur") {
+            } else if matches!(
+                fx.kind.as_str(),
+                "gaussian-blur" | "motion-blur" | "zoom-blur"
+            ) {
                 silhouette_blurred = true;
-                let next=self.spatial_blur(layer,n,fx,false)?;
-                if next.id!=layer.id {self.frame.release(&[layer]);} layer=next;
+                let next = self.spatial_blur(layer, n, fx, false)?;
+                if next.id != layer.id {
+                    self.frame.release(&[layer]);
+                }
+                layer = next;
             } else if fx.kind == "blur" {
                 if fx.blur_radius() > 0. || fx.gradient_blur.is_some() {
                     silhouette_blurred = true;
@@ -1334,7 +1409,8 @@ impl Compositor<'_, '_, '_> {
         fixes.sort_by_key(|fix| tile_key(fix.x, fix.y));
         for group in fixes.chunk_by(|a, b| tile_key(a.x, a.y) == tile_key(b.x, b.y)) {
             let (x, y) = tile_key(group[0].x, group[0].y);
-            let tile = Rect::new(x * TILE, y * TILE, TILE as u32, TILE as u32).intersect(output.rect);
+            let tile =
+                Rect::new(x * TILE, y * TILE, TILE as u32, TILE as u32).intersect(output.rect);
             if tile.empty() {
                 continue;
             }
@@ -1354,11 +1430,16 @@ impl Compositor<'_, '_, '_> {
             apply_false_half_fixes(
                 &mut bytes,
                 [&samples[0], &samples[1], &samples[2], &samples[3]],
-                tile.w, tile.h, source.x, source.y, group,
+                tile.w,
+                tile.h,
+                source.x,
+                source.y,
+                group,
             );
             let patch = self.frame.upload(tile, &bytes)?;
             let u = parameters(output.rect, &[patch]);
-            self.frame.draw_region(output, u, &[patch], false, None, Some(tile))?;
+            self.frame
+                .draw_region(output, u, &[patch], false, None, Some(tile))?;
             self.frame.release(&[patch]);
         }
         Ok(())
@@ -1390,7 +1471,11 @@ impl Compositor<'_, '_, '_> {
         let filtered = plan.apply(source, radius, &mut self.blur_fixes)?;
         for (rgba, pixel) in bytes.chunks_exact_mut(4).zip(filtered.pixels.iter()) {
             // Keep premultiplied byte samples until final composition.
-            rgba.copy_from_slice(&pixel.0.map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8));
+            rgba.copy_from_slice(
+                &pixel
+                    .0
+                    .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8),
+            );
         }
         self.frame.upload(input.rect, &bytes)
     }
@@ -1882,28 +1967,46 @@ impl Compositor<'_, '_, '_> {
         self.frame
             .run(1., r, &[a, b], |u| u[36] = f32::from(outside))
     }
-    fn replace_backdrop(&mut self, src: Surface, dst: Surface, n: &GpuNode,
-        clip: Option<Surface>, coverage: Surface,
+    fn replace_backdrop(
+        &mut self,
+        src: Surface,
+        dst: Surface,
+        n: &GpuNode,
+        clip: Option<Surface>,
+        coverage: Surface,
     ) -> Result<Surface, String> {
         let b = blend(&n.blend)?;
-        self.frame.run(25., dst.rect, &[src, dst, clip.unwrap_or(coverage), coverage], |u| {
-            u[16..20].copy_from_slice(&[25., b, n.opacity as f32, f32::from(clip.is_some())]);
-            if let Some(base) = n.sketch_backdrop_base { u[36..40].copy_from_slice(&base); }
-            u[40] = 1.;
-            u[188..192].copy_from_slice(&[
-                coverage.rect.x as f32, coverage.rect.y as f32,
-                coverage.rect.w as f32, coverage.rect.h as f32,
-            ]);
-        })
+        self.frame.run(
+            25.,
+            dst.rect,
+            &[src, dst, clip.unwrap_or(coverage), coverage],
+            |u| {
+                u[16..20].copy_from_slice(&[25., b, n.opacity as f32, f32::from(clip.is_some())]);
+                if let Some(base) = n.sketch_backdrop_base {
+                    u[36..40].copy_from_slice(&base);
+                }
+                u[40] = 1.;
+                u[188..192].copy_from_slice(&[
+                    coverage.rect.x as f32,
+                    coverage.rect.y as f32,
+                    coverage.rect.w as f32,
+                    coverage.rect.h as f32,
+                ]);
+            },
+        )
     }
 
     fn backdrop_capture_uniforms(n: &GpuNode, scalar: bool, u: &mut [f32; 256]) {
-        let Some(bounds) = n.rotated_backdrop_bounds else { return; };
+        let Some(bounds) = n.rotated_backdrop_bounds else {
+            return;
+        };
         let [a, b, c, d, tx, ty] = n.inverse.0.map(|v| v as f32);
         u[36..40].copy_from_slice(&bounds.map(|v| v as f32));
         u[40..43].copy_from_slice(&[a, c, tx]);
         u[44..47].copy_from_slice(&[b, d, ty]);
-        for (out, value) in u[48..52].iter_mut().zip(n.matrix.0) { *out = value as f32; }
+        for (out, value) in u[48..52].iter_mut().zip(n.matrix.0) {
+            *out = value as f32;
+        }
         u[52..54].copy_from_slice(&[1., f32::from(scalar)]);
     }
 
@@ -2175,9 +2278,13 @@ impl Compositor<'_, '_, '_> {
             )?));
         }
         if mode != "normal" {
-            return Ok(Some(
-                self.compose_planes(sources, destinations, mode, opacity, masks)?,
-            ));
+            return Ok(Some(self.compose_planes(
+                sources,
+                destinations,
+                mode,
+                opacity,
+                masks,
+            )?));
         }
         let mut inputs = vec![sources[0], sources[0]];
         inputs.extend(masks.map(|masks| masks[0]));
@@ -2249,7 +2356,10 @@ impl Compositor<'_, '_, '_> {
                 &futureox_design_kernel::paint::solid_rgba8(&p.color, p.opacity as f32)?.0,
             );
         }
-        if kind == 3 && (p.adjust.as_ref().is_some_and(|a| !a.is_identity()) || p.tile.as_ref().is_some_and(|tile| tile.is_active())) {
+        if kind == 3
+            && (p.adjust.as_ref().is_some_and(|a| !a.is_identity())
+                || p.tile.as_ref().is_some_and(|tile| tile.is_active()))
+        {
             u[186] = 1.;
         } else if kind == 3 && p.sketch_cover_fill_footprint {
             u[186] = -1.;
@@ -2266,13 +2376,23 @@ impl Compositor<'_, '_, '_> {
             p.angle.to_radians() as f32,
             // Gradients use the otherwise image-only fit slot. Match the
             // working space and interpolation encoding in the Web client.
-            if let Some(mode) = p.color_interpolation.filter(|_| matches!(kind,1|2|4|5)) {
-                let space = self.scene.color_management.map_or(0, |s| if s.uses_encoded_p3() {2} else {1});
+            if let Some(mode) = p
+                .color_interpolation
+                .filter(|_| matches!(kind, 1 | 2 | 4 | 5))
+            {
+                let space = self
+                    .scene
+                    .color_management
+                    .map_or(0, |s| if s.uses_encoded_p3() { 2 } else { 1 });
                 let polar = mode == futureox_design_kernel::scene::GradientInterpolation::Oklch;
                 if mode == futureox_design_kernel::scene::GradientInterpolation::Rgb {
                     -7.
-                } else { -((1 + i32::from(polar) + 2*space) as f32) }
-            } else { fit as f32 },
+                } else {
+                    -((1 + i32::from(polar) + 2 * space) as f32)
+                }
+            } else {
+                fit as f32
+            },
             p.stops.len() as f32,
         ]);
         let (sin, cos) = p.angle.to_radians().sin_cos();
@@ -2283,7 +2403,11 @@ impl Compositor<'_, '_, '_> {
         }
         let mut stops: Vec<_> = p.stops.iter().collect();
         stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        for (i, s) in stops.iter().enumerate().take(if stops.len() <= 32 { 32 } else { 0 }) {
+        for (i, s) in stops
+            .iter()
+            .enumerate()
+            .take(if stops.len() <= 32 { 32 } else { 0 })
+        {
             let color = rgb(self.scene, &s.color)?;
             u[208 + i] = self.scene.colors.get(&s.color).map_or(1., |c| c[3]);
             u[52 + i * 4..56 + i * 4].copy_from_slice(&[
@@ -2324,14 +2448,24 @@ impl Compositor<'_, '_, '_> {
             let level = self.paint_level(n, p, dims);
             let adjust = image_adjust_tag(p.adjust.as_ref());
             let key = image_key(uri, level, adjust.as_deref());
-            let image = *self.images.get(key.as_ref()).ok_or("Missing image texture")?;
-            let origin = self.image_slots.get(key.as_ref()).copied().unwrap_or([0, 0]);
+            let image = *self
+                .images
+                .get(key.as_ref())
+                .ok_or("Missing image texture")?;
+            let origin = self
+                .image_slots
+                .get(key.as_ref())
+                .copied()
+                .unwrap_or([0, 0]);
             atlased_image = origin != [0, 0];
             inputs.push(image);
             if self.scene.float_compositing || sample < 4 {
-                let sketch_bitmap = !self.mips && p.sketch_bitmap_sampling
+                let sketch_bitmap = !self.mips
+                    && p.sketch_bitmap_sampling
                     && p.adjust.as_ref().is_none_or(|adjust| adjust.is_identity());
-                let motion_axis = sketch_bitmap.then_some(n.sketch_motion_phase_axis).flatten();
+                let motion_axis = sketch_bitmap
+                    .then_some(n.sketch_motion_phase_axis)
+                    .flatten();
                 let key = ImageGridKey {
                     node: n.id.clone(),
                     fit: p.fit.clone(),
@@ -2358,7 +2492,16 @@ impl Compositor<'_, '_, '_> {
                         // Large axis-aligned bitmap layers keep two address rows.
                         // Rotated and patterned fills still receive the dense grid.
                         futureox_design_kernel::paint::image_sampling_field_with_sketch_sampling(
-                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin, sketch_bitmap, motion_axis,
+                            n.rect,
+                            n.matrix,
+                            n.size,
+                            dims,
+                            &p.paint,
+                            phase,
+                            level,
+                            origin,
+                            sketch_bitmap,
+                            motion_axis,
                         )?
                     } else {
                         futureox_design_kernel::paint::image_byte_sampling_field_placed(
@@ -2413,18 +2556,34 @@ impl Compositor<'_, '_, '_> {
             };
             inputs.extend([mask, mask, grid]);
         }
-        if p.stops.len() > 32 && matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond") {
+        if p.stops.len() > 32
+            && matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond")
+        {
             let mut stops: Vec<_> = p.stops.iter().collect();
-            stops.sort_by(|a,b| a.offset.total_cmp(&b.offset));
-            if stops.len() > futureox_design_kernel::scene::MAX_GRADIENT_STOPS { return Err("Gradient stop budget exceeded".into()); }
-            let mut values = vec![0f32; stops.len()*8];
-            for (i,s) in stops.iter().enumerate() {
-                let color = rgb(self.scene, &s.color)?;
-                values[i*4..i*4+4].copy_from_slice(&[s.offset as f32,color[0],color[1],color[2]]);
-                values[stops.len()*4+i*4] = self.scene.colors.get(&s.color).map_or(1., |c| c[3]);
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            if stops.len() > futureox_design_kernel::scene::MAX_GRADIENT_STOPS {
+                return Err("Gradient stop budget exceeded".into());
             }
-            let table = self.frame.upload_parameters(Rect::new(0,0,stops.len() as u32,2), &values)?;
-            if inputs.len() == 1 { inputs.push(table); } else { inputs[1] = table; }
+            let mut values = vec![0f32; stops.len() * 8];
+            for (i, s) in stops.iter().enumerate() {
+                let color = rgb(self.scene, &s.color)?;
+                values[i * 4..i * 4 + 4].copy_from_slice(&[
+                    s.offset as f32,
+                    color[0],
+                    color[1],
+                    color[2],
+                ]);
+                values[stops.len() * 4 + i * 4] =
+                    self.scene.colors.get(&s.color).map_or(1., |c| c[3]);
+            }
+            let table = self
+                .frame
+                .upload_parameters(Rect::new(0, 0, stops.len() as u32, 2), &values)?;
+            if inputs.len() == 1 {
+                inputs.push(table);
+            } else {
+                inputs[1] = table;
+            }
         }
         let out = self.frame.acquire(n.rect)?;
         let mut u = parameters(n.rect, &inputs);
@@ -2488,26 +2647,9 @@ impl Compositor<'_, '_, '_> {
             };
             let color = instance.color;
             data.extend([
-                r.x as f32,
-                r.y as f32,
-                r.w as f32,
-                r.h as f32,
-                first,
-                count,
-                bands,
-                flags,
-                bounds[0],
-                bounds[1],
-                bounds[2],
-                bounds[3],
-                color[0],
-                color[1],
-                color[2],
-                color[3],
-                b.x as f32,
-                b.y as f32,
-                b.w as f32,
-                b.h as f32,
+                r.x as f32, r.y as f32, r.w as f32, r.h as f32, first, count, bands, flags,
+                bounds[0], bounds[1], bounds[2], bounds[3], color[0], color[1], color[2], color[3],
+                b.x as f32, b.y as f32, b.w as f32, b.h as f32,
             ]);
         }
         if data.is_empty() {
@@ -2550,9 +2692,13 @@ impl Compositor<'_, '_, '_> {
         Ok(())
     }
     fn draw_list(
-        &mut self, ids: &[String], targets: Vec<Surface>, clip: Option<&[Surface]>, depth: usize,
+        &mut self,
+        ids: &[String],
+        targets: Vec<Surface>,
+        clip: Option<&[Surface]>,
+        depth: usize,
     ) -> Result<Vec<Surface>, String> {
-        self.draw_list_inner(ids,targets,clip,depth,false)
+        self.draw_list_inner(ids, targets, clip, depth, false)
     }
     fn draw_list_inner(
         &mut self,
@@ -2600,16 +2746,27 @@ impl Compositor<'_, '_, '_> {
         let ids = &expanded;
         let mut at = 0;
         let mut optical_prefix: Option<(&str, Vec<Surface>)> = None;
-        let mut paint_before: Option<&String>=None;
+        let mut paint_before: Option<&String> = None;
         while at < ids.len() {
-            if optical_prefix.as_ref().is_some_and(|(next,_)| *next!=ids[at]) {
+            if optical_prefix
+                .as_ref()
+                .is_some_and(|(next, _)| *next != ids[at])
+            {
                 if let Some((_, surfaces)) = optical_prefix.take() {
                     self.frame.release(&surfaces);
                 }
-                paint_before=None;
+                paint_before = None;
             }
-            if let Some(prev)=paint_before.take() && let Some((_,base))=&mut optical_prefix {
-                *base=self.draw_list_inner(std::slice::from_ref(prev),std::mem::take(base),clip,depth,true)?;
+            if let Some(prev) = paint_before.take()
+                && let Some((_, base)) = &mut optical_prefix
+            {
+                *base = self.draw_list_inner(
+                    std::slice::from_ref(prev),
+                    std::mem::take(base),
+                    clip,
+                    depth,
+                    true,
+                )?;
             }
             let Some(n) = scene.nodes.get(&ids[at]) else {
                 at += 1;
@@ -2644,14 +2801,25 @@ impl Compositor<'_, '_, '_> {
             {
                 continue;
             }
-            let has_prior=optical_prefix.is_some();
-            if !omit_optics && let Some(next)=n.optical_prefix_next.as_deref().filter(|next|ids.get(at).is_some_and(|id|id==next)) {
-                if let Some(prefix)=&mut optical_prefix { prefix.0=next; }
-                else if futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some() {
-                    let planes=targets.iter().map(|s|self.frame.snapshot(*s)).collect::<Result<Vec<_>,_>>()?;
-                    optical_prefix=Some((next,planes));
+            let has_prior = optical_prefix.is_some();
+            if !omit_optics
+                && let Some(next) = n
+                    .optical_prefix_next
+                    .as_deref()
+                    .filter(|next| ids.get(at).is_some_and(|id| id == next))
+            {
+                if let Some(prefix) = &mut optical_prefix {
+                    prefix.0 = next;
+                } else if futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some() {
+                    let planes = targets
+                        .iter()
+                        .map(|s| self.frame.snapshot(*s))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    optical_prefix = Some((next, planes));
                 }
-                if optical_prefix.is_some() && (!n.fills.is_empty() || !n.strokes.is_empty()) {paint_before=Some(&ids[at-1]);}
+                if optical_prefix.is_some() && (!n.fills.is_empty() || !n.strokes.is_empty()) {
+                    paint_before = Some(&ids[at - 1]);
+                }
             }
             if self.replay_texture(n, &mut targets, clip)? {
                 continue;
@@ -2664,7 +2832,9 @@ impl Compositor<'_, '_, '_> {
                 let capacity = self.frame.instance_capacity();
                 let sampled_areas = self.frame.instanced_area_batch();
                 let mut instances: Vec<BatchInstance> = Vec::new();
-                if self.inherited_tints.is_empty() && leaf_instances(scene, n, sampled_areas, &mut instances)? {
+                if self.inherited_tints.is_empty()
+                    && leaf_instances(scene, n, sampled_areas, &mut instances)?
+                {
                     let mut end = at;
                     while end < ids.len() {
                         let Some(next) = scene.nodes.get(&ids[end]) else {
@@ -2896,7 +3066,8 @@ impl Compositor<'_, '_, '_> {
                     let mut planes = Self::plane_set(&targets).unwrap();
                     let mask_planes = Self::plane_set(&masks).unwrap();
                     for paint in &n.fills {
-                        let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)? else {
+                        let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)?
+                        else {
                             return Err("Fused paint lost its constant colour".into());
                         };
                         self.frame.release(&planes);
@@ -2913,32 +3084,35 @@ impl Compositor<'_, '_, '_> {
                 targets = self.draw_list(&n.children, targets, Some(&masks), depth + 1)?;
                 continue;
             }
-            let mut layers = if self.plane_fusion() && !scene.float_compositing && targets.len() == 4 {
-                if n.passthrough {
-                    match Self::plane_set(&targets) {
-                        Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
-                        None => targets
-                            .iter()
-                            .map(|s| self.copy(*s, n.rect))
-                            .collect::<Result<Vec<_>, _>>()?,
+            let mut layers =
+                if self.plane_fusion() && !scene.float_compositing && targets.len() == 4 {
+                    if n.passthrough {
+                        match Self::plane_set(&targets) {
+                            Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                            None => targets
+                                .iter()
+                                .map(|s| self.copy(*s, n.rect))
+                                .collect::<Result<Vec<_>, _>>()?,
+                        }
+                    } else {
+                        self.frame.empty_planes(n.rect)?.to_vec()
                     }
                 } else {
-                    self.frame.empty_planes(n.rect)?.to_vec()
-                }
-            } else {
-                targets
-                    .iter()
-                    .map(|s| {
-                        if n.passthrough {
-                            self.copy(*s, n.rect)
-                        } else {
-                            self.frame.empty(n.rect)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
+                    targets
+                        .iter()
+                        .map(|s| {
+                            if n.passthrough {
+                                self.copy(*s, n.rect)
+                            } else {
+                                self.frame.empty(n.rect)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
             let mut coverage: Option<Vec<Surface>> = None;
-            if !omit_optics && let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
+            if !omit_optics
+                && let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects)
+            {
                 let cropped = fx.kind == "background-blur";
                 let b = n.backdrop_box;
                 let capture = if cropped {
@@ -2957,12 +3131,24 @@ impl Compositor<'_, '_, '_> {
                 // ordinary clamp for every subsequent tap of the tent.
                 let right = b[0] + f64::from(capture.w);
                 let edge = right.floor();
-                let trailing = cropped && !fx.sketch_backdrop && fx.gradient_blur.is_none()
-                    && fx.backdrop_radius() > 0. && !scene.float_compositing
+                let trailing = cropped
+                    && !fx.sketch_backdrop
+                    && fx.gradient_blur.is_none()
+                    && fx.backdrop_radius() > 0.
+                    && !scene.float_compositing
                     && n.export_backdrop_right == Some(right)
-                    && edge > right - 0.5 && edge < right
-                    && edge > f64::from(inputs[0].rect.x) && edge < f64::from(inputs[0].rect.right());
-                let storage = if trailing { Rect { w: capture.w + 2, ..capture } } else { capture };
+                    && edge > right - 0.5
+                    && edge < right
+                    && edge > f64::from(inputs[0].rect.x)
+                    && edge < f64::from(inputs[0].rect.right());
+                let storage = if trailing {
+                    Rect {
+                        w: capture.w + 2,
+                        ..capture
+                    }
+                } else {
+                    capture
+                };
                 let mut background = self.frame.acquire(storage)?;
                 let mut u = parameters(storage, inputs);
                 u[16] = 26.;
@@ -2974,10 +3160,21 @@ impl Compositor<'_, '_, '_> {
                     Self::backdrop_capture_uniforms(n, false, &mut u);
                     self.frame.draw(background, u, inputs, false, None)?;
                     if trailing {
-                        for (i, origin) in [edge - 0.5 - f64::from(capture.w), b[0] - 2.].into_iter().enumerate() {
-                            let col = Rect::new(capture.right() + i as i32, capture.y, 1, capture.h);
+                        for (i, origin) in [edge - 0.5 - f64::from(capture.w), b[0] - 2.]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let col =
+                                Rect::new(capture.right() + i as i32, capture.y, 1, capture.h);
                             u[0] = origin as f32;
-                            self.frame.draw_region(background, u, inputs, false, None, Some(col))?;
+                            self.frame.draw_region(
+                                background,
+                                u,
+                                inputs,
+                                false,
+                                None,
+                                Some(col),
+                            )?;
                         }
                     }
                 }
@@ -2985,10 +3182,20 @@ impl Compositor<'_, '_, '_> {
                 // all subsequent pass parameters using the dedicated phase path.
                 if n.capture_replay.is_none() {
                     background = self.backdrop_blur(background, n, fx, cropped, b)?;
-                    let clamp_sdr = (fx.sketch_backdrop || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some()))
+                    let clamp_sdr = (fx.sketch_backdrop
+                        || fx
+                            .gradient_blur
+                            .as_ref()
+                            .is_some_and(|g| g.sketch.is_some()))
                         && self.scene.color_management.is_none();
-                    let adjusted = self.color_controls_clamped(background, fx.color_controls.as_ref(), clamp_sdr)?;
-                    if adjusted.id != background.id { self.frame.release(&[background]); }
+                    let adjusted = self.color_controls_clamped(
+                        background,
+                        fx.color_controls.as_ref(),
+                        clamp_sdr,
+                    )?;
+                    if adjusted.id != background.id {
+                        self.frame.release(&[background]);
+                    }
                     background = adjusted;
                 }
                 for i in 0..4 {
@@ -3107,30 +3314,31 @@ impl Compositor<'_, '_, '_> {
                         *target = next;
                     }
                 }
-                let content = if self.plane_fusion() && !scene.float_compositing && layers.len() == 4 {
-                    if n.passthrough {
-                        match Self::plane_set(&layers) {
-                            Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
-                            None => layers
-                                .iter()
-                                .map(|s| self.copy(*s, n.rect))
-                                .collect::<Result<Vec<_>, _>>()?,
+                let content =
+                    if self.plane_fusion() && !scene.float_compositing && layers.len() == 4 {
+                        if n.passthrough {
+                            match Self::plane_set(&layers) {
+                                Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                                None => layers
+                                    .iter()
+                                    .map(|s| self.copy(*s, n.rect))
+                                    .collect::<Result<Vec<_>, _>>()?,
+                            }
+                        } else {
+                            self.frame.empty_planes(n.rect)?.to_vec()
                         }
                     } else {
-                        self.frame.empty_planes(n.rect)?.to_vec()
-                    }
-                } else {
-                    layers
-                        .iter()
-                        .map(|s| {
-                            if n.passthrough {
-                                self.copy(*s, n.rect)
-                            } else {
-                                self.frame.empty(n.rect)
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                };
+                        layers
+                            .iter()
+                            .map(|s| {
+                                if n.passthrough {
+                                    self.copy(*s, n.rect)
+                                } else {
+                                    self.frame.empty(n.rect)
+                                }
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    };
                 let children: Vec<_> = n
                     .children
                     .iter()
@@ -3149,14 +3357,15 @@ impl Compositor<'_, '_, '_> {
                     let mask_planes = Self::plane_set(&mask_targets).unwrap();
                     let current = Self::plane_set(&layers).unwrap();
                     let combined = if n.passthrough {
-                        self.interpolate_planes(
+                        self.interpolate_planes(content_planes, current, 1., Some(mask_planes))?
+                    } else {
+                        self.compose_planes(
                             content_planes,
                             current,
+                            "normal",
                             1.,
                             Some(mask_planes),
                         )?
-                    } else {
-                        self.compose_planes(content_planes, current, "normal", 1., Some(mask_planes))?
                     };
                     for i in 0..4 {
                         if combined[i].id != current[i].id {
@@ -3169,7 +3378,13 @@ impl Compositor<'_, '_, '_> {
                         let combined = if n.passthrough {
                             self.interpolate(content[i], layers[i], 1., Some(mask_targets[i]))?
                         } else {
-                            self.compose(content[i], layers[i], "normal", 1., Some(mask_targets[i]))?
+                            self.compose(
+                                content[i],
+                                layers[i],
+                                "normal",
+                                1.,
+                                Some(mask_targets[i]),
+                            )?
                         };
                         if combined.id != layers[i].id {
                             self.frame.release(&[layers[i]]);
@@ -3198,7 +3413,8 @@ impl Compositor<'_, '_, '_> {
                 }
             }
             if !has_children {
-                let all_tints: Vec<GpuPaint> = inherited_tints.iter()
+                let all_tints: Vec<GpuPaint> = inherited_tints
+                    .iter()
                     .chain(own_tints.iter())
                     .cloned()
                     .collect();
@@ -3247,7 +3463,13 @@ impl Compositor<'_, '_, '_> {
                 if n.passthrough {
                     Some(self.interpolate_planes(source, current, n.opacity, clip_planes)?)
                 } else if n.blend == "normal" && n.opacity < 1. {
-                    Some(self.replace_region_planes(29., source, current, n.opacity, clip_planes)?)
+                    Some(self.replace_region_planes(
+                        29.,
+                        source,
+                        current,
+                        n.opacity,
+                        clip_planes,
+                    )?)
                 } else {
                     self.merge_planes(source, current, &n.blend, n.opacity, clip_planes)?
                 }
@@ -3284,37 +3506,90 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&coverage);
             }
         }
-        if let Some((_,planes))=optical_prefix { self.frame.release(&planes); }
+        if let Some((_, planes)) = optical_prefix {
+            self.frame.release(&planes);
+        }
         Ok(targets)
     }
-    fn spatial_blur(&mut self,input:Surface,n:&GpuNode,fx:&Effect,is_mask:bool)->Result<Surface,String>{
-        if let Some(z)=fx.zoom_blur {
-            if z.is_identity() {return Ok(input)}
-            let r=input.rect;
-            let key=[n.matrix.0[0],n.matrix.0[1],n.matrix.0[2],n.matrix.0[3],n.matrix.0[4],n.matrix.0[5],n.size[0],n.size[1],f64::from(r.x),f64::from(r.y),f64::from(r.w),f64::from(r.h),z.amount,z.center[0],z.center[1],f64::from(n.sketch_zoom_sampling)].map(f64::to_bits);
-            if !self.zoom_kernels.contains_key(&key) {
-                let data=futureox_design_kernel::zoom_blur::coordinates_sampled(z, n.matrix, n.size, r, n.sketch_zoom_sampling)?;
-                let surface=self.frame.upload_parameters(Rect::new(0,0,256,(data.len()/1024) as u32),&data)?;
-                self.zoom_kernels.insert(key,surface);
+    fn spatial_blur(
+        &mut self,
+        input: Surface,
+        n: &GpuNode,
+        fx: &Effect,
+        is_mask: bool,
+    ) -> Result<Surface, String> {
+        if let Some(z) = fx.zoom_blur {
+            if z.is_identity() {
+                return Ok(input);
             }
-            return self.frame.run(62.,input.rect,&[input,self.zoom_kernels[&key]], |_|{})
+            let r = input.rect;
+            let key = [
+                n.matrix.0[0],
+                n.matrix.0[1],
+                n.matrix.0[2],
+                n.matrix.0[3],
+                n.matrix.0[4],
+                n.matrix.0[5],
+                n.size[0],
+                n.size[1],
+                f64::from(r.x),
+                f64::from(r.y),
+                f64::from(r.w),
+                f64::from(r.h),
+                z.amount,
+                z.center[0],
+                z.center[1],
+                f64::from(n.sketch_zoom_sampling),
+            ]
+            .map(f64::to_bits);
+            if !self.zoom_kernels.contains_key(&key) {
+                let data = futureox_design_kernel::zoom_blur::coordinates_sampled(
+                    z,
+                    n.matrix,
+                    n.size,
+                    r,
+                    n.sketch_zoom_sampling,
+                )?;
+                let surface = self
+                    .frame
+                    .upload_parameters(Rect::new(0, 0, 256, (data.len() / 1024) as u32), &data)?;
+                self.zoom_kernels.insert(key, surface);
+            }
+            return self
+                .frame
+                .run(62., input.rect, &[input, self.zoom_kernels[&key]], |_| {});
         }
-        if fx.radius==0. {return Ok(input)}
+        if fx.radius == 0. {
+            return Ok(input);
+        }
         if fx.kind == "gaussian-blur" {
-            if let Some(plan) = n.sketch_layer_gaussian.as_ref().filter(|plan| !is_mask || !plan.reads_bitmap()) {
+            if let Some(plan) = n
+                .sketch_layer_gaussian
+                .as_ref()
+                .filter(|plan| !is_mask || !plan.reads_bitmap())
+            {
                 return self.sketch_layer_gaussian(input, n, plan);
             }
             let scale = n.matrix.max_scale();
             let sigma = fx.radius * scale;
-            if fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some()) {
+            if fx
+                .gradient_blur
+                .as_ref()
+                .is_some_and(|g| g.sketch.is_some())
+            {
                 return self.sketch_blur_ramp(input, n, fx, sigma, false, [0., 0.]);
             }
             if let Some(reach) = futureox_design_kernel::effects::small_gaussian_reach(sigma) {
                 let key = BlurKernelKey::SmallGaussian(sigma.to_bits());
                 if !self.blur_kernels.contains_key(&key) {
-                    let bytes = futureox_design_kernel::effects::small_gaussian_kernel(sigma, self.frame.byte_targets())
-                        .expect("admitted Gaussian kernel");
-                    let kernel = self.frame.upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
+                    let bytes = futureox_design_kernel::effects::small_gaussian_kernel(
+                        sigma,
+                        self.frame.byte_targets(),
+                    )
+                    .expect("admitted Gaussian kernel");
+                    let kernel = self
+                        .frame
+                        .upload(Rect::new(0, 0, (bytes.len() / 4) as u32, 1), &bytes)?;
                     self.blur_kernels.insert(key, kernel);
                 }
                 let kernel = self.blur_kernels[&key];
@@ -3330,12 +3605,21 @@ impl Compositor<'_, '_, '_> {
             return self.blur_mode(input, 2. * fx.radius * scale, false, true);
         }
         if let Some(clip) = n.sketch_motion_output {
-            let plan = futureox_design_kernel::spatial_blur::SketchMotion::new(fx.radius, fx.motion_angle, n.matrix)?;
+            let plan = futureox_design_kernel::spatial_blur::SketchMotion::new(
+                fx.radius,
+                fx.motion_angle,
+                n.matrix,
+            )?;
             let mut current = input;
             for uniforms in plan.uniforms() {
                 let next = self.frame.run(61., input.rect, &[current], |u| {
                     u[36..56].copy_from_slice(&uniforms);
-                    u[56..60].copy_from_slice(&[clip.x as f32, clip.y as f32, clip.right() as f32, clip.bottom() as f32]);
+                    u[56..60].copy_from_slice(&[
+                        clip.x as f32,
+                        clip.y as f32,
+                        clip.right() as f32,
+                        clip.bottom() as f32,
+                    ]);
                 });
                 if current.id != input.id {
                     self.frame.release(&[current]);
@@ -3364,13 +3648,28 @@ impl Compositor<'_, '_, '_> {
             }
             return Ok(current);
         }
-        let key=[fx.radius.to_bits(),fx.motion_angle.to_bits(),n.matrix.0[0].to_bits(),n.matrix.0[1].to_bits(),n.matrix.0[2].to_bits(),n.matrix.0[3].to_bits()];
+        let key = [
+            fx.radius.to_bits(),
+            fx.motion_angle.to_bits(),
+            n.matrix.0[0].to_bits(),
+            n.matrix.0[1].to_bits(),
+            n.matrix.0[2].to_bits(),
+            n.matrix.0[3].to_bits(),
+        ];
         if !self.motion_kernels.contains_key(&key) {
-            let data=futureox_design_kernel::spatial_blur::MotionKernel::new(fx.radius,fx.motion_angle,n.matrix)?.encoded();
-            let surface=self.frame.upload_parameters(Rect::new(0,0,256,(data.len()/1024) as u32),&data)?;
-            self.motion_kernels.insert(key,surface);
+            let data = futureox_design_kernel::spatial_blur::MotionKernel::new(
+                fx.radius,
+                fx.motion_angle,
+                n.matrix,
+            )?
+            .encoded();
+            let surface = self
+                .frame
+                .upload_parameters(Rect::new(0, 0, 256, (data.len() / 1024) as u32), &data)?;
+            self.motion_kernels.insert(key, surface);
         }
-        self.frame.run(61.,input.rect,&[input,self.motion_kernels[&key]], |_|{})
+        self.frame
+            .run(61., input.rect, &[input, self.motion_kernels[&key]], |_| {})
     }
 
     fn sketch_layer_gaussian(
@@ -3384,19 +3683,48 @@ impl Compositor<'_, '_, '_> {
             return self.frame.run(12., input.rect, &[], |_| {});
         }
         let (capture, bitmap_size, origin, step) = if plan.reads_bitmap() {
-            let uri = n.fills.iter().find_map(|paint| paint.image.as_deref()).ok_or("Missing Gaussian source bitmap")?;
-            let asset = *self.images.get(uri).ok_or("Missing Gaussian source texture")?;
-            let size = self.image_dims.get(uri).copied().ok_or("Missing Gaussian source dimensions")?;
-            (asset, Some(size), self.image_slots.get(uri).copied().unwrap_or([0; 2]), [1; 2])
+            let uri = n
+                .fills
+                .iter()
+                .find_map(|paint| paint.image.as_deref())
+                .ok_or("Missing Gaussian source bitmap")?;
+            let asset = *self
+                .images
+                .get(uri)
+                .ok_or("Missing Gaussian source texture")?;
+            let size = self
+                .image_dims
+                .get(uri)
+                .copied()
+                .ok_or("Missing Gaussian source dimensions")?;
+            (
+                asset,
+                Some(size),
+                self.image_slots.get(uri).copied().unwrap_or([0; 2]),
+                [1; 2],
+            )
         } else {
             (input, None, plan.capture_origin(), plan.capture_step())
         };
         let key = BlurKernelKey::SketchGaussian(
-            plan.output.w, plan.output.h, plan.sampling_scale(), plan.tap_count, plan.phase_bits(), plan.rotation_bits(), bitmap_size,
+            plan.output.w,
+            plan.output.h,
+            plan.sampling_scale(),
+            plan.tap_count,
+            plan.phase_bits(),
+            plan.rotation_bits(),
+            bitmap_size,
         );
         if !self.blur_kernels.contains_key(&key) {
-            let rect = Rect::new(0, 0, plan.parameter_width() as u32, plan.parameter_rows() as u32);
-            let coefficients = self.frame.upload_parameters(rect, &plan.parameters(bitmap_size)?)?;
+            let rect = Rect::new(
+                0,
+                0,
+                plan.parameter_width() as u32,
+                plan.parameter_rows() as u32,
+            );
+            let coefficients = self
+                .frame
+                .upload_parameters(rect, &plan.parameters(bitmap_size)?)?;
             self.blur_kernels.insert(key, coefficients);
         }
         let coefficients = self.blur_kernels[&key];
@@ -3407,7 +3735,12 @@ impl Compositor<'_, '_, '_> {
             let output = plan.projection_bounds();
             u[36..39].copy_from_slice(&[3., f32::from(axis), f32::from(horizontal_first)]);
             u[40..42].copy_from_slice(&plan.mirrored.map(f32::from));
-            u[44..48].copy_from_slice(&[output.x as f32, output.bottom() as f32, output.w as f32, output.h as f32]);
+            u[44..48].copy_from_slice(&[
+                output.x as f32,
+                output.bottom() as f32,
+                output.w as f32,
+                output.h as f32,
+            ]);
         };
         let shifted = plan.shift_after_shrink();
         let rotates = plan.rotates();
@@ -3417,8 +3750,17 @@ impl Compositor<'_, '_, '_> {
             if rotates {
                 let rect = plan.output;
                 u[36] = 5.;
-                u[40..44].copy_from_slice(&[rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32]);
-                u[44..47].copy_from_slice(&[rotation_width as f32, rotation_height as f32, f32::from(!horizontal_first)]);
+                u[40..44].copy_from_slice(&[
+                    rect.x as f32,
+                    rect.y as f32,
+                    rect.w as f32,
+                    rect.h as f32,
+                ]);
+                u[44..47].copy_from_slice(&[
+                    rotation_width as f32,
+                    rotation_height as f32,
+                    f32::from(!horizontal_first),
+                ]);
             } else if shifted {
                 u[36] = 4.;
                 u[40..43].copy_from_slice(&x_taps.map(|v| v as f32));
@@ -3427,30 +3769,51 @@ impl Compositor<'_, '_, '_> {
                 configure_projection(u, horizontal_first);
             }
         };
-        let mut target = if bands.len() > 1 { Some(self.frame.run(12., input.rect, &[], |_| {})?) } else { None };
+        let mut target = if bands.len() > 1 {
+            Some(self.frame.run(12., input.rect, &[], |_| {})?)
+        } else {
+            None
+        };
         for [band, work, projection, unshifted] in bands {
-            let mut current = self.frame.run(SKETCH_LAYER_GAUSSIAN_MODE, work, &[capture, coefficients], |u| {
-                u[36] = if rotates { 6. } else { 0. };
-                u[44..48].copy_from_slice(&[x as f32, y as f32, step_x as f32, step_y as f32]);
-            })?;
+            let mut current = self.frame.run(
+                SKETCH_LAYER_GAUSSIAN_MODE,
+                work,
+                &[capture, coefficients],
+                |u| {
+                    u[36] = if rotates { 6. } else { 0. };
+                    u[44..48].copy_from_slice(&[x as f32, y as f32, step_x as f32, step_y as f32]);
+                },
+            )?;
             for stage in [1., 2., 1., 2., 1., 2.] {
-                let next = self.frame.run(SKETCH_LAYER_GAUSSIAN_MODE, work, &[current], |u| {
-                    u[36..38].copy_from_slice(&[stage, plan.tap_count as f32]);
-                });
+                let next = self
+                    .frame
+                    .run(SKETCH_LAYER_GAUSSIAN_MODE, work, &[current], |u| {
+                        u[36..38].copy_from_slice(&[stage, plan.tap_count as f32]);
+                    });
                 self.frame.release(&[current]);
                 current = next?;
             }
             if !rotates || horizontal_first {
-                let projected = self.frame.run(SKETCH_LAYER_GAUSSIAN_MODE, projection, &[current, coefficients], |u| {
-                    configure_projection(u, !horizontal_first);
-                });
+                let projected = self.frame.run(
+                    SKETCH_LAYER_GAUSSIAN_MODE,
+                    projection,
+                    &[current, coefficients],
+                    |u| {
+                        configure_projection(u, !horizontal_first);
+                    },
+                );
                 self.frame.release(&[current]);
                 current = projected?;
             }
             if shifted || rotates && horizontal_first {
-                let next = self.frame.run(SKETCH_LAYER_GAUSSIAN_MODE, unshifted, &[current, coefficients], |u| {
-                    configure_projection(u, true);
-                });
+                let next = self.frame.run(
+                    SKETCH_LAYER_GAUSSIAN_MODE,
+                    unshifted,
+                    &[current, coefficients],
+                    |u| {
+                        configure_projection(u, true);
+                    },
+                );
                 self.frame.release(&[current]);
                 current = next?;
             }
@@ -3459,9 +3822,12 @@ impl Compositor<'_, '_, '_> {
                 let mut u = parameters(target.rect, &inputs);
                 u[16] = SKETCH_LAYER_GAUSSIAN_MODE;
                 final_pass(&mut u);
-                self.frame.draw_region(target, u, &inputs, false, None, Some(band)).map(|()| target)
+                self.frame
+                    .draw_region(target, u, &inputs, false, None, Some(band))
+                    .map(|()| target)
             } else {
-                self.frame.run(SKETCH_LAYER_GAUSSIAN_MODE, input.rect, &inputs, final_pass)
+                self.frame
+                    .run(SKETCH_LAYER_GAUSSIAN_MODE, input.rect, &inputs, final_pass)
             };
             self.frame.release(&[current]);
             target = Some(result?);
@@ -3484,9 +3850,15 @@ impl Compositor<'_, '_, '_> {
         self.frame.upload(Rect::new(0, 0, width, rows), &padded)
     }
     fn blur(&mut self, input: Surface, radius: f64, clamp_edges: bool) -> Result<Surface, String> {
-        self.blur_mode(input,radius,clamp_edges,false)
+        self.blur_mode(input, radius, clamp_edges, false)
     }
-    fn blur_mode(&mut self, input: Surface, radius: f64, clamp_edges: bool, gaussian: bool) -> Result<Surface, String> {
+    fn blur_mode(
+        &mut self,
+        input: Surface,
+        radius: f64,
+        clamp_edges: bool,
+        gaussian: bool,
+    ) -> Result<Surface, String> {
         if radius <= 0. {
             return Ok(input);
         }
@@ -3510,7 +3882,9 @@ impl Compositor<'_, '_, '_> {
                         && !self.certified_blur_kernels.contains_key(&key);
                     if !self.blur_kernels.contains_key(&key) || need_certified {
                         let rational =
-                            futureox_design_kernel::rational_filter::RationalKernel::uniform_box(r)?;
+                            futureox_design_kernel::rational_filter::RationalKernel::uniform_box(
+                                r,
+                            )?;
                         if !self.blur_kernels.contains_key(&key) {
                             let surface = self.upload_kernel_packet(&rational.encoded())?;
                             self.blur_kernels.insert(key, surface);
@@ -3536,10 +3910,21 @@ impl Compositor<'_, '_, '_> {
                             2
                         };
                         self.frame.run(22., input.rect, &pass_inputs[..len], |u| {
-                            u[36..40].copy_from_slice(&[r as f32, axis, f32::from(gaussian && clamp_edges), if gaussian { 2. } else { 1. }]);
+                            u[36..40].copy_from_slice(&[
+                                r as f32,
+                                axis,
+                                f32::from(gaussian && clamp_edges),
+                                if gaussian { 2. } else { 1. },
+                            ]);
                         })?
                     } else {
-                        self.frame.slide_uniform_box(current, input.rect, r as f32, axis, clamp_edges)?
+                        self.frame.slide_uniform_box(
+                            current,
+                            input.rect,
+                            r as f32,
+                            axis,
+                            clamp_edges,
+                        )?
                     };
                     if current.id != input.id {
                         self.frame.release(&[current]);
@@ -3611,15 +3996,34 @@ impl Compositor<'_, '_, '_> {
         Ok(v)
     }
     fn sketch_blur_ramp(
-        &mut self, input: Surface, node: &GpuNode, effect: &Effect,
-        sigma: f64, clamp_edges: bool, origin: [f64; 2],
+        &mut self,
+        input: Surface,
+        node: &GpuNode,
+        effect: &Effect,
+        sigma: f64,
+        clamp_edges: bool,
+        origin: [f64; 2],
     ) -> Result<Surface, String> {
-        self.sketch_blur_ramp_with_matrix(input, node, node.matrix, effect, sigma, clamp_edges, origin)
+        self.sketch_blur_ramp_with_matrix(
+            input,
+            node,
+            node.matrix,
+            effect,
+            sigma,
+            clamp_edges,
+            origin,
+        )
     }
 
     fn sketch_blur_ramp_with_matrix(
-        &mut self, input: Surface, node: &GpuNode, matrix: futureox_design_kernel::math::Transform,
-        effect: &Effect, sigma: f64, clamp_edges: bool, origin: [f64; 2],
+        &mut self,
+        input: Surface,
+        node: &GpuNode,
+        matrix: futureox_design_kernel::math::Transform,
+        effect: &Effect,
+        sigma: f64,
+        clamp_edges: bool,
+        origin: [f64; 2],
     ) -> Result<Surface, String> {
         if !(0. ..=512.).contains(&sigma) {
             return Err("Sketch progressive blur sigma must be in [0,512]".into());
@@ -3627,12 +4031,23 @@ impl Compositor<'_, '_, '_> {
         if sigma == 0. || input.rect.empty() {
             return Ok(input);
         }
-        let ramp = effect.gradient_blur.as_ref().ok_or("Missing Sketch blur ramp")?;
-        let field = futureox_design_kernel::sketch_progressive_blur::uniforms(ramp, matrix, input.rect.expand(1))?;
+        let ramp = effect
+            .gradient_blur
+            .as_ref()
+            .ok_or("Missing Sketch blur ramp")?;
+        let field = futureox_design_kernel::sketch_progressive_blur::uniforms(
+            ramp,
+            matrix,
+            input.rect.expand(1),
+        )?;
         let boxes = futureox_design_kernel::sketch_progressive_blur::scheduled_boxes(ramp, sigma);
         let axis_aligned_backdrop = clamp_edges && matrix.0[1] == 0. && matrix.0[2] == 0.;
-        let preserves_sharp = axis_aligned_backdrop || !clamp_edges && node.sharp_linear_layer &&
-            futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, matrix);
+        let preserves_sharp = axis_aligned_backdrop
+            || !clamp_edges
+                && node.sharp_linear_layer
+                && futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(
+                    node.size, matrix,
+                );
         if let Some((levels, _)) =
             futureox_design_kernel::sketch_shadow_optics::gpu_radial_plate_schedule(
                 &field,
@@ -3644,14 +4059,28 @@ impl Compositor<'_, '_, '_> {
             let mut accum = input;
             let mut prev_sigma = 0f32;
             for &level in levels.iter().skip(1) {
-                let kernel = futureox_design_kernel::sketch_progressive_blur::plate_filter(level, clamp_edges);
+                let kernel = futureox_design_kernel::sketch_progressive_blur::plate_filter(
+                    level,
+                    clamp_edges,
+                );
                 let weights = &kernel[2..];
-                let axes = if weights.is_empty() { 2 * kernel[1] as usize } else { 2 };
+                let axes = if weights.is_empty() {
+                    2 * kernel[1] as usize
+                } else {
+                    2
+                };
                 let mut current = input;
                 for pass in 0..axes {
                     let next = self.frame.run(64., input.rect, &[current], |u| {
                         u[36..44].copy_from_slice(&[0., 0., 0., 1., 0., 0., 0., 1.]);
-                        u[44..50].copy_from_slice(&[kernel[0], (pass % 2) as f32, f32::from(clamp_edges), 0., 0., 0.]);
+                        u[44..50].copy_from_slice(&[
+                            kernel[0],
+                            (pass % 2) as f32,
+                            f32::from(clamp_edges),
+                            0.,
+                            0.,
+                            0.,
+                        ]);
                         if weights.is_empty() {
                             u[51] = ((pass / 2) % 4) as f32;
                             u[64..66].copy_from_slice(&[0., 1.]);
@@ -3700,17 +4129,26 @@ impl Compositor<'_, '_, '_> {
         for pass in 0..2 * boxes {
             let blend_sharp = preserves_sharp && pass + 1 == 2 * boxes;
             let sources = [current, input];
-            let next = self.frame.run(64., input.rect, &sources[..1 + usize::from(blend_sharp)], |u| {
-                u[36..44].copy_from_slice(&field[..8]);
-                u[44..50].copy_from_slice(&[
-                    sigma as f32, (pass % 2) as f32, f32::from(clamp_edges),
-                    origin[0] as f32, origin[1] as f32, f32::from(blend_sharp),
-                ]);
-                // u(12).w is the box pair. u(12).z stays free for the compute
-                // line halo, which overwrites that slot before dispatch.
-                u[51] = (pass / 2) as f32;
-                u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
-            });
+            let next = self.frame.run(
+                64.,
+                input.rect,
+                &sources[..1 + usize::from(blend_sharp)],
+                |u| {
+                    u[36..44].copy_from_slice(&field[..8]);
+                    u[44..50].copy_from_slice(&[
+                        sigma as f32,
+                        (pass % 2) as f32,
+                        f32::from(clamp_edges),
+                        origin[0] as f32,
+                        origin[1] as f32,
+                        f32::from(blend_sharp),
+                    ]);
+                    // u(12).w is the box pair. u(12).z stays free for the compute
+                    // line halo, which overwrites that slot before dispatch.
+                    u[51] = (pass / 2) as f32;
+                    u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
+                },
+            );
             if current.id != input.id {
                 self.frame.release(&[current]);
             }
@@ -3765,7 +4203,11 @@ impl Compositor<'_, '_, '_> {
         }
         let inverse = n.matrix.inverse_composed(input.rect)?;
         let field = futureox_design_kernel::gradient_blur::CompositeField::new(&inverse, gradient);
-        let axes = if field.b.abs() > field.a.abs() { [1., 0.] } else { [0., 1.] };
+        let axes = if field.b.abs() > field.a.abs() {
+            [1., 0.]
+        } else {
+            [0., 1.]
+        };
         let mut current = input;
         for axis in axes {
             let next = self.frame.run(65., current.rect, &[current], |u| {
@@ -3814,15 +4256,28 @@ impl Compositor<'_, '_, '_> {
             (hi, (value - f64::from(hi)) as f32)
         };
         let m = matrix.0;
-        let (p0_hi_x, p0_lo_x) = split(m[0] * gradient.start[0] + m[2] * gradient.start[1] + m[4] - origin[0]);
-        let (p0_hi_y, p0_lo_y) = split(m[1] * gradient.start[0] + m[3] * gradient.start[1] + m[5] - origin[1]);
-        let (p1_hi_x, p1_lo_x) = split(m[0] * gradient.end[0] + m[2] * gradient.end[1] + m[4] - origin[0]);
-        let (p1_hi_y, p1_lo_y) = split(m[1] * gradient.end[0] + m[3] * gradient.end[1] + m[5] - origin[1]);
-        let axes = if field.b.abs() > field.a.abs() { [1., 0.] } else { [0., 1.] };
+        let (p0_hi_x, p0_lo_x) =
+            split(m[0] * gradient.start[0] + m[2] * gradient.start[1] + m[4] - origin[0]);
+        let (p0_hi_y, p0_lo_y) =
+            split(m[1] * gradient.start[0] + m[3] * gradient.start[1] + m[5] - origin[1]);
+        let (p1_hi_x, p1_lo_x) =
+            split(m[0] * gradient.end[0] + m[2] * gradient.end[1] + m[4] - origin[0]);
+        let (p1_hi_y, p1_lo_y) =
+            split(m[1] * gradient.end[0] + m[3] * gradient.end[1] + m[5] - origin[1]);
+        let axes = if field.b.abs() > field.a.abs() {
+            [1., 0.]
+        } else {
+            [0., 1.]
+        };
         let mut current = input;
         for axis in axes {
             let next = self.frame.run(66., current.rect, &[current], |u| {
-                u[36..40].copy_from_slice(&[field.a, field.b, start_sigma as f32, end_sigma as f32]);
+                u[36..40].copy_from_slice(&[
+                    field.a,
+                    field.b,
+                    start_sigma as f32,
+                    end_sigma as f32,
+                ]);
                 u[40..44].copy_from_slice(&[p0_hi_x, p0_hi_y, p0_lo_x, p0_lo_y]);
                 u[44..48].copy_from_slice(&[axis, p1_hi_x, p1_hi_y, 0.]);
                 u[48..50].copy_from_slice(&[p1_lo_x, p1_lo_y]);
@@ -3845,7 +4300,10 @@ impl Compositor<'_, '_, '_> {
         let gradient = fx.gradient_blur.as_ref().expect("progressive layer blur");
         let r0 = fx.radius * gradient.start_count * sc;
         let r1 = fx.radius * gradient.end_count * sc;
-        if self.scene.float_compositing && !self.scene.integrated_blur && self.scene.color_management.is_none() {
+        if self.scene.float_compositing
+            && !self.scene.integrated_blur
+            && self.scene.color_management.is_none()
+        {
             self.progressive_gaussian(input, n.matrix, gradient, [r0, r1], [0., 0.])
         } else if self.scene.float_compositing {
             self.float_backdrop_endpoints(input, n.matrix, gradient, [r0, r1], [0., 0.], false)
@@ -3864,20 +4322,37 @@ impl Compositor<'_, '_, '_> {
     ) -> Result<Surface, String> {
         let sharp = input;
         let origin = if cropped {
-            [b[0] - f64::from(sharp.rect.x), b[1] - f64::from(sharp.rect.y)]
+            [
+                b[0] - f64::from(sharp.rect.x),
+                b[1] - f64::from(sharp.rect.y),
+            ]
         } else {
             [0., 0.]
         };
-        let sketch_ramp = fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some());
+        let sketch_ramp = fx
+            .gradient_blur
+            .as_ref()
+            .is_some_and(|g| g.sketch.is_some());
         let two_end = fx.kind == "background-blur" && fx.gradient_blur.is_some() && !sketch_ramp;
         let blurred = if sketch_ramp {
-            self.sketch_blur_ramp(sharp, n, fx, fx.sketch_backdrop_sigma(n.matrix.max_scale()), true, origin)?
+            self.sketch_blur_ramp(
+                sharp,
+                n,
+                fx,
+                fx.sketch_backdrop_sigma(n.matrix.max_scale()),
+                true,
+                origin,
+            )?
         } else if two_end {
             let gradient = fx.gradient_blur.as_ref().expect("two-end background blur");
             let factor = n.matrix.max_scale();
             let r0 = fx.radius * gradient.start_count * factor;
             let r1 = fx.radius * gradient.end_count * factor;
-            if self.scene.float_compositing && !self.scene.integrated_blur && self.scene.color_management.is_none() && !cropped {
+            if self.scene.float_compositing
+                && !self.scene.integrated_blur
+                && self.scene.color_management.is_none()
+                && !cropped
+            {
                 self.progressive_gaussian(sharp, n.matrix, gradient, [r0, r1], origin)?
             } else if self.scene.float_compositing {
                 self.float_backdrop_endpoints(sharp, n.matrix, gradient, [r0, r1], origin, cropped)?
@@ -3885,7 +4360,12 @@ impl Compositor<'_, '_, '_> {
                 self.progressive_tent(sharp, n, gradient, [r0, r1], cropped, b)?
             }
         } else if fx.sketch_backdrop {
-            self.blur_mode(sharp, fx.sketch_backdrop_sigma(n.matrix.max_scale()) * 2., true, true)?
+            self.blur_mode(
+                sharp,
+                fx.sketch_backdrop_sigma(n.matrix.max_scale()) * 2.,
+                true,
+                true,
+            )?
         } else {
             self.blur(sharp, fx.backdrop_radius() * n.matrix.max_scale(), cropped)?
         };
@@ -3912,7 +4392,8 @@ impl Compositor<'_, '_, '_> {
             self.frame.draw(expanded, u, &[background], false, None)?;
             self.frame.release(&[background]);
             background = expanded;
-        } else if fx.kind == "glass" && (n.glass_shape.is_none() || fx.evaluated_glass().is_none()) {
+        } else if fx.kind == "glass" && (n.glass_shape.is_none() || fx.evaluated_glass().is_none())
+        {
             let masks = (0..4)
                 .map(|i| self.mask(&n.fill, i))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -4024,7 +4505,11 @@ impl Compositor<'_, '_, '_> {
         self.release_except([silhouette, alpha], &[input, blurred]);
         Ok(blurred)
     }
-    fn release_except(&mut self, surfaces: impl IntoIterator<Item = Surface>, retained: &[Surface]) {
+    fn release_except(
+        &mut self,
+        surfaces: impl IntoIterator<Item = Surface>,
+        retained: &[Surface],
+    ) {
         for surface in surfaces {
             if !retained.iter().any(|held| held.id == surface.id) {
                 self.frame.release(&[surface]);
@@ -4051,13 +4536,21 @@ impl Compositor<'_, '_, '_> {
         }
         Ok(out)
     }
-    fn apply_tint_list(&mut self, mut input: Surface, tints: &[GpuPaint]) -> Result<Surface, String> {
+    fn apply_tint_list(
+        &mut self,
+        mut input: Surface,
+        tints: &[GpuPaint],
+    ) -> Result<Surface, String> {
         for tint in tints {
             input = self.apply_tint(input, tint)?;
         }
         Ok(input)
     }
-    fn color_controls(&mut self, input: Surface, controls: Option<&futureox_design_kernel::color_controls::ColorControls>) -> Result<Surface, String> {
+    fn color_controls(
+        &mut self,
+        input: Surface,
+        controls: Option<&futureox_design_kernel::color_controls::ColorControls>,
+    ) -> Result<Surface, String> {
         self.color_controls_clamped(input, controls, false)
     }
     fn color_controls_clamped(
@@ -4066,13 +4559,20 @@ impl Compositor<'_, '_, '_> {
         controls: Option<&futureox_design_kernel::color_controls::ColorControls>,
         clamp_unmanaged: bool,
     ) -> Result<Surface, String> {
-        let Some(controls) = controls.filter(|c| !c.is_identity()) else { return Ok(input); };
+        let Some(controls) = controls.filter(|c| !c.is_identity()) else {
+            return Ok(input);
+        };
         let settings = self.scene.color_management;
-        let mut matrix = controls.uniforms(settings.is_some(), settings.is_some_and(|color| color.uses_encoded_p3()));
+        let mut matrix = controls.uniforms(
+            settings.is_some(),
+            settings.is_some_and(|color| color.uses_encoded_p3()),
+        );
         if clamp_unmanaged && settings.is_none() {
             matrix[14] = 1.;
         }
-        self.frame.run(60., input.rect, &[input], |u| u[36..76].copy_from_slice(&matrix))
+        self.frame.run(60., input.rect, &[input], |u| {
+            u[36..76].copy_from_slice(&matrix)
+        })
     }
     fn effects(
         &mut self,
@@ -4093,10 +4593,7 @@ impl Compositor<'_, '_, '_> {
         let mut shadow_basis = None;
         let mut silhouette_blurred = false;
         for (effect_index, fx) in n.effects.iter().enumerate() {
-            if !fx.visible
-                || fx.kind == "background-blur"
-                || fx.kind == "glass"
-            {
+            if !fx.visible || fx.kind == "background-blur" || fx.kind == "glass" {
                 continue;
             }
             let shadow_effect = matches!(fx.kind.as_str(), "shadow" | "inner-shadow");
@@ -4116,28 +4613,47 @@ impl Compositor<'_, '_, '_> {
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 for plane in &planes {
-                    let next = if let Some(next) = shared.get(&plane.id) { *next } else {
+                    let next = if let Some(next) = shared.get(&plane.id) {
+                        *next
+                    } else {
                         let next = self.color_controls(*plane, fx.color_controls.as_ref())?;
-                        shared.insert(plane.id, next); next
+                        shared.insert(plane.id, next);
+                        next
                     };
                     outputs.push(next);
                 }
-                let consumed: Vec<_> = planes.iter().zip(&outputs).filter(|(a,b)|a.id!=b.id).map(|(a,_)|*a).collect();
+                let consumed: Vec<_> = planes
+                    .iter()
+                    .zip(&outputs)
+                    .filter(|(a, b)| a.id != b.id)
+                    .map(|(a, _)| *a)
+                    .collect();
                 self.frame.release(&consumed);
-                planes = outputs; continue;
+                planes = outputs;
+                continue;
             }
             // Filter each shadow from the shape at the start of its chain.
             // Compose the resulting shadow with the current stack of planes.
-            if matches!(fx.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur") {
+            if matches!(
+                fx.kind.as_str(),
+                "gaussian-blur" | "motion-blur" | "zoom-blur"
+            ) {
                 silhouette_blurred = true;
                 let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
-                let filtered=self.spatial_blur(resolved,n,fx,false)?;
-                self.frame.release(&planes);if filtered.id!=resolved.id {self.frame.release(&[resolved]);}
-                planes=vec![filtered;4];
-                if let Some(old)=coverage {
-                    let mask=self.frame.run(23.,n.rect,old, |_|{})?;
-                    let filtered=self.spatial_blur(mask,n,fx,true)?;
-                    self.frame.release(old);if filtered.id!=mask.id {self.frame.release(&[mask]);}*old=vec![filtered;4];
+                let filtered = self.spatial_blur(resolved, n, fx, false)?;
+                self.frame.release(&planes);
+                if filtered.id != resolved.id {
+                    self.frame.release(&[resolved]);
+                }
+                planes = vec![filtered; 4];
+                if let Some(old) = coverage {
+                    let mask = self.frame.run(23., n.rect, old, |_| {})?;
+                    let filtered = self.spatial_blur(mask, n, fx, true)?;
+                    self.frame.release(old);
+                    if filtered.id != mask.id {
+                        self.frame.release(&[mask]);
+                    }
+                    *old = vec![filtered; 4];
                 }
             } else if fx.kind == "blur" {
                 silhouette_blurred = true;
@@ -4147,8 +4663,11 @@ impl Compositor<'_, '_, '_> {
                 } else {
                     let radius = fx.blur_radius() * sc;
                     let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
-                        *index == effect_index && radius > 0. && self.scene.resolve.is_some()
-                            && !self.scene.float_compositing && self.frame.byte_targets()
+                        *index == effect_index
+                            && radius > 0.
+                            && self.scene.resolve.is_some()
+                            && !self.scene.float_compositing
+                            && self.frame.byte_targets()
                     });
                     if let Some((_, plan, authored)) = device_blur {
                         self.device_layer_blur(resolved, plan, authored)?
@@ -4167,11 +4686,16 @@ impl Compositor<'_, '_, '_> {
                         self.progressive_layer_blur(mask, n, fx, sc)?
                     } else {
                         let radius = fx.blur_radius() * sc;
-                        let device_blur = n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
-                            *index == effect_index && radius > 0. && self.scene.resolve.is_some()
-                                && !self.scene.float_compositing && self.frame.byte_targets()
-                        });
-                        let mask_radius = device_blur.map_or(radius, |(_, plan, authored)| plan.radius(authored));
+                        let device_blur =
+                            n.device_layer_blurs.iter().copied().find(|(index, _, _)| {
+                                *index == effect_index
+                                    && radius > 0.
+                                    && self.scene.resolve.is_some()
+                                    && !self.scene.float_compositing
+                                    && self.frame.byte_targets()
+                            });
+                        let mask_radius =
+                            device_blur.map_or(radius, |(_, plan, authored)| plan.radius(authored));
                         self.blur(mask, mask_radius, false)?
                     };
                     self.frame.release(old);
@@ -4198,7 +4722,10 @@ impl Compositor<'_, '_, '_> {
                 };
                 let pointwise = !geometric
                     && !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
-                    && fx.radius == 0. && fx.spread == 0. && dx.fract() == 0. && dy.fract() == 0.;
+                    && fx.radius == 0.
+                    && fx.spread == 0.
+                    && dx.fract() == 0.
+                    && dy.fract() == 0.;
                 let spread_key =
                     futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
                 let spread_path = self.scene.shadow_spread_paths.get(&spread_key);
@@ -4223,7 +4750,11 @@ impl Compositor<'_, '_, '_> {
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 for (i, (plane, shape)) in planes.iter().zip(basis).enumerate() {
-                    let shape_input = if inner || fx.shadow_knockout { *shape } else { *plane };
+                    let shape_input = if inner || fx.shadow_knockout {
+                        *shape
+                    } else {
+                        *plane
+                    };
                     let geo_mask = knockout_masks.map(|masks| masks[i]);
                     let sample_input = filtered.or(geo_mask).unwrap_or(*shape);
                     let key = (
@@ -4239,29 +4770,25 @@ impl Compositor<'_, '_, '_> {
                         if let Some(mask) = geo_mask {
                             shadow_inputs.push(mask);
                         }
-                        let shadow = self.frame.run(
-                            6.,
-                            n.rect,
-                            &shadow_inputs,
-                            |u| {
-                                u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
-                                u[32] = fx.opacity as f32
-                                    * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
-                                if geometric {
-                                    u[42] = 1.;
-                                } else if fx.shadow_knockout {
-                                    u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
-                                }
-                                u[36..40].copy_from_slice(&[
-                                    1.,
-                                    dx as f32,
-                                    dy as f32,
-                                    f32::from(inner),
-                                ]);
-                            },
-                        )?;
+                        let shadow = self.frame.run(6., n.rect, &shadow_inputs, |u| {
+                            u[28..32].copy_from_slice(&[0., color[0], color[1], color[2]]);
+                            u[32] = fx.opacity as f32
+                                * self.scene.colors.get(&fx.color).map_or(1., |c| c[3]);
+                            if geometric {
+                                u[42] = 1.;
+                            } else if fx.shadow_knockout {
+                                u[41] = 1. / n.shadow_paint_alpha.unwrap_or(1.);
+                            }
+                            u[36..40].copy_from_slice(&[
+                                1.,
+                                dx as f32,
+                                dy as f32,
+                                f32::from(inner),
+                            ]);
+                        })?;
                         let next = if inner {
-                            let composed = self.compose(shadow, *plane, fx.effective_blend(), 1., None)?;
+                            let composed =
+                                self.compose(shadow, *plane, fx.effective_blend(), 1., None)?;
                             self.frame.release(&[shadow]);
                             composed
                         } else if separate_outer_shadows {
@@ -4389,13 +4916,19 @@ mod solid_batch_admission_tests {
 
     #[test]
     fn fractional_edges_batch_through_the_exact_sampled_program() {
-        let scene = compile(json!(["a"]), json!({"a": solid("a", 10.5, 12.25, 40., 24.)}));
+        let scene = compile(
+            json!(["a"]),
+            json!({"a": solid("a", 10.5, 12.25, 40., 24.)}),
+        );
         let n = node(&scene, "a");
         // The rectangle fast test needs whole-pixel edges, but the sampled
         // interval program classifies each coherent sample exactly, so the
         // instanced batch evaluates the same program words.
         assert_eq!(rect_box(&scene, n), None);
-        assert_eq!(area_program_first(&scene, &n.fill), n.fill.area.as_ref().map(|a| a.first));
+        assert_eq!(
+            area_program_first(&scene, &n.fill),
+            n.fill.area.as_ref().map(|a| a.first)
+        );
         assert!(batchable(&scene, n));
         let mut out = Vec::new();
         assert!(leaf_instances(&scene, n, true, &mut out).unwrap());
@@ -4413,10 +4946,7 @@ mod solid_batch_admission_tests {
         let mut rotated = solid("b", 10., 12., 40., 24.);
         let (sin, cos) = 0.5_f64.sin_cos();
         rotated["transform"] = json!([cos, sin, -sin, cos, 10., 12.]);
-        let scene = compile(
-            json!(["a", "b"]),
-            json!({"a": rounded, "b": rotated}),
-        );
+        let scene = compile(json!(["a", "b"]), json!({"a": rounded, "b": rotated}));
         for id in ["a", "b"] {
             let n = node(&scene, id);
             assert_eq!(rect_box(&scene, n), None, "{id}");
@@ -4456,7 +4986,8 @@ mod solid_batch_admission_tests {
     #[test]
     fn translucent_strokes_effects_opacity_and_blend_keep_their_draws() {
         let mut stroked = solid("a", 10., 12., 40., 24.);
-        stroked["strokes"] = json!([{"paint":{"kind":"solid","color":"#000000","opacity":0.5},"width":2.}]);
+        stroked["strokes"] =
+            json!([{"paint":{"kind":"solid","color":"#000000","opacity":0.5},"width":2.}]);
         let mut shadowed = solid("b", 10., 12., 40., 24.);
         shadowed["effects"] = json!([{"kind":"shadow","radius":4.,"color":"#000000"}]);
         let mut translucent = solid("c", 10., 12., 40., 24.);
@@ -4493,7 +5024,10 @@ mod solid_batch_admission_tests {
         let mut out = Vec::new();
         assert!(leaf_instances(&scene, node(&scene, "a"), true, &mut out).unwrap());
         assert_eq!(out.len(), 2, "fill first, opaque stroke second");
-        assert!(matches!(out[0].shape, BatchShape::Area { .. } | BatchShape::Rect { .. }));
+        assert!(matches!(
+            out[0].shape,
+            BatchShape::Area { .. } | BatchShape::Rect { .. }
+        ));
         assert!(matches!(out[1].shape, BatchShape::Area { .. }));
         assert_eq!(out[1].color[3], 1., "premultiplied stroke is opaque");
         out.clear();
@@ -4574,14 +5108,19 @@ mod solid_batch_admission_tests {
 
     #[test]
     fn image_keys_separate_adjusted_textures_without_changing_plain_uris() {
-        assert_eq!(image_key("data:image/png;base64,AA", 0, None), "data:image/png;base64,AA");
+        assert_eq!(
+            image_key("data:image/png;base64,AA", 0, None),
+            "data:image/png;base64,AA"
+        );
         assert_eq!(image_key("u", 2, None), "u#2");
         assert_eq!(image_key("u", 0, Some("a")), "u#0@a");
         assert_eq!(image_key("u", 3, Some("a")), "u#3@a");
         assert_ne!(image_key("u", 0, Some("a")), image_key("u", 0, Some("b")));
         assert_eq!(image_adjust_tag(None), None);
         assert_eq!(
-            image_adjust_tag(Some(&futureox_design_kernel::image_adjust::ImageAdjust::default())),
+            image_adjust_tag(Some(
+                &futureox_design_kernel::image_adjust::ImageAdjust::default()
+            )),
             None
         );
         let adjust = futureox_design_kernel::image_adjust::ImageAdjust {
@@ -4591,7 +5130,10 @@ mod solid_batch_admission_tests {
         assert_ne!(image_adjust_tag(Some(&adjust)), None);
         for key in ["data:image/png;base64,AA", "u#2", "u#0@a", "u#3@a"] {
             let (uri, level) = image_key_parts(key);
-            assert_eq!(image_key(uri, level, if key.contains('@') { Some("a") } else { None }), key);
+            assert_eq!(
+                image_key(uri, level, if key.contains('@') { Some("a") } else { None }),
+                key
+            );
         }
     }
 
@@ -4606,7 +5148,8 @@ mod solid_batch_admission_tests {
         };
         let straight = [128. / 255., 77. / 255., 51. / 255.];
         let expected = adjust.apply_srgb(straight);
-        let mut source = futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 2, 1)).unwrap();
+        let mut source =
+            futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 2, 1)).unwrap();
         source.pixels = vec![
             Pixel([straight[0], straight[1], straight[2], 1.]),
             Pixel([straight[0] * 0.5, straight[1] * 0.5, straight[2] * 0.5, 0.5]),
@@ -4620,22 +5163,84 @@ mod solid_batch_admission_tests {
             assert!((got - expected * 0.5).abs() < 1e-6);
         }
         // Zero alpha is never unpremultiplied.
-        let mut transparent = futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 1, 1)).unwrap();
+        let mut transparent =
+            futureox_design_kernel::blend::Surface::new(Rect::new(0, 0, 1, 1)).unwrap();
         transparent.pixels = vec![Pixel([0., 0., 0., 0.])];
-        assert_eq!(adjusted_image_pixels(&transparent, &adjust, true), transparent.pixels);
+        assert_eq!(
+            adjusted_image_pixels(&transparent, &adjust, true),
+            transparent.pixels
+        );
     }
 
     #[test]
     fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
         let ok = || geometric_shadow_gate(false, "shadow", true, Some(false), false, false, true);
         assert!(ok());
-        assert!(!geometric_shadow_gate(true, "shadow", true, Some(false), false, false, true));
-        assert!(!geometric_shadow_gate(false, "inner-shadow", true, Some(false), false, false, true));
-        assert!(!geometric_shadow_gate(false, "shadow", false, Some(false), false, false, true));
-        assert!(!geometric_shadow_gate(false, "shadow", true, Some(true), false, false, true));
-        assert!(!geometric_shadow_gate(false, "shadow", true, None, false, false, true));
-        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), true, false, true));
-        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), false, true, true));
-        assert!(!geometric_shadow_gate(false, "shadow", true, Some(false), false, false, false));
+        assert!(!geometric_shadow_gate(
+            true,
+            "shadow",
+            true,
+            Some(false),
+            false,
+            false,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "inner-shadow",
+            true,
+            Some(false),
+            false,
+            false,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "shadow",
+            false,
+            Some(false),
+            false,
+            false,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "shadow",
+            true,
+            Some(true),
+            false,
+            false,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false, "shadow", true, None, false, false, true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "shadow",
+            true,
+            Some(false),
+            true,
+            false,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "shadow",
+            true,
+            Some(false),
+            false,
+            true,
+            true
+        ));
+        assert!(!geometric_shadow_gate(
+            false,
+            "shadow",
+            true,
+            Some(false),
+            false,
+            false,
+            false
+        ));
     }
 }

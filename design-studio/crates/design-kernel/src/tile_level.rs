@@ -220,7 +220,12 @@ impl TileMipLevel {
     /// Device-pixel rectangle of a tile at this level's scale.
     fn tile_device_rect(&self, address: [i32; 2]) -> (i64, i64, i64, i64) {
         let side = i64::from(crate::tile_stack::TILE_SIZE);
-        (i64::from(address[0]) * side, i64::from(address[1]) * side, side, side)
+        (
+            i64::from(address[0]) * side,
+            i64::from(address[1]) * side,
+            side,
+            side,
+        )
     }
 
     /// Addresses covering a world viewport at this level's scale
@@ -460,11 +465,12 @@ impl TileMipLevel {
             || local.0 + local.2 > tile.2
             || local.1 + local.3 > tile.3
         {
-            return Err(format!("Tile {address:?} paint region {local:?} leaves the tile"));
+            return Err(format!(
+                "Tile {address:?} paint region {local:?} leaves the tile"
+            ));
         }
         let painted = (tile.0 + local.0, tile.1 + local.1, local.2, local.3);
-        let whole_tile =
-            local.0 == 0 && local.1 == 0 && local.2 >= tile.2 && local.3 >= tile.3;
+        let whole_tile = local.0 == 0 && local.1 == 0 && local.2 >= tile.2 && local.3 >= tile.3;
         if self.tiles.contains_key(&address) {
             if !whole_tile {
                 let revision = self.tiles[&address].content_revision;
@@ -485,9 +491,8 @@ impl TileMipLevel {
             self.sequence = self.sequence.wrapping_add(1);
             entry.committed = self.sequence;
         } else {
-            let mut surface = fresh.ok_or_else(|| {
-                format!("Tile {address:?} has no surface for its painted region")
-            })?;
+            let mut surface = fresh
+                .ok_or_else(|| format!("Tile {address:?} has no surface for its painted region"))?;
             surface.replace_region(
                 (region.0 as i32, region.1 as i32, region.2, region.3),
                 bytes,
@@ -557,7 +562,11 @@ impl TileMipLevel {
     /// covers an edit, every tile outside it is unchanged and adopts the new
     /// content revision without re-rasterising — the "few renders" half of
     /// the dirty-region contract. An empty damage list restamps everything.
-    pub fn restamp_outside_damage(&mut self, damage: &[crate::render_instruction::WorldRect], revision: u64) {
+    pub fn restamp_outside_damage(
+        &mut self,
+        damage: &[crate::render_instruction::WorldRect],
+        revision: u64,
+    ) {
         let tile_world_side = f64::from(crate::tile_stack::TILE_SIZE) / self.scale;
         for entry in self.tiles.values_mut() {
             if entry.content_revision >= revision {
@@ -728,7 +737,9 @@ mod tests {
         for column in 0..LEVEL_TILE_LIMIT as i32 {
             level.commit_tile([column, 0], RasterSurface::new(1, 1), 1);
         }
-        let queue = level.enqueue_renderable_tiles_for_visible_rect([0., 0., 512., 512.], 1).unwrap();
+        let queue = level
+            .enqueue_renderable_tiles_for_visible_rect([0., 0., 512., 512.], 1)
+            .unwrap();
         assert!(queue.is_empty());
         level.commit_tile([LEVEL_TILE_LIMIT as i32, 0], RasterSurface::new(1, 1), 1);
         assert_eq!(level.tile_count(), LEVEL_TILE_LIMIT);

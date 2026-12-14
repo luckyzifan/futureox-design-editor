@@ -479,8 +479,16 @@ mod work_budget_tests {
     fn full_row_marker_is_conservative() {
         let rect = Rect::new(10, 20, 4, 3);
         assert!(sample_row_full(rect, 10.125, 13.875));
-        assert!(!sample_row_full(rect, f64::from_bits(10.125_f64.to_bits() + 1), 13.875));
-        assert!(!sample_row_full(rect, 10.125, f64::from_bits(13.875_f64.to_bits() - 1)));
+        assert!(!sample_row_full(
+            rect,
+            f64::from_bits(10.125_f64.to_bits() + 1),
+            13.875
+        ));
+        assert!(!sample_row_full(
+            rect,
+            10.125,
+            f64::from_bits(13.875_f64.to_bits() - 1)
+        ));
 
         let covering = Contour {
             points: vec![
@@ -492,16 +500,36 @@ mod work_budget_tests {
             ],
             closed: true,
         };
-        let program = AreaProgram::compile_samples(&[covering], Rect::new(0, 0, 10, 10), false).unwrap();
-        assert!(program.data.chunks_exact(4).skip(1).any(|record| record[2] == 1.));
-        assert!(program.data.chunks_exact(4).skip(1).any(|record| record[2] == 0.));
+        let program =
+            AreaProgram::compile_samples(&[covering], Rect::new(0, 0, 10, 10), false).unwrap();
+        assert!(
+            program
+                .data
+                .chunks_exact(4)
+                .skip(1)
+                .any(|record| record[2] == 1.)
+        );
+        assert!(
+            program
+                .data
+                .chunks_exact(4)
+                .skip(1)
+                .any(|record| record[2] == 0.)
+        );
 
         let partial = Contour {
             points: vec![Point::new(0., 0.), Point::new(10., 0.), Point::new(0., 10.)],
             closed: true,
         };
-        let program = AreaProgram::compile_samples(&[partial], Rect::new(0, 0, 10, 10), false).unwrap();
-        assert!(program.data.chunks_exact(4).skip(1).any(|record| record[2] == 0.));
+        let program =
+            AreaProgram::compile_samples(&[partial], Rect::new(0, 0, 10, 10), false).unwrap();
+        assert!(
+            program
+                .data
+                .chunks_exact(4)
+                .skip(1)
+                .any(|record| record[2] == 0.)
+        );
     }
 
     #[test]
@@ -545,7 +573,10 @@ mod work_budget_tests {
         let first = program.data[hdr] as usize * 4;
         let header_end = 4 + program.rect.h as usize * samples as usize * 4;
         assert!(first >= header_end, "span offset must follow header");
-        assert!(first + count * 12 <= program.data.len(), "span slice in bounds");
+        assert!(
+            first + count * 12 <= program.data.len(),
+            "span slice in bounds"
+        );
         let full_flag = program.data[hdr + 2].to_bits();
         let bits = program.data[first..first + count * 12]
             .iter()

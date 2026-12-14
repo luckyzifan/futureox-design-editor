@@ -22,7 +22,9 @@ pub(crate) enum MotionNodeSample {
 pub enum Easing {
     #[default]
     Linear,
-    Named { name: String },
+    Named {
+        name: String,
+    },
     Hold,
     Cubic {
         x1: f64,
@@ -78,28 +80,74 @@ impl Easing {
             "ease-in-out-sine" => -((t * std::f64::consts::PI).cos() - 1.) / 2.,
             "ease-in-quad" => t * t,
             "ease-out-quad" => 1. - (1. - t) * (1. - t),
-            "ease-in-out-quad" => if t < 0.5 { 2. * t * t } else { 1. - (-2. * t + 2.).powi(2) / 2. },
+            "ease-in-out-quad" => {
+                if t < 0.5 {
+                    2. * t * t
+                } else {
+                    1. - (-2. * t + 2.).powi(2) / 2.
+                }
+            }
             "ease-in-cubic" => t * t * t,
             "ease-out-cubic" => 1. - (1. - t).powi(3),
-            "ease-in-out-cubic" => if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. },
+            "ease-in-out-cubic" => {
+                if t < 0.5 {
+                    4. * t * t * t
+                } else {
+                    1. - (-2. * t + 2.).powi(3) / 2.
+                }
+            }
             "ease-in-quart" => t.powi(4),
             "ease-out-quart" => 1. - (1. - t).powi(4),
-            "ease-in-out-quart" => if t < 0.5 { 8. * t.powi(4) } else { 1. - (-2. * t + 2.).powi(4) / 2. },
+            "ease-in-out-quart" => {
+                if t < 0.5 {
+                    8. * t.powi(4)
+                } else {
+                    1. - (-2. * t + 2.).powi(4) / 2.
+                }
+            }
             "ease-in-quint" => t.powi(5),
             "ease-out-quint" => 1. - (1. - t).powi(5),
-            "ease-in-out-quint" => if t < 0.5 { 16. * t.powi(5) } else { 1. - (-2. * t + 2.).powi(5) / 2. },
-            "ease-in-expo" => if t == 0. { 0. } else { (2.0f64).powf(10. * t - 10.) },
-            "ease-out-expo" => if t == 1. { 1. } else { 1. - (2.0f64).powf(-10. * t) },
-            "ease-in-out-expo" => if t == 0. { 0. } else if t == 1. { 1. }
-                else if t < 0.5 { (2.0f64).powf(20. * t - 10.) / 2. }
-                else { (2. - (2.0f64).powf(-20. * t + 10.)) / 2. },
+            "ease-in-out-quint" => {
+                if t < 0.5 {
+                    16. * t.powi(5)
+                } else {
+                    1. - (-2. * t + 2.).powi(5) / 2.
+                }
+            }
+            "ease-in-expo" => {
+                if t == 0. {
+                    0.
+                } else {
+                    (2.0f64).powf(10. * t - 10.)
+                }
+            }
+            "ease-out-expo" => {
+                if t == 1. {
+                    1.
+                } else {
+                    1. - (2.0f64).powf(-10. * t)
+                }
+            }
+            "ease-in-out-expo" => {
+                if t == 0. {
+                    0.
+                } else if t == 1. {
+                    1.
+                } else if t < 0.5 {
+                    (2.0f64).powf(20. * t - 10.) / 2.
+                } else {
+                    (2. - (2.0f64).powf(-20. * t + 10.)) / 2.
+                }
+            }
             "ease-in-circ" => 1. - (1. - t * t).sqrt(),
             "ease-out-circ" => (1. - (t - 1.).powi(2)).sqrt(),
-            "ease-in-out-circ" => if t < 0.5 {
-                (1. - (1. - 4. * t * t).sqrt()) / 2.
-            } else {
-                ((1. - (-2. * t + 2.).powi(2)).sqrt() + 1.) / 2.
-            },
+            "ease-in-out-circ" => {
+                if t < 0.5 {
+                    (1. - (1. - 4. * t * t).sqrt()) / 2.
+                } else {
+                    ((1. - (-2. * t + 2.).powi(2)).sqrt() + 1.) / 2.
+                }
+            }
             _ => return None,
         };
         Some(result)
@@ -325,10 +373,13 @@ impl Pose {
             crate::mesh_gradient::validate_paint_mesh(p, color)?;
             if p.kind == "image"
                 && !p.image.as_ref().is_some_and(|uri| {
-                    uri.len() <= 12 * 1024 * 1024 && crate::raster_import::has_embedded_image_prefix(uri)
+                    uri.len() <= 12 * 1024 * 1024
+                        && crate::raster_import::has_embedded_image_prefix(uri)
                 })
             {
-                return Err("Animation images must use embedded PNG, JPEG, WebP, GIF, or TIFF data".into());
+                return Err(
+                    "Animation images must use embedded PNG, JPEG, WebP, GIF, or TIFF data".into(),
+                );
             }
             for stop in &p.stops {
                 crate::color::pixel(color, &stop.color, 1.)?;
@@ -351,7 +402,8 @@ impl Pose {
                     | "texture"
                     | "color-controls"
                     | "gaussian-blur"
-                    | "motion-blur" | "zoom-blur"
+                    | "motion-blur"
+                    | "zoom-blur"
             ) || [e.radius, e.x, e.y, e.spread, e.amount, e.opacity]
                 .iter()
                 .any(|v| !v.is_finite() || v.abs() > 1e7)
@@ -364,8 +416,10 @@ impl Pose {
         let mut probe = base.clone();
         self.apply(&mut probe);
         probe.validate_strokes()?;
-        if let Some(geometry)=&self.vector_geometry {
-            if self.kind!="vector" || self.network.is_some() {return Err("Invalid animated vector representation".into());}
+        if let Some(geometry) = &self.vector_geometry {
+            if self.kind != "vector" || self.network.is_some() {
+                return Err("Invalid animated vector representation".into());
+            }
             geometry.validate()?;
         }
         if let Some(n) = &self.network {
@@ -528,7 +582,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             return Err("Text animation style budget or schema exceeded".into());
         }
         for (id, style) in &system.motion_text_styles {
-            if id.is_empty() || id.len() > 128 || style.name.trim().is_empty() || style.name.len() > 200 {
+            if id.is_empty()
+                || id.len() > 128
+                || style.name.trim().is_empty()
+                || style.name.len() > 200
+            {
                 return Err("Invalid text animation style identity".into());
             }
             crate::animation_text::validate_effects(&style.effects)?;
@@ -598,10 +656,16 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
         }
         if let Some(motion) = &clip.motion {
-            if doc.schema_version < MOTION_TRACKS_SCHEMA || motion.path_trims.len() + motion.text_animations.len() > 1024 {
+            if doc.schema_version < MOTION_TRACKS_SCHEMA
+                || motion.path_trims.len() + motion.text_animations.len() > 1024
+            {
                 return Err("Motion tracks require schema 40 and a bounded track count".into());
             }
-            audio_chars += crate::animation_audio::validate(&motion.audio_assets, &motion.audio, clip.duration_ms)?;
+            audio_chars += crate::animation_audio::validate(
+                &motion.audio_assets,
+                &motion.audio,
+                clip.duration_ms,
+            )?;
             if audio_chars > 32 * 1024 * 1024 {
                 return Err("Document motion audio budget exceeded".into());
             }
@@ -612,7 +676,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
                 total += track.validate(
                     &doc.nodes[&track.node_id],
-                    clip.tracks.iter().find(|candidate| candidate.node_id == track.node_id),
+                    clip.tracks
+                        .iter()
+                        .find(|candidate| candidate.node_id == track.node_id),
                     clip.duration_ms,
                 )?;
                 if total > 16384 {
@@ -663,8 +729,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
                 previous = Some(key.time_ms);
                 key.easing.validate()?;
-                key.value.validate(base, doc.color_management, doc.schema_version)?;
-                if key.value.vector_geometry.is_some() && doc.schema_version<16 {return Err("Animated vector render geometry requires schema 16".into());}
+                key.value
+                    .validate(base, doc.color_management, doc.schema_version)?;
+                if key.value.vector_geometry.is_some() && doc.schema_version < 16 {
+                    return Err("Animated vector render geometry requires schema 16".into());
+                }
                 if let Some(n) = &key.value.network {
                     vertices += n.vertices.len() + n.edges.len();
                     if vertices > 1_000_000 {
@@ -715,7 +784,10 @@ fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>
         } else {
             "srgb-linear"
         };
-        return format!("color({space} {} {} {} / {})", rgb[0], rgb[1], rgb[2], alpha);
+        return format!(
+            "color({space} {} {} {} / {})",
+            rgb[0], rgb[1], rgb[2], alpha
+        );
     }
     if a.starts_with("color(") || b.starts_with("color(") {
         let a = crate::color::pixel(None, a, 1.).expect("validated animated SDR color");
@@ -723,13 +795,9 @@ fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>
         let pixel = crate::blend::Pixel(std::array::from_fn(|i| {
             mix(f64::from(a.0[i]), f64::from(b.0[i]), t) as f32
         }));
-        let rgb = pixel.rgb().map(|v| {
-            if v.is_finite() {
-                v.clamp(0., 1.)
-            } else {
-                0.
-            }
-        });
+        let rgb = pixel
+            .rgb()
+            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
         let alpha = if pixel.0[3].is_finite() {
             pixel.0[3].clamp(0., 1.)
         } else {
@@ -829,9 +897,11 @@ fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSetti
         s.offset = clamp_finite(mix(a.offset, b.offset, t), 0., 1.);
         s.color = color(&a.color, &b.color, t, settings);
     }
-    if let (Some(out_mesh), Some(a_mesh), Some(b_mesh)) =
-        (out.mesh.as_deref_mut(), a.mesh.as_deref(), b.mesh.as_deref())
-    {
+    if let (Some(out_mesh), Some(a_mesh), Some(b_mesh)) = (
+        out.mesh.as_deref_mut(),
+        a.mesh.as_deref(),
+        b.mesh.as_deref(),
+    ) {
         for ((pt, pa), pb) in out_mesh
             .points
             .iter_mut()
@@ -940,15 +1010,22 @@ pub(crate) fn interpolate(
                 1e7,
             );
         }
-        if let (Some(out_noise), Some(left), Some(right)) = (&mut e.noise, a.noise.as_ref(), b.noise.as_ref()) {
+        if let (Some(out_noise), Some(left), Some(right)) =
+            (&mut e.noise, a.noise.as_ref(), b.noise.as_ref())
+        {
             out_noise.density = clamp_finite(mix(left.density, right.density, t), 0., 1.);
             out_noise.noise_size = std::array::from_fn(|i| {
-                clamp_finite(mix(left.noise_size[i], right.noise_size[i], t), 0.001, 10000.)
+                clamp_finite(
+                    mix(left.noise_size[i], right.noise_size[i], t),
+                    0.001,
+                    10000.,
+                )
             });
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.zoom_blur, a.zoom_blur, b.zoom_blur) {
             o.amount = clamp_finite(mix(a.amount, b.amount, t), 0., 1000.);
-            o.center = std::array::from_fn(|i| clamp_finite(mix(a.center[i], b.center[i], t), -1e6, 1e6));
+            o.center =
+                std::array::from_fn(|i| clamp_finite(mix(a.center[i], b.center[i], t), -1e6, 1e6));
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.glass, &a.glass, &b.glass) {
             o.depth = clamp_finite(mix(a.depth, b.depth, t), 0., 1000.);
@@ -956,7 +1033,11 @@ pub(crate) fn interpolate(
             o.dispersion = clamp_finite(mix(a.dispersion, b.dispersion, t), 0., 1.);
             o.light_intensity = clamp_finite(mix(a.light_intensity, b.light_intensity, t), 0., 1.);
             if a.bevel_size.is_some() || b.bevel_size.is_some() {
-                o.bevel_size = Some(clamp_finite(mix(a.bevel_size(), b.bevel_size(), t), 0.001, 1000.));
+                o.bevel_size = Some(clamp_finite(
+                    mix(a.bevel_size(), b.bevel_size(), t),
+                    0.001,
+                    1000.,
+                ));
             }
             if a.splay.is_some() || b.splay.is_some() {
                 o.splay = Some(clamp_finite(
@@ -966,7 +1047,8 @@ pub(crate) fn interpolate(
                 ));
             }
             o.light_angle = clamp_finite(
-                a.light_angle + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t,
+                a.light_angle
+                    + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t,
                 -1e7,
                 1e7,
             );
@@ -974,14 +1056,16 @@ pub(crate) fn interpolate(
         if let (Some(o), Some(a), Some(b)) =
             (&mut e.gradient_blur, &a.gradient_blur, &b.gradient_blur)
         {
-            o.start = std::array::from_fn(|i| clamp_finite(mix(a.start[i], b.start[i], t), -1e7, 1e7));
+            o.start =
+                std::array::from_fn(|i| clamp_finite(mix(a.start[i], b.start[i], t), -1e7, 1e7));
             o.end = std::array::from_fn(|i| clamp_finite(mix(a.end[i], b.end[i], t), -1e7, 1e7));
             o.start_count = clamp_finite(mix(a.start_count, b.start_count, t), 0., 64.);
             o.end_count = clamp_finite(mix(a.end_count, b.end_count, t), 0., 64.);
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.texture, &a.texture, &b.texture) {
-            o.noise_size =
-                std::array::from_fn(|i| clamp_finite(mix(a.noise_size[i], b.noise_size[i], t), 0.001, 10000.));
+            o.noise_size = std::array::from_fn(|i| {
+                clamp_finite(mix(a.noise_size[i], b.noise_size[i], t), 0.001, 10000.)
+            });
         }
     }
     if let (Some(left), Some(right)) = (a.layout_gap, b.layout_gap) {
@@ -1077,12 +1161,7 @@ pub(crate) fn sample_validated(
         let saved: BTreeMap<String, crate::scene::Node> = clip
             .tracks
             .iter()
-            .map(|track| {
-                (
-                    track.node_id.clone(),
-                    result.nodes[&track.node_id].clone(),
-                )
-            })
+            .map(|track| (track.node_id.clone(), result.nodes[&track.node_id].clone()))
             .collect();
         crate::layout::reflow_animated_stacks(&mut result, &spacing_ids, fonts)?;
         for (id, node) in saved {
@@ -1091,19 +1170,27 @@ pub(crate) fn sample_validated(
     }
     if let Some(motion) = &clip.motion {
         for track in &motion.path_trims {
-            let node = result.nodes.get_mut(&track.node_id).ok_or("Path trim target disappeared")?;
+            let node = result
+                .nodes
+                .get_mut(&track.node_id)
+                .ok_or("Path trim target disappeared")?;
             let interval = track.sample(local_ms);
             if interval.is_some()
                 && crate::animation_path_trim::has_non_centered_visible_stroke(&node.strokes)
             {
-                return Err("An animated path trim needs a centered stroke in the sampled pose".into());
+                return Err(
+                    "An animated path trim needs a centered stroke in the sampled pose".into(),
+                );
             }
             node.motion_sample = interval
                 .filter(|_| crate::animation_path_trim::centered_stroke(node))
                 .map(|value| Box::new(MotionNodeSample::PathTrim(value)));
         }
         for track in &motion.text_animations {
-            let node = result.nodes.get_mut(&track.node_id).ok_or("Text animation target disappeared")?;
+            let node = result
+                .nodes
+                .get_mut(&track.node_id)
+                .ok_or("Text animation target disappeared")?;
             let sample = crate::animation_text::Sample {
                 time_ms: local_ms,
                 clip_ms: clip.duration_ms,
@@ -1242,7 +1329,8 @@ mod issue_2636_tests {
         })
         .to_string();
         let doc: Document = serde_json::from_str(&doc_json).unwrap();
-        doc.validate().expect("angular + hidden diamond animation must validate");
+        doc.validate()
+            .expect("angular + hidden diamond animation must validate");
         let (mid, _) = sample_validated(
             &doc,
             &Sample {

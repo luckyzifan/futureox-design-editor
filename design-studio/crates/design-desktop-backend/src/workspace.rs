@@ -1,7 +1,10 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
-use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes, document_hash, hash};
 use crate::workspace_snapshot::Kind as AssetKind;
+use crate::{
+    BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes,
+    document_hash, hash,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -103,7 +106,11 @@ impl WorkspaceDelta {
     fn apply(&self, document: &mut Value) -> Result<()> {
         let upserted_len = self.upserted_nodes.as_ref().map_or(0, BTreeMap::len);
         let deleted_len = self.deleted_nodes.as_ref().map_or(0, Vec::len);
-        let total_node_ops = self.nodes.len().saturating_add(upserted_len).saturating_add(deleted_len);
+        let total_node_ops = self
+            .nodes
+            .len()
+            .saturating_add(upserted_len)
+            .saturating_add(deleted_len);
         let empty = self.name.is_none()
             && self.schema_version.is_none()
             && self.pages.is_none()
@@ -111,10 +118,18 @@ impl WorkspaceDelta {
         if total_node_ops > 512 || empty {
             return Err(invalid("Invalid workspace delta"));
         }
-        if let Some(name) = &self.name { document["name"] = json!(name); }
-        if let Some(schema_version) = self.schema_version { document["schemaVersion"] = json!(schema_version); }
-        if let Some(pages) = &self.pages { document["pages"] = Value::Array(pages.clone()); }
-        let nodes = document.get_mut("nodes").and_then(Value::as_object_mut)
+        if let Some(name) = &self.name {
+            document["name"] = json!(name);
+        }
+        if let Some(schema_version) = self.schema_version {
+            document["schemaVersion"] = json!(schema_version);
+        }
+        if let Some(pages) = &self.pages {
+            document["pages"] = Value::Array(pages.clone());
+        }
+        let nodes = document
+            .get_mut("nodes")
+            .and_then(Value::as_object_mut)
             .ok_or_else(|| corrupt("Missing workspace nodes"))?;
         if let Some(deleted) = &self.deleted_nodes {
             for id in deleted {
@@ -125,23 +140,43 @@ impl WorkspaceDelta {
         }
         if let Some(upserted) = &self.upserted_nodes {
             for (id, next_node) in upserted {
-                if !next_node.is_object() || next_node.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                if !next_node.is_object()
+                    || next_node.get("id").and_then(Value::as_str) != Some(id.as_str())
+                {
                     return Err(invalid("Invalid workspace delta upserted node"));
                 }
                 nodes.insert(id.clone(), next_node.clone());
             }
         }
         for (id, delta) in &self.nodes {
-            let node = nodes.get_mut(id).and_then(Value::as_object_mut)
+            let node = nodes
+                .get_mut(id)
+                .and_then(Value::as_object_mut)
                 .ok_or_else(|| invalid("Workspace delta node missing"))?;
-            if let Some(name) = &delta.name { node.insert("name".into(), json!(name)); }
-            if let Some(transform) = delta.transform { node.insert("transform".into(), json!(transform)); }
-            if let Some(opacity) = delta.opacity { node.insert("opacity".into(), json!(opacity)); }
-            if let Some(visible) = delta.visible { node.insert("visible".into(), json!(visible)); }
-            if let Some(children) = &delta.children { node.insert("children".into(), json!(children)); }
-            if let Some(width) = delta.width { node.insert("width".into(), json!(width)); }
-            if let Some(height) = delta.height { node.insert("height".into(), json!(height)); }
-            if let Some(locked) = delta.locked { node.insert("locked".into(), json!(locked)); }
+            if let Some(name) = &delta.name {
+                node.insert("name".into(), json!(name));
+            }
+            if let Some(transform) = delta.transform {
+                node.insert("transform".into(), json!(transform));
+            }
+            if let Some(opacity) = delta.opacity {
+                node.insert("opacity".into(), json!(opacity));
+            }
+            if let Some(visible) = delta.visible {
+                node.insert("visible".into(), json!(visible));
+            }
+            if let Some(children) = &delta.children {
+                node.insert("children".into(), json!(children));
+            }
+            if let Some(width) = delta.width {
+                node.insert("width".into(), json!(width));
+            }
+            if let Some(height) = delta.height {
+                node.insert("height".into(), json!(height));
+            }
+            if let Some(locked) = delta.locked {
+                node.insert("locked".into(), json!(locked));
+            }
         }
         Ok(())
     }
@@ -158,20 +193,36 @@ impl StagedRevision {
         #[cfg(test)]
         lifetime_tests::before_encode(document);
         Ok(Self {
-            id: document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into(),
-            name: document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into(),
+            id: document["id"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing document ID"))?
+                .into(),
+            name: document["name"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing document name"))?
+                .into(),
             digest,
             snapshot: crate::workspace_snapshot::encode(document)?,
         })
     }
     fn from_owned(document: Value, digest: String) -> Result<Self> {
-        let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
-        let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
+        let id = document["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document ID"))?
+            .into();
+        let name = document["name"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document name"))?
+            .into();
         Ok(Self {
             id,
             name,
             digest,
-            snapshot: crate::workspace_snapshot::encode_owned_with_known(document, &BTreeMap::new(), |_| false)?,
+            snapshot: crate::workspace_snapshot::encode_owned_with_known(
+                document,
+                &BTreeMap::new(),
+                |_| false,
+            )?,
         })
     }
     fn from_in_place_with_known(
@@ -181,20 +232,35 @@ impl StagedRevision {
         verified_assets: &BTreeSet<(String, AssetKind)>,
         can_reuse_pointer: impl Fn(&str) -> bool,
     ) -> Result<(Self, BTreeMap<String, (String, AssetKind)>)> {
-        let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
-        let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
+        let id = document["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document ID"))?
+            .into();
+        let name = document["name"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document name"))?
+            .into();
         let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
             document,
             known_pointers,
             verified_assets,
             can_reuse_pointer,
         )?;
-        Ok((Self { id, name, digest, snapshot }, next_pointers))
+        Ok((
+            Self {
+                id,
+                name,
+                digest,
+                snapshot,
+            },
+            next_pointers,
+        ))
     }
 }
 
 fn sqlite_result_code(error: &sqlx::Error) -> Option<i32> {
-    error.as_database_error()
+    error
+        .as_database_error()
         .and_then(|e| e.code())
         .and_then(|code| code.parse::<i32>().ok())
 }
@@ -219,7 +285,9 @@ fn preflight_connect(error: sqlx::Error) -> BackendError {
 fn workspace_open_rejected(error: sqlx::Error) -> BackendError {
     BackendError::new(
         "WORKSPACE_WRITE_FAILED",
-        format!("Local document storage could not be opened; this change was not written and the last committed revision is unchanged: {error}"),
+        format!(
+            "Local document storage could not be opened; this change was not written and the last committed revision is unchanged: {error}"
+        ),
     )
 }
 fn db(error: sqlx::Error) -> BackendError {
@@ -227,7 +295,8 @@ fn db(error: sqlx::Error) -> BackendError {
     // response so a committed receipt is replayed instead of duplicating edits.
     // SQLITE_FULL proves the statement rolled back, so it is not that uncertainty.
     let primary = sqlite_primary(&error);
-    let (code, message) = if matches!(&error, sqlx::Error::PoolTimedOut) || matches!(primary, Some(5 | 6))
+    let (code, message) = if matches!(&error, sqlx::Error::PoolTimedOut)
+        || matches!(primary, Some(5 | 6))
     {
         (
             "WORKSPACE_BUSY",
@@ -236,14 +305,18 @@ fn db(error: sqlx::Error) -> BackendError {
     } else if primary == Some(13) {
         (
             "WORKSPACE_STORAGE_FULL",
-            format!("Local document storage is full; this change was not written and the last committed revision is unchanged: {error}"),
+            format!(
+                "Local document storage is full; this change was not written and the last committed revision is unchanged: {error}"
+            ),
         )
     } else if matches!(primary, Some(8 | 14)) {
         // A readonly or unopenable write target is a known rejection. Generic
         // I/O errors keep the existing outcome-reconciliation path.
         (
             "WORKSPACE_WRITE_FAILED",
-            format!("Local document storage could not be written; this change was not written and the last committed revision is unchanged: {error}"),
+            format!(
+                "Local document storage could not be written; this change was not written and the last committed revision is unchanged: {error}"
+            ),
         )
     } else {
         (
@@ -266,7 +339,9 @@ pub(crate) fn journal_unavailable() -> BackendError {
 /// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
 /// page, and an in-memory temp store keeps sort/scratch work off disk. Neither
 /// changes durability: `synchronous=FULL` and the WAL remain authoritative.
-async fn performance_pragmas(connection: &mut sqlx::SqliteConnection) -> std::result::Result<(), sqlx::Error> {
+async fn performance_pragmas(
+    connection: &mut sqlx::SqliteConnection,
+) -> std::result::Result<(), sqlx::Error> {
     sqlx::query("PRAGMA mmap_size=268435456")
         .execute(&mut *connection)
         .await?;
@@ -277,7 +352,11 @@ async fn performance_pragmas(connection: &mut sqlx::SqliteConnection) -> std::re
 }
 fn migration_failure(error: BackendError) -> BackendError {
     match error.code {
-        "WORKSPACE_STORAGE_FULL" | "WORKSPACE_WRITE_FAILED" | "WORKSPACE_BUSY" | "WORKSPACE_FUTURE_SCHEMA" | "WORKSPACE_MIGRATION" => error,
+        "WORKSPACE_STORAGE_FULL"
+        | "WORKSPACE_WRITE_FAILED"
+        | "WORKSPACE_BUSY"
+        | "WORKSPACE_FUTURE_SCHEMA"
+        | "WORKSPACE_MIGRATION" => error,
         _ => BackendError::new(
             "WORKSPACE_MIGRATION",
             format!(
@@ -494,7 +573,11 @@ async fn opened_with_assets(
 async fn opened_for_delta(
     connection: &mut sqlx::SqliteConnection,
     row: &sqlx::sqlite::SqliteRow,
-) -> Result<(Opened, BTreeSet<(String, AssetKind)>, BTreeMap<String, (String, AssetKind)>)> {
+) -> Result<(
+    Opened,
+    BTreeSet<(String, AssetKind)>,
+    BTreeMap<String, (String, AssetKind)>,
+)> {
     let entry = entry(row)?;
     let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
     let bytes = bytes.ok_or_else(|| {
@@ -504,16 +587,18 @@ async fn opened_for_delta(
         )
     })?;
     let encoding: i64 = row.try_get("encoding").map_err(db)?;
-    let (document, verified_assets, pointer_assets) = crate::workspace_snapshot::decode_with_pointer_assets(
-        connection,
-        &bytes,
-        encoding,
-        &entry.id,
-        entry.revision,
-    )
-    .await?;
+    let (document, verified_assets, pointer_assets) =
+        crate::workspace_snapshot::decode_with_pointer_assets(
+            connection,
+            &bytes,
+            encoding,
+            &entry.id,
+            entry.revision,
+        )
+        .await?;
     let (document, restored_hash) = tokio::task::spawn_blocking(move || {
-        let restored_hash = crate::bounded_json_hash(&document, crate::document_byte_limit(), "WORKSPACE_CORRUPT");
+        let restored_hash =
+            crate::bounded_json_hash(&document, crate::document_byte_limit(), "WORKSPACE_CORRUPT");
         (document, restored_hash)
     })
     .await
@@ -659,9 +744,7 @@ fn needs_writable_journal_recovery(path: &Path) -> Result<bool> {
         }
         return Ok(true);
     }
-    if has_journal
-        && let Ok(mut jf) = crate::storage::open_read_no_follow(&journal)
-    {
+    if has_journal && let Ok(mut jf) = crate::storage::open_read_no_follow(&journal) {
         let mut jmagic = [0u8; 8];
         if std::io::Read::read_exact(&mut jf, &mut jmagic).is_ok()
             && jmagic == ROLLBACK_JOURNAL_MAGIC
@@ -774,13 +857,18 @@ impl WorkspaceStore {
                     Ok(store) => store.finish_writable().await,
                     Err(error)
                         if released.is_some()
-                            && matches!(error.code, "WORKSPACE_WRITE_FAILED" | "WORKSPACE_STORAGE_FULL") =>
+                            && matches!(
+                                error.code,
+                                "WORKSPACE_WRITE_FAILED" | "WORKSPACE_STORAGE_FULL"
+                            ) =>
                     {
                         // The reclaimed reserve was not enough for a writable
                         // replay. A fully backfilled database can still be read.
                         match Self::open_exhausted(path).await {
                             Ok(store) => Ok(store),
-                            Err(_) => Err(BackendError::new("WORKSPACE_STORAGE_FULL", error.message)),
+                            Err(_) => {
+                                Err(BackendError::new("WORKSPACE_STORAGE_FULL", error.message))
+                            }
                         }
                     }
                     Err(error) => Err(error),
@@ -806,9 +894,10 @@ impl WorkspaceStore {
 
     async fn open_exhausted(path: &Path) -> Result<Self> {
         let database = path.to_path_buf();
-        let checkpointed = tokio::task::spawn_blocking(move || reserve::wal_checkpointed(&database))
-            .await
-            .unwrap_or(false);
+        let checkpointed =
+            tokio::task::spawn_blocking(move || reserve::wal_checkpointed(&database))
+                .await
+                .unwrap_or(false);
         if !checkpointed {
             return Err(BackendError::new(
                 "WORKSPACE_STORAGE_FULL",
@@ -1088,7 +1177,10 @@ impl WorkspaceStore {
         if Self::inspect(pool).await? == SCHEMA_VERSION {
             return Ok(());
         }
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(migration_step)?;
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(migration_step)?;
         // Recheck under the writer lock: a second process may have just migrated.
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&mut *tx)
@@ -1101,7 +1193,10 @@ impl WorkspaceStore {
                 "CREATE TABLE mutations(mutation_id TEXT PRIMARY KEY,request_hash TEXT NOT NULL CHECK(length(request_hash)=64),document_id TEXT NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(document_id,revision) REFERENCES revisions(document_id,revision))",
                 "PRAGMA user_version=1",
             ] {
-                sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
+                sqlx::query(sql)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(migration_step)?;
             }
         } else if !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(BackendError::new(
@@ -1116,7 +1211,10 @@ impl WorkspaceStore {
                 "CREATE TABLE revision_assets(document_id TEXT NOT NULL,revision INTEGER NOT NULL,asset_hash TEXT NOT NULL REFERENCES assets(hash),PRIMARY KEY(document_id,revision,asset_hash),FOREIGN KEY(document_id,revision) REFERENCES revisions(document_id,revision))",
                 "PRAGMA user_version=2",
             ] {
-                sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
+                sqlx::query(sql)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(migration_step)?;
             }
         }
         if version < 3 {
@@ -1133,14 +1231,18 @@ impl WorkspaceStore {
                 .map_err(migration_step)?;
         }
         if version < 4 {
-            crate::automation::migrate(&mut tx).await.map_err(migration_step)?;
+            crate::automation::migrate(&mut tx)
+                .await
+                .map_err(migration_step)?;
             sqlx::query("PRAGMA user_version=4")
                 .execute(&mut *tx)
                 .await
                 .map_err(migration_step)?;
         }
         if version < 5 {
-            crate::automation::migrate_edits(&mut tx).await.map_err(migration_step)?;
+            crate::automation::migrate_edits(&mut tx)
+                .await
+                .map_err(migration_step)?;
             sqlx::query("PRAGMA user_version=5")
                 .execute(&mut *tx)
                 .await
@@ -1158,7 +1260,10 @@ impl WorkspaceStore {
                 "ALTER TABLE revision_assets_v6 RENAME TO revision_assets",
                 "PRAGMA user_version=6",
             ] {
-                sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
+                sqlx::query(sql)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(migration_step)?;
             }
         }
         if version < 7 {
@@ -1166,7 +1271,10 @@ impl WorkspaceStore {
                 "CREATE TABLE IF NOT EXISTS revision_milestones(document_id TEXT NOT NULL,revision INTEGER NOT NULL,title TEXT NOT NULL CHECK(length(title)>0 AND length(title)<=200),note TEXT NOT NULL DEFAULT '' CHECK(length(note)<=2000),created_at INTEGER NOT NULL,PRIMARY KEY(document_id,revision),FOREIGN KEY(document_id,revision) REFERENCES revisions(document_id,revision))",
                 "PRAGMA user_version=7",
             ] {
-                sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
+                sqlx::query(sql)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(migration_step)?;
             }
         }
         if version < 8 {
@@ -1210,7 +1318,11 @@ impl WorkspaceStore {
                         .is_some_and(|e| e.message().contains("within a transaction")) =>
             {
                 self.reconnect_writable().await?;
-                self.sqlite().await.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+                self.sqlite()
+                    .await
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(db)
             }
             Err(error) => Err(db(error)),
         }
@@ -1334,9 +1446,15 @@ impl WorkspaceStore {
         self.list_limited(include_deleted, None).await
     }
 
-    pub(crate) async fn list_limited(&self, include_deleted: bool, limit: Option<i64>) -> Result<Value> {
+    pub(crate) async fn list_limited(
+        &self,
+        include_deleted: bool,
+        limit: Option<i64>,
+    ) -> Result<Value> {
         let limit = limit.unwrap_or(10_000);
-        if !(1..=10_000).contains(&limit) { return Err(invalid("Invalid workspace list limit")); }
+        if !(1..=10_000).contains(&limit) {
+            return Err(invalid("Invalid workspace list limit"));
+        }
         Ok(json!({"documents":self.list_entries(include_deleted, limit).await?}))
     }
     async fn list_entries(&self, include_deleted: bool, limit: i64) -> Result<Vec<Entry>> {
@@ -1427,13 +1545,20 @@ impl WorkspaceStore {
     }
 
     /// Confirm an already admitted, immutable head without reading its blob.
-    pub async fn unchanged_head(&self, id: &str, revision: i64, digest: &str) -> Result<Option<Entry>> {
+    pub async fn unchanged_head(
+        &self,
+        id: &str,
+        revision: i64,
+        digest: &str,
+    ) -> Result<Option<Entry>> {
         validate_revision(revision)?;
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Invalid workspace digest"));
         }
-        Ok(self.head_metadata(id).await?.filter(|entry|
-            entry.revision == revision && entry.hash == digest && !entry.deleted))
+        Ok(self
+            .head_metadata(id)
+            .await?
+            .filter(|entry| entry.revision == revision && entry.hash == digest && !entry.deleted))
     }
     pub async fn revisions(&self, id: &str, before_revision: Option<i64>) -> Result<Value> {
         validate_id(id)?;
@@ -1595,7 +1720,11 @@ impl WorkspaceStore {
         tx: &mut Transaction<'_, Sqlite>,
         id: &str,
         expected: i64,
-    ) -> Result<(Opened, BTreeSet<(String, AssetKind)>, BTreeMap<String, (String, AssetKind)>)> {
+    ) -> Result<(
+        Opened,
+        BTreeSet<(String, AssetKind)>,
+        BTreeMap<String, (String, AssetKind)>,
+    )> {
         let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?").bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).fetch_optional(&mut **tx).await.map_err(db)?;
         let Some(row) = row else {
             return Err(conflict());
@@ -1615,7 +1744,12 @@ impl WorkspaceStore {
         request_hash: &str,
         verified_assets: &BTreeSet<(String, AssetKind)>,
     ) -> Result<Entry> {
-        let StagedRevision { id, name, digest, snapshot: encoded } = staged;
+        let StagedRevision {
+            id,
+            name,
+            digest,
+            snapshot: encoded,
+        } = staged;
         let (id, name) = (id.as_str(), name.as_str());
         let revision = expected
             .unwrap_or(0)
@@ -1717,7 +1851,8 @@ impl WorkspaceStore {
         expected: Option<i64>,
         mutation: &str,
     ) -> Result<Entry> {
-        self.commit_owned(document.clone(), expected, mutation).await
+        self.commit_owned(document.clone(), expected, mutation)
+            .await
     }
 
     /// Production commit path. The document arrives owned (parsed once from the
@@ -1740,7 +1875,12 @@ impl WorkspaceStore {
             Ok((digest, document))
         })
         .await
-        .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Document validation task failed: {e}")))??;
+        .map_err(|e| {
+            BackendError::new(
+                "WORKSPACE_ERROR",
+                format!("Document validation task failed: {e}"),
+            )
+        })??;
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?
@@ -1777,18 +1917,39 @@ impl WorkspaceStore {
         #[cfg(not(test))]
         let staged = tokio::task::spawn_blocking(move || StagedRevision::new(&document, digest))
             .await
-            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
+            .map_err(|e| {
+                BackendError::new(
+                    "WORKSPACE_ERROR",
+                    format!("Snapshot encode task failed: {e}"),
+                )
+            })??;
         #[cfg(test)]
         let staged = StagedRevision::new(&document, digest)?;
-        self.publish_staged(staged, head, expected, mutation, &request_hash, &verified_assets).await
+        self.publish_staged(
+            staged,
+            head,
+            expected,
+            mutation,
+            &request_hash,
+            &verified_assets,
+        )
+        .await
     }
 
-    pub async fn commit_delta(&self, id: &str, expected: i64, mutation: &str, delta: WorkspaceDelta) -> Result<Entry> {
+    pub async fn commit_delta(
+        &self,
+        id: &str,
+        expected: i64,
+        mutation: &str,
+        delta: WorkspaceDelta,
+    ) -> Result<Entry> {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
-        let request_hash = hash(&serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
-            .map_err(|error| invalid(&error.to_string()))?);
+        let request_hash = hash(
+            &serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
+                .map_err(|error| invalid(&error.to_string()))?,
+        );
         self.require_reopen_reserve().await?;
         let cached_head = self.delta_head.lock().await.take();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
@@ -1807,14 +1968,19 @@ impl WorkspaceStore {
             .transpose()?;
         let (base, verified_assets, pointer_assets) = match (cached_head, head_meta) {
             (Some(cached), Some(current))
-                if cached.opened.entry == current && current.revision == expected && !current.deleted =>
+                if cached.opened.entry == current
+                    && current.revision == expected
+                    && !current.deleted =>
             {
                 (cached.opened, cached.verified_assets, cached.pointer_assets)
             }
             _ => Self::head_for_delta(&mut tx, id, expected).await?,
         };
         if base.entry.deleted {
-            return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
+            return Err(BackendError::new(
+                "WORKSPACE_DELETED",
+                "Restore this deleted document before editing it",
+            ));
         }
         tx.commit().await.map_err(db)?;
         // Delta application, canonical hashing and in-place snapshot encoding
@@ -1825,16 +1991,19 @@ impl WorkspaceStore {
                 let mut base = base;
                 let mut touched_node_segments = std::collections::HashSet::new();
                 for node_id in delta.nodes.keys() {
-                    touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                    touched_node_segments
+                        .insert(crate::workspace_snapshot::segment(node_id).into_owned());
                 }
                 if let Some(upserted) = &delta.upserted_nodes {
                     for node_id in upserted.keys() {
-                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                        touched_node_segments
+                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
                     }
                 }
                 if let Some(deleted) = &delta.deleted_nodes {
                     for node_id in deleted {
-                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                        touched_node_segments
+                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
                     }
                 }
                 delta.apply(&mut base.document)?;
@@ -1851,12 +2020,28 @@ impl WorkspaceStore {
                             .is_some_and(|seg| touched_node_segments.contains(seg))
                     },
                 )?;
-                Ok::<_, BackendError>((staged, base.entry, base.document, doc_bytes, next_pointers, verified_assets))
+                Ok::<_, BackendError>((
+                    staged,
+                    base.entry,
+                    base.document,
+                    doc_bytes,
+                    next_pointers,
+                    verified_assets,
+                ))
             })
             .await
-            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}")))??;
+            .map_err(|e| {
+                BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
+            })??;
         let committed = self
-            .publish_staged(staged, Some(base_entry), Some(expected), mutation, &request_hash, &verified_assets)
+            .publish_staged(
+                staged,
+                Some(base_entry),
+                Some(expected),
+                mutation,
+                &request_hash,
+                &verified_assets,
+            )
             .await?;
         let mut verified_assets = verified_assets;
         for (asset_hash, kind) in next_pointers.values() {
@@ -1892,9 +2077,21 @@ impl WorkspaceStore {
         let current = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
             FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
             .bind(&staged.id).fetch_optional(&mut *tx).await.map_err(db)?;
-        if current.as_ref().map(entry).transpose()? != admitted { return Err(conflict()); }
-        let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash, verified_assets).await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
+        if current.as_ref().map(entry).transpose()? != admitted {
+            return Err(conflict());
+        }
+        let entry = Self::write_revision(
+            &mut tx,
+            staged,
+            expected,
+            false,
+            mutation,
+            request_hash,
+            verified_assets,
+        )
+        .await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
+            .await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal_commit().await;
         Ok(entry)
@@ -1913,14 +2110,13 @@ impl WorkspaceStore {
         self.require_reopen_reserve().await?;
         let policy = self.retention_policy();
         let mut tx = self.begin_immediate().await?;
-        let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT revision FROM revisions WHERE document_id=? AND revision=?",
-        )
-        .bind(id)
-        .bind(revision)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM revisions WHERE document_id=? AND revision=?")
+                .bind(id)
+                .bind(revision)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
         if exists.is_none() {
             return Err(not_found());
         }
@@ -1948,13 +2144,12 @@ impl WorkspaceStore {
         .await
         .map_err(db)?;
         if already_labeled.is_none() {
-            let count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM revision_milestones WHERE document_id=?",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM revision_milestones WHERE document_id=?")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
             if count >= policy.max_milestone_revisions {
                 return Err(BackendError::new(
                     "WORKSPACE_MILESTONE_LIMIT",
@@ -2011,9 +2206,15 @@ impl WorkspaceStore {
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?;
         let request_hash = hash(
-            serde_json::to_string(&json!(["milestone", expected, &digest, &clean_title, &clean_note]))
-                .unwrap()
-                .as_bytes(),
+            serde_json::to_string(&json!([
+                "milestone",
+                expected,
+                &digest,
+                &clean_title,
+                &clean_note
+            ]))
+            .unwrap()
+            .as_bytes(),
         );
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
@@ -2045,13 +2246,12 @@ impl WorkspaceStore {
         if current.as_ref().map(entry).transpose()? != head {
             return Err(conflict());
         }
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM revision_milestones WHERE document_id=?",
-        )
-        .bind(&staged.id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM revision_milestones WHERE document_id=?")
+                .bind(&staged.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
         if count >= policy.max_milestone_revisions {
             return Err(BackendError::new(
                 "WORKSPACE_MILESTONE_LIMIT",
@@ -2061,7 +2261,16 @@ impl WorkspaceStore {
                 ),
             ));
         }
-        let committed = Self::write_revision(&mut tx, staged, expected, false, mutation, &request_hash, &verified_assets).await?;
+        let committed = Self::write_revision(
+            &mut tx,
+            staged,
+            expected,
+            false,
+            mutation,
+            &request_hash,
+            &verified_assets,
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO revision_milestones(document_id,revision,title,note,created_at) VALUES(?,?,?,?,?)",
         )
@@ -2092,7 +2301,9 @@ impl WorkspaceStore {
         validate_id(new_id)?;
         validate_mutation(mutation)?;
         if source_id == new_id {
-            return Err(invalid("Duplicate target ID must differ from source document ID"));
+            return Err(invalid(
+                "Duplicate target ID must differ from source document ID",
+            ));
         }
         let trimmed_name = new_name.trim();
         if trimmed_name.is_empty() || trimmed_name.chars().count() > 200 {
@@ -2100,9 +2311,15 @@ impl WorkspaceStore {
         }
         self.require_reopen_reserve().await?;
         let request_hash = hash(
-            serde_json::to_string(&json!(["duplicate-revision", source_id, revision, new_id, trimmed_name]))
-                .unwrap()
-                .as_bytes(),
+            serde_json::to_string(&json!([
+                "duplicate-revision",
+                source_id,
+                revision,
+                new_id,
+                trimmed_name
+            ]))
+            .unwrap()
+            .as_bytes(),
         );
         let mut tx = self.begin_immediate().await?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
@@ -2122,7 +2339,16 @@ impl WorkspaceStore {
         source.document["name"] = json!(trimmed_name);
         let digest = document_digest(&source.document)?;
         let staged = StagedRevision::new(&source.document, digest)?;
-        let committed = Self::write_revision(&mut tx, staged, None, false, mutation, &request_hash, &verified_assets).await?;
+        let committed = Self::write_revision(
+            &mut tx,
+            staged,
+            None,
+            false,
+            mutation,
+            &request_hash,
+            &verified_assets,
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal().await;
         Ok(Opened {
@@ -2156,9 +2382,16 @@ impl WorkspaceStore {
         let old = old.ok_or_else(not_found)?;
         // Snapshot re-encoding for the trash/undelete revision runs on the
         // blocking pool, off the SQLite driver thread.
-        let staged = tokio::task::spawn_blocking(move || StagedRevision::from_owned(old.document, old.entry.hash))
-            .await
-            .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
+        let staged = tokio::task::spawn_blocking(move || {
+            StagedRevision::from_owned(old.document, old.entry.hash)
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new(
+                "WORKSPACE_ERROR",
+                format!("Snapshot encode task failed: {e}"),
+            )
+        })??;
         let entry = Self::write_revision(
             &mut tx,
             staged,
@@ -2169,7 +2402,8 @@ impl WorkspaceStore {
             &verified_assets,
         )
         .await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
+            .await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal_commit().await;
         Ok(entry)
@@ -2177,12 +2411,7 @@ impl WorkspaceStore {
     /// Permanently remove a trashed document, every revision, its mutation
     /// receipts and unreferenced assets. An active document must be trashed
     /// first so a stray request cannot destroy history without that step.
-    pub async fn purge(
-        &self,
-        id: &str,
-        expected: i64,
-        mutation: &str,
-    ) -> Result<Entry> {
+    pub async fn purge(&self, id: &str, expected: i64, mutation: &str) -> Result<Entry> {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
@@ -2253,7 +2482,10 @@ impl WorkspaceStore {
         let _ = self.fold_wal().await;
         // VACUUM must run outside a transaction. Only an explicit user action
         // pays this cost; ordinary commits stay incremental.
-        sqlx::query("VACUUM").execute(&self.sqlite().await).await.map_err(db)?;
+        sqlx::query("VACUUM")
+            .execute(&self.sqlite().await)
+            .await
+            .map_err(db)?;
         let _ = self.fold_wal().await;
         let after = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
         Ok(json!({
@@ -2280,7 +2512,11 @@ impl WorkspaceStore {
             "DELETE FROM local_sessions WHERE document_id=?",
             "DELETE FROM documents WHERE id=?",
         ] {
-            sqlx::query(sql).bind(id).execute(&mut **tx).await.map_err(db)?;
+            sqlx::query(sql)
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
         }
         for asset_hash in candidate_assets {
             sqlx::query(
@@ -2365,7 +2601,12 @@ impl WorkspaceStore {
             Ok::<_, BackendError>((staged, source.document))
         })
         .await
-        .map_err(|e| BackendError::new("WORKSPACE_ERROR", format!("Snapshot encode task failed: {e}")))??;
+        .map_err(|e| {
+            BackendError::new(
+                "WORKSPACE_ERROR",
+                format!("Snapshot encode task failed: {e}"),
+            )
+        })??;
         let entry = Self::write_revision(
             &mut tx,
             staged,
@@ -2376,7 +2617,8 @@ impl WorkspaceStore {
             &verified_assets,
         )
         .await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy()).await?;
+        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
+            .await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal().await;
         Ok(Opened {
@@ -2452,57 +2694,57 @@ impl WorkspaceStore {
         let (peers, writable) = if self.require_reopen_reserve().await.is_ok() {
             let time = now()?;
             let mut tx = self.begin_immediate().await?;
-        sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
-            .bind(time - 15000)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM local_sessions WHERE id != ?")
-            .bind(&presence.id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if count >= 64 {
-            return Err(invalid("Local window limit reached"));
-        }
-        let others = sqlx::query(
-            "SELECT payload FROM local_sessions WHERE id!=? AND document_id=?",
-        )
-        .bind(&presence.id)
-        .bind(&presence.document_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let mut other_writer = false;
-        for row in &others {
-            let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
-            let peer = serde_json::from_slice::<LocalPresence>(&bytes)
-                .map_err(|_| corrupt("Invalid local session"))?;
-            if peer.writing {
-                other_writer = true;
+            sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
+                .bind(time - 15000)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM local_sessions WHERE id != ?")
+                    .bind(&presence.id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if count >= 64 {
+                return Err(invalid("Local window limit reached"));
             }
-        }
-        if !other_writer {
-            presence.writing = true;
-        }
-        let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
-        sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
-        let rows = sqlx::query(
-            "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
-        )
-        .bind(&presence.id)
-        .bind(&presence.document_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let peers = rows
-            .iter()
-            .map(|r| {
-                let bytes: Vec<u8> = r.try_get("payload").map_err(db)?;
-                serde_json::from_slice::<LocalPresence>(&bytes)
-                    .map_err(|_| corrupt("Invalid local session"))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            let others =
+                sqlx::query("SELECT payload FROM local_sessions WHERE id!=? AND document_id=?")
+                    .bind(&presence.id)
+                    .bind(&presence.document_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            let mut other_writer = false;
+            for row in &others {
+                let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
+                let peer = serde_json::from_slice::<LocalPresence>(&bytes)
+                    .map_err(|_| corrupt("Invalid local session"))?;
+                if peer.writing {
+                    other_writer = true;
+                }
+            }
+            if !other_writer {
+                presence.writing = true;
+            }
+            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
+            sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
+            let rows = sqlx::query(
+                "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
+            )
+            .bind(&presence.id)
+            .bind(&presence.document_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            let peers = rows
+                .iter()
+                .map(|r| {
+                    let bytes: Vec<u8> = r.try_get("payload").map_err(db)?;
+                    serde_json::from_slice::<LocalPresence>(&bytes)
+                        .map_err(|_| corrupt("Invalid local session"))
+                })
+                .collect::<Result<Vec<_>>>()?;
             tx.commit().await.map_err(db)?;
             (peers, presence.writing)
         } else {
@@ -2531,12 +2773,14 @@ impl WorkspaceStore {
             validate_id(session)?;
         }
         let time = now()?;
-        let rows = sqlx::query("SELECT id, payload FROM local_sessions WHERE document_id=? AND updated_at>=?")
-            .bind(id)
-            .bind(time - 15000)
-            .fetch_all(&self.sqlite().await)
-            .await
-            .map_err(db)?;
+        let rows = sqlx::query(
+            "SELECT id, payload FROM local_sessions WHERE document_id=? AND updated_at>=?",
+        )
+        .bind(id)
+        .bind(time - 15000)
+        .fetch_all(&self.sqlite().await)
+        .await
+        .map_err(db)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -2588,12 +2832,13 @@ impl WorkspaceStore {
         let payload: Vec<u8> = row.try_get("payload").map_err(db)?;
         let mut presence = serde_json::from_slice::<LocalPresence>(&payload)
             .map_err(|_| corrupt("Invalid local session"))?;
-        let others = sqlx::query("SELECT id, payload FROM local_sessions WHERE document_id=? AND id!=?")
-            .bind(document_id)
-            .bind(session_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
+        let others =
+            sqlx::query("SELECT id, payload FROM local_sessions WHERE document_id=? AND id!=?")
+                .bind(document_id)
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
         for other in &others {
             let id: String = other.try_get("id").map_err(db)?;
             let bytes: Vec<u8> = other.try_get("payload").map_err(db)?;
@@ -2661,7 +2906,8 @@ mod autosave_recovery_tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn deep_host_directory_opens_a_workspace_database() {
-        let test_root = std::env::temp_dir().join(format!("futureox-workspace-deep-{}", crate::unique_id()));
+        let test_root =
+            std::env::temp_dir().join(format!("futureox-workspace-deep-{}", crate::unique_id()));
         fs::create_dir(&test_root).unwrap();
         let base = test_root.canonicalize().unwrap();
         let mut root = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());
@@ -2679,7 +2925,10 @@ mod autosave_recovery_tests {
             .unwrap();
         store.close().await;
         let reopened = WorkspaceStore::open(&db).await.unwrap();
-        assert_eq!(reopened.read(ID, None).await.unwrap().entry.hash, saved.hash);
+        assert_eq!(
+            reopened.read(ID, None).await.unwrap().entry.hash,
+            saved.hash
+        );
         reopened.close().await;
         fs::remove_dir_all(test_root).unwrap();
     }
@@ -2696,7 +2945,10 @@ mod autosave_recovery_tests {
         let root = root.canonicalize().unwrap();
         let db = root.join("workspace.sqlite3");
         let store = WorkspaceStore::open(&db).await.unwrap();
-        let saved = store.commit(&document("consistent"), None, "create-full").await.unwrap();
+        let saved = store
+            .commit(&document("consistent"), None, "create-full")
+            .await
+            .unwrap();
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&store.sqlite().await)
             .await
@@ -2744,7 +2996,10 @@ mod autosave_recovery_tests {
             .await;
         eprintln!(
             "MEASURE sqlite_storage_full journal_mode={mode} pages_before={pages_before} max_page_count={applied} fill_rows={fills} fill_error={fill_error} status={}",
-            error.as_ref().map(|entry| format!("ok revision={}", entry.revision)).unwrap_or_else(|error| format!("error {}: {}", error.code, error.message))
+            error
+                .as_ref()
+                .map(|entry| format!("ok revision={}", entry.revision))
+                .unwrap_or_else(|error| format!("error {}: {}", error.code, error.message))
         );
         let error = error.expect_err("a full database must not report the new revision as saved");
         assert_eq!(error.code, "WORKSPACE_STORAGE_FULL");
@@ -2872,7 +3127,11 @@ mod autosave_recovery_tests {
         let error = match WorkspaceStore::open(&db).await {
             Ok(store) => {
                 let error = store
-                    .commit(&document("must-not-commit"), Some(saved.revision), "edit-rodir")
+                    .commit(
+                        &document("must-not-commit"),
+                        Some(saved.revision),
+                        "edit-rodir",
+                    )
                     .await
                     .expect_err("a read-only directory must not report the edit as saved");
                 store.close().await;
@@ -2894,7 +3153,12 @@ mod autosave_recovery_tests {
             .nth(1)
             .and_then(|value| value.split(')').next())
             .and_then(|value| value.parse::<i32>().ok());
-        assert_eq!(extended.map(|code| code & 0xff), Some(8), "{}", error.message);
+        assert_eq!(
+            extended.map(|code| code & 0xff),
+            Some(8),
+            "{}",
+            error.message
+        );
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
         assert_eq!(fs::read(&db).unwrap(), before);
         drop(_restore);
@@ -2943,7 +3207,11 @@ mod autosave_recovery_tests {
         assert_eq!(current.entry.hash, saved.hash);
         assert_eq!(current.document, document("consistent"));
         let error = reopened
-            .commit(&document("must-not-commit"), Some(saved.revision), "edit-exhausted")
+            .commit(
+                &document("must-not-commit"),
+                Some(saved.revision),
+                "edit-exhausted",
+            )
             .await
             .expect_err("an exhausted reserve must not report a new revision as saved");
         eprintln!(
@@ -2960,7 +3228,11 @@ mod autosave_recovery_tests {
         set_sqlite_readonly(&db, false);
         let restored = WorkspaceStore::open(&db).await.unwrap();
         let rewritten = restored
-            .commit(&document("after-space"), Some(saved.revision), "edit-after-space")
+            .commit(
+                &document("after-space"),
+                Some(saved.revision),
+                "edit-after-space",
+            )
             .await
             .expect("free space and a new reserve accept the next commit");
         assert_eq!(rewritten.revision, saved.revision + 1);
@@ -3010,7 +3282,10 @@ mod autosave_recovery_tests {
         assert!(error.message.contains("not modified"));
         assert!(!error.message.contains("saved"));
         assert_eq!(fs::read(&db).unwrap(), before);
-        assert_eq!(fs::read(root.join("workspace.sqlite3-wal")).unwrap(), vec![9; 64]);
+        assert_eq!(
+            fs::read(root.join("workspace.sqlite3-wal")).unwrap(),
+            vec![9; 64]
+        );
         drop(_guard);
         set_sqlite_readonly(&db, false);
         fs::remove_file(root.join("workspace.sqlite3-wal")).unwrap();
@@ -3088,7 +3363,10 @@ mod autosave_recovery_tests {
                 let pixels: Vec<u8> = (0..(32 * 32 * 4))
                     .map(|i| {
                         let s = u32::from(seed[i % seed.len()]);
-                        (((i as u32).wrapping_mul(1_103_515_245).wrapping_add(s * 12_345)) >> 16) as u8
+                        (((i as u32)
+                            .wrapping_mul(1_103_515_245)
+                            .wrapping_add(s * 12_345))
+                            >> 16) as u8
                     })
                     .collect();
                 writer.write_image_data(&pixels).unwrap();
@@ -3117,20 +3395,38 @@ mod autosave_recovery_tests {
         };
 
         // r1: auto revision with unique asset A1 (will be pruned once >3 auto revisions exist).
-        let r1 = store.commit(&doc_with_image("Auto 1", "QUFBQUFBQUFBQUFB"), None, "m1").await.unwrap();
+        let r1 = store
+            .commit(&doc_with_image("Auto 1", "QUFBQUFBQUFBQUFB"), None, "m1")
+            .await
+            .unwrap();
         assert_eq!(r1.revision, 1);
 
         // r2: named milestone with asset M2 (MUST survive auto pruning!).
         let r2 = store
-            .create_milestone(&doc_with_image("Milestone 2", "TU1NTU1NTU1NTU1N"), Some(1), "m2", "Design v1.0", Some("Initial baseline"))
+            .create_milestone(
+                &doc_with_image("Milestone 2", "TU1NTU1NTU1NTU1N"),
+                Some(1),
+                "m2",
+                "Design v1.0",
+                Some("Initial baseline"),
+            )
             .await
             .unwrap();
         assert_eq!(r2.revision, 2);
 
         // r3, r4, r5: three newer auto revisions -> r1 must be pruned, r2 milestone retained, r3/r4/r5 retained!
-        let r3 = store.commit(&doc_with_image("Auto 3", "QTMzMzMzMzMzMzMz"), Some(2), "m3").await.unwrap();
-        let r4 = store.commit(&doc_with_image("Auto 4", "QTQ0NDQ0NDQ0NDQ0"), Some(3), "m4").await.unwrap();
-        let r5 = store.commit(&doc_with_image("Auto 5", "QTU1NTU1NTU1NTU1"), Some(4), "m5").await.unwrap();
+        let r3 = store
+            .commit(&doc_with_image("Auto 3", "QTMzMzMzMzMzMzMz"), Some(2), "m3")
+            .await
+            .unwrap();
+        let r4 = store
+            .commit(&doc_with_image("Auto 4", "QTQ0NDQ0NDQ0NDQ0"), Some(3), "m4")
+            .await
+            .unwrap();
+        let r5 = store
+            .commit(&doc_with_image("Auto 5", "QTU1NTU1NTU1NTU1"), Some(4), "m5")
+            .await
+            .unwrap();
         assert_eq!((r3.revision, r4.revision, r5.revision), (3, 4, 5));
 
         let listed = store.revisions(ID, None).await.unwrap();
@@ -3140,8 +3436,17 @@ mod autosave_recovery_tests {
             .iter()
             .map(|row| row["revision"].as_i64().unwrap())
             .collect();
-        assert_eq!(rev_nums, vec![5, 4, 3, 2], "r1 auto must be pruned while milestone r2 and newest 3 auto revisions remain");
-        let milestone_row = listed["revisions"].as_array().unwrap().iter().find(|r| r["revision"] == 2).unwrap();
+        assert_eq!(
+            rev_nums,
+            vec![5, 4, 3, 2],
+            "r1 auto must be pruned while milestone r2 and newest 3 auto revisions remain"
+        );
+        let milestone_row = listed["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["revision"] == 2)
+            .unwrap();
         assert_eq!(milestone_row["milestoneTitle"], "Design v1.0");
         assert_eq!(milestone_row["milestoneNote"], "Initial baseline");
         assert_eq!(milestone_row["isMilestone"], true);
@@ -3156,17 +3461,29 @@ mod autosave_recovery_tests {
             .fetch_one(&store.sqlite().await)
             .await
             .unwrap();
-        assert_eq!(asset_count, 4, "pruned r1's unreferenced asset should be reclaimed atomically");
+        assert_eq!(
+            asset_count, 4,
+            "pruned r1's unreferenced asset should be reclaimed atomically"
+        );
         let fk_check = sqlx::query("PRAGMA foreign_key_check")
             .fetch_optional(&store.sqlite().await)
             .await
             .unwrap();
-        assert!(fk_check.is_none(), "foreign_key_check must stay clean after pruning");
+        assert!(
+            fk_check.is_none(),
+            "foreign_key_check must stay clean after pruning"
+        );
 
         // Editing an existing revision's milestone label and enforcing milestone cap.
-        let labeled = store.label_revision(ID, 4, "Review Copy", Some("QA checked")).await.unwrap();
+        let labeled = store
+            .label_revision(ID, 4, "Review Copy", Some("QA checked"))
+            .await
+            .unwrap();
         assert_eq!(labeled["milestoneTitle"], "Review Copy");
-        let cap_err = store.label_revision(ID, 5, "Third Milestone", None).await.unwrap_err();
+        let cap_err = store
+            .label_revision(ID, 5, "Third Milestone", None)
+            .await
+            .unwrap_err();
         assert_eq!(cap_err.code, "WORKSPACE_MILESTONE_LIMIT");
 
         // Branching historical milestone r2 into a brand-new independent document.
@@ -3184,7 +3501,6 @@ mod autosave_recovery_tests {
         store.close().await;
         let _ = fs::remove_dir_all(&root);
     }
-
 }
 
 #[cfg(test)]

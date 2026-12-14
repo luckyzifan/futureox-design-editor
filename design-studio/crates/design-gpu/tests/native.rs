@@ -52,37 +52,57 @@ fn assert_parity(gpu: &mut NativeGpu, document: &str, options: &RenderOptions) {
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn overlapping_glass_reads_the_unpainted_prefix_on_the_device() {
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    let opts:RenderOptions=serde_json::from_value(json!({"pageId":"p","width":80,"height":60,
-        "rasterProfile":"figmaSubpixel","view":{"x":0.125,"y":0.375,"zoom":1}})).unwrap();
-    let glass=json!({"kind":"glass","color":"#000000","radius":3.,"glass":{
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":80,"height":60,
+        "rasterProfile":"figmaSubpixel","view":{"x":0.125,"y":0.375,"zoom":1}}))
+    .unwrap();
+    let glass = json!({"kind":"glass","color":"#000000","radius":3.,"glass":{
         "depth":4.,"refraction":0.7,"dispersion":0.5,"lightAngle":30.,"lightIntensity":0.8}});
-    let mut document=json!({"schemaVersion":5,"id":"d","name":"Optical prefix",
+    let mut document = json!({"schemaVersion":5,"id":"d","name":"Optical prefix",
         "colorManagement":{"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000},
         "pages":[{"id":"p","name":"p","children":["bg","stripe","rear","front"],"background":"#ffffff"}],
         "nodes":{"bg":{"id":"bg","kind":"rectangle","width":80,"height":60,"fills":[{"kind":"solid","color":"#74989b"}]},
             "stripe":rect("stripe",28.,5.,"#b23c31"),"rear":{"id":"rear","kind":"rectangle","width":36,"height":33,
               "transform":[1,0,0,1,8.25,8.5],"radii":[3,3,3,3],"effects":[glass]}}});
-    document["nodes"]["front"]=document["nodes"]["rear"].clone();
-    document["nodes"]["front"]["id"]=json!("front");document["nodes"]["front"]["transform"][4]=json!(20.25);
-    let mut raster=|d:&Value|{let mut e=Engine::new();e.load_document(&d.to_string()).unwrap();gpu.render(&e.compile_gpu(&opts).unwrap()).unwrap().rgba};
-    for painted in [false,true] {
-      if painted { document["nodes"]["rear"]["fills"]=json!([{"kind":"solid","color":"#c92360","opacity":0.3}]); }
-      for front in [glass.clone(),json!({"kind":"background-blur","radius":3.,"color":"#000000"})] {
-        document["nodes"]["front"]["effects"]=json!([front]);
-        let frame=raster(&document);
-        let mut ref_front=document.clone();ref_front["nodes"]["rear"]["effects"]=json!([]);
-        let clean=raster(&ref_front);
-        let mut ref_rear=document.clone();ref_rear["nodes"]["front"]["visible"]=json!(false);
-        let rear=raster(&ref_rear);
-        let mut signal=false;
-        for y in 14..36 {for x in 0..52 {
-            let range=(y*80+x)*4..(y*80+x+1)*4;
-            if x<18 {assert_eq!(frame[range.clone()],rear[range.clone()]);signal|=frame[range.clone()]!=clean[range];}
-            else if x>=25 {assert_eq!(frame[range.clone()],clean[range]);}
-        }}
-        assert!(signal);
-      }
+    document["nodes"]["front"] = document["nodes"]["rear"].clone();
+    document["nodes"]["front"]["id"] = json!("front");
+    document["nodes"]["front"]["transform"][4] = json!(20.25);
+    let mut raster = |d: &Value| {
+        let mut e = Engine::new();
+        e.load_document(&d.to_string()).unwrap();
+        gpu.render(&e.compile_gpu(&opts).unwrap()).unwrap().rgba
+    };
+    for painted in [false, true] {
+        if painted {
+            document["nodes"]["rear"]["fills"] =
+                json!([{"kind":"solid","color":"#c92360","opacity":0.3}]);
+        }
+        for front in [
+            glass.clone(),
+            json!({"kind":"background-blur","radius":3.,"color":"#000000"}),
+        ] {
+            document["nodes"]["front"]["effects"] = json!([front]);
+            let frame = raster(&document);
+            let mut ref_front = document.clone();
+            ref_front["nodes"]["rear"]["effects"] = json!([]);
+            let clean = raster(&ref_front);
+            let mut ref_rear = document.clone();
+            ref_rear["nodes"]["front"]["visible"] = json!(false);
+            let rear = raster(&ref_rear);
+            let mut signal = false;
+            for y in 14..36 {
+                for x in 0..52 {
+                    let range = (y * 80 + x) * 4..(y * 80 + x + 1) * 4;
+                    if x < 18 {
+                        assert_eq!(frame[range.clone()], rear[range.clone()]);
+                        signal |= frame[range.clone()] != clean[range];
+                    } else if x >= 25 {
+                        assert_eq!(frame[range.clone()], clean[range]);
+                    }
+                }
+            }
+            assert!(signal);
+        }
     }
 }
 #[tokio::test]
@@ -91,7 +111,8 @@ async fn consecutive_shadows_use_the_pre_shadow_shape() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let first = json!({"kind":"shadow","color":"#ef2020","radius":0,"x":16,"y":0,"opacity":0.65});
     let second = json!({"kind":"shadow","color":"#008a36","radius":0,"x":0,"y":16,"opacity":0.8});
-    let inner = json!({"kind":"inner-shadow","color":"#2244ff","radius":0,"x":0,"y":3,"opacity":0.8});
+    let inner =
+        json!({"kind":"inner-shadow","color":"#2244ff","radius":0,"x":0,"y":3,"opacity":0.8});
     let blur = json!({"kind":"blur","color":"#000000","radius":0});
     let mut knockout = [first.clone(), second.clone()];
     for effect in &mut knockout {
@@ -104,19 +125,23 @@ async fn consecutive_shadows_use_the_pre_shadow_shape() {
         ("knockout", json!(knockout), 0.5, false),
     ];
     for (name, effects, opacity, new_chain) in cases {
-        let document = doc(json!({"r":{
-            "id":"r","kind":"rectangle","width":12,"height":12,
-            "transform":[1,0,0,1,20,12],
-            "fills":[{"kind":"solid","color":"#25334b","opacity":opacity}],
-            "effects":effects
-        }}), json!(["r"]));
+        let document = doc(
+            json!({"r":{
+                "id":"r","kind":"rectangle","width":12,"height":12,
+                "transform":[1,0,0,1,20,12],
+                "fills":[{"kind":"solid","color":"#25334b","opacity":opacity}],
+                "effects":effects
+            }}),
+            json!(["r"]),
+        );
         let mut engine = Engine::new();
         engine.load_document(&document).unwrap();
         for profile in ["analytic", "figmaSubpixel", "figma", "figmaSoftware"] {
             let options: RenderOptions = serde_json::from_value(json!({
                 "pageId":"p","width":64,"height":56,"transparent":true,"rasterProfile":profile,
                 "view":{"x":0,"y":0,"zoom":1}
-            })).unwrap();
+            }))
+            .unwrap();
             let cpu = engine.render(&options).unwrap();
             let scene = engine.compile_gpu(&options).unwrap();
             if name == "knockout" {
@@ -128,7 +153,11 @@ async fn consecutive_shadows_use_the_pre_shadow_shape() {
             assert!(native.draw_calls > 0);
             assert!(native.rgba == cpu, "{name} shadows differ in {profile}");
             let diagonal_alpha = cpu[(32 * 64 + 40) * 4 + 3];
-            assert_eq!(diagonal_alpha > 0, new_chain, "{name} diagonal in {profile}");
+            assert_eq!(
+                diagonal_alpha > 0,
+                new_chain,
+                "{name} diagonal in {profile}"
+            );
             let first_shadow = (17 * 64 + 42) * 4;
             assert!(cpu[first_shadow] > 200 && cpu[first_shadow + 2] < 40);
         }
@@ -177,18 +206,23 @@ async fn sketch_color_controls_preserve_alpha_and_match_cpu_pixels() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     for space in [None, Some("srgb"), Some("display-p3")] {
         for background in [false, true] {
-            let mut controls=json!({"brightness":0.2,"contrast":1.4,"saturation":0.8,"hue":0.7});
-            if let Some(space)=space {controls["space"]=json!(space);}
-            let mut a=rect("a",8.,8.,"#3366b3");
-            let mut b=rect("b",14.25,15.5,"color(srgb 1 0 0 / 0.5)");
-            if background { b["fills"]=json!([]); }
-            b["effects"]=json!([{"kind":if background {"background-blur"} else {"color-controls"},
+            let mut controls = json!({"brightness":0.2,"contrast":1.4,"saturation":0.8,"hue":0.7});
+            if let Some(space) = space {
+                controls["space"] = json!(space);
+            }
+            let mut a = rect("a", 8., 8., "#3366b3");
+            let mut b = rect("b", 14.25, 15.5, "color(srgb 1 0 0 / 0.5)");
+            if background {
+                b["fills"] = json!([]);
+            }
+            b["effects"] = json!([{"kind":if background {"background-blur"} else {"color-controls"},
                 "radius":0.,"color":"#000000","colorControls":controls}]);
-            a["width"]=json!(70.);a["height"]=json!(60.);
-            let document=json!({"schemaVersion":17,"id":"controls","name":"controls",
+            a["width"] = json!(70.);
+            a["height"] = json!(60.);
+            let document = json!({"schemaVersion":17,"id":"controls","name":"controls",
                 "colorManagement":{"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000},
                 "pages":[{"id":"p","name":"P","background":"#ffffff","children":["a","b"]}],"nodes":{"a":a,"b":b}});
-            assert_parity(&mut gpu,&document.to_string(),&options());
+            assert_parity(&mut gpu, &document.to_string(), &options());
         }
     }
 }
@@ -196,57 +230,111 @@ async fn sketch_color_controls_preserve_alpha_and_match_cpu_pixels() {
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn spatial_sigma_filters_match_cpu_and_keep_direction() {
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    for managed in [false,true] { for (kind,angle) in [("gaussian-blur",0.),("motion-blur",0.),("motion-blur",37.5), ("motion-blur",90.)] {
-        let mut n=rect("n",24.25,20.5,"#3366b3");n["width"]=json!(12.);n["height"]=json!(16.);
-        n["effects"]=json!([{"kind":kind,"radius":3.25,"motionAngle":angle,"color":"#000000"}]);
-        let mut d:Value=serde_json::from_str(&doc(json!({"n":n}),json!(["n"]))).unwrap();d["schemaVersion"]=json!(18);
-        if managed {d["colorManagement"]=json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});}
-        println!("spatial {kind} angle={angle} managed={managed}");
-        assert_parity(&mut gpu,&d.to_string(),&options());
-    }}
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    for managed in [false, true] {
+        for (kind, angle) in [
+            ("gaussian-blur", 0.),
+            ("motion-blur", 0.),
+            ("motion-blur", 37.5),
+            ("motion-blur", 90.),
+        ] {
+            let mut n = rect("n", 24.25, 20.5, "#3366b3");
+            n["width"] = json!(12.);
+            n["height"] = json!(16.);
+            n["effects"] =
+                json!([{"kind":kind,"radius":3.25,"motionAngle":angle,"color":"#000000"}]);
+            let mut d: Value = serde_json::from_str(&doc(json!({"n":n}), json!(["n"]))).unwrap();
+            d["schemaVersion"] = json!(18);
+            if managed {
+                d["colorManagement"] = json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
+            }
+            println!("spatial {kind} angle={angle} managed={managed}");
+            assert_parity(&mut gpu, &d.to_string(), &options());
+        }
+    }
 }
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn zoom_blur_matches_cpu_for_focal_points_affine_and_hdr() {
-    let started=std::time::Instant::now();
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    println!("zoom device init ms={}",started.elapsed().as_millis());
-    for managed in [false,true] {for center in [[0.5,0.5],[0.25,0.75]] {
-        let mut n=rect("n",24.25,20.5,if managed {"color(srgb 2 -0.25 0.5 / 0.5)"} else {"#3366b3"});
-        n["width"]=json!(12.);n["height"]=json!(16.);n["transform"]=json!([0.8,0.6,-0.3,0.4,24.25,20.5]);
-        n["effects"]=json!([{"kind":"zoom-blur","radius":0,"color":"#000000","zoomBlur":{"amount":20,"center":center}}]);
-        let mut d:Value=serde_json::from_str(&doc(json!({"n":n}),json!(["n"]))).unwrap();d["schemaVersion"]=json!(19);
-        if managed {d["colorManagement"]=json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});}
-        let started=std::time::Instant::now();
-        assert_parity(&mut gpu,&d.to_string(),&options());
-        println!("zoom RGBA managed={managed} center={center:?} ms={}",started.elapsed().as_millis());
-        if managed {
-            let mut engine=Engine::new();engine.load_document(&d.to_string()).unwrap();let scene=engine.compile_gpu(&options()).unwrap();
-            let cpu=engine.render_linear(&options()).unwrap();let actual=gpu.render(&scene).unwrap().linear.unwrap();
-            let expected:Vec<f32>=cpu.iter().flat_map(|p|p.0).collect();
-            assert!(actual.iter().any(|v|*v<0.)&&actual.iter().any(|v|*v>1.));
-            assert_eq!(actual.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),expected.iter().map(|v|v.to_bits()).collect::<Vec<_>>());
+    let started = std::time::Instant::now();
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    println!("zoom device init ms={}", started.elapsed().as_millis());
+    for managed in [false, true] {
+        for center in [[0.5, 0.5], [0.25, 0.75]] {
+            let mut n = rect(
+                "n",
+                24.25,
+                20.5,
+                if managed {
+                    "color(srgb 2 -0.25 0.5 / 0.5)"
+                } else {
+                    "#3366b3"
+                },
+            );
+            n["width"] = json!(12.);
+            n["height"] = json!(16.);
+            n["transform"] = json!([0.8, 0.6, -0.3, 0.4, 24.25, 20.5]);
+            n["effects"] = json!([{"kind":"zoom-blur","radius":0,"color":"#000000","zoomBlur":{"amount":20,"center":center}}]);
+            let mut d: Value = serde_json::from_str(&doc(json!({"n":n}), json!(["n"]))).unwrap();
+            d["schemaVersion"] = json!(19);
+            if managed {
+                d["colorManagement"] = json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
+            }
+            let started = std::time::Instant::now();
+            assert_parity(&mut gpu, &d.to_string(), &options());
+            println!(
+                "zoom RGBA managed={managed} center={center:?} ms={}",
+                started.elapsed().as_millis()
+            );
+            if managed {
+                let mut engine = Engine::new();
+                engine.load_document(&d.to_string()).unwrap();
+                let scene = engine.compile_gpu(&options()).unwrap();
+                let cpu = engine.render_linear(&options()).unwrap();
+                let actual = gpu.render(&scene).unwrap().linear.unwrap();
+                let expected: Vec<f32> = cpu.iter().flat_map(|p| p.0).collect();
+                assert!(actual.iter().any(|v| *v < 0.) && actual.iter().any(|v| *v > 1.));
+                assert_eq!(
+                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                );
+            }
         }
-    }}
+    }
 }
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn spatial_filters_preserve_hdr_linear_under_affine_transform() {
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    for (kind,angle) in [("gaussian-blur",0.),("motion-blur",0.),("motion-blur",37.5),("motion-blur",90.)] {
-        let mut n=rect("n",24.25,20.5,"color(srgb 2 -0.25 0.5 / 0.5)");
-        n["width"]=json!(12.);n["height"]=json!(16.);n["transform"]=json!([0.8,0.6,-0.3,0.4,24.25,20.5]);
-        n["effects"]=json!([{"kind":kind,"radius":3.25,"motionAngle":angle,"color":"#000000"}]);
-        let mut d:Value=serde_json::from_str(&doc(json!({"n":n}),json!(["n"]))).unwrap();d["schemaVersion"]=json!(18);
-        d["colorManagement"]=json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
-        let mut engine=Engine::new();engine.load_document(&d.to_string()).unwrap();
-        let scene=engine.compile_gpu(&options()).unwrap();let cpu=engine.render_linear(&options()).unwrap();
-        let native=gpu.render(&scene).unwrap().linear.unwrap();let expected:Vec<f32>=cpu.iter().flat_map(|p|p.0).collect();
-        assert!(native.iter().any(|v|*v<0.) && native.iter().any(|v|*v>1.));
-        assert_eq!(native.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),expected.iter().map(|v|v.to_bits()).collect::<Vec<_>>(),"{kind} {angle}");
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    for (kind, angle) in [
+        ("gaussian-blur", 0.),
+        ("motion-blur", 0.),
+        ("motion-blur", 37.5),
+        ("motion-blur", 90.),
+    ] {
+        let mut n = rect("n", 24.25, 20.5, "color(srgb 2 -0.25 0.5 / 0.5)");
+        n["width"] = json!(12.);
+        n["height"] = json!(16.);
+        n["transform"] = json!([0.8, 0.6, -0.3, 0.4, 24.25, 20.5]);
+        n["effects"] = json!([{"kind":kind,"radius":3.25,"motionAngle":angle,"color":"#000000"}]);
+        let mut d: Value = serde_json::from_str(&doc(json!({"n":n}), json!(["n"]))).unwrap();
+        d["schemaVersion"] = json!(18);
+        d["colorManagement"] =
+            json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
+        let mut engine = Engine::new();
+        engine.load_document(&d.to_string()).unwrap();
+        let scene = engine.compile_gpu(&options()).unwrap();
+        let cpu = engine.render_linear(&options()).unwrap();
+        let native = gpu.render(&scene).unwrap().linear.unwrap();
+        let expected: Vec<f32> = cpu.iter().flat_map(|p| p.0).collect();
+        assert!(native.iter().any(|v| *v < 0.) && native.iter().any(|v| *v > 1.));
+        assert_eq!(
+            native.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{kind} {angle}"
+        );
     }
 }
 
@@ -865,9 +953,13 @@ async fn shared_precision_corpus_is_byte_exact() {
         std::env::var("DESIGN_PARITY_PROFILES").unwrap_or_else(|_| "figma,figmaSubpixel".into());
     // Diagnostic subset: index list from the previous run. Unset keeps the full gate.
     let rows = corpus["cases"].as_array().unwrap();
-    let requested = std::env::var_os("DESIGN_PARITY_CASES")
-        .map(|value| value.into_string().expect("DESIGN_PARITY_CASES must be UTF-8"));
-    let cases = parity_cases(requested.as_deref(), rows.len()).expect("invalid DESIGN_PARITY_CASES");
+    let requested = std::env::var_os("DESIGN_PARITY_CASES").map(|value| {
+        value
+            .into_string()
+            .expect("DESIGN_PARITY_CASES must be UTF-8")
+    });
+    let cases =
+        parity_cases(requested.as_deref(), rows.len()).expect("invalid DESIGN_PARITY_CASES");
     for profile in profiles.split(',') {
         for &index in &cases {
             let row = &rows[index];
@@ -1269,10 +1361,13 @@ async fn sketch_117_partitioned_cache_repaints_after_bitmap_edit() {
     use sha2::{Digest, Sha256};
     use std::path::Path;
 
-    let source = std::env::var_os("FUTUREOX_TEST_117_SKETCH").expect("provide the original Sketch file");
+    let source =
+        std::env::var_os("FUTUREOX_TEST_117_SKETCH").expect("provide the original Sketch file");
     let bytes = std::fs::read(source).unwrap();
     let fixture_digest: String = Sha256::digest(&bytes)
-        .iter().map(|byte| format!("{byte:02x}")).collect();
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     assert_eq!(
         fixture_digest,
         "d494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70"
@@ -1283,33 +1378,59 @@ async fn sketch_117_partitioned_cache_repaints_after_bitmap_edit() {
     let font = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf");
     engine.load_font(&std::fs::read(font).unwrap()).unwrap();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-    let options = engine.parse_options(json!({
-        "pageId": doc.pages[0].id, "width": 1922, "height": 1080,
-        "view": {"x": 410, "y": -358, "zoom": 1}, "rasterProfile": "analytic"
-    })).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let options = engine
+        .parse_options(json!({
+            "pageId": doc.pages[0].id, "width": 1922, "height": 1080,
+            "view": {"x": 410, "y": -358, "zoom": 1}, "rasterProfile": "analytic"
+        }))
+        .unwrap();
     let mut gpu = NativeGpu::new(Backends::METAL).await.unwrap();
     let mut cache = TileCache::new();
 
     let cold = cache.render(&mut gpu, &mut engine, &options).unwrap();
-    assert_eq!((cache.stats.full_frames, cache.stats.tiles_rendered), (0, 12));
+    assert_eq!(
+        (cache.stats.full_frames, cache.stats.tiles_rendered),
+        (0, 12)
+    );
     let warm = cache.render(&mut gpu, &mut engine, &options).unwrap();
-    assert_eq!((cache.stats.tiles_rendered, cache.stats.tiles_cached), (0, 12));
-    assert!(cold.rgba == warm.rgba, "warm Metal frame diverged from its cold seed");
+    assert_eq!(
+        (cache.stats.tiles_rendered, cache.stats.tiles_cached),
+        (0, 12)
+    );
+    assert!(
+        cold.rgba == warm.rgba,
+        "warm Metal frame diverged from its cold seed"
+    );
 
     let id = "46A2E289-A22C-4F75-9CAA-9B4DBEC928B7";
     let mut bitmap = doc.nodes[id].clone();
     assert_eq!(bitmap.name, "image.png");
     bitmap.opacity = 0.875;
-    engine.apply_document_patch(&DocumentPatch {
-        nodes: [(id.to_owned(), Some(bitmap))].into(),
-        fields: Default::default(),
-    }).unwrap();
+    engine
+        .apply_document_patch(&DocumentPatch {
+            nodes: [(id.to_owned(), Some(bitmap))].into(),
+            fields: Default::default(),
+        })
+        .unwrap();
     let edited = cache.render(&mut gpu, &mut engine, &options).unwrap();
-    assert_eq!((cache.stats.tiles_rendered, cache.stats.tiles_cached), (12, 0));
-    assert!(edited.rgba != cold.rgba, "the actual bitmap edit left the old frame on screen");
-    let fresh = TileCache::new().render(&mut gpu, &mut engine, &options).unwrap();
-    assert!(edited.rgba == fresh.rgba, "the edited cache differs from a fresh Metal frame");
+    assert_eq!(
+        (cache.stats.tiles_rendered, cache.stats.tiles_cached),
+        (12, 0)
+    );
+    assert!(
+        edited.rgba != cold.rgba,
+        "the actual bitmap edit left the old frame on screen"
+    );
+    let fresh = TileCache::new()
+        .render(&mut gpu, &mut engine, &options)
+        .unwrap();
+    assert!(
+        edited.rgba == fresh.rgba,
+        "the edited cache differs from a fresh Metal frame"
+    );
 }
 
 #[tokio::test]
@@ -1598,7 +1719,8 @@ async fn progressive_background_blur_matches_the_cpu_on_the_device() {
     let options: RenderOptions = serde_json::from_value(json!({
         "pageId": "p", "width": 64, "height": 32, "transparent": true, "rasterProfile": "figma",
         "view": {"x": 0, "y": 0, "zoom": 1}
-    })).unwrap();
+    }))
+    .unwrap();
     assert_parity(&mut gpu, &document.to_string(), &options);
     for profile in ["analytic", "figma"] {
         let mut profiled = document.clone();
@@ -1608,9 +1730,19 @@ async fn progressive_background_blur_matches_the_cpu_on_the_device() {
         let mut engine = Engine::new();
         engine.load_document(&profiled.to_string()).unwrap();
         let cpu = engine.render(&profile_options).unwrap();
-        let native = gpu.render(&engine.compile_gpu(&profile_options).unwrap()).unwrap();
-        let worst = cpu.iter().zip(&native.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-        assert!(worst <= 1, "{profile} progressive backdrop GPU differed from CPU by {worst}");
+        let native = gpu
+            .render(&engine.compile_gpu(&profile_options).unwrap())
+            .unwrap();
+        let worst = cpu
+            .iter()
+            .zip(&native.rgba)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            worst <= 1,
+            "{profile} progressive backdrop GPU differed from CPU by {worst}"
+        );
 
         let angle = 20_f64.to_radians();
         let (c, s) = (angle.cos(), angle.sin());
@@ -1621,42 +1753,71 @@ async fn progressive_background_blur_matches_the_cpu_on_the_device() {
             "transform": [1, 0, 0, 1, 14, 4], "blend": "pass-through", "clip": true, "fills": [], "children": ["lens"]
         });
         rotated["pages"][0]["children"] = json!([
-            "stripe0", "stripe1", "stripe2", "stripe3", "stripe4", "stripe5", "stripe6", "stripe7", "clip_frame"
+            "stripe0",
+            "stripe1",
+            "stripe2",
+            "stripe3",
+            "stripe4",
+            "stripe5",
+            "stripe6",
+            "stripe7",
+            "clip_frame"
         ]);
         rotated["nodes"]["lens"]["transform"] = json!([c, s, -s, c, -4.0, -2.0]);
         engine.load_document(&rotated.to_string()).unwrap();
         let cpu_rot = engine.render(&profile_options).unwrap();
-        let gpu_rot = gpu.render(&engine.compile_gpu(&profile_options).unwrap()).unwrap();
-        let rot_worst = cpu_rot.iter().zip(&gpu_rot.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-        assert!(rot_worst <= 1, "{profile} clipped rotated progressive backdrop GPU differed from CPU by {rot_worst}");
+        let gpu_rot = gpu
+            .render(&engine.compile_gpu(&profile_options).unwrap())
+            .unwrap();
+        let rot_worst = cpu_rot
+            .iter()
+            .zip(&gpu_rot.rgba)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            rot_worst <= 1,
+            "{profile} clipped rotated progressive backdrop GPU differed from CPU by {rot_worst}"
+        );
     }
     let mut uniform = document.clone();
-    uniform["nodes"]["lens"]["effects"][0].as_object_mut().unwrap().remove("gradientBlur");
+    uniform["nodes"]["lens"]["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("gradientBlur");
     uniform["nodes"]["lens"]["effects"][0]["radius"] = json!(6);
     let mut engine = Engine::new();
     engine.load_document(&uniform.to_string()).unwrap();
     let flat = engine.render(&options).unwrap();
     engine.load_document(&document.to_string()).unwrap();
-    assert_ne!(engine.render(&options).unwrap(), flat, "the two ends must change the backdrop");
+    assert_ne!(
+        engine.render(&options).unwrap(),
+        flat,
+        "the two ends must change the backdrop"
+    );
 }
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn zoom_cropped_gpu_retains_remote_source_pixels() {
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    let document=json!({"schemaVersion":19,"id":"z","name":"crop","pages":[{"id":"p","name":"p","children":["n"],"background":"#ffffff"}],
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let document = json!({"schemaVersion":19,"id":"z","name":"crop","pages":[{"id":"p","name":"p","children":["n"],"background":"#ffffff"}],
         "nodes":{"n":{"id":"n","kind":"rectangle","width":1000,"height":100,"fills":[{"kind":"solid","color":"#3366b3"}],"effects":[{"kind":"zoom-blur","radius":0,"color":"#000000","zoomBlur":{"amount":20,"center":[0.5,0.5]}}]}}});
-    let mut engine=Engine::new();engine.load_document(&document.to_string()).unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&document.to_string()).unwrap();
     let options:RenderOptions=serde_json::from_value(json!({"pageId":"p","width":32,"height":32,"transparent":true,"rasterProfile":"figma","view":{"x":-850,"y":-30,"zoom":1}})).unwrap();
-    let scene=engine.compile_gpu(&options).unwrap();let cpu=engine.render(&options).unwrap();let native=gpu.render(&scene).unwrap();
-    assert_eq!(cpu,native.rgba);assert!(native.rgba.chunks_exact(4).all(|p|p[3]==255));
+    let scene = engine.compile_gpu(&options).unwrap();
+    let cpu = engine.render(&options).unwrap();
+    let native = gpu.render(&scene).unwrap();
+    assert_eq!(cpu, native.rgba);
+    assert!(native.rgba.chunks_exact(4).all(|p| p[3] == 255));
 }
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn outline_mask_geometry_matches_cpu_on_real_gpu() {
-    let mut gpu=NativeGpu::new(Backends::PRIMARY).await.unwrap();
-    for (fill,stroke) in [(true,false),(false,true),(true,true)] {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    for (fill, stroke) in [(true, false), (false, true), (true, true)] {
         let d=json!({"schemaVersion":4,"id":"d","name":"outline","pages":[{"id":"p","name":"p","children":["g"],"background":"#ffffff"}],"nodes":{
             "g":{"id":"g","kind":"group","width":97,"height":73,"children":["m","c"]},
             "m":{"id":"m","kind":"ellipse","mask":true,"maskType":"outline","width":35,"height":35,"transform":[1,0,0,1,12.25,12.375],"opacity":0.2,
@@ -1665,12 +1826,14 @@ async fn outline_mask_geometry_matches_cpu_on_real_gpu() {
                 "effects":[{"kind":"blur","radius":5,"color":"#000000","opacity":1}]},
             "c":{"id":"c","kind":"rectangle","width":97,"height":73,"fills":[{"kind":"solid","color":"#ff0000"}]}
         }}).to_string();
-        assert_parity(&mut gpu,&d,&options());
-        let mut container:Value=serde_json::from_str(&d).unwrap();
-        let mut leaf=container["nodes"]["m"].clone();leaf["id"]=json!("leaf");leaf["mask"]=json!(false);
-        container["nodes"]["leaf"]=leaf;
-        container["nodes"]["m"]=json!({"id":"m","kind":"frame","mask":true,"maskType":"outline","clip":true,"width":97,"height":73,"children":["leaf"]});
-        assert_parity(&mut gpu,&container.to_string(),&options());
+        assert_parity(&mut gpu, &d, &options());
+        let mut container: Value = serde_json::from_str(&d).unwrap();
+        let mut leaf = container["nodes"]["m"].clone();
+        leaf["id"] = json!("leaf");
+        leaf["mask"] = json!(false);
+        container["nodes"]["leaf"] = leaf;
+        container["nodes"]["m"] = json!({"id":"m","kind":"frame","mask":true,"maskType":"outline","clip":true,"width":97,"height":73,"children":["leaf"]});
+        assert_parity(&mut gpu, &container.to_string(), &options());
     }
 }
 
@@ -1700,7 +1863,8 @@ async fn isolating_gradient_group_opacity_matches_cpu_on_real_gpu() {
     let options: RenderOptions = serde_json::from_value(json!({
         "pageId": "p", "width": 282, "height": 270, "transparent": false,
         "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
-    })).unwrap();
+    }))
+    .unwrap();
     assert_parity(&mut gpu, &document, &options);
 }
 
@@ -1745,7 +1909,8 @@ async fn sketch_group_tint_matches_cpu_on_real_gpu() {
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId": "p", "width": 144, "height": 64, "transparent": true,
             "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_parity(&mut gpu, &document, &options);
     }
 }
@@ -1763,8 +1928,7 @@ async fn figma_crop_shadow_behind_noise_and_effect_blends_match_cpu_on_real_gpu(
         let mut writer = encoder.write_header().unwrap();
         writer
             .write_image_data(&[
-                255, 0, 0, 255, 0, 255, 0, 255,
-                0, 0, 255, 255, 255, 255, 0, 255,
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
             ])
             .unwrap();
     }
@@ -1838,12 +2002,18 @@ async fn figma_crop_shadow_behind_noise_and_effect_blends_match_cpu_on_real_gpu(
     let opts: RenderOptions = serde_json::from_value(json!({
         "pageId": "p", "width": 176, "height": 112, "transparent": false,
         "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
-    })).unwrap();
+    }))
+    .unwrap();
     let mut engine = Engine::new();
     engine.load_document(&document.to_string()).unwrap();
     let cpu = engine.render(&opts).unwrap();
     let gpu_out = gpu.render(&engine.compile_gpu(&opts).unwrap()).unwrap();
-    let worst = cpu.iter().zip(&gpu_out.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    let worst = cpu
+        .iter()
+        .zip(&gpu_out.rgba)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
     assert!(worst <= 2, "GPU vs CPU max channel diff was {worst}");
 }
 
@@ -1869,8 +2039,7 @@ fn serve_pan_document(managed: bool) -> String {
             if i % 2 == 0 { "#4477dd" } else { "#cc8844" },
         );
         if i % 7 == 0 {
-            node["effects"] =
-                json!([{"kind":"shadow","color":"#000000","radius":9.5,"x":5.25,"y":4.5,"opacity":0.55}]);
+            node["effects"] = json!([{"kind":"shadow","color":"#000000","radius":9.5,"x":5.25,"y":4.5,"opacity":0.55}]);
         }
         nodes.insert(id.clone(), node);
         roots.push(id);
@@ -1999,15 +2168,28 @@ fn assert_serve_matches_full(
         (None, None) => {}
         (Some(a), Some(b)) => {
             assert_eq!(a.len(), b.len(), "{label}: linear length");
-            let differing = a.iter().zip(b).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+            let differing = a
+                .iter()
+                .zip(b)
+                .filter(|(x, y)| x.to_bits() != y.to_bits())
+                .count();
             assert_eq!(differing, 0, "{label}: linear words differ");
         }
         _ => panic!("{label}: linear payload presence differs from the full render"),
     }
     if served.route == DesktopRoute::PanShift {
-        assert_eq!(cache.stats.scene_compiles, 0, "{label}: a pan frame compiled a scene");
-        assert_eq!(cache.stats.scene_reuses, 0, "{label}: a pan frame reported a replay");
-        assert!(cache.stats.tiles_rendered > 0, "{label}: pan frame repainted nothing");
+        assert_eq!(
+            cache.stats.scene_compiles, 0,
+            "{label}: a pan frame compiled a scene"
+        );
+        assert_eq!(
+            cache.stats.scene_reuses, 0,
+            "{label}: a pan frame reported a replay"
+        );
+        assert!(
+            cache.stats.tiles_rendered > 0,
+            "{label}: pan frame repainted nothing"
+        );
         assert!(
             cache.stats.tiles_rendered < cache.stats.tiles_total,
             "{label}: pan frame repainted every tile"
@@ -2083,11 +2265,25 @@ async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
             DesktopRoute::PanShift
         };
         let label = format!("figmaSubpixel step {index} (+{dx},+{dy})");
-        let served = assert_serve_matches_full(&mut cache, &mut gpu, &mut engine, &options, Some(expect), &label);
+        let served = assert_serve_matches_full(
+            &mut cache,
+            &mut gpu,
+            &mut engine,
+            &options,
+            Some(expect),
+            &label,
+        );
         if index > 0 {
             assert_eq!(cache.stats.scene_compiles, 0, "{label}: scene compiles");
-            assert_eq!(served.from_tiles, expect != DesktopRoute::Present, "{label}: tile lane");
-            assert!(cache.stats.tiles_rendered < cache.stats.tiles_total, "{label}: tiles served from cache");
+            assert_eq!(
+                served.from_tiles,
+                expect != DesktopRoute::Present,
+                "{label}: tile lane"
+            );
+            assert!(
+                cache.stats.tiles_rendered < cache.stats.tiles_total,
+                "{label}: tiles served from cache"
+            );
             // The counter must equal the tiles covering the exposed band plus
             // halo, computed from the public repaint helper.
             let halo = engine
@@ -2095,14 +2291,25 @@ async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
                 .unwrap()
                 .expect("pan halo");
             let rects = futureox_design_kernel::renderer::pan_repaint_rects(
-                options.width, options.height, step_dx, step_dy, halo,
+                options.width,
+                options.height,
+                step_dx,
+                step_dy,
+                halo,
             );
             let expected = repaint_tile_count(options.width, options.height, &rects);
-            assert_eq!(cache.stats.tiles_rendered, expected, "{label}: tiles rendered vs exposed+halo");
+            assert_eq!(
+                cache.stats.tiles_rendered, expected,
+                "{label}: tiles rendered vs exposed+halo"
+            );
             pans += 1;
         }
     }
-    assert_eq!(pans, steps.len() - 1, "the sequence must have exercised the pan lane");
+    assert_eq!(
+        pans,
+        steps.len() - 1,
+        "the sequence must have exercised the pan lane"
+    );
 
     // The analytic SDR profile is the other direct-viewport profile; pans must
     // reuse there too, and the first analytic frame falls back (profile
@@ -2145,7 +2352,10 @@ async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
         Some(DesktopRoute::Replay),
         "identical camera replay",
     );
-    assert_eq!(analytic_cache.stats.scene_reuses, 1, "identical camera must replay");
+    assert_eq!(
+        analytic_cache.stats.scene_reuses, 1,
+        "identical camera must replay"
+    );
 
     // Fractional camera moves and zoom changes fall back to the full path and
     // stay byte-identical.
@@ -2177,7 +2387,10 @@ async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
     // Host opt-out: every frame takes the ordinary prepared draw and still
     // matches the full render byte for byte.
     let mut opt_out = TileCache::new();
-    for (index, (dx, dy)) in [(0i32, 0i32), (32, 0), (64, 16), (96, 16)].into_iter().enumerate() {
+    for (index, (dx, dy)) in [(0i32, 0i32), (32, 0), (64, 16), (96, 16)]
+        .into_iter()
+        .enumerate()
+    {
         let mut options = base.clone();
         options.view.x = base_x + f64::from(dx);
         options.view.y = base_y + f64::from(dy);
@@ -2188,7 +2401,10 @@ async fn desktop_serve_integer_pan_reuse_matches_full_render_byte_for_byte() {
         assert_eq!(served.route, DesktopRoute::Present, "{label}: opt-out lane");
         let full = gpu.render(&engine.compile_gpu(&options).unwrap()).unwrap();
         assert_eq!(served.frame.rgba, full.rgba, "{label}: opt-out bytes");
-        assert_eq!(opt_out.stats.scene_compiles, 1, "{label}: opt-out must compile");
+        assert_eq!(
+            opt_out.stats.scene_compiles, 1,
+            "{label}: opt-out must compile"
+        );
     }
 }
 
@@ -2230,8 +2446,14 @@ async fn desktop_serve_color_managed_frames_stay_on_the_full_path() {
             Some(DesktopRoute::Present),
             &label,
         );
-        assert!(served.frame.linear.is_some(), "{label}: managed frames keep linear samples");
-        assert_eq!(cache.stats.scene_compiles, 1, "{label}: managed fallback must compile");
+        assert!(
+            served.frame.linear.is_some(),
+            "{label}: managed frames keep linear samples"
+        );
+        assert_eq!(
+            cache.stats.scene_compiles, 1,
+            "{label}: managed fallback must compile"
+        );
     }
 }
 
@@ -2259,7 +2481,8 @@ async fn geometric_shadow_knockout_matches_cpu_for_clipped_translucent_frames() 
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId": "p", "width": 97, "height": 73, "transparent": true,
             "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_parity(&mut gpu, &document, &options);
     }
 
@@ -2290,7 +2513,8 @@ async fn geometric_shadow_knockout_matches_cpu_for_clipped_translucent_frames() 
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId": "p", "width": 113, "height": 89, "transparent": true,
             "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_parity(&mut gpu, &rotated, &options);
     }
 }
@@ -2335,7 +2559,8 @@ async fn image_adjust_bakes_into_native_texture_uploads() {
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId": "p", "width": 97, "height": 73, "transparent": true,
             "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_parity(&mut gpu, &document, &options);
     }
 }

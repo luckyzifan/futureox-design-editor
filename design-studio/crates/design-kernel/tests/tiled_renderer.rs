@@ -1,16 +1,15 @@
-
 use futureox_design_kernel::render_instruction::{
     ColorSpaceId, InstructionOptions, RenderInstruction,
 };
 use futureox_design_kernel::render_telemetry::RenderingTelemetry;
+use futureox_design_kernel::tile_stack::{TILE_SIZE, exact_bucket_scale};
 use futureox_design_kernel::tiled_renderer::{
     PresentDecision, RenderFeatureFlags, TileRasterSource, TileRasterizer, TiledRenderer,
     UpdateStatus,
 };
-use futureox_design_kernel::tile_stack::{exact_bucket_scale, TILE_SIZE};
 use futureox_design_kernel::{Engine, RenderOptions, View};
-use std::sync::Arc;
 use serde_json::json;
+use std::sync::Arc;
 
 fn doc() -> String {
     json!({
@@ -131,7 +130,15 @@ fn equal_instruction_rasterises_nothing() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 1024);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        1024,
+    );
     let first = instruction(&source.engine, [0., 0., 1024., 1024.], 1.);
     let mut renderer = TiledRenderer::default();
     let status = renderer
@@ -170,7 +177,15 @@ fn page_and_raster_options_rebuild_tiles_at_the_same_revision() {
     }));
     let mut engine = Engine::new();
     engine.load_document(&value.to_string()).unwrap();
-    let mut options = frame(View { x: 0., y: 0., zoom: 1. }, 128, 96);
+    let mut options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        128,
+        96,
+    );
     let original = engine.render_tiled_frame(&options, None).unwrap().rgba;
     options.page_id = "other".into();
     let other = engine.render_tiled_frame(&options, Some(&[])).unwrap();
@@ -181,14 +196,25 @@ fn page_and_raster_options_rebuild_tiles_at_the_same_revision() {
     assert!(clear.rgba.iter().all(|&channel| channel == 0));
     options.page_id = "p".into();
     options.transparent = false;
-    assert_eq!(engine.render_tiled_frame(&options, None).unwrap().rgba, original);
+    assert_eq!(
+        engine.render_tiled_frame(&options, None).unwrap().rgba,
+        original
+    );
 }
 
 #[test]
 fn explicit_sequential_render_flags_survive_native_frame_requests() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).unwrap();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 48, 48);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        48,
+        48,
+    );
     let flags = RenderFeatureFlags::default();
     engine.tiled_renderer_mut().set_flags(flags);
     engine.render_tiled_frame(&options, None).unwrap();
@@ -201,7 +227,15 @@ fn pan_rasterises_only_newly_exposed_tiles() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let left = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let left = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let first = instruction(&source.engine, [0., 0., 512., 512.], 1.);
     renderer
         .update_with_instruction(&mut source, &left, &first, None)
@@ -210,13 +244,25 @@ fn pan_rasterises_only_newly_exposed_tiles() {
 
     // Pan right by exactly one tile: the resident tile stays, one new tile
     // rasterises.
-    let right = frame(View { x: -512., y: 0., zoom: 1. }, 512, 512);
+    let right = frame(
+        View {
+            x: -512.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let panned = instruction(&source.engine, [512., 0., 512., 512.], 1.);
     let status = renderer
         .update_with_instruction(&mut source, &right, &panned, None)
         .expect("pan update");
     assert_eq!(status, UpdateStatus::Completed);
-    assert_eq!(source.rasterized(), 2, "a one-tile jump has no resident neighbour to prefetch from");
+    assert_eq!(
+        source.rasterized(),
+        2,
+        "a one-tile jump has no resident neighbour to prefetch from"
+    );
     assert!(renderer.level(3).is_some());
     assert_eq!(
         renderer.level(3).expect("level one").tile_count(),
@@ -231,9 +277,33 @@ fn continuing_pan_prefetches_the_next_column_once() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let cold_camera = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 512);
-    let step_camera = frame(View { x: 16., y: 0., zoom: 1. }, 1024, 512);
-    let next_camera = frame(View { x: 32., y: 0., zoom: 1. }, 1024, 512);
+    let cold_camera = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        512,
+    );
+    let step_camera = frame(
+        View {
+            x: 16.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        512,
+    );
+    let next_camera = frame(
+        View {
+            x: 32.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        512,
+    );
     let cold_plan = instruction(&source.engine, [0., 0., 1024., 512.], 1.);
     let step_plan = instruction(&source.engine, [-16., 0., 1024., 512.], 1.);
     let next_plan = instruction(&source.engine, [-32., 0., 1024., 512.], 1.);
@@ -246,11 +316,18 @@ fn continuing_pan_prefetches_the_next_column_once() {
         .update_with_instruction(&mut source, &step_camera, &step_plan, None)
         .expect("first step");
     let warmed = source.rasterized();
-    assert!(warmed > cold, "the exposed edge and the following column rasterise");
+    assert!(
+        warmed > cold,
+        "the exposed edge and the following column rasterise"
+    );
     renderer
         .update_with_instruction(&mut source, &next_camera, &next_plan, None)
         .expect("second step");
-    assert_eq!(source.rasterized(), warmed, "the prefetched column is already resident");
+    assert_eq!(
+        source.rasterized(),
+        warmed,
+        "the prefetched column is already resident"
+    );
 }
 
 #[test]
@@ -259,7 +336,15 @@ fn damage_rasterises_only_dirty_tiles() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 512);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        512,
+    );
     let first = instruction(&source.engine, [0., 0., 1024., 512.], 1.);
     renderer
         .update_with_instruction(&mut source, &options, &first, None)
@@ -295,7 +380,8 @@ fn damage_rasterises_only_dirty_tiles() {
         .expect("damage update");
     assert_eq!(status, UpdateStatus::Completed);
     assert_eq!(
-        source.rasterized(), 3,
+        source.rasterized(),
+        3,
         "only the dirty right-hand tile re-rasterises"
     );
 }
@@ -312,25 +398,50 @@ fn panning_after_an_offscreen_edit_does_not_promote_stale_pixels() {
     engine.load_document(&original.to_string()).unwrap();
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let panned = frame(View { x: -512., y: 0., zoom: 1. }, 512, 512);
-    let home = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let panned = frame(
+        View {
+            x: -512.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
+    let home = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let right = [512., 0., 512., 512.];
     let left = [0., 0., 512., 512.];
     let first = instruction(&source.engine, right, 1.);
-    renderer.update_with_instruction(&mut source, &panned, &first, None).unwrap();
+    renderer
+        .update_with_instruction(&mut source, &panned, &first, None)
+        .unwrap();
 
     let mut edited = original;
     edited["nodes"]["r"]["fills"][0]["color"] = json!("#da4014");
     source.engine.load_document(&edited.to_string()).unwrap();
     let after_edit = instruction(&source.engine, left, 1.);
     let damage = [[580., 16., 80., 64.]];
-    renderer.update_with_instruction(&mut source, &home, &after_edit, Some(&damage)).unwrap();
+    renderer
+        .update_with_instruction(&mut source, &home, &after_edit, Some(&damage))
+        .unwrap();
 
     let after_pan = instruction(&source.engine, right, 1.);
-    renderer.update_with_instruction(&mut source, &panned, &after_pan, None).unwrap();
+    renderer
+        .update_with_instruction(&mut source, &panned, &after_pan, None)
+        .unwrap();
     let tile = renderer.level(3).unwrap().tile(&[1, 0]).unwrap();
     let expected = source.engine.render_unretained(&panned).unwrap();
-    assert!(tile.surface.bytes() == expected, "returning pixels must match the new fill");
+    assert!(
+        tile.surface.bytes() == expected,
+        "returning pixels must match the new fill"
+    );
     assert_eq!(source.rasterized(), 3);
 }
 
@@ -342,22 +453,52 @@ fn returning_to_a_completed_camera_after_cancelled_zoom_recovers_its_tiles() {
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
     renderer.set_clear_other_levels(true);
-    let home = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
-    let detail = frame(View { x: 0., y: 0., zoom: 2. }, 512, 512);
+    let home = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
+    let detail = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 2.,
+        },
+        512,
+        512,
+    );
     let home_plan = instruction(&source.engine, [0., 0., 512., 512.], 1.);
     let detail_plan = instruction(&source.engine, [0., 0., 256., 256.], 2.);
-    renderer.update_with_instruction(&mut source, &home, &home_plan, None).unwrap();
+    renderer
+        .update_with_instruction(&mut source, &home, &home_plan, None)
+        .unwrap();
     let checks = std::cell::Cell::new(0);
-    let cancel = with_probe(move || {
-        let count = checks.get();
-        checks.set(count + 1);
-        count > 0
-    }, || renderer.update_with_instruction(&mut source, &detail, &detail_plan, None));
+    let cancel = with_probe(
+        move || {
+            let count = checks.get();
+            checks.set(count + 1);
+            count > 0
+        },
+        || renderer.update_with_instruction(&mut source, &detail, &detail_plan, None),
+    );
     assert_eq!(cancel.unwrap_err(), "PREVIEW_CANCELLED");
-    renderer.update_with_instruction(&mut source, &home, &home_plan, None).unwrap();
-    let tile = renderer.level(3).unwrap().tile(&[0, 0]).expect("return viewport has pixels");
+    renderer
+        .update_with_instruction(&mut source, &home, &home_plan, None)
+        .unwrap();
+    let tile = renderer
+        .level(3)
+        .unwrap()
+        .tile(&[0, 0])
+        .expect("return viewport has pixels");
     let expected = source.engine.render_unretained(&home).unwrap();
-    assert!(tile.surface.bytes() == expected, "the completed viewport remains intact");
+    assert!(
+        tile.surface.bytes() == expected,
+        "the completed viewport remains intact"
+    );
 }
 
 #[test]
@@ -384,7 +525,15 @@ fn zoom_bucket_switch_records_previous_level() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let zoomed_out = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let zoomed_out = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let first = instruction(&source.engine, [0., 0., 512., 512.], 1.);
     renderer
         .update_with_instruction(&mut source, &zoomed_out, &first, None)
@@ -393,16 +542,36 @@ fn zoom_bucket_switch_records_previous_level() {
 
     // Zoom in across a bucket boundary (1 -> 2): the new level owns content,
     // the previous level stays recorded for upscaled display.
-    let zoomed_in = frame(View { x: 0., y: 0., zoom: 1.4 }, 512, 512);
+    let zoomed_in = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.4,
+        },
+        512,
+        512,
+    );
     let second = instruction(&source.engine, [0., 0., 512., 512.], 1.4);
     assert_eq!(second.level_scale, 2., "1.4 rasterises at bucket 2");
     renderer
         .update_with_instruction(&mut source, &zoomed_in, &second, None)
         .expect("zoom update");
-    assert_eq!(renderer.previous_level(), Some(3), "level one stays previous");
+    assert_eq!(
+        renderer.previous_level(),
+        Some(3),
+        "level one stays previous"
+    );
     assert!(renderer.level(4).is_some(), "level two exists");
     // Zoom inside the new bucket: no ZOOM_BUCKET change, no re-raster.
-    let same_bucket = frame(View { x: 0., y: 0., zoom: 1.6 }, 512, 512);
+    let same_bucket = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.6,
+        },
+        512,
+        512,
+    );
     let third = instruction(&source.engine, [0., 0., 512., 512.], 1.6);
     let tiles_before = source.rasterized();
     let status = renderer
@@ -420,7 +589,15 @@ fn parallel_rasterisation_matches_sequential_bytes() {
     parallel_engine.load_document(&doc()).expect("document");
 
     let viewport = [0., 0., 2048., 1024.];
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 2048, 1024);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        2048,
+        1024,
+    );
 
     let mut sequential_source = CountingSource::new(sequential_engine);
     let mut sequential = TiledRenderer::new(RenderFeatureFlags {
@@ -429,7 +606,12 @@ fn parallel_rasterisation_matches_sequential_bytes() {
     });
     let sequential_instruction = instruction(&sequential_source.engine, viewport, 1.);
     sequential
-        .update_with_instruction(&mut sequential_source, &options, &sequential_instruction, None)
+        .update_with_instruction(
+            &mut sequential_source,
+            &options,
+            &sequential_instruction,
+            None,
+        )
         .expect("sequential update");
 
     let mut parallel_source = CountingSource::new(parallel_engine);
@@ -443,7 +625,11 @@ fn parallel_rasterisation_matches_sequential_bytes() {
         .update_with_instruction(&mut parallel_source, &options, &parallel_instruction, None)
         .expect("parallel update");
 
-    assert_eq!(sequential_source.rasterized(), 8, "2048x1024 covers 8 tiles");
+    assert_eq!(
+        sequential_source.rasterized(),
+        8,
+        "2048x1024 covers 8 tiles"
+    );
     assert_eq!(parallel_source.rasterized(), 8);
     let level = 3;
     let sequential_level = sequential.level(level).expect("sequential level");
@@ -459,7 +645,10 @@ fn parallel_rasterisation_matches_sequential_bytes() {
             .expect("parallel tile")
             .surface
             .bytes();
-        assert_eq!(a, b, "tile {address:?} bytes must be scheduling-independent");
+        assert_eq!(
+            a, b,
+            "tile {address:?} bytes must be scheduling-independent"
+        );
     }
 }
 
@@ -469,7 +658,15 @@ fn tile_bytes_equal_direct_device_rect_render() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let first = instruction(&source.engine, [0., 0., 512., 512.], 1.);
     renderer
         .update_with_instruction(&mut source, &options, &first, None)
@@ -495,7 +692,15 @@ fn tile_bytes_equal_direct_device_rect_render() {
 fn panned_tiled_frame_assembly_equals_full_render() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    let options = frame(View { x: -512., y: -256., zoom: 1. }, 1024, 768);
+    let options = frame(
+        View {
+            x: -512.,
+            y: -256.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
     let full = engine.render_unretained(&options).expect("full render");
     let assembled = engine
         .render_tiled_frame(&options, None)
@@ -515,8 +720,18 @@ fn panned_tiled_frame_assembly_equals_full_render() {
     // A mid-tile pan (view not a tile multiple) clips every tile at the
     // viewport edge — the case whose missing source-column offset once
     // shifted the whole blit.
-    let mid = frame(View { x: -576., y: -288., zoom: 1. }, 1024, 768);
-    let mid_full = engine.render_unretained(&mid).expect("mid-tile full render");
+    let mid = frame(
+        View {
+            x: -576.,
+            y: -288.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
+    let mid_full = engine
+        .render_unretained(&mid)
+        .expect("mid-tile full render");
     let mid_assembled = engine
         .render_tiled_frame(&mid, None)
         .expect("mid-tile tiled frame");
@@ -533,14 +748,32 @@ fn panned_tiled_frame_assembly_equals_full_render() {
 fn off_bucket_zoom_assembles_from_residency() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    let options = frame(View { x: 0., y: 0., zoom: 0.9 }, 512, 384);
-    let cold = engine.render_tiled_preview_frame(&options, None).expect("cold preview");
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 0.9,
+        },
+        512,
+        384,
+    );
+    let cold = engine
+        .render_tiled_preview_frame(&options, None)
+        .expect("cold preview");
     assert_eq!(cold.level_scale, 1., "0.9 rasterises at bucket 1.0");
     assert_eq!(cold.rgba.len(), 512 * 384 * 4);
     let cold_rasterised = cold.telemetry.rasterisation_count as usize;
     assert!(cold_rasterised > 0, "the cold frame rasterises its tiles");
     // Zoom out inside the same bucket: the viewport shrinks onto residency.
-    let zoomed = frame(View { x: 0., y: 0., zoom: 0.85 }, 512, 384);
+    let zoomed = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 0.85,
+        },
+        512,
+        384,
+    );
     let warm = engine
         .render_tiled_preview_frame(&zoomed, None)
         .expect("in-bucket preview");
@@ -558,7 +791,15 @@ fn off_bucket_zoom_assembles_from_residency() {
 fn off_bucket_assembly_stays_close_to_direct_render() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    let options = frame(View { x: 0., y: 0., zoom: 0.9 }, 512, 384);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 0.9,
+        },
+        512,
+        384,
+    );
     let direct = engine.render_unretained(&options).expect("direct render");
     let assembled = engine
         .render_tiled_preview_frame(&options, None)
@@ -590,7 +831,11 @@ fn off_bucket_assembly_stays_close_to_direct_render() {
         "only content-edge neighbourhoods may move strongly ({strongly_differing}/{total})"
     );
     // Deep-interior probe points: solid fill and page background are exact.
-    for (x, y) in [(200usize, 200usize), (60usize, 60usize), (400usize, 300usize)] {
+    for (x, y) in [
+        (200usize, 200usize),
+        (60usize, 60usize),
+        (400usize, 300usize),
+    ] {
         let i = (y * 512 + x) * 4;
         assert_eq!(
             &assembled.rgba[i..i + 4],
@@ -605,8 +850,16 @@ fn settled_tiled_frame_preserves_the_requested_sampling_lattice() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
     for view in [
-        View { x: 0., y: 0., zoom: 0.9 },
-        View { x: 0.25, y: -0.5, zoom: 1. },
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 0.9,
+        },
+        View {
+            x: 0.25,
+            y: -0.5,
+            zoom: 1.,
+        },
     ] {
         let lattice = (view.zoom, view.x, view.y);
         let options = frame(view, 512, 384);
@@ -644,11 +897,27 @@ fn settled_tiled_frame_preserves_the_requested_sampling_lattice() {
 fn bucket_zoom_after_off_bucket_is_byte_exact() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    let off_bucket = frame(View { x: -64., y: -32., zoom: 0.9 }, 512, 384);
+    let off_bucket = frame(
+        View {
+            x: -64.,
+            y: -32.,
+            zoom: 0.9,
+        },
+        512,
+        384,
+    );
     engine
         .render_tiled_preview_frame(&off_bucket, None)
         .expect("off-bucket preview");
-    let snapped = frame(View { x: -64., y: -32., zoom: 1. }, 512, 384);
+    let snapped = frame(
+        View {
+            x: -64.,
+            y: -32.,
+            zoom: 1.,
+        },
+        512,
+        384,
+    );
     let assembled = engine
         .render_tiled_frame(&snapped, None)
         .expect("snapped frame");
@@ -664,17 +933,44 @@ fn tiled_payload_lists_only_viewport_tiles() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
     // Fill residency around the origin first.
-    let origin = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 1024);
-    engine.update_tiled_frame(&origin, None).expect("origin frame");
+    let origin = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        1024,
+    );
+    engine
+        .update_tiled_frame(&origin, None)
+        .expect("origin frame");
     // Pan far away: the origin tiles stay resident but must not be listed.
-    let panned = frame(View { x: -4096., y: -4096., zoom: 1. }, 512, 512);
-    let frame = engine.update_tiled_frame(&panned, None).expect("panned frame");
+    let panned = frame(
+        View {
+            x: -4096.,
+            y: -4096.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
+    let frame = engine
+        .update_tiled_frame(&panned, None)
+        .expect("panned frame");
     assert!(
-        frame.tiles.iter().all(|t| t.world[0] >= 3584. && t.world[1] >= 3584.),
+        frame
+            .tiles
+            .iter()
+            .all(|t| t.world[0] >= 3584. && t.world[1] >= 3584.),
         "payload stays inside the panned viewport"
     );
     assert!(
-        engine.tiled_renderer().expect("renderer").resident_tile_count() > frame.tiles.len(),
+        engine
+            .tiled_renderer()
+            .expect("renderer")
+            .resident_tile_count()
+            > frame.tiles.len(),
         "origin residency survives for a pan back"
     );
 }
@@ -685,13 +981,24 @@ fn stale_source_revision_is_rejected() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
     let mut stale = instruction(&source.engine, [0., 0., 512., 512.], 1.);
     stale.content_revision += 1;
     let error = renderer
         .update_with_instruction(&mut source, &options, &stale, None)
         .expect_err("mismatched revision");
-    assert!(error.contains("revision"), "error names the mismatch: {error}");
+    assert!(
+        error.contains("revision"),
+        "error names the mismatch: {error}"
+    );
 }
 
 #[test]
@@ -749,7 +1056,15 @@ fn remove_all_tiles_clears_residency_everywhere() {
     engine.load_document(&doc()).expect("document");
     let mut source = CountingSource::new(engine);
     let mut renderer = TiledRenderer::default();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 1024);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        1024,
+    );
     let first = instruction(&source.engine, [0., 0., 1024., 1024.], 1.);
     renderer
         .update_with_instruction(&mut source, &options, &first, None)
@@ -758,7 +1073,9 @@ fn remove_all_tiles_clears_residency_everywhere() {
     renderer.remove_all_tiles_and_clear_dirty_regions();
     assert_eq!(renderer.resident_tile_count(), 0);
     assert_eq!(renderer.caches().entry_count(), 0);
-    let replay = renderer.update_with_instruction(&mut source, &options, &first, None).unwrap();
+    let replay = renderer
+        .update_with_instruction(&mut source, &options, &first, None)
+        .unwrap();
     assert_eq!(replay, UpdateStatus::Completed);
     assert_eq!(renderer.resident_tile_count(), 4);
     assert_eq!(
@@ -766,8 +1083,6 @@ fn remove_all_tiles_clears_residency_everywhere() {
         "tile geometry matches the kernel-wide tile stack"
     );
 }
-
-
 
 /// Managed (colour-managed) documents must serve the tiled path with tiles
 /// byte-identical to the full managed render: `render_device_rect` routes
@@ -786,14 +1101,35 @@ fn managed_document_tiles_are_byte_identical_to_full_render() {
         .load_document(&doc_value.to_string())
         .expect("managed document");
     assert!(engine.color_settings().is_some());
-    let options = frame(View { x: -128., y: -64., zoom: 1. }, 1024, 768);
-    let full = engine.render_unretained(&options).expect("full managed render");
+    let options = frame(
+        View {
+            x: -128.,
+            y: -64.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
+    let full = engine
+        .render_unretained(&options)
+        .expect("full managed render");
     let assembled = engine
         .render_tiled_frame(&options, None)
         .expect("managed tiled frame");
-    assert_eq!(assembled.rgba, full, "managed tiles must equal the full render");
+    assert_eq!(
+        assembled.rgba, full,
+        "managed tiles must equal the full render"
+    );
     // And one pan keeps the parity at mid-tile offsets.
-    let pan = frame(View { x: -576., y: -288., zoom: 1. }, 1024, 768);
+    let pan = frame(
+        View {
+            x: -576.,
+            y: -288.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
     let pan_full = engine.render_unretained(&pan).expect("panned full render");
     let pan_assembled = engine.render_tiled_frame(&pan, None).expect("panned tiles");
     assert_eq!(pan_assembled.rgba, pan_full);
@@ -835,7 +1171,15 @@ fn cancelled_batch_keeps_finished_tiles() {
     engine.load_document(&doc()).expect("document");
     let inner = CountingSource::new(engine);
     let viewport = [0., 0., 1024., 512.];
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 512);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        512,
+    );
     let first = instruction(&inner.engine, viewport, 1.);
     let cancel = Arc::new(AtomicBool::new(false));
     let probe = Arc::clone(&cancel);
@@ -854,14 +1198,20 @@ fn cancelled_batch_keeps_finished_tiles() {
         .update_with_instruction(&mut source, &options, &first, None)
         .expect("resume");
     assert_eq!(status, UpdateStatus::Completed);
-    assert_eq!(source.inner.rasterized(), 2, "the resident tile is not drawn again");
+    assert_eq!(
+        source.inner.rasterized(),
+        2,
+        "the resident tile is not drawn again"
+    );
 
     let mut reference_engine = Engine::new();
     reference_engine.load_document(&doc()).expect("reference");
     reference_engine
         .render_tiled_frame(&options, None)
         .expect("reference frame");
-    let reference = reference_engine.tiled_renderer().expect("reference residency");
+    let reference = reference_engine
+        .tiled_renderer()
+        .expect("reference residency");
     for address in [[0, 0], [1, 0]] {
         let actual = renderer
             .level(3)
@@ -902,7 +1252,9 @@ fn parallel_cancel_keeps_one_finished_tile() {
         ordinal: Arc<AtomicUsize>,
         slow: Arc<AtomicBool>,
     }
-    fn blank() -> Vec<u8> { vec![7u8; TILE_SIZE as usize * TILE_SIZE as usize * 4] }
+    fn blank() -> Vec<u8> {
+        vec![7u8; TILE_SIZE as usize * TILE_SIZE as usize * 4]
+    }
     impl TileRasterizer for Worker {
         fn rasterize_tile(&mut self, _request: &TileRequest) -> Result<Vec<u8>, String> {
             let n = self.ordinal.fetch_add(1, Ordering::AcqRel);
@@ -926,46 +1278,70 @@ fn parallel_cancel_keeps_one_finished_tile() {
     impl TileRasterizer for Pool {
         fn rasterize_tile(&mut self, request: &TileRequest) -> Result<Vec<u8>, String> {
             Worker {
-                cancel: Arc::clone(&self.cancel), finished: Arc::clone(&self.finished),
-                ordinal: Arc::clone(&self.ordinal), slow: Arc::clone(&self.slow),
-            }.rasterize_tile(request)
+                cancel: Arc::clone(&self.cancel),
+                finished: Arc::clone(&self.finished),
+                ordinal: Arc::clone(&self.ordinal),
+                slow: Arc::clone(&self.slow),
+            }
+            .rasterize_tile(request)
         }
     }
     impl TileRasterSource for Pool {
-        fn content_revision(&self) -> u64 { self.revision }
-        fn prepare(&mut self, _options: &RenderOptions) -> Result<(), String> { Ok(()) }
+        fn content_revision(&self) -> u64 {
+            self.revision
+        }
+        fn prepare(&mut self, _options: &RenderOptions) -> Result<(), String> {
+            Ok(())
+        }
         fn spawn_worker(&self) -> Option<Box<dyn TileRasterizer + Send>> {
             Some(Box::new(Worker {
-                cancel: Arc::clone(&self.cancel), finished: Arc::clone(&self.finished),
-                ordinal: Arc::clone(&self.ordinal), slow: Arc::clone(&self.slow),
+                cancel: Arc::clone(&self.cancel),
+                finished: Arc::clone(&self.finished),
+                ordinal: Arc::clone(&self.ordinal),
+                slow: Arc::clone(&self.slow),
             }))
         }
     }
 
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 2048, 1024);
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        2048,
+        1024,
+    );
     let planned = instruction(&engine, [0., 0., 2048., 1024.], 1.);
     let cancel = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicUsize::new(0));
     let slow = Arc::new(AtomicBool::new(true));
     let mut source = Pool {
-        cancel: Arc::clone(&cancel), finished: Arc::clone(&finished),
-        ordinal: Arc::new(AtomicUsize::new(0)), slow: Arc::clone(&slow),
+        cancel: Arc::clone(&cancel),
+        finished: Arc::clone(&finished),
+        ordinal: Arc::new(AtomicUsize::new(0)),
+        slow: Arc::clone(&slow),
         revision: engine.content_revision(),
     };
     let mut renderer = TiledRenderer::new(RenderFeatureFlags {
-        rasterize_concurrently: true, ..RenderFeatureFlags::default()
+        rasterize_concurrently: true,
+        ..RenderFeatureFlags::default()
     });
     let probe = Arc::clone(&cancel);
-    let error = with_probe(move || probe.load(Ordering::Acquire), || {
-        renderer.update_with_instruction(&mut source, &options, &planned, None)
-    }).expect_err("the batch must stop when the probe fires");
+    let error = with_probe(
+        move || probe.load(Ordering::Acquire),
+        || renderer.update_with_instruction(&mut source, &options, &planned, None),
+    )
+    .expect_err("the batch must stop when the probe fires");
     assert_eq!(error, "PREVIEW_CANCELLED");
     assert_eq!(finished.load(Ordering::Acquire), 1);
     assert_eq!(renderer.resident_tile_count(), 1);
     slow.store(false, Ordering::Release);
-    let status = renderer.update_with_instruction(&mut source, &options, &planned, None).expect("resume");
+    let status = renderer
+        .update_with_instruction(&mut source, &options, &planned, None)
+        .expect("resume");
     assert_eq!(status, UpdateStatus::Completed);
     assert!(renderer.resident_tile_count() > 1);
     assert!(finished.load(Ordering::Acquire) > 1);
@@ -1225,9 +1601,21 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     retained.load_document(&doc()).unwrap();
     oracle.load_document(&doc()).unwrap();
     let views = [
-        View { x: -16., y: -8., zoom: 1. },
-        View { x: -40., y: -8., zoom: 1. },
-        View { x: -40., y: -32., zoom: 1. },
+        View {
+            x: -16.,
+            y: -8.,
+            zoom: 1.,
+        },
+        View {
+            x: -40.,
+            y: -8.,
+            zoom: 1.,
+        },
+        View {
+            x: -40.,
+            y: -32.,
+            zoom: 1.,
+        },
     ];
     let first = frame(views[0], 640, 480);
     let shown = retained.render_display_with_tiles(&first).unwrap();
@@ -1236,7 +1624,11 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
         retained.tiled_renderer().is_some(),
         "an integer analytic display assembles from tile residency"
     );
-    assert_eq!(retained.render_display_with_tiles(&first).unwrap(), shown, "the same camera is the retained frame");
+    assert_eq!(
+        retained.render_display_with_tiles(&first).unwrap(),
+        shown,
+        "the same camera is the retained frame"
+    );
     for (index, view) in views.into_iter().enumerate().skip(1) {
         let options = frame(view, 640, 480);
         assert_eq!(
@@ -1245,10 +1637,22 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
             "pan {index}"
         );
     }
-    assert_eq!(retained.render_display_with_tiles(&first).unwrap(), shown, "panning back reproduces the recorded frame");
+    assert_eq!(
+        retained.render_display_with_tiles(&first).unwrap(),
+        shown,
+        "panning back reproduces the recorded frame"
+    );
 
     for zoom in [0.5, 2.0] {
-        let options = frame(View { x: -8., y: -4., zoom }, 320, 240);
+        let options = frame(
+            View {
+                x: -8.,
+                y: -4.,
+                zoom,
+            },
+            320,
+            240,
+        );
         let mut shown = Engine::new();
         let mut full = Engine::new();
         shown.load_document(&doc()).unwrap();
@@ -1260,33 +1664,76 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
         );
     }
 
-    let mut fractional = frame(View { x: -16.5, y: 0., zoom: 1. }, 128, 96);
+    let mut fractional = frame(
+        View {
+            x: -16.5,
+            y: 0.,
+            zoom: 1.,
+        },
+        128,
+        96,
+    );
     let mut skipped = Engine::new();
     let mut full = Engine::new();
     skipped.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(skipped.render_display_with_tiles(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
-    assert!(skipped.tiled_renderer().is_none(), "a fractional camera must not open residency");
-    fractional.view = View { x: -16., y: 0., zoom: 1. };
+    assert_eq!(
+        skipped.render_display_with_tiles(&fractional).unwrap(),
+        full.render_unretained(&fractional).unwrap()
+    );
+    assert!(
+        skipped.tiled_renderer().is_none(),
+        "a fractional camera must not open residency"
+    );
+    fractional.view = View {
+        x: -16.,
+        y: 0.,
+        zoom: 1.,
+    };
     fractional.checkerboard = true;
     let mut skipped = Engine::new();
     let mut full = Engine::new();
     skipped.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(skipped.render_display_with_tiles(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
-    assert!(skipped.tiled_renderer().is_none(), "a checkerboard is screen-anchored");
+    assert_eq!(
+        skipped.render_display_with_tiles(&fractional).unwrap(),
+        full.render_unretained(&fractional).unwrap()
+    );
+    assert!(
+        skipped.tiled_renderer().is_none(),
+        "a checkerboard is screen-anchored"
+    );
 
-    let mut grid = frame(View { x: -24., y: -8., zoom: 1. }, 160, 120);
+    let mut grid = frame(
+        View {
+            x: -24.,
+            y: -8.,
+            zoom: 1.,
+        },
+        160,
+        120,
+    );
     grid.grid = true;
     grid.transparent = true;
     let mut shown = Engine::new();
     let mut full = Engine::new();
     shown.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(shown.render_display_with_tiles(&grid).unwrap(), full.render_unretained(&grid).unwrap());
+    assert_eq!(
+        shown.render_display_with_tiles(&grid).unwrap(),
+        full.render_unretained(&grid).unwrap()
+    );
 
     for profile in [RasterProfile::Figma, RasterProfile::FigmaSubpixel] {
-        let mut options = frame(View { x: -24., y: -8., zoom: 1. }, 160, 120);
+        let mut options = frame(
+            View {
+                x: -24.,
+                y: -8.,
+                zoom: 1.,
+            },
+            160,
+            120,
+        );
         options.raster_profile = profile;
         let mut shown = Engine::new();
         let mut full = Engine::new();
@@ -1305,15 +1752,30 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     after_value["nodes"]["r"]["fills"][0]["color"] = json!("#da4014");
     let after: Document = serde_json::from_value(after_value).unwrap();
     let mut edited = Engine::new();
-    edited.load_document(&serde_json::to_string(&before).unwrap()).unwrap();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 256, 192);
+    edited
+        .load_document(&serde_json::to_string(&before).unwrap())
+        .unwrap();
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        256,
+        192,
+    );
     edited.render_display_with_tiles(&options).unwrap();
     edited
         .apply_document_patch(&DocumentPatch::between(&before, &after).unwrap())
         .unwrap();
     let mut fresh = Engine::new();
-    fresh.load_document(&serde_json::to_string(&after).unwrap()).unwrap();
-    assert_eq!(edited.render_display_with_tiles(&options).unwrap(), fresh.render_unretained(&options).unwrap());
+    fresh
+        .load_document(&serde_json::to_string(&after).unwrap())
+        .unwrap();
+    assert_eq!(
+        edited.render_display_with_tiles(&options).unwrap(),
+        fresh.render_unretained(&options).unwrap()
+    );
 }
 
 fn populated(board_x: f64, mark_x: f64) -> futureox_design_kernel::scene::Document {
@@ -1322,26 +1784,35 @@ fn populated(board_x: f64, mark_x: f64) -> futureox_design_kernel::scene::Docume
     for i in 0..48 {
         let id = format!("n{i}");
         roots.push(id.clone());
-        nodes.insert(id.clone(), json!({
-            "id": id, "kind": "rectangle",
-            "transform": [1, 0, 0, 1, (i % 12) * 70, (i / 12) * 80],
-            "width": 36, "height": 24,
-            "fills": [{"kind": "solid", "color": "#7865cb"}]
-        }));
+        nodes.insert(
+            id.clone(),
+            json!({
+                "id": id, "kind": "rectangle",
+                "transform": [1, 0, 0, 1, (i % 12) * 70, (i / 12) * 80],
+                "width": 36, "height": 24,
+                "fills": [{"kind": "solid", "color": "#7865cb"}]
+            }),
+        );
     }
-    nodes.insert("board".into(), json!({
-        "id": "board", "kind": "frame", "clip": true,
-        "transform": [1, 0, 0, 1, board_x, 420.],
-        "width": 160, "height": 80,
-        "fills": [{"kind": "solid", "color": "#dce7ee"}],
-        "children": ["label"]
-    }));
-    nodes.insert("label".into(), json!({
-        "id": "label", "kind": "rectangle",
-        "transform": [1, 0, 0, 1, 12, 18],
-        "width": 90, "height": 16,
-        "fills": [{"kind": "solid", "color": "#203040"}]
-    }));
+    nodes.insert(
+        "board".into(),
+        json!({
+            "id": "board", "kind": "frame", "clip": true,
+            "transform": [1, 0, 0, 1, board_x, 420.],
+            "width": 160, "height": 80,
+            "fills": [{"kind": "solid", "color": "#dce7ee"}],
+            "children": ["label"]
+        }),
+    );
+    nodes.insert(
+        "label".into(),
+        json!({
+            "id": "label", "kind": "rectangle",
+            "transform": [1, 0, 0, 1, 12, 18],
+            "width": 90, "height": 16,
+            "fills": [{"kind": "solid", "color": "#203040"}]
+        }),
+    );
     nodes.insert("mark".into(), json!({
         "id": "mark", "kind": "rectangle",
         "transform": [1, 0, 0, 1, mark_x, 36.],
@@ -1353,12 +1824,15 @@ fn populated(board_x: f64, mark_x: f64) -> futureox_design_kernel::scene::Docume
         "schemaVersion": 1, "id": "partial", "name": "partial",
         "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": roots}],
         "nodes": nodes
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn fresh_rgba(doc: &futureox_design_kernel::scene::Document, options: &RenderOptions) -> Vec<u8> {
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
     engine.render(options).unwrap()
 }
 
@@ -1370,8 +1844,18 @@ fn partial_shadow_edit_matches_fresh_pixels_inside_one_tile() {
     use futureox_design_kernel::editing::DocumentPatch;
     let before = populated(480., 40.);
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&before).unwrap()).unwrap();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 768);
+    engine
+        .load_document(&serde_json::to_string(&before).unwrap())
+        .unwrap();
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
     let cold = engine.render_tiled_frame(&options, None).unwrap();
     assert_eq!(cold.rgba, fresh_rgba(&before, &options));
     let before_px = cold.telemetry.rasterisation_pixel_count;
@@ -1379,12 +1863,22 @@ fn partial_shadow_edit_matches_fresh_pixels_inside_one_tile() {
     after.nodes.get_mut("mark").unwrap().transform.0[4] += 9.;
     let patch = DocumentPatch::between(&before, &after).unwrap();
     let damage = engine.apply_document_patch_with_damage(&patch).unwrap();
-    assert!(!damage.full, "shadow move should stay bounded: {:?}", damage.reason);
+    assert!(
+        !damage.full,
+        "shadow move should stay bounded: {:?}",
+        damage.reason
+    );
     let rects = damage.rects.clone().unwrap();
     let updated = engine.render_tiled_frame(&options, Some(&rects)).unwrap();
     assert_eq!(updated.rgba, fresh_rgba(&after, &options));
-    let delta = updated.telemetry.rasterisation_pixel_count.saturating_sub(before_px);
-    assert!(delta > 0 && delta < (TILE_SIZE as u64) * (TILE_SIZE as u64), "repaint pixels {delta}");
+    let delta = updated
+        .telemetry
+        .rasterisation_pixel_count
+        .saturating_sub(before_px);
+    assert!(
+        delta > 0 && delta < (TILE_SIZE as u64) * (TILE_SIZE as u64),
+        "repaint pixels {delta}"
+    );
 }
 
 /// Moving a clipped frame that straddles a tile boundary must keep the same
@@ -1394,8 +1888,18 @@ fn clipped_frame_translation_matches_fresh_pixels() {
     use futureox_design_kernel::editing::DocumentPatch;
     let before = populated(480., 40.);
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&before).unwrap()).unwrap();
-    let options = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 768);
+    engine
+        .load_document(&serde_json::to_string(&before).unwrap())
+        .unwrap();
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        768,
+    );
     let cold = engine.render_tiled_frame(&options, None).unwrap();
     assert_eq!(cold.rgba, fresh_rgba(&before, &options));
     let before_px = cold.telemetry.rasterisation_pixel_count;
@@ -1408,9 +1912,17 @@ fn clipped_frame_translation_matches_fresh_pixels() {
     let updated = engine
         .render_tiled_frame(&options, if damage.full { None } else { Some(&rects) })
         .unwrap();
-    assert_eq!(updated.rgba, fresh_rgba(&after, &options), "full={}", damage.full);
+    assert_eq!(
+        updated.rgba,
+        fresh_rgba(&after, &options),
+        "full={}",
+        damage.full
+    );
     if !damage.full {
-        let delta = updated.telemetry.rasterisation_pixel_count.saturating_sub(before_px);
+        let delta = updated
+            .telemetry
+            .rasterisation_pixel_count
+            .saturating_sub(before_px);
         assert!(
             delta > 0 && delta < 2 * (TILE_SIZE as u64) * (TILE_SIZE as u64),
             "repaint pixels {delta}"
@@ -1434,11 +1946,14 @@ fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
                 "effects": [{"kind": "shadow", "x": 4., "y": 3., "radius": 6., "color": "#000000", "opacity": 0.4}]}
         }
     }).to_string();
-    let frame = |x: f64| serde_json::from_value::<RenderOptions>(json!({
-        "pageId": "p", "width": 640, "height": 480,
-        "view": { "x": x, "y": -24., "zoom": 1. },
-        "transparent": false, "grid": false, "rasterProfile": "analytic"
-    })).unwrap();
+    let frame = |x: f64| {
+        serde_json::from_value::<RenderOptions>(json!({
+            "pageId": "p", "width": 640, "height": 480,
+            "view": { "x": x, "y": -24., "zoom": 1. },
+            "transparent": false, "grid": false, "rasterProfile": "analytic"
+        }))
+        .unwrap()
+    };
     let mut engine = Engine::new();
     engine.load_document(&doc).unwrap();
     let mut oracle = Engine::new();
@@ -1463,7 +1978,10 @@ fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let subpixel_shown = sub.render(&subpixel).unwrap();
     let tiled = sub.render_tiled_frame(&subpixel, None).unwrap();
     assert_eq!(subpixel_shown, tiled.rgba);
-    assert!(sub.tiled_renderer().is_some(), "Figma subpixel keeps the tiled batch");
+    assert!(
+        sub.tiled_renderer().is_some(),
+        "Figma subpixel keeps the tiled batch"
+    );
 }
 
 #[test]
@@ -1479,11 +1997,14 @@ fn settled_integer_pan_band_paints_only_exposed_strip_and_completes_on_payload_f
                 "effects": [{"kind": "shadow", "x": 0., "y": 6., "radius": 10., "color": "#000000", "opacity": 0.35}]}
         }
     }).to_string();
-    let frame = |x: f64, y: f64| serde_json::from_value::<RenderOptions>(json!({
-        "pageId": "p", "width": 600, "height": 400,
-        "view": { "x": x, "y": y, "zoom": 1. },
-        "transparent": false, "grid": false, "rasterProfile": "analytic"
-    })).unwrap();
+    let frame = |x: f64, y: f64| {
+        serde_json::from_value::<RenderOptions>(json!({
+            "pageId": "p", "width": 600, "height": 400,
+            "view": { "x": x, "y": y, "zoom": 1. },
+            "transparent": false, "grid": false, "rasterProfile": "analytic"
+        }))
+        .unwrap()
+    };
     let mut engine = Engine::new();
     engine.load_document(&doc).unwrap();
     let mut oracle = Engine::new();

@@ -34,16 +34,28 @@ fn futureox_archive_keeps_auto_line_height_and_the_explicit_100_control() {
         doc.validate().unwrap();
         let bytes = fig::export_fig(&doc).unwrap();
         let reopened = fig::import_fig_native(&bytes).unwrap();
-        let label = reopened.nodes.values().find(|node| node.name == "Label").unwrap();
+        let label = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Label")
+            .unwrap();
         let style = label.text_style.as_ref().unwrap();
         assert_eq!(style.line_height_auto, auto, "lineHeightAuto {auto}");
         // Auto is the PERCENT 100 sentinel; the layout takes the font's
         // rounded line box, so the stored multiplier is 1.0 either way. The
         // explicit control keeps the authored 100% with the pixel line box.
-        assert!((style.line_height - 1.0).abs() < 1e-9, "lineHeight {}", style.line_height);
+        assert!(
+            (style.line_height - 1.0).abs() < 1e-9,
+            "lineHeight {}",
+            style.line_height
+        );
         assert_eq!(
             style.line_box_baseline,
-            if auto { "figma-font-metrics" } else { "figma-pixel-leading" }
+            if auto {
+                "figma-font-metrics"
+            } else {
+                "figma-pixel-leading"
+            }
         );
     }
 }
@@ -57,7 +69,11 @@ fn a_native_archive_without_the_marker_still_requires_derived_evidence() {
     // Same canvas without the Futureox `generator` marker: the native path
     // keeps the measured derived-text heuristic, so Auto is not claimed.
     let reopened = fig::document_from_canvas(&tree, images, blobs).unwrap();
-    let label = reopened.nodes.values().find(|node| node.name == "Label").unwrap();
+    let label = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Label")
+        .unwrap();
     let style = label.text_style.as_ref().unwrap();
     assert!(!style.line_height_auto);
     assert_eq!(style.line_box_baseline, "figma-pixel-leading");

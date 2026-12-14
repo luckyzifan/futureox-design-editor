@@ -120,37 +120,45 @@ fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let (tree, images, name, generator) = if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
-        (decode_canvas(bytes)?, BTreeMap::new(), None, None)
-    } else {
-        let files =
-            crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
-        let name = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
-            .map(|(_, bytes)| bytes)
-            .filter(|bytes| bytes.len() <= 64 * 1024)
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|meta| {
-                meta["file_name"]
-                    .as_str()
-                    .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
-                    .map(str::to_owned)
-            });
-        let generator = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
-            .map(|(_, bytes)| bytes)
-            .filter(|bytes| bytes.len() <= 64 * 1024)
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
-        let canvas = files
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
-            .map(|(_, bytes)| bytes)
-            .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
-        (decode_canvas(canvas)?, take_archive_images(files), name, generator)
-    };
+    let (tree, images, name, generator) =
+        if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
+            (decode_canvas(bytes)?, BTreeMap::new(), None, None)
+        } else {
+            let files =
+                crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
+            let name = files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+                .map(|(_, bytes)| bytes)
+                .filter(|bytes| bytes.len() <= 64 * 1024)
+                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+                .and_then(|meta| {
+                    meta["file_name"]
+                        .as_str()
+                        .filter(|name| {
+                            !name.trim().is_empty() && name.encode_utf16().count() <= 200
+                        })
+                        .map(str::to_owned)
+                });
+            let generator = files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+                .map(|(_, bytes)| bytes)
+                .filter(|bytes| bytes.len() <= 64 * 1024)
+                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+                .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
+            let canvas = files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
+                .map(|(_, bytes)| bytes)
+                .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
+            (
+                decode_canvas(canvas)?,
+                take_archive_images(files),
+                name,
+                generator,
+            )
+        };
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
     if let Some(blobs) = tree.get("blobs").and_then(Value::as_array) {
@@ -3012,7 +3020,11 @@ impl FigImporter {
                             .as_f64()
                             .filter(|value| (0.1..=40960.).contains(value));
                     }
-                    if has_fig_automatic_line_height(change, node.font_size, self.futureox_generator) {
+                    if has_fig_automatic_line_height(
+                        change,
+                        node.font_size,
+                        self.futureox_generator,
+                    ) {
                         style.line_height_auto = true;
                         style.line_box_baseline = "figma-font-metrics".into();
                     } else {

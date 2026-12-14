@@ -285,10 +285,15 @@ impl Engine {
     /// Shared wire entry point for the browser and native preparation worker.
     pub fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
         let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
-        if request.bit_depth.is_some_and(|depth| depth != 8 && depth != 16) {
+        if request
+            .bit_depth
+            .is_some_and(|depth| depth != 8 && depth != 16)
+        {
             return Err("PNG color depth must be 8 or 16".into());
         }
-        let bytes = if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
+        let bytes = if request.trim_transparent_pixels
+            && let Some(fit) = request.fit_trimmed
+        {
             trim::fit(self, request.region, fit, request.bit_depth)?
         } else {
             let bytes = self.render_region_png_with_options(
@@ -548,23 +553,11 @@ impl Engine {
                     self.with_png_region(reduced, frame, |engine| {
                         if bit_depth == Some(16) {
                             render_tiles_16_with_density(
-                                engine,
-                                &options,
-                                tile_width,
-                                rows,
-                                coherent,
-                                space,
-                                pixel_dims,
+                                engine, &options, tile_width, rows, coherent, space, pixel_dims,
                             )
                         } else {
                             render_tiles_with_density(
-                                engine,
-                                &options,
-                                tile_width,
-                                rows,
-                                coherent,
-                                space,
-                                pixel_dims,
+                                engine, &options, tile_width, rows, coherent, space, pixel_dims,
                             )
                         }
                     })
@@ -986,13 +979,11 @@ pub fn svg_paths(
         layers = Some(
             sampled
                 .into_iter()
-                .map(|(path, color, opacity)| {
-                    SvgBrushLayer {
-                        fill: path.svg_data(),
-                        stroke: path.svg_data(),
-                        color,
-                        opacity,
-                    }
+                .map(|(path, color, opacity)| SvgBrushLayer {
+                    fill: path.svg_data(),
+                    stroke: path.svg_data(),
+                    color,
+                    opacity,
                 })
                 .collect(),
         );
@@ -3894,14 +3885,21 @@ mod png_depth {
         let wide = rewrite_png_depth(png, Some(16)).unwrap();
         assert_ne!(wide, encode_rgba(1, 1, &[10, 20, 30, 255]).unwrap());
         assert_eq!(wide[24], 16);
-        let mut reader = png::Decoder::new(std::io::Cursor::new(&wide)).read_info().unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&wide))
+            .read_info()
+            .unwrap();
         let mut pixels = [0; 8];
-        assert_eq!(reader.next_frame(&mut pixels).unwrap().bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(
+            reader.next_frame(&mut pixels).unwrap().bit_depth,
+            png::BitDepth::Sixteen
+        );
         assert_eq!(u16::from_be_bytes([pixels[0], pixels[1]]), 10 * 257);
         assert_eq!(u16::from_be_bytes([pixels[6], pixels[7]]), 255 * 257);
         let back = rewrite_png_depth(wide, Some(8)).unwrap();
         assert_eq!(back[24], 8);
-        let mut narrow = png::Decoder::new(std::io::Cursor::new(&back)).read_info().unwrap();
+        let mut narrow = png::Decoder::new(std::io::Cursor::new(&back))
+            .read_info()
+            .unwrap();
         let mut restored = [0; 4];
         narrow.next_frame(&mut restored).unwrap();
         assert_eq!(restored, [10, 20, 30, 255]);
@@ -3985,10 +3983,7 @@ mod png_depth {
             (
                 reader.info().width,
                 reader.info().height,
-                reader
-                    .info()
-                    .pixel_dims
-                    .map(|d| (d.xppu, d.yppu, d.unit)),
+                reader.info().pixel_dims.map(|d| (d.xppu, d.yppu, d.unit)),
             )
         };
         let req = |engine: &mut crate::Engine, scale: f64, bit_depth: Option<u8>| {

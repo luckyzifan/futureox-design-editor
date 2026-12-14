@@ -459,7 +459,10 @@ mod packed_tests {
                 }
             })
             .collect();
-        let triples: Vec<f64> = samples.iter().flat_map(|s| [s.x, s.y, s.pressure]).collect();
+        let triples: Vec<f64> = samples
+            .iter()
+            .flat_map(|s| [s.x, s.y, s.pressure])
+            .collect();
         let expected = fit_samples(Request {
             samples,
             tolerance: 0.8,

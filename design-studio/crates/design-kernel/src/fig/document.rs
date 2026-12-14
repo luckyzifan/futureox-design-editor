@@ -1616,7 +1616,10 @@ fn bind_paint_variables(
                     }
                 } else {
                     let kind = str_of(paint, "type").unwrap_or("SOLID");
-                    if matches!(kind, "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM" | "SHADER" | "SHADER_FILL") {
+                    if matches!(
+                        kind,
+                        "VIDEO" | "EMOJI" | "NOISE" | "CUSTOM" | "SHADER" | "SHADER_FILL"
+                    ) {
                         continue;
                     }
                     let idx = fallback_index;
