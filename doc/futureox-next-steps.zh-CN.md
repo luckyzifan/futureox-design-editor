@@ -11,6 +11,22 @@
 | 原生与工具链开发 | [C、C++、Zig、Bun 的投入判断](#3-语言和工具链的实际收益) |
 | 手机端和界面开发 | 第 4 节的移动阅读器、触控、字体和第三语言任务 |
 
+## 2026-12-15 复核：P0 已落地，本次补上 Electron 上传项
+
+当前 main（`5d238316e`）与本文快照已不同：工作区、内核和移动库已按独立 crate 拆分，§4 的 P0 交付已在主线实现，并在本机复核：
+
+| 条目 | 当前 main 的证据与本机复核 |
+| --- | --- |
+| 0.1 桌面打包 | `frontend/design-desktop/scripts/build.mjs` 显式传入 `--bin design-display-probe` |
+| 0.2 构建输入 | `frontend/design-desktop/scripts/build-inputs.mjs` 覆盖 `design-model`、`design-text` 及新拆分 crate 的 `src` 与 `Cargo.toml`；相应脚本测试通过 |
+| 0.3 内核独立构建 | `heic-decode` 与 `heic-export` 已分离，`sourceWeightAxes` 移入 `design-kernel/src/text_model.rs` 共享键。本机三条独立检查均通过：`mobile-ffi --lib`、`design-gpu --lib`、`kernel --lib --no-default-features --target wasm32-unknown-unknown` |
+| 0.4 显示读数 | `display-policy.mjs` 的 `selectDisplayFrequencyHz` 已按 `DISPLAY_FREQUENCY_NOISE_HZ` 归一化小数读数 |
+| 0.5 帧测量 | `frame-measurements.ts` 已用 4.17/6.95/8/8.34/11.12/16.67/… 分桶并标记 `FRAME_STATS_VERSION=2`，输入关联计数独立 |
+
+本次继续实现的是 §4.2 的 Electron 非托管上传重复拷贝：普通 `ArrayBuffer` 视图直接交给 `writeTexture`，`SharedArrayBuffer` 仍保留私有快照，上传字节不变。验证记录见[WebGPU 上传视图复用](../docs/verification/WEBGPU_UPLOAD_VIEW_20261215.zh-CN.md)。
+
+仍按本文「先测量再扩展」的边界、本次未改：原生 GPU 驻留图片短句柄/图片键（需保留 #2863 的调整参数语义并重测）、原生 `floats` 临时数组借用、`query_page_viewport_nodes` 索引复用（当前无桌面调用方）、两条精确导出候选，以及 P2 的移动阅读器和第三种界面语言。
+
 ## 1. 两个代码版本分别交付什么
 
 - **当前工作区**基于 `73e6fada5`，与此次主线相差 771 个提交。这里更新了三个项目技能、贡献者入口和中英文 README，并清理了两条重复执行路径。保留原来的未提交工作。这个分支的 `design-native-accel/csrc` 只有两个 C 文件，不能按此判断新主线 C++ 的覆盖。

@@ -88,6 +88,14 @@ const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
   ? defaultVectorShader.replace('const SMP_POINT_FAST:bool=false;', 'const SMP_POINT_FAST:bool=true;')
   : defaultVectorShader
 
+/** `queue.writeTexture` copies its source synchronously, so an ordinary
+ * ArrayBuffer view cannot change before that copy and needs no snapshot. A
+ * SharedArrayBuffer can be mutated by another thread mid-copy, so it keeps a
+ * private snapshot; the uploaded bytes are identical either way. */
+function synchronousUploadView(bytes: Uint8Array): Uint8Array {
+  return bytes.buffer instanceof ArrayBuffer ? bytes : new Uint8Array(bytes)
+}
+
 const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding(0) var<uniform> p:Params;
 @vertex fn mesh(@location(0) point:vec2<f32>)->@builtin(position) vec4<f32>{return vec4<f32>((point.x-p.values[1].x)/p.values[0].z*2.-1.,1.-(point.y-p.values[1].y)/p.values[0].w*2.-1.,0.,1.);}
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return vec4<f32>(f32((i<<1u)&2u)*2.-1.,1.-f32(i&2u)*2.,0.,1.);}
@@ -3017,7 +3025,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const t = this.create(width, height)
     this.device.queue.writeTexture(
       { texture: t.resource as GPUTexture },
-      new Uint8Array(bytes),
+      synchronousUploadView(bytes),
       { bytesPerRow: width * 4 },
       [width, height],
     )
@@ -3130,7 +3138,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(texture)
     this.device.queue.writeTexture(
       { texture: texture.resource as GPUTexture, origin: { x, y } },
-      new Uint8Array(bytes),
+      synchronousUploadView(bytes),
       { bytesPerRow: width * 4 },
       [width, height],
     )
