@@ -206,6 +206,39 @@ test('opening the print dialog fills the sheet thumbnails without a manual Previ
   expect(images[0].alt).toBe(sheets[0].title)
 })
 
+test('changing print scope preempts the in-flight exact preview (#2977)', async () => {
+  const editor = makeEditor(true)
+  const sheets = collectPrintableSheets(editor.state.doc, editor.state.page, [], 'page-frames')
+  const gates: Array<() => void> = []
+  const renderSheet = vi.fn((plan: (typeof sheets)[number]) => {
+    const sheet = {
+      id: plan.id, title: plan.title, pageName: plan.pageName,
+      dataUrl: 'data:image/png;base64,AA==', width: plan.width, height: plan.height,
+    }
+    if (plan.id.startsWith('page:')) return Promise.resolve(sheet)
+    return new Promise<typeof sheet>(resolve => { gates.push(() => resolve(sheet)) })
+  })
+  await act(async () => {
+    root.render(<PrintDialog editor={editor} initialMode="print" onClose={() => {}} renderSheet={renderSheet} />)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(renderSheet).toHaveBeenCalledTimes(1)
+  expect(gates).toHaveLength(1)
+  const scope = document.querySelector<HTMLSelectElement>('select[aria-label="打印范围"]')!
+  await act(async () => {
+    scope.value = 'current-page'
+    scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  // The scope change aborts the blocked frame render and starts the page plan.
+  expect(renderSheet.mock.calls.some(([plan]) => plan.id.startsWith('page:'))).toBe(true)
+  for (const release of gates) release()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  const images = [...document.querySelectorAll<HTMLImageElement>('[data-testid="print-sheet-card"] img')]
+  expect(images).toHaveLength(1)
+  expect(images[0].alt).toBe(editor.state.doc.pages[0].name)
+})
+
 test('a pending print PDF leaves Cancel and Close usable (#2978)', async () => {
   const editor = makeEditor(true)
   const sheets = collectPrintableSheets(editor.state.doc, editor.state.page, [], 'page-frames')

@@ -426,6 +426,13 @@ export function PrintDialog({
                     aria-label={tx('打印范围', 'Print scope')}
                     value={scope}
                     onChange={event => {
+                      // A scope change must preempt the running exact render;
+                      // otherwise the old scope's controller keeps the new
+                      // preview behind the `previewing` gate until it finishes.
+                      abortRef.current?.abort()
+                      abortRef.current = null
+                      previewRun.current++
+                      setPreviewing(false)
                       setScope(event.target.value as PrintScope)
                       setPreviews([])
                       setStatus('')
