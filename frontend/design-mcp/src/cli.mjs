@@ -25,6 +25,12 @@ export function isDirectInvocation(moduleUrl, argv1 = process.argv[1], platform 
   return platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
+export function redactBridgeToken(text, env = process.env) {
+  const message = String(text ?? '')
+  const secret = env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
+  return typeof secret === 'string' && secret.length > 0 ? message.split(secret).join('[redacted]') : message
+}
+
 export function parseOptions(argv, env = process.env) {
   const options = { endpoint: env.FUTUREOX_DESIGN_SOCKET, sessionId: env.FUTUREOX_DESIGN_SESSION, token: env.FUTUREOX_DESIGN_BRIDGE_TOKEN }
   for (let i = 0; i < argv.length; i++) {
@@ -54,5 +60,8 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (isDirectInvocation(import.meta.url)) {
-  main().catch(error => { process.stderr.write(`[futureox-design-mcp] ${error.message}\n`); process.exitCode = 1 })
+  main().catch(error => {
+    process.stderr.write(`[futureox-design-mcp] ${redactBridgeToken(error?.message ?? error)}\n`)
+    process.exitCode = 1
+  })
 }

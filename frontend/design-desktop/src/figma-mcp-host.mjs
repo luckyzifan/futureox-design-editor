@@ -32,7 +32,7 @@ export function desktopMcpClientConfig(connection, {
   resourcesPath, format, executable = process.execPath, env = process.env, platform = process.platform,
 } = {}) {
   if (format === 'figma-http') {
-    const url = connection.figmaMcp?.url
+    const url = connection?.figmaMcp?.url
     if (!url) return null
     return { mcpServers: { futureox_design_figma_http: {
       type: 'http', url, headers: { Authorization: `Bearer ${connection.token}` },
@@ -41,8 +41,9 @@ export function desktopMcpClientConfig(connection, {
   const paths = desktopMcpPaths(resourcesPath)
   const figma = format === 'figma-stdio'
   const name = figma ? 'futureox_design_figma' : 'futureox_design'
-  return { mcpServers: { [name]: {
-    command: executable, args: [figma ? paths.figmaCli : paths.cli],
+  const baseEntry = {
+    command: executable,
+    args: [figma ? paths.figmaCli : paths.cli],
     env: {
       ...packagedElectronLaunchEnv(env, platform),
       // Windows has no standalone native-memory probe.
@@ -51,13 +52,187 @@ export function desktopMcpClientConfig(connection, {
       FUTUREOX_DESIGN_SESSION: connection.sessionId,
       FUTUREOX_DESIGN_BRIDGE_TOKEN: connection.token,
     },
-  } } }
+    ...(format === 'kimi-cli-1' ? { keep_alive: false } : {}),
+  }
+  if (format === 'dsh') {
+    return [{
+      id: 'mcp-futureox',
+      name: '@deepseek-ai/dsh-mcp-client',
+      config: {
+        serverName: name,
+        transport: 'stdio',
+        command: baseEntry.command,
+        args: baseEntry.args,
+        env: baseEntry.env,
+      },
+    }]
+  }
+  return { mcpServers: { [name]: baseEntry } }
 }
 
-export function codexMcpToml({ mcpServers: { futureox_design: entry } }) {
-  return ['[mcp_servers.futureox_design]', 'command = ' + JSON.stringify(entry.command),
-    'args = ' + JSON.stringify(entry.args), '', '[mcp_servers.futureox_design.env]',
-    ...Object.entries(entry.env).map(([key, value]) => key + ' = ' + JSON.stringify(value)), ''].join('\n')
+function assertCleanTomlString(label, value) {
+  if (typeof value !== 'string' || value.length === 0 || /[\0\r\n]/.test(value)) {
+    throw new TypeError(`Invalid Codex MCP TOML ${label}`)
+  }
+}
+
+export function codexMcpToml(config) {
+  const servers = config?.mcpServers
+  const entries = servers && typeof servers === 'object' ? Object.entries(servers) : []
+  if (entries.length === 0) throw new TypeError('Expected at least one MCP server entry for Codex TOML')
+  const blocks = []
+  for (const [serverName, entry] of entries) {
+    if (!/^[A-Za-z0-9_-]+$/.test(serverName)) throw new TypeError(`Invalid Codex MCP server name: ${serverName}`)
+    if (!entry || typeof entry !== 'object' || !Array.isArray(entry.args)) {
+      throw new TypeError(`Invalid Codex MCP entry for ${serverName}`)
+    }
+    assertCleanTomlString(`${serverName}.command`, entry.command)
+    for (const arg of entry.args) assertCleanTomlString(`${serverName}.args`, arg)
+    const envEntries = Object.entries(entry.env ?? {})
+    for (const [key, value] of envEntries) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new TypeError(`Invalid Codex MCP env key: ${key}`)
+      if (typeof value !== 'string' || /[\0\r\n]/.test(value)) throw new TypeError(`Invalid Codex MCP env value for ${key}`)
+    }
+    blocks.push(
+      `[mcp_servers.${serverName}]`,
+      'command = ' + JSON.stringify(entry.command),
+      'args = ' + JSON.stringify(entry.args),
+      '',
+      `[mcp_servers.${serverName}.env]`,
+      ...envEntries.map(([key, value]) => key + ' = ' + JSON.stringify(value)),
+      '',
+    )
+  }
+  return blocks.join('\n')
+}
+
+export function parseCodexMcpToml(toml) {
+  if (typeof toml !== 'string' || toml.trim().length === 0) throw new TypeError('Codex MCP TOML must be a non-empty string')
+  const servers = {}
+  let section = null
+  for (const rawLine of toml.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const tableMatch = /^\[mcp_servers\.([A-Za-z0-9_-]+)(?:\.(env))?\]$/.exec(line)
+    if (tableMatch) {
+      const [, name, sub] = tableMatch
+      servers[name] ??= { command: '', args: [], env: {} }
+      section = { name, env: sub === 'env' }
+      continue
+    }
+    if (!section) throw new SyntaxError(`Unexpected line before [mcp_servers.*] table: ${line}`)
+    const assignMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(line)
+    if (!assignMatch) throw new SyntaxError(`Invalid TOML assignment in Codex MCP config: ${line}`)
+    const [, key, rhs] = assignMatch
+    const parsed = JSON.parse(rhs)
+    const target = servers[section.name]
+    if (section.env) {
+      if (typeof parsed !== 'string') throw new TypeError(`Expected string env value for ${key}`)
+      target.env[key] = parsed
+    } else if (key === 'command') {
+      if (typeof parsed !== 'string' || !parsed) throw new TypeError('Expected non-empty command in Codex MCP config')
+      target.command = parsed
+    } else if (key === 'args') {
+      if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
+        throw new TypeError('Expected string array args in Codex MCP config')
+      }
+      target.args = parsed
+    } else {
+      target[key] = parsed
+    }
+  }
+  if (Object.keys(servers).length === 0) throw new SyntaxError('No [mcp_servers.*] tables found in Codex MCP TOML')
+  return { mcp_servers: servers }
+}
+
+export function externalMcpClientProfiles(connection, options = {}) {
+  const stdio = desktopMcpClientConfig(connection, { ...options, format: 'stdio' })
+  const codexToml = codexMcpToml(stdio)
+  const codexParsed = parseCodexMcpToml(codexToml)
+  const kimiCli1 = desktopMcpClientConfig(connection, { ...options, format: 'kimi-cli-1' })
+  const dsh = desktopMcpClientConfig(connection, { ...options, format: 'dsh' })
+  const figmaStdio = desktopMcpClientConfig(connection, { ...options, format: 'figma-stdio' })
+  const figmaHttp = desktopMcpClientConfig(connection, { ...options, format: 'figma-http' })
+  return {
+    'claude-code': {
+      id: 'claude-code',
+      title: 'Claude Code',
+      transport: 'stdio',
+      entry: 'cli.mjs',
+      keepAlive: true,
+      serverName: 'futureox_design',
+      config: stdio,
+      launch: stdio.mcpServers.futureox_design,
+    },
+    codex: {
+      id: 'codex',
+      title: 'Codex',
+      transport: 'stdio',
+      entry: 'cli.mjs',
+      keepAlive: true,
+      serverName: 'futureox_design',
+      toml: codexToml,
+      config: codexParsed,
+      launch: codexParsed.mcp_servers.futureox_design,
+    },
+    'kimi-cli-1': {
+      id: 'kimi-cli-1',
+      title: 'Kimi CLI 1.x',
+      transport: 'stdio',
+      entry: 'cli.mjs',
+      keepAlive: false,
+      serverName: 'futureox_design',
+      config: kimiCli1,
+      launch: kimiCli1.mcpServers.futureox_design,
+    },
+    'kimi-code': {
+      id: 'kimi-code',
+      title: 'Kimi Code CLI 2.x',
+      transport: 'stdio',
+      entry: 'cli.mjs',
+      keepAlive: true,
+      serverName: 'futureox_design',
+      config: stdio,
+      launch: stdio.mcpServers.futureox_design,
+    },
+    dsh: {
+      id: 'dsh',
+      title: 'DeepSeek Harness',
+      transport: 'stdio',
+      entry: 'cli.mjs',
+      keepAlive: true,
+      serverName: 'futureox_design',
+      config: dsh,
+      launch: {
+        command: dsh[0].config.command,
+        args: dsh[0].config.args,
+        env: dsh[0].config.env,
+      },
+    },
+    'figma-stdio': {
+      id: 'figma-stdio',
+      title: 'Figma-compatible stdio MCP',
+      transport: 'stdio',
+      entry: 'figma-cli.mjs',
+      keepAlive: true,
+      serverName: 'futureox_design_figma',
+      toml: codexMcpToml(figmaStdio),
+      config: figmaStdio,
+      launch: figmaStdio.mcpServers.futureox_design_figma,
+    },
+    ...(figmaHttp ? {
+      'figma-http': {
+        id: 'figma-http',
+        title: 'Loopback HTTP Figma MCP',
+        transport: 'http',
+        entry: 'figma-http.mjs',
+        keepAlive: true,
+        serverName: 'futureox_design_figma_http',
+        config: figmaHttp,
+        launch: figmaHttp.mcpServers.futureox_design_figma_http,
+      },
+    } : {}),
+  }
 }
 
 /** Starts the loopback Figma-shaped MCP server for one enabled automation session.

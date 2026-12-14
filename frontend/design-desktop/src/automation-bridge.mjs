@@ -497,7 +497,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     },
     disable: async value => { if (value !== undefined) throw fail('INVALID_REQUEST', 'Unexpected disable arguments'); await bridge.close(); return getStatus() },
     'copy-connection': value => {
-      if (value !== undefined && !(['stdio', 'codex', 'figma-stdio', 'figma-http'].includes(value) && clientConfig)) throw fail('INVALID_REQUEST', 'Unexpected connection arguments')
+      if (value !== undefined && !(['stdio', 'codex', 'figma-stdio', 'figma-http', 'claude-code', 'kimi-cli-1', 'kimi-code', 'dsh'].includes(value) && clientConfig)) throw fail('INVALID_REQUEST', 'Unexpected connection arguments')
       const connection = bridge.connection()
       if (!connection) return { copied: false }
       const config = value === undefined ? connection : clientConfig(connection, value)

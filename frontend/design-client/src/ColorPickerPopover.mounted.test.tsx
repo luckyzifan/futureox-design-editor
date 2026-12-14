@@ -151,7 +151,7 @@ test('Figma Libraries creates and persists a named local color style from the cu
   expect(editor.canUndo).toBe(false)
 })
 const fixtureVideo = {
-  video: 'data:video/webm;base64,GkXfo59Cggh3ZWJt',
+  video: 'data:video/webm;base64,GkXfowKChHdlYm0A',
   image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   width: 1,
   height: 1,
