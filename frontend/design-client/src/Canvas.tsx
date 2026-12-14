@@ -1596,8 +1596,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (renderPaused) return
     // The Home session prop can outlive this Canvas while a blank document gets
     // its first root. Consume it once so the first shape never triggers a fit.
-    const requested = (editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session)) &&
-      consumedFitSession.current !== session
+    const requested = editor.initialFitSession === session ||
+      (fitInitialSession !== undefined && fitInitialSession === session && consumedFitSession.current !== session)
     if (lastOpenedSession.current === session && !requested) return
     if (editor.preservedViewSession === session) {
       editor.initialFitSession = -1
