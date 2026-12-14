@@ -1,8 +1,21 @@
 import path from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 
 export const MAC_TABBING_IDENTIFIER = 'futureox-design-document'
 export const PRINT_HTML_BYTE_LIMIT = 32 * 1024 * 1024
 export const PRINT_NAMED_PAGE_SIZES = new Set(['A4', 'A3', 'Letter', 'Legal', 'Tabloid'])
+/** Hidden print windows must still load and print on Linux, where a
+ * background-throttled/presentation-gated renderer can leave printToPDF
+ * pending forever. */
+export const PRINT_LOAD_TIMEOUT_MS = 30_000
+export const PRINT_PDF_TIMEOUT_MS = 120_000
+export const PRINT_WRITE_TIMEOUT_MS = 30_000
+const PRINT_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+/** Host-owned registry of hidden print windows. A renderer can only close a
+ * window it created itself, addressed by the opaque request id it submitted. */
+const activeHostPrints = new Map()
 const PRINT_ALLOWED_KEYS = new Set([
   'mode',
   'landscape',
@@ -13,6 +26,7 @@ const PRINT_ALLOWED_KEYS = new Set([
   'printBackground',
   'html',
   'filename',
+  'requestId',
 ])
 const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
 const FORBIDDEN_PRINT_HTML_RE = /<\s*(?:script|iframe|object|embed|applet)\b|javascript\s*:|https?:\/\//i
@@ -172,7 +186,12 @@ export function validatePrintRequest(value) {
   }
 
   const filename = value.filename === undefined ? 'Untitled.pdf' : sanitizePrintPdfName(value.filename)
-  return { mode, landscape, pageSize, marginsType, margins, scaleFactor: Math.round(scaleFactor), printBackground, html, filename }
+  const requestId = value.requestId === undefined
+    ? undefined
+    : typeof value.requestId === 'string' && PRINT_REQUEST_ID_RE.test(value.requestId)
+      ? value.requestId
+      : (() => { throw new TypeError('Invalid print request id') })()
+  return { mode, landscape, pageSize, marginsType, margins, scaleFactor: Math.round(scaleFactor), printBackground, html, filename, requestId }
 }
 
 function electronPageSizeForPdf(pageSize) {
@@ -184,6 +203,60 @@ function electronPageSizeForPdf(pageSize) {
   }
 }
 
+function timeoutError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+function withTimeout(promise, ms, code, message) {
+  if (!(ms > 0) || !Number.isFinite(ms)) return promise
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(timeoutError(code, message)), ms)
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
+/** A data: URL is capped by Chromium's URL length (~2 MiB). Twenty-one 2x
+ * sheets already exceed it, so large printable documents are staged as a
+ * local file and loaded by URL instead of being percent-encoded into a URL
+ * that the renderer may never finish navigating. */
+export async function stagePrintableHtml(html, writeFile) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'forma-print-'))
+  const file = path.join(directory, 'print.html')
+  try {
+    await writeFile(file, html, 'utf8')
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  return {
+    url: pathToFileURL(file).href,
+    async cleanup() {
+      await rm(directory, { recursive: true, force: true }).catch(() => {})
+    },
+  }
+}
+
+/** Cancel one submitted print/PDF job. Closing the hidden window makes a
+ * pending loadURL/printToPDF reject promptly instead of waiting for the host
+ * timeout. Unknown or already-finished ids are a harmless no-op. */
+export function cancelHostPrint(requestId) {
+  if (typeof requestId !== 'string' || !PRINT_REQUEST_ID_RE.test(requestId)) {
+    throw new TypeError('Invalid print request id')
+  }
+  const active = activeHostPrints.get(requestId)
+  if (!active) return { status: 'cancelled' }
+  active.cancelled = true
+  const target = active.window
+  if (target && !target.isDestroyed?.()) {
+    try { target.destroy?.() ?? target.close?.() } catch {}
+  }
+  active.cancel?.()
+  return { status: 'cancelled' }
+}
+
 export async function runHostPrint({
   BrowserWindow,
   dialog,
@@ -192,14 +265,43 @@ export async function runHostPrint({
   text,
   value,
   writeFile,
+  loadTimeoutMs = PRINT_LOAD_TIMEOUT_MS,
+  pdfTimeoutMs = PRINT_PDF_TIMEOUT_MS,
+  writeTimeoutMs = PRINT_WRITE_TIMEOUT_MS,
 }) {
   const options = validatePrintRequest(value)
   if (!parentWindow || parentWindow.isDestroyed?.()) {
     return { status: 'error', code: 'WINDOW_UNAVAILABLE', message: text.printFailed }
   }
   let tempWindow = null
+  let stagedHtml = null
+  const active = options.requestId ? { cancelled: false, window: null, cancel: null } : undefined
+  if (options.requestId) activeHostPrints.set(options.requestId, active)
   applyWindowProgress(parentWindow, 0.15)
   try {
+    // Choose the destination before doing any expensive PDF work. The dialog
+    // stays responsive and a cancelled save performs no rasterization.
+    let pdfPath
+    if (options.mode === 'pdf') {
+      const selection = await dialog.showSaveDialog(parentWindow, {
+        title: text.printSavePdfTitle,
+        defaultPath: options.filename,
+        filters: [{ name: text.printPdfFilter, extensions: ['pdf'] }],
+        properties: ['showOverwriteConfirmation', 'createDirectory'],
+      })
+      if (selection.canceled || !selection.filePath) return { status: 'cancelled' }
+      pdfPath = selection.filePath
+      if (!path.extname(pdfPath)) pdfPath += '.pdf'
+      if (path.extname(pdfPath).toLowerCase() !== '.pdf') {
+        return {
+          status: 'error',
+          code: 'PRINT_PDF_EXTENSION',
+          message: text.productExportExtension(path.extname(pdfPath), '.pdf'),
+        }
+      }
+    }
+    if (active?.cancelled) return { status: 'cancelled' }
+
     let targetContents = parentWindow.webContents
     if (options.html) {
       tempWindow = new BrowserWindow({
@@ -218,49 +320,56 @@ export async function runHostPrint({
           allowRunningInsecureContent: false,
           webviewTag: false,
           javascript: false,
+          // Linux can throttle a hidden renderer enough that printToPDF never
+          // reaches a printable frame.
+          backgroundThrottling: false,
+          paintWhenInitiallyHidden: true,
         },
       })
+      if (active) active.window = tempWindow
       tempWindow.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
       tempWindow.webContents.on?.('will-navigate', event => event.preventDefault())
       tempWindow.webContents.on?.('will-redirect', event => event.preventDefault())
       tempWindow.webContents.on?.('will-attach-webview', event => event.preventDefault())
-      await tempWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(options.html)}`)
+      stagedHtml = await stagePrintableHtml(options.html, writeFile)
+      await withTimeout(
+        tempWindow.loadURL(stagedHtml.url),
+        loadTimeoutMs,
+        'PRINT_LOAD_TIMEOUT',
+        text.printTimeout,
+      )
       targetContents = tempWindow.webContents
     }
+    if (active?.cancelled) return { status: 'cancelled' }
 
     applyWindowProgress(parentWindow, 0.55)
     if (options.mode === 'pdf') {
-      const pdfBytes = await targetContents.printToPDF({
-        landscape: options.landscape,
-        pageSize: electronPageSizeForPdf(options.pageSize),
-        printBackground: options.printBackground,
-        preferCSSPageSize: false,
-        scale: options.scaleFactor / 100,
-        ...(options.margins
-          ? { margins: options.margins }
-          : options.marginsType === 'none'
-            ? { margins: { top: 0, bottom: 0, left: 0, right: 0 } }
-            : {}),
-      })
+      const pdfBytes = await withTimeout(
+        targetContents.printToPDF({
+          landscape: options.landscape,
+          pageSize: electronPageSizeForPdf(options.pageSize),
+          printBackground: options.printBackground,
+          preferCSSPageSize: false,
+          scale: options.scaleFactor / 100,
+          ...(options.margins
+            ? { margins: options.margins }
+            : options.marginsType === 'none'
+              ? { margins: { top: 0, bottom: 0, left: 0, right: 0 } }
+              : {}),
+        }),
+        pdfTimeoutMs,
+        'PRINT_PDF_TIMEOUT',
+        text.printTimeout,
+      )
       applyWindowProgress(parentWindow, 0.85)
-      const selection = await dialog.showSaveDialog(parentWindow, {
-        title: text.printSavePdfTitle,
-        defaultPath: options.filename,
-        filters: [{ name: text.printPdfFilter, extensions: ['pdf'] }],
-        properties: ['showOverwriteConfirmation', 'createDirectory'],
-      })
-      if (selection.canceled || !selection.filePath) return { status: 'cancelled' }
-      let outPath = selection.filePath
-      if (!path.extname(outPath)) outPath += '.pdf'
-      if (path.extname(outPath).toLowerCase() !== '.pdf') {
-        return {
-          status: 'error',
-          code: 'PRINT_PDF_EXTENSION',
-          message: text.productExportExtension(path.extname(outPath), '.pdf'),
-        }
-      }
-      await writeFile(outPath, pdfBytes)
-      return { status: 'ok', displayName: path.basename(outPath) }
+      if (active?.cancelled) return { status: 'cancelled' }
+      await withTimeout(
+        writeFile(pdfPath, pdfBytes),
+        writeTimeoutMs,
+        'PRINT_WRITE_TIMEOUT',
+        text.printTimeout,
+      )
+      return { status: 'ok', displayName: path.basename(pdfPath) }
     }
 
     const marginsOpt =
@@ -268,6 +377,7 @@ export async function runHostPrint({
         ? { marginType: 'custom', ...options.margins }
         : { marginType: options.marginsType }
     const printResult = await new Promise((resolve) => {
+      if (active) active.cancel = () => resolve({ status: 'cancelled' })
       targetContents.print(
         {
           silent: false,
@@ -283,12 +393,23 @@ export async function runHostPrint({
           else resolve({ status: 'error', code: 'PRINT_FAILED', message: text.printFailed })
         },
       )
+      if (active?.cancelled) resolve({ status: 'cancelled' })
     })
+    if (active) active.cancel = null
     return printResult
+  } catch (error) {
+    if (active?.cancelled) return { status: 'cancelled' }
+    if (error?.code === 'PRINT_LOAD_TIMEOUT' || error?.code === 'PRINT_PDF_TIMEOUT' || error?.code === 'PRINT_WRITE_TIMEOUT') {
+      return { status: 'error', code: error.code, message: text.printTimeout ?? text.printFailed }
+    }
+    throw error
   } finally {
+    if (active) active.cancel = null
+    if (options.requestId) activeHostPrints.delete(options.requestId)
     if (tempWindow && !tempWindow.isDestroyed?.()) {
       try { tempWindow.destroy?.() ?? tempWindow.close?.() } catch {}
     }
+    await stagedHtml?.cleanup()
     applyWindowProgress(parentWindow, -1)
   }
 }

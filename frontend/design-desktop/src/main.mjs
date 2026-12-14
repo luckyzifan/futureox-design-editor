@@ -93,6 +93,7 @@ import { DirectoryGrants } from './directory-grants.mjs'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
 import {
   applyWindowProgress,
+  cancelHostPrint,
   macWindowOptions,
   runHostPrint,
   syncRepresentedFilename,
@@ -1166,6 +1167,7 @@ register('print-document', async value => runHostPrint({
   value,
   writeFile,
 }))
+register('print-cancel', requestId => cancelHostPrint(requestId), false)
 let petHost = null
 function getPetHost() {
   if (!petHost) {
