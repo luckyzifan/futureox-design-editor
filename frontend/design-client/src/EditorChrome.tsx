@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { canvasText } from './canvas-interface-messages'
-import { figmaStatusClearance, figmaViewCapsuleOffset } from './figma-toolbar-layout'
+import { figmaKernelStatusBottom, figmaStatusClearance, figmaViewCapsuleOffset } from './figma-toolbar-layout'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
@@ -151,6 +151,8 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         : canvasBox
       const helpBtn = figma && capsule ? canvas.querySelector<HTMLElement>(':scope > .figma-help-trigger') : null
       const helpBox = helpBtn?.getBoundingClientRect()
+      const statusBadge = figma ? canvas.querySelector<HTMLElement>('.kernel-status') : null
+      const statusBox = statusBadge?.getBoundingClientRect()
       const rightReserve = helpBox && helpBox.width > 0 && helpBox.right <= safeCanvasBox.right + 1
         ? Math.ceil(safeCanvasBox.right - helpBox.left + 8)
         : 0
@@ -158,6 +160,30 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         ? figmaViewCapsuleOffset(safeCanvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
             shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools') ? 'corner' : 'above')
         : null
+      const kernelObstacles: Array<{ left: number; right: number; top: number; bottom: number }> = []
+      if (figma && capsuleBox && capsuleBox.width > 0 && capsuleBox.height > 0) {
+        if (offset) {
+          const effRight = effectiveToolBox.right - offset.right
+          const effBottom = effectiveToolBox.bottom - offset.bottom
+          kernelObstacles.push({
+            left: effRight - capsuleBox.width,
+            right: effRight,
+            top: effBottom - capsuleBox.height,
+            bottom: effBottom,
+          })
+        } else {
+          kernelObstacles.push(capsuleBox)
+        }
+      }
+      if (figma && helpBox && helpBox.width > 0 && helpBox.height > 0) {
+        const liftedHelpTop = window.innerWidth >= 901 && window.innerWidth <= 1180 && clearance > 0
+          ? Math.min(helpBox.top, canvasBox.bottom - clearance - helpBox.height)
+          : helpBox.top
+        kernelObstacles.push({ left: helpBox.left, right: helpBox.right, top: liftedHelpTop, bottom: helpBox.bottom })
+      }
+      const kernelStatusBottom = figma && kernelObstacles.length
+        ? figmaKernelStatusBottom(canvasBox, statusBox?.width ?? 0, kernelObstacles)
+        : 0
 
       // Write phase
       if (moved) toolbar.style.left = left
@@ -172,6 +198,12 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       if (shell.style.getPropertyValue(clearanceProperty) !== statusOffset) {
         if (statusOffset) shell.style.setProperty(clearanceProperty, statusOffset)
         else shell.style.removeProperty(clearanceProperty)
+      }
+      const kernelBottomProperty = '--figma-kernel-status-bottom'
+      const kernelBottomValue = kernelStatusBottom > 78 ? `${kernelStatusBottom}px` : ''
+      if (shell.style.getPropertyValue(kernelBottomProperty) !== kernelBottomValue) {
+        if (kernelBottomValue) shell.style.setProperty(kernelBottomProperty, kernelBottomValue)
+        else shell.style.removeProperty(kernelBottomProperty)
       }
     }
     const schedulePlace = (entries?: ResizeObserverEntry[]) => {
@@ -210,6 +242,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       if (pendingPlace && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pendingPlace)
       observer.disconnect(); mutations?.disconnect(); shellMutations?.disconnect(); window.removeEventListener('resize', place)
       shell?.style.removeProperty('--floating-toolbar-status-clearance')
+      shell?.style.removeProperty('--figma-kernel-status-bottom')
     }
   }, [])
   const buttons = () => [...(host.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || [])]

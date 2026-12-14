@@ -77,7 +77,8 @@ test('Windows and Linux Ctrl+Y follows the active editor layout', () => {
 test('Windows Sketch keeps the Mac-only Sketch commands reachable', () => {
   const context: ShortcutContext = { profile: 'sketch-like', platform: 'windows', desktop: true, uiMode: 'sketch' }
   const resolve = (value: string, overrides: Partial<ShortcutKey> = {}) => resolveShortcut(key(value, overrides), context)?.command
-  expect(resolve('d', { ctrlKey: true, shiftKey: true })).toBe('sketch-refresh-data')
+  expect(resolve('d', { ctrlKey: true, shiftKey: true })).toBe('duplicate-behind')
+  expect(resolve('d', { ctrlKey: true, altKey: true, shiftKey: true })).toBe('sketch-refresh-data')
   expect(resolve('p', { ctrlKey: true, shiftKey: true })).toBe('round-to-pixel')
   expect(resolve('4', { ctrlKey: true })).toBe('zoom-top-level-frame')
   expect(resolve('Home')).toBe('zoom-previous-frame')

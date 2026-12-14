@@ -46,7 +46,7 @@ export function sliderDisplayValue(value: number, scale: number) {
 export function sliderEditedValue(value: number, scale: number) {
   return scale === 1 ? value : Number((value / scale).toPrecision(12))
 }
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -81,6 +81,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   testId?: string
   /** Enter committed a valid value; hosts use this to close menus and refocus. */
   onSubmit?: () => void
+  /** Escape reverted the draft; hosts use this to close menus and restore trigger focus. */
+  onCancel?: () => void
 }) {
   const { locale, tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -374,6 +376,10 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         if (e.key === 'Escape') {
           e.preventDefault(); e.stopPropagation(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
           e.currentTarget.value = shown(value); setValidity(''); changed()
+          if (onCancel) {
+            onCancel()
+            return
+          }
           const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
           e.currentTarget.blur()
           if (liveDimensionSteps || !inDialog) {

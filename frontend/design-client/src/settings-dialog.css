@@ -82,8 +82,10 @@
 .settings-card p { margin: 0; font-size: 12px; line-height: 1.45; }
 .settings-select-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
-.settings-btn-row button, .settings-content button:not(.agent-connection-action) { min-height: 30px; padding: 4px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
-.settings-btn-row button:hover:not(:disabled), .settings-content button:not(.agent-connection-action):hover:not(:disabled) { background: var(--workspace-hover); }
+.settings-btn-row button:not(.primary), .settings-content button:not(.agent-connection-action):not(.primary) { min-height: 30px; padding: 4px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
+.settings-btn-row button:not(.primary):hover:not(:disabled), .settings-content button:not(.agent-connection-action):not(.primary):hover:not(:disabled) { background: var(--workspace-hover); }
+.settings-content button.primary { min-height: 30px; padding: 4px 12px; border: 1px solid var(--workspace-accent); border-radius: 6px; background: var(--workspace-accent); color: #ffffff; font-size: 12px; font-weight: 500; }
+.settings-content button.primary:hover:not(:disabled) { background: var(--workspace-accent-hover, var(--workspace-accent)); border-color: var(--workspace-accent-hover, var(--workspace-accent)); }
 .settings-footer { height: auto; padding: 14px 20px 20px; background: var(--workspace-panel); font-size: inherit; }
 .settings-footer button { font-size: inherit; }
 .settings-actions button { min-height: 32px; padding: 6px 14px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }

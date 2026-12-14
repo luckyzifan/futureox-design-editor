@@ -192,10 +192,10 @@ export function ViewControls({
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
         const target = e.target as HTMLElement | null
         if (!target) return
-        // Leave nested pixel-preview submenu and native <select> arrow handling alone.
+        // Leave nested pixel-preview submenu, native <select>, and numeric spinbutton/text inputs alone.
         if (target.closest('.pixel-preview-submenu [role="menu"]') || target.tagName === 'SELECT') return
-        // Let Home/End move the caret inside text inputs.
-        if ((e.key === 'Home' || e.key === 'End') && target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox') return
+        if (target.tagName === 'TEXTAREA' || target.getAttribute('role') === 'spinbutton' ||
+            (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')) return
         const body = menu.current.querySelector<HTMLElement>('.view-menu-body')
         if (!body) return
         const items = [...body.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
@@ -235,8 +235,8 @@ export function ViewControls({
         if (!event.currentTarget.open) setPixelOpen(false)
         else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
       }}>
-        <summary aria-label={text.zoomView} aria-haspopup="menu" data-testid="zoom-readout">{zoomPercentage}%</summary>
-        <div className="view-menu-body" role={menuOpen ? 'menu' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+        <summary aria-label={text.zoomView} aria-haspopup="dialog" data-testid="zoom-readout">{zoomPercentage}%</summary>
+        <div className="view-menu-body" role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
@@ -254,6 +254,7 @@ export function ViewControls({
               if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCanvas)
               else setTimeout(focusCanvas, 0)
             }}
+            onCancel={() => closeMenu(true)}
           /></PendingEditContext.Provider>
           {!sketch && zoomSteps}
           {!sketch && fitButtons}

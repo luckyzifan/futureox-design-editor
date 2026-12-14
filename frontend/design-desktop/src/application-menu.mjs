@@ -332,7 +332,7 @@ export function buildSketchMenus({
         { label: 'Replace Image with Fill', click: () => sendCommand('sketch-image-replace-with-fill') },
       ] },
       { label: 'Data', submenu: [
-        { label: 'Refresh Data', accelerator: crossPlatformAccelerator('Shift+Command+D', 'CmdOrCtrl+Shift+D', platform), registerAccelerator: false, click: () => sendCommand('sketch-refresh-data') },
+        { label: 'Refresh Data', accelerator: crossPlatformAccelerator('Control+Shift+D', 'CmdOrCtrl+Alt+Shift+D', platform), registerAccelerator: false, click: () => sendCommand('sketch-refresh-data') },
         { label: 'Data Source…', click: () => sendCommand('sketch-data-populate') },
       ] },
       { type: 'separator' },

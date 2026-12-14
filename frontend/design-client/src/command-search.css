@@ -17,7 +17,7 @@
 }
 .command-search-dialog {
   width: min(560px, 100%);
-  max-height: min(480px, calc(100dvh - 32px));
+  max-height: min(480px, calc(100dvh - 12vh - 32px));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -33,7 +33,7 @@
 }
 .command-search-dialog[data-ui-mode="sketch"] {
   width: min(626px, 100%);
-  max-height: min(500px, calc(100dvh - 32px));
+  max-height: min(500px, calc(100dvh - 10vh - 32px));
   border-radius: 12px;
   /* The surface is opaque; filtering the canvas behind it only cost GPU time. */
   box-shadow: 0 18px 48px #0f172a28, 0 2px 8px #0f172a14;

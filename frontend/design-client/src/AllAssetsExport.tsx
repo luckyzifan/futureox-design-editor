@@ -273,14 +273,22 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     setSavingDir(true)
     try {
       const completed = await execute(checked, null)
-      if (!completed?.complete) return
+      if (!completed) return
       const entries = completed.items
         .filter(item => item.status === 'delivered' && item.bytes)
         .map(item => ({ path: item.task.path, bytes: item.bytes! }))
-      if (!entries.length) return
+      const failedCount = completed.counts.failed
+      if (!entries.length) {
+        if (failedCount > 0) {
+          setProgress(text(`未写入任何文件：${failedCount} 个预设失败`, `No files written: ${failedCount} preset(s) failed`))
+        }
+        return
+      }
       const written = await desktop.exportAssetsDirectory({ entries })
       if (written.status === 'ok') {
-        setProgress(text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
+        setProgress(failedCount > 0
+          ? text(`已导出 ${written.count} 个文件到「${written.displayName}」（${failedCount} 个预设失败）`, `Exported ${written.count} file(s) to “${written.displayName}” (${failedCount} preset(s) failed)`)
+          : text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
       } else if (written.status !== 'cancelled') {
         setProgress(written.message)
       }
