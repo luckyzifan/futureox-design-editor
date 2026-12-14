@@ -703,6 +703,32 @@
   color: var(--cd-color-text);
   font-weight: 500;
 }
+/* Every retained conversation is a row item; the bar itself scrolls. Keeping
+ * the delete affordance inside the item means 24 chats stay reachable without
+ * another menu. */
+.nomi-session-item {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  gap: 1px;
+}
+.nomi-session-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 18px;
+  block-size: 18px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: var(--cd-radius-full);
+  background: transparent;
+  color: var(--cd-color-text-muted);
+  cursor: pointer;
+}
+.nomi-session-delete:hover:not(:disabled) { background: var(--cd-color-hover); color: var(--cd-color-text); }
+.nomi-session-delete:disabled { opacity: 0.42; cursor: not-allowed; }
 
 /* Compare details, hover popup & failure alert */
 .design-agent-compare { border-top: 1px solid var(--workspace-border); margin-top: 4px; padding: 6px 12px 0; font-size: 12px; flex: none; }
