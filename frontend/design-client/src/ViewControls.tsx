@@ -236,7 +236,7 @@ export function ViewControls({
         else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
       }}>
         <summary aria-label={text.zoomView} aria-haspopup="menu" data-testid="zoom-readout">{zoomPercentage}%</summary>
-        <div className="view-menu-body" role={menuOpen ? 'menu' : undefined} aria-label={text.zoomView}>
+        <div className="view-menu-body" role={menuOpen ? 'menu' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
           {sketch && zoomSteps}
           <PendingEditContext.Provider value={null}><NumberField
             label={text.zoomRatio}
