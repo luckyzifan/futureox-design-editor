@@ -59,8 +59,10 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
     <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
       title={tr('自动固定选区')} onClick={autoPin} disabled={disabled}><span aria-hidden="true">A</span></button>
     {/* Sketch pins keep the layer size fixed on each axis. Expose the native
-        sizing switches beside the edge pins. */}
+        sizing switches in the free corners of the pin box, clear of the edge
+        pins and Auto Pin (#2933). */}
     {(['width', 'height'] as const).map(axis => <button type="button" key={axis}
+      className={`pin-sizing-toggle pin-sizing-${axis}`}
       aria-pressed={(node.sizing?.[axis] ?? 'fixed') === 'fixed'}
       aria-label={axis === 'width' ? tr('固定宽度') : tr('固定高度')}
       title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}

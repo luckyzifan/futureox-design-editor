@@ -198,10 +198,17 @@ body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .fea
 
 .shortcut-reference {
   z-index: 70;
-  bottom: calc(max(82px, var(--floating-toolbar-status-clearance, 82px)) + var(--editor-bottom-chrome, 0px));
+  /* The toolbar clearance is the toolbar's top edge plus 8px. Keep a further
+     12px so a row cut by the list's own scroll edge never reads as content that
+     slid under the toolbar (#2910). The fallback reserve covers the standard
+     40px toolbar at bottom 20px. */
+  bottom: calc(max(96px, var(--floating-toolbar-status-clearance, 82px) + 12px) + var(--editor-bottom-chrome, 0px));
   border-radius: 12px;
   box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.14));
 }
+/* The title and tab rows never yield to the list; only the list scrolls. */
+.shortcut-reference > header,
+.shortcut-reference > [role="tablist"] { flex: none; }
 
 .sketch-library-locate {
   z-index: 85;

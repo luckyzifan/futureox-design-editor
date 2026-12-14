@@ -471,10 +471,15 @@
   padding: 5px 7px;
   gap: 2px 4px;
 }
+/* The shared `.properties-content .number-field input` keeps `width: 0` and
+   relies on `min-width` for a flex row. This field is a grid with the label
+   above the input, so `min-width: 0` alone collapsed the input to its padding
+   and the bound value was never visible (#2909). Fill the label's track. */
 .editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field input {
   height: 22px;
   min-height: 22px;
   min-width: 0;
+  width: 100%;
   padding: 1px 0;
   line-height: 1.2;
 }

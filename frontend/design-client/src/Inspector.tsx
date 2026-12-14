@@ -847,9 +847,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </div>
             </div>}
           </>}
-          {(showConstraints || (sketchStyles && n.kind !== 'section')) && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
+          {/* A layer with nothing to pin to has no pin box. Sketch used to keep a
+              disabled one, which showed as a faint, overlapping W/H/A group (#2933). */}
+          {showConstraints && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
             editor={editor} node={n}
-            disabled={!showConstraints || s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
+            disabled={s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
           : (() => {
             const hAnchor = n.constraints?.horizontal || 'start'
             const vAnchor = n.constraints?.vertical || 'start'
