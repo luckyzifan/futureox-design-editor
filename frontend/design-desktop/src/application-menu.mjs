@@ -122,12 +122,25 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show/Hide UI', accelerator: crossPlatformAccelerator('Command+.', 'CmdOrCtrl+.', platform), registerAccelerator: false, click: () => sendCommand('toggle-ui') },
-        { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
-        { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
-        // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
-        // chord so the menu carries no accelerator that would double-handle it.
-        { label: 'Previous Page', click: () => sendCommand('previous-page') },
-        { label: 'Next Page', click: () => sendCommand('next-page') },
+        // Linux draws a native drop-down that cannot scroll, so the tall
+        // Sketch View menu pushed its last rows off the window (#2956). Group
+        // navigation into one submenu; macOS and Windows keep their flat rows.
+        ...(platform === 'linux' ? [{
+          label: 'Navigate',
+          submenu: [
+            { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
+            { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
+            { label: 'Previous Page', click: () => sendCommand('previous-page') },
+            { label: 'Next Page', click: () => sendCommand('next-page') },
+          ],
+        }] : [
+          { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
+          { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
+          // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
+          // chord so the menu carries no accelerator that would double-handle it.
+          { label: 'Previous Page', click: () => sendCommand('previous-page') },
+          { label: 'Next Page', click: () => sendCommand('next-page') },
+        ]),
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },

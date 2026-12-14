@@ -75,6 +75,12 @@ test('Linux and Windows Sketch menus distinguish workspace, zoom and agent short
         assert.deepEqual(state.sent.at(-1), ['design-desktop:command', command])
       }
       if (platform === 'linux') {
+        const navigate = view.find(item => item.label === 'Navigate')
+        assert.deepEqual(navigate?.submenu.map(item => item.label), [
+          'Previous Frame', 'Next Frame', 'Previous Page', 'Next Page',
+        ])
+        for (const label of ['Previous Frame', 'Next Frame', 'Previous Page', 'Next Page'])
+          assert.equal(view.some(item => item.label === label), false, `${label} stays inside Navigate`)
         const browseAssets = view.find(item => item.label === 'Browse Assets')
         assert.deepEqual(browseAssets?.submenu.map(item => item.label), [
           'Components', 'Text Styles', 'Layer Styles', 'Colors',
