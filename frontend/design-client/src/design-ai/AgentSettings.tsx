@@ -138,6 +138,19 @@ export function AgentSettings({
     return [...merged]
   }, [fetchedModels, selectedPreset])
 
+  const draftProviderId = useMemo(() => {
+    const slug = (selectedPresetId !== 'custom' ? selectedPresetId : name.trim().toLowerCase())
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 24) || 'custom'
+    return `${kind}-${slug}`
+  }, [kind, name, selectedPresetId])
+
+  const matchingSavedProvider = useMemo(
+    () => providers.find(provider => provider.id === draftProviderId),
+    [providers, draftProviderId],
+  )
+
   const notify = (nextTone: 'status' | 'error', text: string) => {
     setTone(nextTone)
     setMessage(text)
@@ -243,23 +256,20 @@ export function AgentSettings({
 
   const save = async () => {
     if (!desktop?.designAgent) { setTone('error'); setMessage('请在桌面版里保存 API、Token plan 或 CC Switch。'); return }
-    const slug = (selectedPresetId !== 'custom' ? selectedPresetId : name.trim().toLowerCase())
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 24) || 'custom'
-    const id = `${kind}-${slug}`
+    const id = draftProviderId
     const parsedExtras = extraSecrets
       .split(/\r?\n/)
       .map(line => line.trim())
       .filter(Boolean)
-    const secrets = secret.trim() ? [secret.trim(), ...parsedExtras] : parsedExtras
+    const trimmedSecret = secret.trim()
+    const secrets = trimmedSecret ? [trimmedSecret, ...parsedExtras] : parsedExtras
     const payload: Record<string, unknown> = {
       id,
       name: name.trim(),
       kind,
       base_url: baseUrl.trim(),
       model: model.trim(),
-      secret,
+      secret: trimmedSecret,
       wire,
     }
     if (secrets.length > 1) payload.secrets = secrets
@@ -558,7 +568,14 @@ export function AgentSettings({
                 </label>
                 <label className="is-wide">
                   {kind === 'token_plan' ? 'Plan token / Coding Plan Key' : 'API key'}
-                  <input aria-label={tr('密钥')} type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} />
+                  <input
+                    aria-label={tr('密钥')}
+                    type="password"
+                    autoComplete="off"
+                    placeholder={matchingSavedProvider?.has_secret ? (en ? 'Leave blank to keep saved key' : '留空则保留已保存的密钥') : undefined}
+                    value={secret}
+                    onChange={event => setSecret(event.target.value)}
+                  />
                 </label>
               </div>
 

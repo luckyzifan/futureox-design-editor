@@ -1,9 +1,11 @@
 import type { Editor } from '../engine'
-import { contoursToNetwork } from '../geometry'
-import { node, paint, type DesignNode, type Point } from '../model'
+import { inverse, multiply, translate } from '../commands/affine'
+import { contoursToNetwork, worldMatrix } from '../geometry'
+import { materializedImageTransform } from '../image-crop'
+import { node, paint, type DesignNode, type Paint, type Point } from '../model'
 import { findNodePageId } from './design-changes'
 import { vectorizeBitmap, type VectorizeMode, type VectorizeResult } from './bitmap-vectorize'
-import { expandedPixelSize, mirrorExpandPixels } from './image-expand'
+import { expandedPixelSize, mirrorExpandPixels, type PixelImage } from './image-expand'
 
 const MAX_TRACE_SIDE = 768
 const INSERT_GAP = 24
@@ -62,10 +64,11 @@ export async function traceSelectedImage(editor: Editor, image: SelectedImage, m
 export type TraceCommit = { frameId: string; pathCount: number; groupCount: number }
 
 /** Add editable vector paths once, as one undo entry. The source bitmap stays
- * untouched; the traced frame is placed beside it. */
+ * untouched; the traced frame is placed beside it in world space so nested
+ * images inside translated, rotated, or scaled containers never jump away. */
 export function commitTracedImage(editor: Editor, source: DesignNode, result: VectorizeResult): TraceCommit {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
-  const frame = node('frame', source.transform[4] + source.width + INSERT_GAP, source.transform[5], source.width, source.height)
+  const frame = node('frame', 0, 0, source.width, source.height)
   frame.name = `矢量化 · ${source.name || source.kind}`.slice(0, 200)
   frame.fills = []
   const scaleX = source.width / result.width
@@ -94,6 +97,10 @@ export function commitTracedImage(editor: Editor, source: DesignNode, result: Ve
   const commit = editor.change(label, draft => {
     const page = draft.pages.find(item => item.id === pageId)
     if (!page) throw new Error('目标页面已不存在。')
+    const sourceWorld = draft.nodes[source.id] ? worldMatrix(draft, source.id) : source.transform
+    const worldScaleX = Math.hypot(sourceWorld[0], sourceWorld[1])
+    const localGap = worldScaleX > 1e-6 ? INSERT_GAP / worldScaleX : INSERT_GAP
+    frame.transform = multiply(sourceWorld, translate(source.width + localGap, 0))
     for (const child of children) draft.nodes[child.id] = child
     draft.nodes[frame.id] = frame
     page.children.push(frame.id)
@@ -104,6 +111,103 @@ export function commitTracedImage(editor: Editor, source: DesignNode, result: Ve
 }
 
 const MAX_EXPAND_SIDE = 4096
+
+/** Extract ONLY the currently visible sub-region of an image fill (honoring
+ * authored crop `transform`, `cover`, and `contain` framing) into a working
+ * pixel buffer matching the kernel's `ImageCoordinates` sampling rules. */
+export function extractVisibleImagePixels(
+  source: PixelImage,
+  fill: Pick<Paint, 'fit' | 'transform'>,
+  nodeWidth: number,
+  nodeHeight: number,
+  maxSide = MAX_EXPAND_SIDE,
+): PixelImage {
+  const sw = Math.max(1, Math.floor(source.width))
+  const sh = Math.max(1, Math.floor(source.height))
+  if (source.data.length < sw * sh * 4) throw new Error('位图数据不完整，无法扩图。')
+  const uvTransform = materializedImageTransform(fill, nodeWidth, nodeHeight, { width: sw, height: sh })
+  const isIdentity =
+    Math.abs(uvTransform[0] - 1) <= 1e-12 &&
+    Math.abs(uvTransform[1]) <= 1e-12 &&
+    Math.abs(uvTransform[2]) <= 1e-12 &&
+    Math.abs(uvTransform[3] - 1) <= 1e-12 &&
+    Math.abs(uvTransform[4]) <= 1e-12 &&
+    Math.abs(uvTransform[5]) <= 1e-12
+  if (isIdentity) {
+    return { width: sw, height: sh, data: new Uint8ClampedArray(source.data) }
+  }
+  const inv = inverse(uvTransform)
+  const rawW = Math.hypot(inv[0] * sw, inv[1] * sh)
+  const rawH = Math.hypot(inv[2] * sw, inv[3] * sh)
+  if (!(rawW > 0) || !(rawH > 0) || !Number.isFinite(rawW) || !Number.isFinite(rawH)) {
+    throw new Error('图片裁切变换无效，无法扩图。')
+  }
+  const cap = Math.min(
+    1,
+    maxSide / Math.max(1, rawW, rawH),
+    Math.sqrt(32_000_000 / Math.max(1, rawW * rawH)),
+  )
+  const outWidth = Math.max(1, Math.round(rawW * cap))
+  const outHeight = Math.max(1, Math.round(rawH * cap))
+  const data = new Uint8ClampedArray(outWidth * outHeight * 4)
+  const src = source.data
+  const contain = fill.fit === 'contain'
+
+  for (let y = 0; y < outHeight; y += 1) {
+    const v = (y + 0.5) / outHeight
+    for (let x = 0; x < outWidth; x += 1) {
+      const u = (x + 0.5) / outWidth
+      const iu = inv[0] * u + inv[2] * v + inv[4]
+      const iv = inv[1] * u + inv[3] * v + inv[5]
+      const sx = iu * sw - 0.5
+      const sy = iv * sh - 0.5
+      if (contain && (sx < -0.5 || sy < -0.5 || sx >= sw - 0.5 || sy >= sh - 0.5)) {
+        continue
+      }
+      const cx = Math.max(0, Math.min(sw - 1, sx))
+      const cy = Math.max(0, Math.min(sh - 1, sy))
+      const x0 = Math.floor(cx)
+      const y0 = Math.floor(cy)
+      const fx = cx - x0
+      const fy = cy - y0
+      const dst = (y * outWidth + x) * 4
+      if (fx <= 1e-6 && fy <= 1e-6) {
+        const idx = (y0 * sw + x0) * 4
+        data[dst] = src[idx]
+        data[dst + 1] = src[idx + 1]
+        data[dst + 2] = src[idx + 2]
+        data[dst + 3] = src[idx + 3]
+        continue
+      }
+      const x1 = Math.min(sw - 1, x0 + 1)
+      const y1 = Math.min(sh - 1, y0 + 1)
+      const i00 = (y0 * sw + x0) * 4
+      const i10 = (y0 * sw + x1) * 4
+      const i01 = (y1 * sw + x0) * 4
+      const i11 = (y1 * sw + x1) * 4
+      const w00 = (1 - fx) * (1 - fy)
+      const w10 = fx * (1 - fy)
+      const w01 = (1 - fx) * fy
+      const w11 = fx * fy
+      const a00 = src[i00 + 3], a10 = src[i10 + 3], a01 = src[i01 + 3], a11 = src[i11 + 3]
+      const a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11
+      if (a <= 1e-6) continue
+      if (a00 === 255 && a10 === 255 && a01 === 255 && a11 === 255) {
+        data[dst] = Math.round(w00 * src[i00] + w10 * src[i10] + w01 * src[i01] + w11 * src[i11])
+        data[dst + 1] = Math.round(w00 * src[i00 + 1] + w10 * src[i10 + 1] + w01 * src[i01 + 1] + w11 * src[i11 + 1])
+        data[dst + 2] = Math.round(w00 * src[i00 + 2] + w10 * src[i10 + 2] + w01 * src[i01 + 2] + w11 * src[i11 + 2])
+        data[dst + 3] = 255
+      } else {
+        const p00 = w00 * a00, p10 = w10 * a10, p01 = w01 * a01, p11 = w11 * a11
+        data[dst] = Math.round((p00 * src[i00] + p10 * src[i10] + p01 * src[i01] + p11 * src[i11]) / a)
+        data[dst + 1] = Math.round((p00 * src[i00 + 1] + p10 * src[i10 + 1] + p01 * src[i01 + 1] + p11 * src[i11 + 1]) / a)
+        data[dst + 2] = Math.round((p00 * src[i00 + 2] + p10 * src[i10 + 2] + p01 * src[i01 + 2] + p11 * src[i11 + 2]) / a)
+        data[dst + 3] = Math.round(a)
+      }
+    }
+  }
+  return { width: outWidth, height: outHeight, data }
+}
 
 /** Decode at (bounded) native resolution for a 1:1 content extension. */
 export function decodeImageForExpand(uri: string, maxSide = MAX_EXPAND_SIDE): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
@@ -143,20 +247,30 @@ function encodePixels(image: { width: number; height: number; data: Uint8Clamped
   })
 }
 
-/** Expand a picture layer and fill the new canvas by mirroring its edges.
- * The source region is copied 1:1; no generative model is called. */
+/** Expand a picture layer and fill the new canvas by mirroring its visible
+ * edges. Only the currently visible cropped/cover/contain region is extracted
+ * and mirror-extended so original visible pixels stay 1:1 while preserving
+ * `tile` and `adjust`; no generative model is called. */
 export async function commitExpandedImageContent(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
   const fillIndex = source.fills.findIndex(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (fillIndex < 0) throw new Error('选中的图层没有可扩展的图片填充。')
-  const paintId = source.fills[fillIndex].id
-  const decoded = await decodeImageForExpand(source.fills[fillIndex].image!)
+  const sourceFill = source.fills[fillIndex]
+  const paintId = sourceFill.id
   const size = expandedSize(source.width, source.height, aspect)
   const nextWidth = Math.round(size.width * 100) / 100
   const nextHeight = Math.round(size.height * 100) / 100
   if (nextWidth === source.width && nextHeight === source.height) throw new Error('当前已经是这个比例，原图没有改动。')
-  const pixels = expandedPixelSize(decoded, source.width, source.height, { width: nextWidth, height: nextHeight })
-  const expanded = mirrorExpandPixels(decoded, pixels.width, pixels.height)
-  const uri = await encodePixels(expanded)
+  const hasActiveTile = Boolean(sourceFill.tile && sourceFill.tile.mode !== 'none')
+  let uri = sourceFill.image!
+  let capped = false
+  if (!hasActiveTile) {
+    const decoded = await decodeImageForExpand(sourceFill.image!)
+    const visible = extractVisibleImagePixels(decoded, sourceFill, source.width, source.height)
+    const pixels = expandedPixelSize(visible, source.width, source.height, { width: nextWidth, height: nextHeight })
+    const expanded = mirrorExpandPixels(visible, pixels.width, pixels.height)
+    uri = await encodePixels(expanded)
+    capped = pixels.capped
+  }
   const commit = editor.change(`扩图（${aspect}）`, draft => {
     const target = draft.nodes[source.id]
     if (!target) throw new Error('源图层已不存在。')
@@ -165,18 +279,19 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
     target.width = nextWidth
     target.height = nextHeight
     fill.kind = 'image'
-    fill.image = uri
-    fill.fit = 'stretch'
     fill.visible = true
-    delete fill.transform
-    delete fill.tile
-    delete fill.adjust
     delete fill.video
     delete fill.mesh
+    if (!hasActiveTile) {
+      fill.image = uri
+      if (fill.fit !== 'stretch' || fill.transform) {
+        fill.transform = [1, 0, 0, 1, 0, 0]
+      }
+    }
   }, [source.id])
   if (commit.status !== 'committed') throw new Error('扩图没有通过文档校验，原图没有改动。')
   editor.notify(`已按 ${aspect} 镜像延伸边缘并扩展到 ${Math.round(nextWidth)}×${Math.round(nextHeight)}，可单步撤销`)
-  return { width: nextWidth, height: nextHeight, capped: pixels.capped }
+  return { width: nextWidth, height: nextHeight, capped }
 }
 
 export type ExpandAspect = '1:1' | '4:3' | '16:9' | '9:16'

@@ -5,6 +5,9 @@ export const SEEDREAM_MODELS = Object.freeze({
   pro: 'doubao-seedream-5-0-pro-260628',
   flash: 'doubao-seedream-5-0-flash-260915',
 })
+export function supportsSequentialImageGeneration(modelId) {
+  return typeof modelId === 'string' && !/seedream-5-0/i.test(modelId)
+}
 export const MAX_GENERATE_VARIANTS = 4
 export const MAX_IMAGE_BYTES = 30 * 1024 ** 2
 export const MAX_TOTAL_IMAGE_BYTES = 64 * 1024 ** 2
@@ -74,6 +77,9 @@ export function normalizeSeedreamResult(response, decomposition = false, request
   if (!decomposition) {
     if (response.data.length > maxVariants) {
       throw invalid('服务返回的图片数量超出请求上限。')
+    }
+    if (response.data.length < maxVariants) {
+      throw invalid(`请求生成 ${maxVariants} 张图片，但服务仅返回 ${response.data.length} 张。`)
     }
     let totalBytes = 0
     const variants = response.data.map((item, index) => {
@@ -216,28 +222,69 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
           throw invalid('请填写设计描述（最多 6000 字符）。')
         if (!['1K', '1.5K', '2K'].includes(value.size)) throw invalid('请选择有效分辨率。')
         if (decomposition && !value.image) throw invalid('请先选择需要分层的图片。')
-        const body = { model: SEEDREAM_MODELS[value.model], prompt: value.prompt,
-          size: decomposition ? 'auto' : value.size, response_format: 'b64_json', output_format: 'png', watermark: true,
+        const modelId = SEEDREAM_MODELS[value.model]
+        const useSequentialBatch = !decomposition && count > 1 && supportsSequentialImageGeneration(modelId)
+        const baseBody = {
+          model: modelId,
+          prompt: value.prompt,
+          size: decomposition ? 'auto' : value.size,
+          response_format: 'b64_json',
+          output_format: 'png',
+          watermark: true,
           ...(value.image ? { image: inputImage(value.image) } : {}),
           ...(decomposition ? { layer_decomposition: true } : {}),
-          ...(!decomposition && count > 1 ? {
-            sequential_image_generation: 'auto',
-            sequential_image_generation_options: { max_images: count },
-          } : {}),
         }
         job = { id: value.requestId, controller: new AbortController() }; active = job
         timer = setTimeout(() => job.controller.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs)
-        const response = await fetchImpl(ENDPOINT, { method: 'POST', headers: {
-          Authorization: `Bearer ${key()}`, 'Content-Type': 'application/json',
-        }, body: JSON.stringify(body), signal: job.controller.signal, redirect: 'error' })
-        if (!response.ok) {
-          await response.body?.cancel()
-          const message = [401, 403].includes(response.status) ? 'API Key 无效或尚未开通该模型。' :
-            response.status === 429 ? '图片服务额度或并发已达上限，请稍后重试。' :
-            response.status === 400 ? '图片服务拒绝了请求，请检查提示词、原图尺寸和模型权限。' : '图片服务暂时不可用，请稍后重试。'
-          throw fail('DESIGN_AI_PROVIDER', message)
+        const sendRequest = async requestBody => {
+          job.controller.signal.throwIfAborted()
+          const response = await fetchImpl(ENDPOINT, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${key()}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(requestBody),
+            signal: job.controller.signal,
+            redirect: 'error',
+          })
+          if (!response.ok) {
+            await response.body?.cancel()
+            const message = [401, 403].includes(response.status) ? 'API Key 无效或尚未开通该模型。' :
+              response.status === 429 ? '图片服务额度或并发已达上限，请稍后重试。' :
+              response.status === 400 ? '图片服务拒绝了请求，请检查提示词、原图尺寸和模型权限。' : '图片服务暂时不可用，请稍后重试。'
+            throw fail('DESIGN_AI_PROVIDER', message)
+          }
+          return readJson(response, job.controller.signal)
         }
-        const result = normalizeSeedreamResult(await readJson(response, job.controller.signal), decomposition, count)
+        let result
+        if (!decomposition && count > 1 && !useSequentialBatch) {
+          // Seedream 5.0 Pro/Flash do not support Seedream 4.0's
+          // `sequential_image_generation` fields. Run `count` bounded
+          // single-image requests (max 4) and aggregate validated results.
+          const collected = []
+          for (let index = 0; index < count; index += 1) {
+            const payload = await sendRequest(baseBody)
+            if (!payload || !Array.isArray(payload.data) || payload.data.some(item => !item || item.error)) {
+              throw invalid('服务没有返回完整图片结果。')
+            }
+            if (payload.data.length > 1) {
+              throw invalid('服务返回的图片数量超出请求上限。')
+            }
+            if (payload.data.length === 0) break
+            collected.push(payload.data[0])
+          }
+          result = normalizeSeedreamResult({ data: collected }, false, count)
+        } else {
+          const body = useSequentialBatch
+            ? {
+                ...baseBody,
+                sequential_image_generation: 'auto',
+                sequential_image_generation_options: { max_images: count },
+              }
+            : baseBody
+          result = normalizeSeedreamResult(await sendRequest(body), decomposition, count)
+        }
         job.controller.signal.throwIfAborted()
         return { status: 'ok', result }
       } catch (error) {

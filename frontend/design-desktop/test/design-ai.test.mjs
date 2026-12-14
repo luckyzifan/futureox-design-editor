@@ -6,6 +6,8 @@ import {
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
   normalizeSeedreamResult,
+  SEEDREAM_MODELS,
+  supportsSequentialImageGeneration,
 } from '../src/design-ai.mjs'
 
 function fakePngBase64(width, height, extraBytes = 0) {
@@ -40,7 +42,7 @@ test('normalizeSeedreamResult supports 1..=4 variants in generate mode and prese
       ],
     },
     false,
-    4,
+    3,
   )
   assert.equal(multi.variants.length, 3)
   assert.equal(multi.width, 120)
@@ -61,6 +63,16 @@ test('normalizeSeedreamResult fails closed on invalid count, excess variants, an
   // Provider returning more images than requested fails closed.
   assert.throws(
     () => normalizeSeedreamResult({ data: [{ size: '64x64', b64_json: png }, { size: '64x64', b64_json: png }] }, false, 1),
+    { code: 'DESIGN_AI_INVALID' },
+  )
+
+  // Provider returning fewer images than requested fails closed (issue #3188).
+  assert.throws(
+    () => normalizeSeedreamResult({ data: [{ size: '64x64', b64_json: png }] }, false, 4),
+    { code: 'DESIGN_AI_INVALID' },
+  )
+  assert.throws(
+    () => normalizeSeedreamResult({ data: [{ size: '64x64', b64_json: png }, { size: '64x64', b64_json: png }] }, false, 4),
     { code: 'DESIGN_AI_INVALID' },
   )
 
@@ -85,15 +97,27 @@ test('normalizeSeedreamResult fails closed on invalid count, excess variants, an
   )
 })
 
-test('createDesignAiHost sends sequential multi-image request only for count 2..=4 and rejects invalid counts without network call', async () => {
+test('createDesignAiHost runs bounded single-image calls for Seedream 5.0 count 2..=4 without 4.0-only sequential fields and rejects invalid counts without network call', async () => {
+  assert.equal(supportsSequentialImageGeneration(SEEDREAM_MODELS.pro), false)
+  assert.equal(supportsSequentialImageGeneration(SEEDREAM_MODELS.flash), false)
+  assert.equal(supportsSequentialImageGeneration('doubao-seedream-4-0-250828'), true)
+
   const requests = []
+  let seq = 0
   const host = createDesignAiHost({
     env: { ARK_API_KEY: 'test-ark-key' },
     fetchImpl: async (_url, init) => {
       const parsed = JSON.parse(init.body)
       requests.push(parsed)
-      const count = parsed.sequential_image_generation_options?.max_images ?? 1
-      const data = Array.from({ length: count }, () => ({ size: '80x60', b64_json: fakePngBase64(80, 60) }))
+      // Simulate real Seedream 5.0 API: reject 4.0-only sequential_image_generation with HTTP 400.
+      if ('sequential_image_generation' in parsed || 'sequential_image_generation_options' in parsed) {
+        return new Response(JSON.stringify({ error: { message: 'unsupported sequential_image_generation on 5.0' } }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      seq += 1
+      const data = [{ size: `${80 + seq}x60`, b64_json: fakePngBase64(80 + seq, 60) }]
       return new Response(JSON.stringify({ data }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     },
   })
@@ -125,7 +149,7 @@ test('createDesignAiHost sends sequential multi-image request only for count 2..
   assert.equal(badDecomposeCount.code, 'DESIGN_AI_INVALID')
   assert.equal(requests.length, 0)
 
-  // Count = 1 omits sequential_image_generation options.
+  // Count = 1 sends one request without sequential_image_generation options.
   const single = await host.run({
     requestId: 'req-single',
     mode: 'generate',
@@ -135,9 +159,29 @@ test('createDesignAiHost sends sequential multi-image request only for count 2..
   })
   assert.equal(single.status, 'ok')
   assert.equal(single.result.variants.length, 1)
+  assert.equal(requests.length, 1)
   assert.equal(requests[0].sequential_image_generation, undefined)
+  assert.equal(requests[0].sequential_image_generation_options, undefined)
 
-  // Count = 4 forwards sequential_image_generation_options.max_images = 4 and returns 4 validated variants.
+  // Count = 2 on Seedream 5.0 Pro sends 2 single-image requests without sequential fields.
+  const pair = await host.run({
+    requestId: 'req-batch-2',
+    mode: 'generate',
+    model: 'pro',
+    prompt: 'coffee poster pair',
+    size: '2K',
+    count: 2,
+  })
+  assert.equal(pair.status, 'ok')
+  assert.equal(pair.result.variants.length, 2)
+  assert.equal(requests.length, 3)
+  for (const req of requests.slice(1, 3)) {
+    assert.equal(req.model, SEEDREAM_MODELS.pro)
+    assert.equal(req.sequential_image_generation, undefined)
+    assert.equal(req.sequential_image_generation_options, undefined)
+  }
+
+  // Count = 4 on Seedream 5.0 Flash sends 4 single-image requests without sequential fields and aggregates 4 variants.
   const batch = await host.run({
     requestId: 'req-batch-4',
     mode: 'generate',
@@ -148,8 +192,64 @@ test('createDesignAiHost sends sequential multi-image request only for count 2..
   })
   assert.equal(batch.status, 'ok')
   assert.equal(batch.result.variants.length, 4)
-  assert.equal(requests[1].sequential_image_generation, 'auto')
-  assert.deepEqual(requests[1].sequential_image_generation_options, { max_images: 4 })
+  assert.equal(requests.length, 7)
+  for (const req of requests.slice(3, 7)) {
+    assert.equal(req.model, SEEDREAM_MODELS.flash)
+    assert.equal(req.sequential_image_generation, undefined)
+    assert.equal(req.sequential_image_generation_options, undefined)
+  }
+  assert.deepEqual(
+    batch.result.variants.map(v => v.layers[0].name),
+    ['方案 1', '方案 2', '方案 3', '方案 4'],
+  )
+})
+
+test('issue #3188: createDesignAiHost fails closed when provider returns fewer images than requested and stops mid-batch on cancel', async () => {
+  // 1. Short result: first call returns 1 image, second call returns empty data -> explicit DESIGN_AI_INVALID error.
+  let shortCalls = 0
+  const shortHost = createDesignAiHost({
+    env: { ARK_API_KEY: 'test-ark-key' },
+    fetchImpl: async () => {
+      shortCalls += 1
+      const data = shortCalls === 1 ? [{ size: '80x60', b64_json: fakePngBase64(80, 60) }] : []
+      return new Response(JSON.stringify({ data }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    },
+  })
+  const shortRes = await shortHost.run({
+    requestId: 'req-short',
+    mode: 'generate',
+    model: 'pro',
+    prompt: 'poster variants',
+    size: '1K',
+    count: 4,
+  })
+  assert.equal(shortRes.status, 'error')
+  assert.equal(shortRes.code, 'DESIGN_AI_INVALID')
+  assert.match(shortRes.message, /仅返回 1 张/)
+
+  // 2. Cancel during call 1 stops remaining calls immediately.
+  let cancelCalls = 0
+  const cancelHost = createDesignAiHost({
+    env: { ARK_API_KEY: 'test-ark-key' },
+    fetchImpl: async (_url, init) => {
+      cancelCalls += 1
+      if (cancelCalls === 1) {
+        cancelHost.cancel({ requestId: 'req-cancel-mid' })
+      }
+      assert.equal(init.signal.aborted, true)
+      throw new DOMException('Aborted', 'AbortError')
+    },
+  })
+  const cancelled = await cancelHost.run({
+    requestId: 'req-cancel-mid',
+    mode: 'generate',
+    model: 'flash',
+    prompt: 'poster set',
+    size: '1K',
+    count: 4,
+  })
+  assert.equal(cancelled.status, 'cancelled')
+  assert.equal(cancelCalls, 1)
 })
 
 test('createDesignAiHost fails closed with structured unsupported_feature diagnostics for video reference and object-select inpaint', async () => {
