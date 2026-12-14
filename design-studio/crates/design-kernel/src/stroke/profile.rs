@@ -362,7 +362,15 @@ fn retracted_contours(cs: &[Contour], s: &Stroke) -> Vec<Contour> {
         return cs.to_vec();
     }
     let mut out = Vec::with_capacity(cs.len());
-    for c in cs.iter().filter(|c| !c.closed && c.points.len() >= 2) {
+    for c in cs {
+        // End markers have no meaning for closed contours; preserve the stroke body.
+        if c.closed {
+            out.push(c.clone());
+            continue;
+        }
+        if c.points.len() < 2 {
+            continue;
+        }
         let mut points = c.points.clone();
         let start_width = s.width * s.width_profile.first().map_or(1., |p| p.left.max(p.right));
         let end_width = s.width * s.width_profile.last().map_or(1., |p| p.left.max(p.right));
