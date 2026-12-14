@@ -32,6 +32,10 @@ test('native menu localization preserves commands, accelerators, roles and unkno
   assert.equal(pluginMenu[0].submenu[1].preserveLabel, undefined)
   assert.equal(plugins[0].submenu[1].preserveLabel, true)
   assert.equal(localizeNativeMenu(plugins, 'en')[0].submenu[1].label, 'Save')
+  const layer = localizeNativeMenu([{ label: 'Layer', submenu: [
+    { label: 'Data' }, { label: 'Clip Content' }, { label: 'Rasterize & Convert' },
+  ] }], 'zh-CN')
+  assert.deepEqual(layer[0].submenu.map(item => item.label), ['数据', '裁剪内容', '栅格化与转换'])
 })
 
 test('native catalogs have exact parity and preserve authored interpolation verbatim', async () => {

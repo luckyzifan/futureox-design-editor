@@ -4153,7 +4153,10 @@ html[data-reduced-motion=true] .animation-modal * {
 .shortcut-reference-content > label { display: flex; align-items: center; gap: 14px; }
 .shortcut-reference dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 6px 20px; margin: 0; }
 .shortcut-reference dl > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.shortcut-reference dd { display: flex; flex-wrap: wrap; justify-content: end; gap: 3px; margin: 0; }
+/* CJK labels may break between any two characters. Keep the whole command name
+   on one line and let the shortcut group wrap instead (#3030). */
+.shortcut-reference dt { flex: 0 0 auto; white-space: nowrap; }
+.shortcut-reference dd { display: flex; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; justify-content: end; gap: 3px; margin: 0; }
 .shortcut-reference kbd { padding: 2px 5px; border-radius: 3px; white-space: nowrap; background: var(--workspace-field); }
 .shortcut-reference kbd[data-used="true"] { background: var(--workspace-selected); color: var(--workspace-selected-ink, var(--workspace-accent)); }
 

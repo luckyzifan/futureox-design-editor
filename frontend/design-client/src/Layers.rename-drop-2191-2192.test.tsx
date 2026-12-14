@@ -140,6 +140,23 @@ test('issue #2191: double-clicking a layer name opens inline rename in Figma and
   expect(editor.state.selection).toEqual([b.id])
 })
 
+test('#3013 F2 rename selects the whole old name so typing replaces it', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const doc = blank(), a = node('rectangle')
+  a.name = '矩形'
+  doc.nodes = { [a.id]: a }
+  doc.pages[0].children = [a.id]
+  editor = new Editor(doc)
+  await mount(editor)
+  const row = document.querySelector<HTMLElement>(`[data-testid="layer-${a.id}"]`)!
+  row.focus()
+  await act(async () => { row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, cancelable: true })) })
+  expect(editor.state.renamingLayer).toBe(a.id)
+  const input = renameInput()!
+  expect(input.selectionStart).toBe(0)
+  expect(input.selectionEnd).toBe(2)
+})
+
 test('issue #2191: Tab and Shift+Tab commit the name and chain rename through visible rows', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const doc = blank()

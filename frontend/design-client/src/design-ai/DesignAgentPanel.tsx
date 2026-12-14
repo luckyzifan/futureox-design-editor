@@ -2139,8 +2139,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
       <details className="design-agent-compare">
         <summary>{tr('导入导出与 Fig / Sketch 差距')}</summary>
-        <label className="design-agent-file">{tr('选择文件')}<input aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
-          onChange={event => setComparisonFile(event.currentTarget.files?.[0] ?? null)} /></label>
+        <label className="design-agent-file">
+          <span>{tr('选择文件')}</span>
+          <input aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
+            onChange={event => setComparisonFile(event.currentTarget.files?.[0] ?? null)} />
+          <span className="design-agent-file-name">{comparisonFile?.name ?? tr('未选择文件')}</span>
+        </label>
         <div className="design-ai-actions">
           <button type="button" disabled={busy} onClick={() => void compare()}>{tr('查看差距')}</button>
           <button type="button" disabled={busy || !comparisonFile || !onImport} onClick={() => { if (comparisonFile) onImport?.(comparisonFile, 'append') }}>{tr('追加导入')}</button>
