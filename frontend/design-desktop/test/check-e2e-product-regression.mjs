@@ -398,7 +398,7 @@ try {
 
   // 4) Fresh design: Figma UI3 authoring, Auto Layout, Inspector W/H, Undo/Redo & Nomi AI dock
   await page.locator('button.brand').first().click()
-  await page.getByRole('button', { name: /^(新建设计|New design)$/i }).click()
+  await page.getByRole('menuitem', { name: /^(新建设计|New design)$/i }).click()
   await expect.poll(async () => (await readEditorState(page))?.nodeCount ?? -1, { timeout: 30_000 }).toBe(0)
   await setZoomViaUi(page, 100)
 
@@ -556,9 +556,19 @@ try {
   const addExportBtn = page.getByRole('button', { name: /^(添加图层导出设置|Add layer export setting)$/i }).first()
   await addExportBtn.waitFor({ state: 'visible', timeout: 10_000 })
   await addExportBtn.click()
+  const armNativeSaveDialog = async destinationPath => {
+    await app.evaluate(({ dialog }, targetPath) => {
+      const orig = dialog.showSaveDialog.bind(dialog)
+      dialog.showSaveDialog = async () => {
+        dialog.showSaveDialog = orig
+        return { canceled: false, filePath: targetPath }
+      }
+    }, destinationPath)
+  }
   const png1xPath = path.join(exportsDir, 'layer-1x.png')
+  await armNativeSaveDialog(png1xPath)
   await armDownloadCapture(app, '.png', png1xPath)
-  await page.getByRole('button', { name: /^(导出此图层…|Export this layer…)$/i }).click()
+  await page.locator('.node-export-panel button.wide-button').first().click()
   await expect.poll(() => existsSync(png1xPath) && statSync(png1xPath).size > 24, { timeout: 30_000 }).toBe(true)
   const png1x = pngDimensions(await readFile(png1xPath))
   assert.ok(png1x && png1x.width === 220 && png1x.height === 140)
@@ -567,8 +577,9 @@ try {
   await scaleInput.fill('2')
   await scaleInput.press('Enter')
   const png2xPath = path.join(exportsDir, 'layer-2x.png')
+  await armNativeSaveDialog(png2xPath)
   await armDownloadCapture(app, '.png', png2xPath)
-  await page.getByRole('button', { name: /^(导出此图层…|Export this layer…)$/i }).click()
+  await page.locator('.node-export-panel button.wide-button').first().click()
   await expect.poll(() => existsSync(png2xPath) && statSync(png2xPath).size > 24, { timeout: 30_000 }).toBe(true)
   const png2x = pngDimensions(await readFile(png2xPath))
   assert.ok(png2x && png2x.width === 440 && png2x.height === 280)
@@ -576,7 +587,7 @@ try {
   const figOut = path.join(exportsDir, 'regression.fig')
   await armDownloadCapture(app, '.fig', figOut)
   await page.locator('button.brand').first().click()
-  await page.getByRole('button', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
+  await page.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
   await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 32, { timeout: 30_000 }).toBe(true)
   const figEntries = unzipSync(await readFile(figOut))
   assert.ok(figEntries['canvas.fig']?.length > 0)
@@ -586,7 +597,7 @@ try {
   const sketchOut = path.join(exportsDir, 'regression.sketch')
   await armDownloadCapture(app, '.sketch', sketchOut)
   await page.locator('button.brand').first().click()
-  await page.getByRole('button', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
+  await page.getByRole('menuitem', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
   await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 64, { timeout: 45_000 }).toBe(true)
   const sketchEntries = unzipSync(await readFile(sketchOut))
   const sketchDoc = JSON.parse(strFromU8(sketchEntries['document.json']))
