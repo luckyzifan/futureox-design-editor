@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 
 const moduleIdentity = vi.hoisted(() => vi.fn())
 vi.mock('./module', () => ({ kernelModuleResourceIdentity: moduleIdentity }))
@@ -7,6 +7,9 @@ vi.mock('./module', () => ({ kernelModuleResourceIdentity: moduleIdentity }))
 // asset is unavailable: keys turn undefined instead of keying unsafely.
 vi.stubGlobal('indexedDB', undefined)
 vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('no asset host'))))
+// Each case owns its module identity. The positive digest case must not leak
+// into the absent-digest case when tests are shuffled (#3031).
+beforeEach(() => { moduleIdentity.mockReset() })
 
 test('imageCacheKey returns undefined when the kernel build digest is unavailable', async () => {
   const { imageCacheKey } = await import('./image-mip-cache')

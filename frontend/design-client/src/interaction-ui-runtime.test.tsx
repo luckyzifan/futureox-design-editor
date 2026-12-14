@@ -33,6 +33,9 @@ let dom: any, mount: HTMLDivElement, root: Root
 let consoleErrors: unknown[][]
 const disposals: (() => void)[] = []
 beforeEach(() => {
+  // The Sketch IME case changes the module-level preference; restore Figma
+  // before every fresh fixture so shuffled execution is order-independent (#3032).
+  interfacePreference.reset()
   consoleErrors = []
   const originalError = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { consoleErrors.push(args); originalError(...args) })

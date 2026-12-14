@@ -4,7 +4,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { unzipSync } from 'fflate'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import * as exportApi from './export'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
@@ -51,6 +51,11 @@ class ExportCpuWorker {
     }
   }
 }
+
+// The all-layer group is a cold lazy module. Warm it once so a shuffled run
+// measures preset routing rather than the JSDOM loader's first-import latency;
+// readiness stays observable through the Suspense fallback (#3023).
+beforeAll(async () => { await import('./AllAssetsExport') })
 
 const blobs: Blob[] = []
 function mountDom() {
