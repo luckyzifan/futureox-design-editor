@@ -570,11 +570,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   // Polygon/star rounding reads the same authored `smoothing` field as the
   // rectangle corner controls; the kernel feeds it to
   // `rounded_polygon_radii_smoothed` for these kinds.
-  const primitiveSmoothing = primitiveShape && !n.network && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+  const primitiveSmoothing = primitiveShape && !n.network && <div className="geometry-primitive-smoothing"><NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
     unit="percent" label={tr("圆角平滑 %")} caption={locale === 'en' ? 'Smooth' : '平滑'}
     sliderLabel={uiMode === 'sketch' ? (locale === 'en' ? 'Smoothing' : '平滑度') : undefined}
     value={n.smoothing * 100} min={0} max={100}
-    onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} />
+    onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} /></div>
   const dimensions = <>
     <div className="geometry-dimensions">
       {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="width" kinds={['number']}
