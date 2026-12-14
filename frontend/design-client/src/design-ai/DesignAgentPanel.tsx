@@ -270,7 +270,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [actor, setActor] = useState('')
   const [availability, setAvailability] = useState<AgentAvailability | { tone: 'pending'; text: string } | null>(null)
   const [providers, setProviders] = useState<PickerProvider[]>([])
+  // A model id is only meaningful together with the connection it was chosen
+  // for. `modelOwner` records that connection so a pending or failed switch can
+  // never repaint the picker or leak the target model onto the old endpoint.
   const [selectedModel, setSelectedModel] = useState('')
+  const [modelOwner, setModelOwner] = useState('')
+  const [switching, setSwitching] = useState(false)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('auto')
   const [autoCompactTokens, setAutoCompactTokens] = useState(32_000)
   const [useKnowledgeBase, setUseKnowledgeBase] = useState(false)
@@ -309,6 +314,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
   const writeResolverRef = useRef<((allowed: boolean) => void) | null>(null)
+  const switchingRef = useRef(false)
   const shownDocument = useRef(editor.state.doc.id)
   const pageDrafts = useRef<Map<string, string>>(new Map())
   const lastTarget = useRef<string>(initial?.pageId ?? editor.state.page)
@@ -347,6 +353,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   )
   const inputLayerRefs = useMemo(() => parseLayerRefs(input), [input])
   const activeProvider = useMemo(() => providers.find(p => p.active), [providers])
+  // Ownership rule: the picker label and the next request use the model of the
+  // last successfully active connection. A model id owned by any other
+  // connection (pending target, rejected switch, stale status) is ignored.
+  const activeModel = activeProvider
+    ? (modelOwner === activeProvider.id ? selectedModel : activeProvider.model)
+    : ''
 
   const getBridge = useCallback(() => {
     if (!bridgeRef.current) {
@@ -424,8 +436,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         setAvailability(agentAvailability(result))
         if (result.status === 'ok' && Array.isArray(result.providers)) {
           setProviders(result.providers as PickerProvider[])
-          const current = result.providers.find(p => p.active)
-          if (current?.model) setSelectedModel(prev => prev || current.model)
         }
       }).catch(failure => {
         if (live && ticket === request) setAvailability({ tone: 'error', text: failure instanceof Error ? failure.message : '设计助手不可用' })
@@ -861,7 +871,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           endpoint,
           sessionId,
           providerId: activeProvider?.id,
-          model: selectedModel || activeProvider?.model || undefined,
+          model: activeModel || undefined,
           targetPageId: page.id,
           priorMessages: llmMessages.current,
           bridge,
@@ -974,6 +984,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (cmd.name === 'model') {
       if (parsed.args) {
         setSelectedModel(parsed.args)
+        setModelOwner(activeProvider?.id || '')
         pushSystemCard({
           title: `本会话模型已切换为 ${parsed.args}`,
           subtitle: activeProvider ? `当前连接：${activeProvider.name}` : undefined,
@@ -983,7 +994,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           title: '模型与连接',
           metrics: [
             { label: '当前连接', value: activeProvider?.name || '本机模式' },
-            { label: '当前模型', value: selectedModel || activeProvider?.model || '本机规则' },
+            { label: '当前模型', value: activeModel || '本机规则' },
           ],
           items: providers.map(p => ({
             label: p.name,
@@ -1129,7 +1140,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     return false
-  }, [activeProvider, autoCompactTokens, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
+  }, [activeProvider, autoCompactTokens, activeModel, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
 
   const stopGeneration = useCallback(() => {
     const streaming = abortRef.current
@@ -1257,7 +1268,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           endpoint,
           sessionId,
           providerId: activeProvider?.id,
-          model: selectedModel || activeProvider?.model || undefined,
+          model: activeModel || undefined,
           targetPageId: pageId,
           priorMessages: llmMessages.current,
           userMessage: effectiveMessage,
@@ -1485,7 +1496,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     } finally {
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, selectedModel, sessionUsage, target, uiMode, useKnowledgeBase])
+  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
 
   const contextSelection = useMemo(
     () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
@@ -1775,13 +1786,44 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }
 
   const selectProviderAndModel = async (providerId: string, modelId: string) => {
-    if (busy) return
-    setSelectedModel(modelId)
-    if (desktop?.designAgent && providerId !== activeProvider?.id) {
+    if (busy || switchingRef.current) return
+    // Same connection: only the model id changes; the host connection stays.
+    if (!desktop?.designAgent || providerId === activeProvider?.id) {
+      setSelectedModel(modelId)
+      setModelOwner(providerId)
+      return
+    }
+    const failureText = (detail: string) => {
+      const current = activeProvider?.name || (locale === 'en' ? 'Local assistant' : '本机模式')
+      const base = locale === 'en'
+        ? `${tr('切换连接失败，仍在使用')} “${current}”`
+        : `${tr('切换连接失败，仍在使用')}「${current}」`
+      return detail ? `${base}：${detail}` : base
+    }
+    switchingRef.current = true
+    setSwitching(true)
+    setError('')
+    try {
       const res = await desktop.designAgent.activate({ id: providerId })
-      if (res.status === 'ok') {
-        window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
+      if (res.status !== 'ok') {
+        // The switch was rejected. Ownership stays with the last successfully
+        // active connection: the target model is dropped instead of painted on
+        // top of the old endpoint, and the next send keeps the old provider id.
+        setError(failureText(res.status === 'cancelled' ? tr('已取消') : res.message))
+        return
       }
+      // The host confirmed the activation, so the target connection now owns the
+      // model. The local provider list updates first to keep the label and the
+      // next request in step while the authoritative status refresh is in flight.
+      setProviders(current => current.map(item => ({ ...item, active: item.id === providerId })))
+      setSelectedModel(modelId)
+      setModelOwner(providerId)
+      window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
+    } catch (failure) {
+      setError(failureText(failure instanceof Error ? failure.message : ''))
+    } finally {
+      switchingRef.current = false
+      setSwitching(false)
     }
   }
 
@@ -2535,8 +2577,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 <ModelPickerPopover
                   providers={providers}
                   activeProvider={activeProvider}
-                  selectedModel={selectedModel}
-                  disabled={busy}
+                  selectedModel={activeModel}
+                  disabled={busy || switching}
                   active={active}
                   onSelect={(pid, m) => void selectProviderAndModel(pid, m)}
                   onOpenSettings={() => setSettingsOpen('models')}
@@ -2549,7 +2591,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 messages={llmMessages.current}
                 sessionUsage={sessionUsage}
                 presetId={activeProvider?.preset_id}
-                model={selectedModel || activeProvider?.model}
+                model={activeModel || activeProvider?.model}
                 autoCompactTokens={autoCompactTokens}
                 canCompact={!busy && llmMessages.current.length > 4}
                 active={active}
