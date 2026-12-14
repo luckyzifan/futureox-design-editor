@@ -307,11 +307,15 @@ body:has(:is(
   box-sizing: border-box;
 }
 
-.remote-modal:not(.sketch-open-dialog):not(.dialog-structured) {
+/* Compact alerts (DesktopLeaveDialog, SketchDistributionDialog, SketchSendControls,
+   NativeSketchDialog) own their padding and keep the title inside the text column,
+   so they must never inherit the bare-modal padding nor the full-bleed title
+   margins below. Otherwise the title text sits 16px left of the body copy (#3044). */
+.remote-modal:not(.sketch-open-dialog):not(.dialog-structured):not(.dialog-compact-alert) {
   padding: 16px;
 }
 
-.remote-modal:not(.sketch-open-dialog):not(.dialog-structured) > h2 {
+.remote-modal:not(.sketch-open-dialog):not(.dialog-structured):not(.dialog-compact-alert) > h2 {
   margin: -16px -16px 12px;
   font-size: 13px;
   font-weight: 600;
