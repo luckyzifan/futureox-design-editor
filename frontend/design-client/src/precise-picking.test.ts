@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
+import { activateDocumentFonts, kernelBounds, kernelFillWorld, kernelHitWorld, kernelTextInkBounds } from './kernel/picking'
+import { captureImmutable } from './immutable-document'
 import {
   hit_test_device_json,
   hit_test_fill_device_json,
@@ -6,7 +9,7 @@ import {
 import { Editor } from './engine'
 import { cornerPoint } from './cubic-corner-reference'
 import { apply, SpatialIndex } from './geometry'
-import { blank, node, type Matrix } from './model'
+import { blank, defaultTextStyle, node, stroke, type Matrix } from './model'
 
 function smooth() {
   const n = node('rectangle', 0, 0, 4000, 4000)
@@ -73,4 +76,77 @@ test('smooth ancestor geometry remains independent of frame selection box and fi
   const smoothJson = JSON.stringify(smooth())
   expect(hit_test_device_json(smoothJson, matrix, 64000, -0.001, 5)).toBe(false)
   expect(hit_test_fill_device_json(smoothJson, matrix, 64000, -0.001)).toBe(false)
+})
+
+test('rebased device hits agree with JSON for stroke-only ink, fill and exterior misses', () => {
+  const matrix: Matrix = [-1, 0.25, 0.5, 1, 3e9 + 0.125, -3e9 - 0.375]
+  const zoom = 32
+  const ink = node('rectangle', 0, 0, 80, 60)
+  ink.strokes = [stroke()]
+  const plain = node('rectangle', 0, 0, 80, 60)
+  for (const [shape, x, expected] of [
+    [ink, -0.05, [true, false]],
+    [plain, -0.05, [false, false]],
+    [plain, 40, [true, true]],
+    [ink, -0.05, [true, false]],
+  ] as const) {
+    const p = apply(matrix, { x, y: 12 })
+    const rebased = JSON.stringify([
+      matrix[0] * zoom, matrix[1] * zoom, matrix[2] * zoom, matrix[3] * zoom,
+      (matrix[4] - p.x) * zoom, (matrix[5] - p.y) * zoom,
+    ])
+    const json = JSON.stringify(shape)
+    expect([
+      hit_test_device_json(json, rebased, 0, 0, 5),
+      hit_test_fill_device_json(json, rebased, 0, 0),
+    ]).toEqual(expected)
+    expect([kernelHitWorld(shape, p, matrix, zoom), kernelFillWorld(shape, p, matrix, zoom)]).toEqual(expected)
+  }
+})
+
+function pathText() {
+  const text = node('text', 0, 0, 300, 60)
+  text.text = 'WWWiii'
+  text.textStyle = { ...defaultTextStyle(), fontId: 'face' }
+  text.textPath = {
+    network: {
+      fillRule: 'nonzero',
+      vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 300, y: 45 }],
+      edges: [{ id: 'ab', from: 'a', to: 'b' }],
+    },
+    offset: 0, normal: 0, reverse: false,
+  }
+  return text
+}
+
+test('text bounds use the active font generation even for a retained node outside the active page', () => {
+  const document = blank()
+  const data = readFileSync(new URL('../public/fonts/abeezee/ABeeZee-Regular.ttf', import.meta.url)).toString('base64')
+  const custom = { ...document, fonts: { face: { family: 'ABeeZee', data } } }
+  const text = captureImmutable(pathText())!
+  const bounds = (n: typeof text) => [kernelBounds(n), kernelTextInkBounds(n)]
+  try {
+    activateDocumentFonts(custom)
+    const first = bounds(text)
+    activateDocumentFonts(document)
+    const expected = bounds({ ...text })
+    expect(expected).not.toEqual(first)
+    expect(bounds(text)).toEqual(expected)
+    activateDocumentFonts(custom)
+    expect(bounds(text)).toEqual(first)
+  } finally {
+    activateDocumentFonts(document)
+  }
+})
+
+test('in-place text edits cannot reuse earlier curve or ink bounds', () => {
+  const text = pathText()
+  const before = kernelBounds(text)
+  const ink = kernelTextInkBounds(text)
+  text.text = 'i'
+  const fresh = { ...text }
+  expect(kernelBounds(fresh)).not.toEqual(before)
+  expect(kernelTextInkBounds(fresh)).not.toEqual(ink)
+  expect(kernelBounds(text)).toEqual(kernelBounds(fresh))
+  expect(kernelTextInkBounds(text)).toEqual(kernelTextInkBounds(fresh))
 })

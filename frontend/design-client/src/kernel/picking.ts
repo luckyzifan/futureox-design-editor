@@ -377,7 +377,7 @@ export function kernelScaleGeometry(geometry: NonNullable<DesignNode['vectorGeom
 const initialization = new InitializationGate()
 const cache = new WeakMap<DesignNode, string>()
 const boundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
-const textInkBoundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
+const textInkBoundsCache = new WeakMap<DesignNode, { key: string; epoch: object; value: Bounds | null }>()
 const geometryCache = new WeakMap<DesignNode, string>()
 const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string; layers?: { fill: string; stroke: string; color: string; opacity: number }[] }>()
 /** JSON already handed to the layout kernel for this exact object. Admission
@@ -1705,6 +1705,20 @@ export function kernelStrokeHandles(n: DesignNode, index: number): StrokeHandle[
   return JSON.parse(stroke_handles_json(JSON.stringify(n), index))
 }
 
+// Both text damage and curved picking use the same outline in the active
+// font environment. A retained node can outlive a different document's fonts.
+// Mutable drafts can also change text or path data without changing identity.
+function textGeometryBounds(engine: VectorEngine, n: DesignNode, basis: Matrix, key: string): Bounds | null {
+  const cacheable = immutableDocument(n)
+  const cached = cacheable ? textInkBoundsCache.get(n) : undefined
+  if (cached?.epoch === geometryEpoch && cached.key === key) return cached.value
+  const value = JSON.parse(
+    engine.text_geometry(JSON.stringify(n), JSON.stringify(basis), 0, 0, 0),
+  ).bounds as Bounds | null
+  if (cacheable) textInkBoundsCache.set(n, { key, epoch: geometryEpoch, value })
+  return value
+}
+
 /** Exact glyph ink bounds for a text node, returning `{ empty: true }` for
  * whitespace-only text and `null` when the WASM layout engine is unavailable. */
 export function kernelTextInkBounds(
@@ -1717,20 +1731,14 @@ export function kernelTextInkBounds(
   const reusable = matrix.every(Number.isFinite)
   const basis: Matrix = reusable ? [matrix[0], matrix[1], matrix[2], matrix[3], 0, 0] : matrix
   const key = basis.join(',')
-  const cached = textInkBoundsCache.get(n)
   const positioned = (value: Bounds | null) => {
     if (!value) return { empty: true as const }
     return {
       bounds: reusable ? { ...value, x: value.x + matrix[4], y: value.y + matrix[5] } : value,
     }
   }
-  if (cached?.key === key) return positioned(cached.value)
   try {
-    const value = JSON.parse(
-      layoutEngine.text_geometry(JSON.stringify(n), JSON.stringify(basis), 0, 0, 0),
-    ).bounds as Bounds | null
-    textInkBoundsCache.set(n, { key, value })
-    return positioned(value)
+    return positioned(textGeometryBounds(layoutEngine, n, basis, key))
   } catch {
     return null
   }
@@ -1743,12 +1751,13 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   // Invalid matrices still go through the kernel's normal validation path.
   const reusable = matrix.every(Number.isFinite)
   const basis: Matrix = reusable ? [matrix[0], matrix[1], matrix[2], matrix[3], 0, 0] : matrix
-  const key = basis.join(','),
-    cached = boundsCache.get(n)
+  const key = basis.join(',')
   const positioned = (value: Bounds | null) => value && reusable
     ? { ...value, x: value.x + matrix[4], y: value.y + matrix[5] } : value
+  if (n.textPath && layoutEngine) return positioned(textGeometryBounds(layoutEngine, n, basis, key))
+  const cached = boundsCache.get(n)
   if (cached?.key === key) return positioned(cached.value)
-  const value = n.textPath&&layoutEngine ? JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),JSON.stringify(basis),0,0,0)).bounds as Bounds|null : JSON.parse(geometry_bounds_json(geometryInput(n), JSON.stringify(basis))) as Bounds | null
+  const value = JSON.parse(geometry_bounds_json(geometryInput(n), JSON.stringify(basis))) as Bounds | null
   boundsCache.set(n, { key, value })
   return positioned(value)
 }
