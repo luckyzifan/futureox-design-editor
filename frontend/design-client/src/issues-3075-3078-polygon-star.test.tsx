@@ -231,6 +231,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     doc.nodes = { [polygon.id]: polygon }; doc.pages[0].children = [polygon.id]
     editor.load(doc); editor.select([polygon.id])
     await act(async () => { root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>); for (let i = 0; i < 4; i++) await Promise.resolve() })
+    expect(mount.querySelector('.geometry-primitive-smoothing')).not.toBeNull()
     const input = mount.querySelector<HTMLInputElement>('input[aria-label="圆角平滑 %"]')
     expect(input, `${uiMode} smoothing field`).not.toBeNull()
     expect(input!.value).toBe('0')

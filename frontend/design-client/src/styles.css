@@ -2742,6 +2742,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-rotation { grid-template-columns: minmax(0, 1fr) auto; }
 .geometry-primitive-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
 .geometry-primitive-fields > .geometry-primitive-corner { grid-column: 1 / -1; }
+.geometry-primitive-fields > .geometry-primitive-smoothing { grid-column: 1 / -1; }
 .properties-content .geometry-primitive-fields .number-field { min-width: 0; padding-inline: 5px; gap: 3px; }
 .properties-content .geometry-primitive-fields .number-field > .number-scrub { flex: 0 1 auto; min-width: 0; }
 .properties-content .geometry-primitive-fields .number-field input { min-width: 30px; flex: 1 1 30px; }
