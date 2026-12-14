@@ -89,7 +89,12 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
     }
     for (const warning of code.warnings) if (!warnings.some(w => w.code === warning.code && w.nodeId === warning.nodeId)) warnings.push(warning.code === 'INTERACTIONS_NOT_EXPORTED' ? { ...warning, message: 'Native animation/prototype interactions are not automatically translated. Only the explicit app definition supplies executable behavior.' } : warning)
     const content = /<main class="design-scene">([\s\S]*)<\/main>/.exec(code.html)![1]
-    const html = content.replace(/\b(id|class)="([^"]+)"/g, (_match, attr: string, value: string) => `${attr}="${value.replace(/\bdesign-node-\d+(?:-run-\d+)?\b/g, match => prefix + match)}"`)
+    const html = content
+      // Inline SVG paint servers reference generated ids in non-id attributes.
+      .replace(/url\(#(design-node-\d+[a-z0-9-]*)\)/g, (_match, id: string) => `url(#${prefix}${id})`)
+      .replace(/\b(id|class)="([^"]+)"/g, (_match, attr: string, value: string) => `${attr}="${value
+        .replace(/\bdesign-node-\d+(?:-run-\d+)?\b/g, match => prefix + match)
+        .replace(/\bdesign-scene-content\b/g, `${prefix}scene-content`)}"`)
     routeParts.push({ html, css: code.css.replace(/([#.])design-node-(\d+)/g, `$1${prefix}design-node-$2`).replace(/\.design-scene\b/g, `.${prefix}scene`) })
   })
   const semantic = new Map<string, Semantic>()

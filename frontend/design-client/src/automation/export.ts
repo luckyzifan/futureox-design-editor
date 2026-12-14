@@ -8,9 +8,10 @@ import { encodeDocumentBinary, decodeDocumentBinary } from '../kernel/binfmt'
 import { svgSource } from '../export'
 import { appendDocument } from '../append-document'
 import { validateDocument } from '../model'
-import { kernelLayout, kernelExportPlan, prepareDocumentForEditing } from '../kernel/picking'
+import { kernelLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
+import { apply, bounds as pointBounds, boxPoints, multiply, shapeD } from '../geometry'
 import { stackOrder } from '../layer-order'
-import { defaultTextStyle, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
+import { defaultTextStyle, type Bounds, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Matrix, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
 import { AutomationError, type AutomationExtension, type AutomationContext } from './types'
 import {
   assetReference, boundedInteger, collectAssetReferences, contextEntries, contextOptions,
@@ -27,6 +28,10 @@ export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
    * origin so a component authored off-origin stays inside the viewport.
    * Automation callers keep the authored parent coordinates by default. */
   localOrigin?: boolean
+  /** CSS-only consumers (Dev Mode) keep the box declaration fallback for
+   * geometry that HTML renders as inline SVG, so copied CSS still carries the
+   * layer's paints. The HTML package never uses both at once. */
+  keepBoxPaint?: boolean
 }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
 export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
@@ -189,7 +194,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   entries.forEach(({ node }, index) => { nodeIdMap[node.id] = { elementId: `design-node-${index + 1}`, selector: `#design-node-${index + 1}` } })
   const rules: { css: string; scss: string; nodeId?: string }[] = []
   const pushRule = (css: string, scss = css, nodeId?: string) => rules.push({ css, scss, nodeId })
-  for (const rule of ['*{box-sizing:border-box}', 'html,body{margin:0;padding:0}', '.design-scene{position:relative;isolation:isolate}', '.design-node{position:absolute;left:0;top:0;transform-origin:0 0}', '.design-flow-item{position:relative;flex-shrink:0}', '.design-text{margin:0;white-space:pre-wrap;overflow-wrap:normal}']) pushRule(rule)
+  for (const rule of ['*{box-sizing:border-box}', 'html,body{margin:0;padding:0}', '.design-scene{position:relative;isolation:isolate}', '.design-scene-content{position:absolute;left:0;top:0;width:0;height:0}', '.design-node{position:absolute;left:0;top:0;transform-origin:0 0}', '.design-flow-item{position:relative;flex-shrink:0}', '.design-text{margin:0;white-space:pre-wrap;overflow-wrap:normal}', '.design-vector{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible;pointer-events:none}']) pushRule(rule)
   const included = new Set(entries.map(e => e.node.id))
   const safeColor = (value: string, nodeId: string) => {
     const safe = cssColor(value)
@@ -288,26 +293,120 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     (layout?.mode === 'horizontal' || layout?.mode === 'vertical') && stackOrder(layout) === 'first-on-top'
   const rootSet = new Set(roots)
   // Selection-scoped previews can shift the selected roots to their own
-  // bounding-box origin. Only the roots move: descendants keep coordinates
+  // content origin. Only the roots move: descendants keep coordinates
   // relative to their parent element.
   const localOrigin = input.localOrigin === true && options.nodeIds !== undefined
-  let sceneOrigin: { x: number; y: number } = { x: 0, y: 0 }, sceneSize: { width: number; height: number } | undefined
-  if (localOrigin) {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-    for (const { node: n } of entries) {
-      if (!rootSet.has(n.id)) continue
-      const m = n.transform
-      for (const [x, y] of [[0, 0], [n.width, 0], [n.width, n.height], [0, n.height]] as const) {
-        const cornerX = m[0] * x + m[2] * y + m[4], cornerY = m[1] * x + m[3] * y + m[5]
-        if (!Number.isFinite(cornerX) || !Number.isFinite(cornerY)) continue
-        minX = Math.min(minX, cornerX); minY = Math.min(minY, cornerY)
-        maxX = Math.max(maxX, cornerX); maxY = Math.max(maxY, cornerY)
+  const keepBoxPaint = input.keepBoxPaint === true
+  // Non-box geometry (imported SVG paths, booleans, stars, lines) keeps its
+  // authored outline as inline SVG. A CSS box plus a dashed placeholder was
+  // both unrecognizable and lossy.
+  const paintsAsSvg = (n: DesignNode) => n.kind !== 'text' &&
+    (n.kind === 'vector' || n.kind === 'polygon' || n.kind === 'star' || n.kind === 'line' ||
+      !!n.network || !!n.vectorGeometry || !!n.booleanOperation || !!n.arc || !!n.vectorBrush || !!n.pathOffset ||
+      !!n.cornerStyle || !!n.cornerStyles?.some(Boolean) || n.smoothing > 0)
+  const isFlowEntry = (n: DesignNode, parentId: string | null) => {
+    const parent = parentId && !rootSet.has(n.id) ? resolved.nodes[parentId] : undefined
+    return !!parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute
+  }
+  // Scene bounds cover every painted layer, including layers at negative
+  // authored coordinates and layers that overflow a group. Operands of a
+  // boolean, mask layers and clipped descendants are not independently
+  // visible, so their ancestors' boxes already bound them.
+  const contentBounds: Bounds = (() => {
+    const matrices = new Map<string, Matrix>()
+    const pruned = new Set<string>()
+    const boxes: Bounds[] = []
+    for (const { node: n, parentId } of entries) {
+      const parent = parentId ? matrices.get(parentId) : undefined
+      const world = parent ? multiply(parent, n.transform) : [...n.transform] as Matrix
+      matrices.set(n.id, world)
+      const selfPainted = n.visible && n.kind !== 'slice' && !n.mask
+      if (selfPainted && !pruned.has(parentId ?? '')) {
+        if (!isFlowEntry(n, parentId))
+          boxes.push(pointBounds(boxPoints({ x: 0, y: 0, width: Math.max(0, n.width), height: Math.max(0, n.height) })
+            .map(point => apply(world, point))))
       }
+      // Descendants of these layers are composited through the ancestor, not
+      // positioned as independent scene content.
+      if (!selfPainted || pruned.has(parentId ?? '') || !!n.clip || !!n.booleanOperation || n.mask) pruned.add(n.id)
     }
-    if (Number.isFinite(minX) && Number.isFinite(minY) && maxX > minX && maxY > minY) {
-      sceneOrigin = { x: minX, y: minY }
-      sceneSize = { width: maxX - minX, height: maxY - minY }
+    return boxes.length ? pointBounds(boxes.flatMap(box => boxPoints(box))) : { x: 0, y: 0, width: 0, height: 0 }
+  })()
+  const sceneOrigin = { x: contentBounds.x, y: contentBounds.y }
+  const sceneSize = { width: Math.max(1, contentBounds.width), height: Math.max(1, contentBounds.height) }
+  // Keep the authored coordinates inside the visible scene box. A zero-size
+  // inner layer carries the content offset so every root keeps its matrix.
+  // Offset with left/top rather than transform: the wrapper must not become a
+  // stacking context, or root blend modes would lose the scene backdrop.
+  const sceneOffset = localOrigin ? { x: 0, y: 0 } : { x: -sceneOrigin.x, y: -sceneOrigin.y }
+  // The kernel/SVG renderer maps a linear angle across the normalized paint
+  // box; the same endpoints keep SVG gradients aligned with the native paint.
+  const svgGradientLine = (angle: number) => {
+    const radians = (angle * Math.PI) / 180, x = Math.cos(radians), y = Math.sin(radians)
+    const half = (Math.abs(x) + Math.abs(y)) / 2
+    return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
+  }
+  /** SVG paint attributes for inline path geometry. The HTML box fallback is
+   * never used for these paints; unsupported syntax is reported explicitly. */
+  const svgPaintAttrs = (paint: Paint, nodeId: string, elementId: string, slot: string, width: number, height: number,
+      kind: 'fill' | 'stroke', defs: string[], silhouette?: { d: string; rule: string }) => {
+    if (paint.blend !== 'normal' || paint.opacity !== 1)
+      warn('PAINT_COMPOSITING', 'Per-paint blend and opacity may differ from the native compositor.', nodeId)
+    // These kernel-only modes are not CSS compositing modes; emitting them
+    // would create an invalid declaration instead of an approximation.
+    const kernelOnlyBlend = ['linear-burn', 'linear-dodge', 'plus-darker'].includes(paint.blend)
+    if (kernelOnlyBlend) warn('UNSUPPORTED_BLEND', `${paint.blend} paint blend is omitted.`, nodeId)
+    const blendClass = paint.blend === 'normal' || kernelOnlyBlend ? '' : `${elementId}-paint-${slot}`
+    if (blendClass) pushRule(`.${blendClass}{mix-blend-mode:${paint.blend}}`)
+    const blend = blendClass ? ` class="${blendClass}"` : ''
+    const alpha = paint.opacity >= 1 ? '' : ` ${kind}-opacity="${number(Math.max(0, paint.opacity))}"`
+    if (paint.kind === 'solid') {
+      const color = safeColor(paint.color, nodeId)
+      return color ? { attrs: ` ${kind}="${htmlEscape(color)}"${alpha}${blend}` } : undefined
     }
+    if (paint.kind === 'linear' || paint.kind === 'radial') {
+      warn('GRADIENT_APPROXIMATION', 'SVG gradient coordinates and interpolation can differ from native rendering.', nodeId)
+      if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return undefined }
+      const stops = [...paint.stops].sort((left, right) => left.offset - right.offset).flatMap(stop => {
+        const color = safeColor(stop.color, nodeId)
+        return color && Number.isFinite(stop.offset) ? [`<stop offset="${number(stop.offset)}" stop-color="${htmlEscape(color)}"/>`] : []
+      })
+      if (!stops.length) return undefined
+      const id = `${elementId}-${slot}`
+      const transform = paint.transform ? ` gradientTransform="matrix(${paint.transform.map(number).join(' ')})"` : ''
+      const geometry = paint.kind === 'radial' ? ''
+        : paint.transform ? ' x1="0" y1="0" x2="1" y2="0"'
+          : (() => { const line = svgGradientLine(paint.angle); return ` x1="${number(line.x1)}" y1="${number(line.y1)}" x2="${number(line.x2)}" y2="${number(line.y2)}"` })()
+      defs.push(`<${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'} id="${id}"${geometry}${transform} color-interpolation="sRGB">${stops.join('')}</${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'}>`)
+      return { attrs: ` ${kind}="url(#${id})"${alpha}${blend}` }
+    }
+    if (paint.kind === 'image') {
+      if (kind === 'stroke') { warn('UNSUPPORTED_GRADIENT', 'Image strokes are not supported in semantic HTML export.', nodeId); return undefined }
+      if (paint.transform || paint.tile || paint.adjust) warn('IMAGE_TRANSFORM', 'Image transforms, pattern tiling and color adjustments are not reproduced by SVG image placement.', nodeId)
+      const asset = paint.image && assetsById.get(assetReference(paint.image, nodeId, paint.id, assetIdentities).id)
+      const uri = asset && (asset.dataUrl ?? asset.uri)
+      if (!uri || paint.opacity <= 0 || !silhouette?.d) return undefined
+      const clip = `${elementId}-${slot}-clip`
+      defs.push(`<clipPath id="${clip}" clipPathUnits="userSpaceOnUse"><path d="${htmlEscape(silhouette.d)}" clip-rule="${silhouette.rule}"/></clipPath>`)
+      const fit = paint.fit === 'stretch' ? 'none' : paint.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet'
+      const imageAlpha = paint.opacity >= 1 ? '' : ` opacity="${number(Math.max(0, paint.opacity))}"`
+      return { element: `<image href="${htmlEscape(uri)}" x="0" y="0" width="${number(width)}" height="${number(height)}" preserveAspectRatio="${fit}" clip-path="url(#${clip})"${imageAlpha}${blend}/>` }
+    }
+    warn('UNSUPPORTED_GRADIENT', `${paint.kind} gradients are not supported in semantic HTML export.`, nodeId)
+    return undefined
+  }
+  const svgGeometry = (n: DesignNode) => {
+    try {
+      const kernel = kernelSvgPaths(n)
+      if (kernel && (kernel.fill || kernel.stroke)) return { fill: kernel.fill, stroke: kernel.stroke }
+    } catch {
+      // Unavailable kernel geometry for this node falls through to the network
+      // projection below, which is exact for imported SVG paths.
+    }
+    // Without the kernel a path offset or brush cannot be reproduced from the
+    // source network, so fail over to the explicit box placeholder.
+    if (n.pathOffset || n.vectorBrush) return undefined
+    return { fill: shapeD(n, true), stroke: shapeD(n) }
   }
   // Keep selected roots in their authored parent coordinate system. Different
   // parents require world composition, so explicitly report this limitation.
@@ -419,10 +518,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
   const isIdentityMatrix = (m: readonly number[]) =>
     m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0
-  let right = 1, bottom = 1
   const strokeRules: { css: string; scss: string }[] = []
   const supportRules: { css: string; scss: string }[] = []
   const fallbackFillMarkup = new Map<string, string>()
+  const shapeMarkup = new Map<string, string>()
   const flowIds = new Set<string>()
   for (const [index, { node, parentId }] of entries.entries()) {
     const n = node, selector = nodeIdMap[n.id].selector, declarations: string[] = [], scssDeclarations: string[] = []
@@ -504,28 +603,77 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       decl(`transform:matrix(${matrix.map(number).join(',')})`)
       emittedTransform = true
     }
-    if (rootSet.has(n.id)) { right = Math.max(right, n.transform[4] + n.width); bottom = Math.max(bottom, n.transform[5] + n.height) }
     if (n.clip) decl('overflow:hidden')
     if (n.blend !== 'normal' && n.blend !== 'pass-through') {
       if (['linear-burn', 'linear-dodge'].includes(n.blend)) warn('UNSUPPORTED_BLEND', `${n.blend} blend is omitted.`, n.id)
       else decl(`mix-blend-mode:${n.blend}`)
     }
     if (n.blend === 'pass-through') warn('PASS_THROUGH_COMPOSITING', 'Pass-through group compositing is approximated by DOM stacking.', n.id)
-    if (n.mask || n.booleanOperation) warn('MASK_OR_BOOLEAN', 'Mask and boolean geometry is not reproduced; the source graph is retained in native export.', n.id)
-    if (n.smoothing) warn('CORNER_SMOOTHING', 'Continuous corner smoothing is approximated by CSS border-radius.', n.id)
     if (n.kind === 'ellipse') decl('border-radius:50%')
     else declPair(`border-radius:${n.radii.map(px).join(' ')}`, `border-radius:${n.radii.map((radius, index) => lengthToken(`radii.${index}`, radius, 'px')).join(' ')}`)
     if (n.repeat) warn('REPEAT_TRANSFORMS_NOT_EXPORTED', 'Semantic HTML includes only the editable source, not its derived repeat appearances. Use native FD/JSON to preserve the repeat, or PNG/SVG/PDF for visual output.', n.id)
-    if (n.arc || n.textPath || n.pathOffset || n.vectorBrush) warn('SPECIAL_GEOMETRY', 'Arc, text-on-path, path-offset and vector-brush geometry is not reproduced in HTML.', n.id)
     const strokes = n.strokes.filter(s => s.visible && s.paint.visible)
     const stroke = strokes[0]
     const strokeOutline = stroke?.paint.kind === 'solid' && (stroke.align === 'center' || stroke.align === 'outside')
-    if (['vector', 'polygon', 'star', 'line'].includes(n.kind)) {
+    const fills = n.fills.map((paint, index) => ({ paint, index })).filter(item => item.paint.visible).slice(0, 16)
+    if (n.fills.length > 16) warn('PAINT_LIMIT', 'Only the first 16 visible fills are exported.', n.id)
+    // Inline SVG keeps the authored network/boolean geometry. CSS cannot
+    // express a path outline, so the previous bounding-box placeholder lost
+    // every rounded corner and clipped vector shape.
+    const elementId = nodeIdMap[n.id].elementId
+    let svgPainted = false
+    if (!collect && paintsAsSvg(n)) {
+      try {
+        const geometry = svgGeometry(n)
+        if (!geometry) throw new Error('Kernel geometry is unavailable')
+        const rule = n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'
+        const defs: string[] = [], paths: string[] = []
+        const fillD = geometry.fill, strokeD = geometry.stroke
+        const silhouette = fillD ? { d: fillD, rule } : undefined
+        let needsSilhouette = false, needsOutside = false
+        if (n.kind !== 'line') for (const { paint, index } of fills) {
+          const paintAttrs = svgPaintAttrs(paint, n.id, elementId, `fill-${index}`, n.width, n.height, 'fill', defs, silhouette)
+          if (paintAttrs?.element) { paths.push(paintAttrs.element); continue }
+          if (paintAttrs?.attrs && fillD) paths.push(`<path d="${htmlEscape(fillD)}" fill-rule="${rule}"${paintAttrs.attrs}/>`)
+        }
+        for (const [index, item] of strokes.entries()) {
+          if (!strokeD) break
+          const paintAttrs = svgPaintAttrs(item.paint, n.id, elementId, `stroke-${index}`, n.width, n.height, 'stroke', defs)
+          if (!paintAttrs?.attrs) continue
+          const inside = item.align === 'inside' && !!silhouette
+          const outside = item.align === 'outside' && !!silhouette
+          if (inside) needsSilhouette = true
+          if (outside) needsOutside = true
+          const width = item.width * (item.align === 'center' ? 1 : 2)
+          const attrs = [
+            `d="${htmlEscape(strokeD)}"`, 'fill="none"', paintAttrs.attrs.trim(),
+            `stroke-width="${number(width)}"`, `stroke-linecap="${item.cap}"`, `stroke-linejoin="${item.join}"`,
+            `stroke-miterlimit="${number(item.miterLimit ?? 4)}"`,
+            item.dash ? `stroke-dasharray="${htmlEscape(item.dash)}"` : '',
+            item.dashOffset ? `stroke-dashoffset="${number(item.dashOffset)}"` : '',
+            inside ? `clip-path="url(#${elementId}-silhouette)"` : '',
+            outside ? `mask="url(#${elementId}-outside)"` : '',
+          ].filter(Boolean)
+          paths.push(`<path ${attrs.join(' ')}/>`)
+        }
+        if (needsSilhouette && silhouette) defs.push(`<clipPath id="${elementId}-silhouette" clipPathUnits="userSpaceOnUse"><path d="${htmlEscape(silhouette.d)}" clip-rule="${silhouette.rule}"/></clipPath>`)
+        if (needsOutside && silhouette) {
+          const pad = Math.max(16, ...strokes.map(item => item.width * 3 + 16))
+          defs.push(`<mask id="${elementId}-outside" maskUnits="userSpaceOnUse" x="${number(-pad)}" y="${number(-pad)}" width="${number(n.width + pad * 2)}" height="${number(n.height + pad * 2)}"><rect x="${number(-pad)}" y="${number(-pad)}" width="${number(n.width + pad * 2)}" height="${number(n.height + pad * 2)}" fill="#fff"/><path d="${htmlEscape(silhouette.d)}" fill="#000" fill-rule="${silhouette.rule}"/></mask>`)
+        }
+        shapeMarkup.set(n.id, `<svg class="design-vector" viewBox="0 0 ${number(n.width)} ${number(n.height)}" width="${number(n.width)}" height="${number(n.height)}" preserveAspectRatio="none" aria-hidden="true" focusable="false">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${paths.join('')}</svg>`)
+        svgPainted = true
+      } catch (error) {
+        warn('UNSUPPORTED_SHAPE', `Geometry could not be serialized as SVG: ${String(error)}. The layer falls back to a bounding-box placeholder; use native SVG/image export for its exact shape.`, n.id)
+      }
+    }
+    if (n.mask || (n.booleanOperation && !svgPainted)) warn('MASK_OR_BOOLEAN', 'Mask and boolean geometry is not reproduced; the source graph is retained in native export.', n.id)
+    if (n.smoothing && (!svgPainted || n.clip)) warn('CORNER_SMOOTHING', 'Continuous corner smoothing is approximated by CSS border-radius.', n.id)
+    if (n.textPath || ((n.arc || n.pathOffset || n.vectorBrush) && !svgPainted)) warn('SPECIAL_GEOMETRY', 'Arc, text-on-path, path-offset and vector-brush geometry is not reproduced in HTML.', n.id)
+    if (!svgPainted && ['vector', 'polygon', 'star', 'line'].includes(n.kind)) {
       warn('UNSUPPORTED_SHAPE', `${n.kind} geometry uses a bounding-box placeholder; use native SVG/image export for its exact shape.`, n.id)
       if (!strokeOutline) decl('outline:1px dashed #999')
     }
-    const fills = n.fills.map((paint, index) => ({ paint, index })).filter(item => item.paint.visible).slice(0, 16)
-    if (n.fills.length > 16) warn('PAINT_LIMIT', 'Only the first 16 visible fills are exported.', n.id)
     if (n.kind === 'text') {
       const color = fills.find(item => item.paint.kind === 'solid')
       if (color) {
@@ -533,7 +681,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         if (safe.css) declPair(`color:${safe.css}`, `color:${safe.scss ?? safe.css}`)
       }
       if (fills.length > 1 || fills.some(item => item.paint.kind !== 'solid')) warn('TEXT_PAINTS', 'Text export uses one solid fill; additional text paints are omitted.', n.id)
-    } else {
+    } else if (!svgPainted || keepBoxPaint) {
       const layers = fills.flatMap(item => {
         const value = paintCss(item.paint, n.id, n.width, n.height, `fills.${item.index}.color`)
         if (!value.css) return []
@@ -586,7 +734,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       }
     }
     let border: string | undefined
-    if (stroke?.paint.kind === 'solid') {
+    if ((!svgPainted || keepBoxPaint) && stroke?.paint.kind === 'solid') {
       const color = paintCss(stroke.paint, n.id, n.width, n.height)
       if (color.css) {
         const strokeIndex = n.strokes.indexOf(stroke)
@@ -627,7 +775,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         }
       }
     }
-    if (strokes.length) warn('STROKE_APPROXIMATION', 'CSS border approximates strokes; alignment, multiple strokes, dashes, joins, markers and width profiles may differ.', n.id)
+    if (strokes.length) warn('STROKE_APPROXIMATION', svgPainted && !keepBoxPaint
+      ? 'SVG strokes keep the path outline; center-dash phases, markers, width profiles and blend semantics may differ.'
+      : 'CSS border approximates strokes; alignment, multiple strokes, dashes, joins, markers and width profiles may differ.', n.id)
     const effectCss = effectDeclarations(n.effects, n.id, true, n.kind === 'text')
     let effectScss = effectCss
     if (scssSession && n.styleRefs?.effects) {
@@ -703,7 +853,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     pushRule(`@supports not (${CROSS_FADE}){.design-fallback-fill{display:block;position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none}}`)
   }
   for (const rule of supportRules) pushRule(rule.css, rule.scss)
-  const sceneWidth = sceneSize?.width ?? right, sceneHeight = sceneSize?.height ?? bottom
+  const sceneWidth = sceneSize.width, sceneHeight = sceneSize.height
+  pushRule(`.design-scene-content{left:${px(sceneOffset.x)};top:${px(sceneOffset.y)}}`)
   pushRule(`.design-scene{width:${px(sceneWidth)};height:${px(sceneHeight)};background:${cssColor(page.background) ?? 'transparent'}}`)
   const renderText = (n: DesignNode) => {
     if (!n.textRuns?.length) return htmlEscape(n.text)
@@ -731,7 +882,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // Post-order assembly avoids recursive calls on arbitrary document objects.
   const markup = new Map<string, string>()
   for (const { node: n } of [...entries].reverse()) {
-    const content = (fallbackFillMarkup.get(n.id) ?? '') + (n.kind === 'text' ? renderText(n) : '') + n.children.filter(id => included.has(id)).map(id => markup.get(id) ?? '').join('')
+    // Boolean operands and mask layers are composites consumed by their
+    // owner, not independently visible page content.
+    const childMarkup = n.booleanOperation ? '' : n.children
+      .filter(id => included.has(id) && !resolved.nodes[id]?.mask)
+      .map(id => markup.get(id) ?? '').join('')
+    const content = (shapeMarkup.get(n.id) ?? '') + (fallbackFillMarkup.get(n.id) ?? '') + (n.kind === 'text' ? renderText(n) : '') + childMarkup
     const classes = `design-node${flowIds.has(n.id) ? ' design-flow-item' : ''}${n.kind === 'text' ? ' design-text' : ''}`
     const layoutAttr = n.layout && n.layout.mode !== 'none' ? ` data-layout="${htmlEscape(n.layout.mode)}"` : ''
     const componentAttr = n.component || n.componentSet || n.instance
@@ -739,7 +895,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       : ''
     markup.set(n.id, `<div id="${nodeIdMap[n.id].elementId}" class="${classes}" data-node-id="${htmlEscape(n.id)}" data-node-kind="${htmlEscape(n.kind)}"${layoutAttr}${componentAttr} aria-label="${htmlEscape(n.name)}">${content}</div>`)
   }
-  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. -->${roots.map(id => markup.get(id) ?? '').join('')}</main></body></html>`
+  const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. --><div class="design-scene-content">${roots.map(id => markup.get(id) ?? '').join('')}</div></main></body></html>`
   const css = `${rules.map(rule => rule.css).join('\n')}\n`
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)

@@ -182,6 +182,7 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
       pageId: options.pageId,
       nodeIds: options.nodeIds,
       syntax: options.platform,
+      keepBoxPaint: true,
     }).css
     return convertCssUnits(raw, options.unit, scale, remBase)
   }

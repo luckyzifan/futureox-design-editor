@@ -6,7 +6,8 @@ import { PassThrough } from 'node:stream'
 import { unzipSync, strFromU8 } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../engine'
-import { paint, uid } from '../model'
+import { node, paint, uid } from '../model'
+import { pathNetwork } from '../path-network'
 import { createEditorDesignAutomation } from './index'
 import { exportDesignCode } from './export'
 import { exportRunnableApp, type AppExportOptions } from './app-export'
@@ -72,9 +73,30 @@ describe('versioned offline app compiler and actual emitted DOM runtime', () => 
     expect(new Set(Object.values(bundle.nodeIdMap).map(item => item.elementId)).size).toBe(bundle.sourceNodeCount)
     expect(bundle.html).toContain('script-src \'self\''); expect(bundle.html).toContain('connect-src \'none\''); expect(bundle.html).toContain('form-action \'none\'')
     expect(bundle.html).not.toContain('unsafe-inline'); expect(bundle.html).not.toContain('unsafe-eval')
+    // The HTML scene origin wrapper is scoped per route like design-scene.
+    expect(bundle.html).toContain('app-route-1-scene-content')
+    expect(bundle.css).toContain('.app-route-1-scene-content{')
     expect(bundle.javascript).not.toMatch(/\beval\s*\(|new Function|fetch\s*\(|XMLHttpRequest|WebSocket/)
     expect(exportDesignCode(f.document).html).toContain("script-src 'none'")
     expect(bundle.warnings.some(w => w.code === 'LOCAL_DATA_ONLY')).toBe(true)
+  })
+
+  it('scopes inline SVG paint-server ids with the route prefix', () => {
+    const f = runnableAppFixture()
+    const home = f.document.nodes[f.app.routes[0].nodeId]
+    const icon = node('vector', 700, 32, 40, 40)
+    icon.network = pathNetwork('M0 0 H40 V40 H0 Z')
+    const gradient = paint('#ff0000', 'linear')
+    gradient.angle = 0
+    gradient.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    icon.fills = [gradient]
+    icon.strokes = []
+    f.document.nodes[icon.id] = icon
+    home.children.push(icon.id)
+    const bundle = exportRunnableApp(f.document, { version: 1, app: f.app })
+    expect(bundle.html).toContain('url(#app-route-1-design-node-')
+    expect(bundle.html).not.toMatch(/url\(#design-node-/)
+    expect(bundle.css).toContain('.design-vector{')
   })
 
   it('runs navigation, typed state, validation, create/edit/delete, cancel and persistence/reopen through real semantic controls', async () => {
