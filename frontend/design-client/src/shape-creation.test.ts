@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { interfacePreference } from './interface-preference'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { blank, node, uid, validateDocument } from './model'
 import { primitivePoints } from './geometry'
@@ -191,9 +192,21 @@ test('rectangle, ellipse, polygon and frame stay armed; text and select do not',
   expect(creationToolStaysArmed('pen')).toBe(false)
 })
 
-test('polygon creation defaults to three vertices and arrow changes are bounded', () => {
+test('polygon defaults follow the layout; explicit counts and arrow changes stay bounded', () => {
   expect(createShapeSeed('polygon').points).toBe(3)
   expect(createShapeSeed('star').points).toBe(5)
+  // Native Sketch inserts a five-sided Polygon. Its separate Triangle command
+  // passes 3 explicitly, so it does not inherit the Polygon default.
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
+    expect(createShapeSeed('polygon').points).toBe(5)
+    expect(createShapeSeed('polygon', 'triangle', 3).points).toBe(3)
+    expect(createShapeSeed('star').points).toBe(5)
+    interfacePreference.set({ uiMode: 'figma' })
+    expect(createShapeSeed('polygon').points).toBe(3)
+  } finally {
+    interfacePreference.set({ uiMode: 'figma' })
+  }
   expect(createShapeSeed('star').innerRadius).toBeCloseTo(0.38196601125, 10)
   for (const kind of ['polygon', 'star'] as const) {
     expect(node(kind).fills[0].color).toBe('#d9d9d9')
