@@ -1,8 +1,8 @@
 import { hasSketchSmartLayout } from './page-edit-scope'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
-import { allParents, apply, around, inverse, multiply, rotate, boxPoints, bounds, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, around, inverse, multiply, rotate, boxPoints, bounds, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { identity } from './model'
-import { kernelSnapPoint, kernelBounds } from './kernel/picking'
+import { kernelSnapPoint, kernelBounds, kernelTextInkBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
 import { figmaRotationDegrees } from './rotation-field'
 export { zoomAt } from './canvas-camera'
@@ -21,6 +21,21 @@ export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
     return boxPoints(selectionLocalBounds(doc,id)).map(p=>apply(child.transform,p))
   })
   return points.length?bounds(points):localBounds(n)
+}
+/** Selection outline and size-chip anchor only. Text can paint outside its
+ * authored box when a substituted font lays out wider than the source width
+ * (or centered/end-aligned text overflows it). The exact kernel ink bounds make
+ * the chrome enclose every glyph without touching the authored width, the
+ * inspector, resize handles or export. Fail closed to the authored box while
+ * the layout engine or glyph outlines are unavailable. */
+export function selectionChromeLocalBounds(doc: DesignDocument, id: string): Bounds {
+  const local = selectionLocalBounds(doc, id), n = doc.nodes[id]
+  if (!n || n.kind !== 'text' || n.textPath || !n.text) return local
+  const ink = kernelTextInkBounds(n)
+  if (!ink || !('bounds' in ink)) return local
+  const b = ink.bounds
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return local
+  return unionBounds([local, b])
 }
 /** Inspector/scale bounds only. An empty group falls back to its authored box.
  * Optional transform lets an edit use its draft transform with snapshot children. */
