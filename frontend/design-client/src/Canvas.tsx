@@ -1582,6 +1582,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
+  const consumedFitSession = useRef(-1)
   const lastOpenedSession = useRef(
     (openingSource || nativeSource || editor.initialFitSession === editor.sessionGeneration ||
       (fitInitialSession !== undefined && fitInitialSession === editor.sessionGeneration)) &&
@@ -1593,22 +1594,28 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
     if (renderPaused) return
-    const requested = editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session)
+    // The Home session prop can outlive this Canvas while a blank document gets
+    // its first root. Consume it once so the first shape never triggers a fit.
+    const requested = editor.initialFitSession === session ||
+      (fitInitialSession !== undefined && fitInitialSession === session && consumedFitSession.current !== session)
     if (lastOpenedSession.current === session && !requested) return
     if (editor.preservedViewSession === session) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
     const currentView = editor.state.view
     if (!(currentView.x === 40 && currentView.y === 40 && currentView.zoom === 1)) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
     const roots = entries.filter((entry) => entry.depth === 0)
     if (!roots.length) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
@@ -1616,6 +1623,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const height = host.current?.clientHeight || size.height
     if (width <= 0 || height <= 0) return
     editor.initialFitSession = -1
+    consumedFitSession.current = session
     lastOpenedSession.current = session
     const box = unionBounds(roots.map((entry) => entry.bounds))
     editor.set({
@@ -1623,7 +1631,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         ? fitSelectedBounds(box, { width, height }, 'sketch')
         : fitBounds(box, { width, height }, { maxZoom: 1 }),
     })
-  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused])
+  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused, fitInitialSession])
   const reveal = useSyncExternalStore(editor.subscribeReveal, editor.revealSnapshot)
   useLayoutEffect(() => {
     if (!reveal) return
@@ -3414,6 +3422,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if ((kind === 'resize' || kind === 'rotate') && state.tool === 'select' &&
         smallSelectionInterior(selectionCorners, displayViewRef.current.zoom,
           screenToWorld(displayViewRef.current, screenPoint(e)))) kind = 'move'
+    // Native Sketch ignores the rotation hotspot while the platform modifier
+    // is held. Fall through to the ordinary press so the pointer picks and
+    // moves the layer beneath in one gesture. Figma keeps the handle.
+    if (kind === 'rotate' && uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform())) kind = undefined
     if (kind !== 'resize' && kind !== 'vertex') handleTap.current = null
     if (textEdit) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText)
@@ -3883,6 +3895,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false,
+      ...(dragKind === 'rotate' && uiMode === 'sketch' ? {
+        // Sketch: releasing without a drag chooses the layer under the hotspot
+        // instead of rotating. Any real drag keeps the rotation handle.
+        rotateHotspotClickThrough: !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey,
+      } : {}),
       alignmentReferenceClick,
       frameTitleHitId,
       lastScreen: screen,
@@ -4386,7 +4403,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     // Rotation follows from the node's own paint. A framebuffer crop bakes
     // encoded alpha and drops pixels that sit outside the viewport.
-    if (d.kind === 'rotate') { placeRotationSource(d, matrix, screen, degrees); return }
+    if (d.kind === 'rotate') {
+      // A page-level frame is a composition of its children, not an opaque
+      // leaf. Its captured tile certifies only the pixels that existed when
+      // the gesture began: a platform whose compositor does not replay the
+      // tile's new transform leaves the frame itself upright while the
+      // selection polygon follows. Keep the CPU vector presentation
+      // authoritative during the whole gesture so the painted scene carries
+      // the same published transform the inspector and release commit use.
+      const source = d.sourceDocument || state.doc
+      const node = d.ids.length === 1 ? source.nodes[d.ids[0]] : undefined
+      if (uiMode === 'figma' && !gpuPreviewAvailable && vectorPreviewSupported &&
+          node?.kind === 'frame' && node.children.length > 0) {
+        dropGestureFollow()
+        return
+      }
+      placeRotationSource(d, matrix, screen, degrees)
+      return
+    }
     if (d.duplicating || !host.current) { dropGestureFollow(); return }
     if (gestureFollow.current?.holding) dropGestureFollow()
     let layer = gestureFollow.current
@@ -5390,6 +5424,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // that representational difference as an empty history entry.
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.none)
+    } else if (d.kind === 'rotate' && d.rotateHotspotClickThrough &&
+        !dragThresholdPassed(d.screen, release, false) && e.button === 0) {
+      // Sketch: a click in the rotation hotspot selects the layer under the
+      // pointer; only a drag past the threshold rotates the current selection.
+      editor.cancel()
+      finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
+      const behind = displayedHoverHit(screenToWorld(d.view, release))
+      editor.select(behind ? [behind] : [])
     } else if (d.kind === 'move' && !d.moved) {
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
@@ -6731,6 +6773,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 chromeDocument={chromeDocument}
                 dragRef={drag}
                 hover={hover}
+                armedShapeId={justCreatedPrimitive && chromeDocument.nodes[selected[0].id]?.kind === state.tool ? selected[0].id : undefined}
                 zoom={zoom}
                 selectionColor={selectionColor}
                 chromeCopy={chromeCopy}

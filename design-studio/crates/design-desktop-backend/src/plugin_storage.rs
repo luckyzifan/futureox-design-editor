@@ -510,4 +510,153 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// #2979: two sidecars may open the same fresh database at once. Both
+    /// opens and both ordinary writes must complete, and each connection must
+    /// observe the other's committed value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_open_and_writes_on_a_fresh_database_succeed() {
+        const ROUNDS: usize = 16;
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("futureox-plugin-storage-2979-open-{}", crate::unique_id()));
+        fs::create_dir(&dir).unwrap();
+        let scope = "a".repeat(64);
+        for round in 0..ROUNDS {
+            let db = dir.join(format!("plugin-storage-{round}.sqlite3"));
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            let spawn_open = || {
+                let barrier = barrier.clone();
+                let db = db.clone();
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    PluginStorage::open(&db).await
+                })
+            };
+            let (first, second) = tokio::join!(spawn_open(), spawn_open());
+            let first = first
+                .unwrap()
+                .unwrap_or_else(|error| panic!("first open failed in round {round}: {error}"));
+            let second = second
+                .unwrap()
+                .unwrap_or_else(|error| panic!("second open failed in round {round}: {error}"));
+            let (one, two) = tokio::join!(
+                first.perform(
+                    &scope,
+                    Operation::Set {
+                        key: "0061".into(),
+                        value: Entry::Json { json: "\"first\"".into() },
+                    },
+                    true,
+                ),
+                second.perform(
+                    &scope,
+                    Operation::Set {
+                        key: "0062".into(),
+                        value: Entry::Json { json: "\"second\"".into() },
+                    },
+                    true,
+                ),
+            );
+            one.unwrap();
+            two.unwrap();
+            assert_eq!(
+                second
+                    .perform(&scope, Operation::Get { key: "0061".into() }, false)
+                    .await
+                    .unwrap(),
+                json!({"kind": "json", "json": "\"first\""})
+            );
+            assert_eq!(
+                first
+                    .perform(&scope, Operation::Get { key: "0062".into() }, false)
+                    .await
+                    .unwrap(),
+                json!({"kind": "json", "json": "\"second\""})
+            );
+            first.close().await;
+            second.close().await;
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #2979: SQLite can report SQLITE_BUSY from `PRAGMA journal_mode=WAL`
+    /// immediately, before busy_timeout applies, while another fresh
+    /// initializer holds the shared-memory transition lock. Four connections
+    /// race the same idempotent transition; every one must observe WAL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn wal_transition_retries_behind_concurrent_initializers() {
+        const ROUNDS: usize = 16;
+        const RACERS: usize = 4;
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("futureox-plugin-storage-2979-wal-{}", crate::unique_id()));
+        fs::create_dir(&dir).unwrap();
+        for round in 0..ROUNDS {
+            let db = dir.join(format!("wal-{round}.sqlite3"));
+            let setup = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&db)
+                        .create_if_missing(true)
+                        .busy_timeout(Duration::from_secs(2)),
+                )
+                .await
+                .unwrap();
+            sqlx::query("CREATE TABLE plugin_values (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, cost INTEGER NOT NULL CHECK(cost >= 0), PRIMARY KEY(scope, key)) WITHOUT ROWID")
+                .execute(&setup)
+                .await
+                .unwrap();
+            let mode: String = sqlx::query_scalar("PRAGMA journal_mode=DELETE")
+                .fetch_one(&setup)
+                .await
+                .unwrap();
+            assert_eq!(mode, "delete");
+            setup.close().await;
+            let mut pools = Vec::new();
+            for _ in 0..RACERS {
+                pools.push(
+                    SqlitePoolOptions::new()
+                        .max_connections(1)
+                        .min_connections(1)
+                        .acquire_timeout(Duration::from_secs(4))
+                        .connect_with(
+                            SqliteConnectOptions::new()
+                                .filename(&db)
+                                .create_if_missing(false)
+                                .busy_timeout(Duration::from_secs(2)),
+                        )
+                        .await
+                        .unwrap(),
+                );
+            }
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(RACERS));
+            let mut results = Vec::new();
+            for (index, pool) in pools.iter().cloned().enumerate() {
+                let barrier = barrier.clone();
+                results.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    (index, enable_wal(&pool, WAL_BUSY_BUDGET).await)
+                }));
+            }
+            for result in results {
+                let (index, result) = result.await.unwrap();
+                result.unwrap_or_else(|error| {
+                    panic!("round {round} connection {index} could not enable WAL: {error}")
+                });
+            }
+            for pool in &pools {
+                let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                assert_eq!(mode.to_ascii_lowercase(), "wal");
+                pool.close().await;
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

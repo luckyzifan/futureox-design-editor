@@ -994,6 +994,43 @@ test('polygon and star handles appear on hover and publish a live caption while 
   expect(mount.querySelector('[data-testid="shape-innerRadius-handle"]')?.getAttribute('stroke')).toBe(SELECTION_BLUE)
 })
 
+for (const [kind, innerRadius] of [['polygon', false], ['star', true]] as const) {
+  test(`issue #1184: a ${kind} just drawn keeps its parameter handles while the tool stays armed`, async () => {
+    await render([])
+    await act(async () => editor.set({ tool: kind, selection: [] }))
+    await act(async () => pointer('pointerdown', 100, 100))
+    await act(async () => pointer('pointermove', 220, 180))
+    await act(async () => pointer('pointerup', 220, 180))
+    await flush()
+    const id = editor.state.selection[0]
+    expect(editor.state.doc.nodes[id]?.kind).toBe(kind)
+    expect(editor.state.tool).toBe(kind)
+    // No pointer move follows the creation: hover is not published under a
+    // creation tool, and the handles must not wait for one.
+    const count = mount.querySelector<SVGCircleElement>('[data-testid="shape-points-handle"]')
+    expect(count).not.toBeNull()
+    if (innerRadius) expect(mount.querySelector('[data-testid="shape-innerRadius-handle"]')).not.toBeNull()
+    else expect(mount.querySelector('[data-testid="shape-innerRadius-handle"]')).toBeNull()
+    expect(mount.querySelectorAll('[data-testid="shape-cornerRadius-handle"]').length).toBe(1)
+
+    // The handle is the live one: dragging it edits the shape that was just drawn.
+    const before = editor.state.doc.nodes[id].points
+    const x = Number(count!.getAttribute('cx')), y = Number(count!.getAttribute('cy'))
+    await act(async () => pointer('pointerdown', x, y, {}, count!))
+    await act(async () => pointer('pointermove', x, y - 24, {}, count!))
+    await flush()
+    expect(editor.state.doc.nodes[id].points).not.toBe(before)
+    await act(async () => pointer('pointerup', x, y - 24, {}, count!))
+
+    // Back in the select tool the handles wait for the pointer again.
+    await act(async () => editor.set({ tool: 'select' }))
+    expect(mount.querySelector('[data-testid="shape-points-handle"]')).toBeNull()
+    await act(async () => pointer('pointermove', 160, 140))
+    await flush()
+    expect(mount.querySelector('[data-testid="shape-points-handle"]')).not.toBeNull()
+  })
+}
+
 test('sketch selection draws eight circular handles and a sketch-colored size chip', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const ellipse = node('ellipse', 40, 50, 120, 80)

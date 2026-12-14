@@ -490,3 +490,68 @@ fn sketch_motion_and_zoom_keep_the_other_modes_angle_or_origin_on_export() {
         assert_eq!(reopened.document.nodes["frosted"].effects[0], report.document.nodes["frosted"].effects[0]);
     }
 }
+
+#[test]
+fn sketch_motion_blur_keeps_the_native_mass_deficit_across_stage_boundaries() {
+    use futureox_design_kernel::export::{ExportBounds, RegionRequest};
+
+    // Native Sketch 2025.1.3 (203472) exports of this untouched fixture. The
+    // last motion stage is not renormalized to unit mass, so a solid interior
+    // reads below 255, while gaussian (t0) and zoom (t2) interiors stay at 255.
+    // The deficit follows the terminal stage's share of the variance budget,
+    // which is why it is measured at several sigmas and both export scales
+    // instead of on the two stripe pixels alone.
+    let archive = include_bytes!("../../../../testing/fixtures/design/sketch-spatial-blur-modern.sketch");
+    let doc = interop::import_sketch_report(archive).unwrap().document;
+    let page_id = doc.pages[0].id.clone();
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let row = |engine: &mut Engine, name: &str, scale: f64, xs: &[u32]| -> Vec<u8> {
+        let node = doc.nodes.values().find(|node| node.name == name).unwrap();
+        let png = engine.render_region_png(&RegionRequest {
+            page_id: page_id.clone(),
+            bounds: ExportBounds {
+                x: node.transform.0[4], y: node.transform.0[5],
+                width: node.width, height: node.height,
+            },
+            scale,
+            node_ids: Some(vec![node.id.clone()]),
+            raster_profile: Some(RasterProfile::Analytic),
+            color_output: None,
+        }).unwrap();
+        let image = image::load_from_memory(&png).unwrap().into_rgba8();
+        let y = (96. * scale) as u32;
+        xs.iter()
+            .map(|x| image.get_pixel((f64::from(*x) * scale) as u32, y).0[3])
+            .collect()
+    };
+    // Interior alpha at the box centre: exactly the terminal stage's mass.
+    for (name, scale, expected) in [
+        ("t1-r1-a0-box", 2., 249),
+        ("t1-r5-a0-box", 1., 253),
+        ("t1-r5-a0-box", 2., 253),
+        ("t1-r10-a0-box", 1., 253),
+        ("t1-r10-a0-box", 2., 253),
+        ("t1-r20-a0-box", 1., 229),
+        ("t0-r1-a0-box", 1., 255),
+        ("t0-r10-a0-box", 2., 255),
+        ("t2-r5-a0-box", 1., 255),
+        ("t2-r10-a0-box", 2., 255),
+    ] {
+        assert_eq!(row(&mut engine, name, scale, &[128]), vec![expected], "{name} {scale}x");
+    }
+    // The step response keeps the kernel shape tied to that mass, so a narrow
+    // or wide replacement cannot pass by matching the plateau alone.
+    assert_eq!(
+        row(&mut engine, "t1-r1-a0-box", 2., &[94, 96, 100, 128]),
+        vec![9, 153, 249, 249]
+    );
+    assert_eq!(
+        row(&mut engine, "t1-r5-a0-box", 2., &[82, 90, 96, 100, 110, 128]),
+        vec![1, 30, 132, 205, 253, 253]
+    );
+    assert_eq!(
+        row(&mut engine, "t1-r10-a0-box", 2., &[70, 80, 90, 96, 110, 128]),
+        vec![1, 13, 70, 129, 236, 253]
+    );
+}

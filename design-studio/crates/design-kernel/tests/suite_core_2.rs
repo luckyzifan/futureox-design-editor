@@ -88,3 +88,6 @@ mod retained_nested_scope;
 
 #[path = "rgba_conversion.rs"]
 mod rgba_conversion;
+
+#[path = "rotation_transform_2968.rs"]
+mod rotation_transform_2968;

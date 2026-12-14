@@ -389,12 +389,28 @@ export function buildSketchMenus({
         ] },
       ] },
       { label: 'Clip Content', click: () => sendCommand('sketch-clip-content') },
-      { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
-      { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
-      { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
-      { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
-        registerAccelerator: false, click: () => sendCommand('outline-stroke') },
-      { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
+      // Linux draws an OS menu that cannot scroll. At 860 px the last five
+      // Layer rows fell below the window, so group them behind one submenu
+      // (#3025). macOS and Windows keep their flat rows.
+      ...(platform === 'linux' ? [{
+        label: 'Rasterize & Convert',
+        submenu: [
+          { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
+          { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+          { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
+          { type: 'separator' },
+          { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+            registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+          { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
+        ],
+      }] : [
+        { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
+        { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
+        { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
+        { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+          registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+        { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
+      ]),
       { type: 'separator' },
       { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },
     ],

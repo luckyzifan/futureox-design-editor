@@ -82,6 +82,15 @@ test('Linux and Windows Sketch menus distinguish workspace, zoom and agent short
         ])
         browseAssets.submenu[0].click()
         assert.deepEqual(state.sent.at(-1), ['design-desktop:command', 'sketch-assets-symbols'])
+        // #3025: the tall Layer menu groups its last five rows on Linux.
+        const layer = state.menu.find(item => item.label === 'Layer').submenu
+        const rasterize = layer.find(item => item.label === 'Rasterize & Convert')
+        assert.deepEqual(rasterize?.submenu.filter(item => item.type !== 'separator').map(item => item.label), [
+          'Flatten Selection to Bitmap', 'Resize to Original Size', 'Edit Bitmap',
+          'Convert to Outlines', 'Convert to Vector',
+        ])
+        for (const label of ['Flatten Selection to Bitmap', 'Resize to Original Size', 'Edit Bitmap', 'Convert to Outlines', 'Convert to Vector'])
+          assert.equal(layer.some(item => item.label === label), false, `${label} stays inside the Linux submenu`)
       }
     } finally {
       await state.dispose()

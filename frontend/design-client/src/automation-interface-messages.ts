@@ -59,6 +59,7 @@ const phrases = {
   scopeSelection: ['当前选区', 'Current selection'],
   scopePage: ['当前整页', 'Current page'],
   importLabel: ['导入 FD / Sketch / JSON（追加）', 'Import FD / Sketch / JSON (append)'],
+  chooseFile: ['选择文件…', 'Choose file…'],
   stalePreview: ['预览已过时，请重试', 'Preview is out of date. Try again.'],
   fdNotReady: ['FD 编码未就绪', 'FD encoding is not ready'],
   fdChannelUnavailable: ['桌面端没有可用的 .fd 导出通道。', 'The desktop .fd export channel is unavailable.'],

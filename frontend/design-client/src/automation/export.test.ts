@@ -172,11 +172,15 @@ describe('AI-friendly semantic export', () => {
     document.pages[0].children = [frame.id]
     const world = exportDesignCode(document, { nodeIds: [frame.id] })
     expect(world.css).toContain('transform:matrix(1,0,0,1,900,700)')
-    expect(world.css).toContain('.design-scene{width:1220px;height:900px;')
-    expect(world.bounds).toEqual({ x: 0, y: 0, width: 1220, height: 900 })
+    // The visible scene is sized to the painted content; the authored origin
+    // is retained by the content wrapper instead of adding empty 0..max space.
+    expect(world.css).toContain('.design-scene{width:320px;height:200px;')
+    expect(world.css).toContain('.design-scene-content{left:-900px;top:-700px}')
+    expect(world.bounds).toEqual({ x: 900, y: 700, width: 320, height: 200 })
     const local = exportDesignCode(document, { nodeIds: [frame.id], localOrigin: true })
     expect(local.css).toContain('transform:matrix(1,0,0,1,0,0)')
     expect(local.css).toContain('.design-scene{width:320px;height:200px;')
+    expect(local.css).toContain('.design-scene-content{left:0px;top:0px}')
     expect(local.bounds).toEqual({ x: 900, y: 700, width: 320, height: 200 })
     expect(local.html).toContain(child.id)
     const page = exportDesignCode(document)
