@@ -167,7 +167,9 @@ test('#2568 a second file never shows the first file chat and keeps its own hist
   expect(document.body.textContent).not.toContain('A 文件的问题')
   await submit('B 文件的问题')
   expect(document.body.textContent).toContain('回复：B 文件的问题')
-  expect(document.querySelectorAll('.nomi-session-tab')).toHaveLength(0)
+  // The history bar now exposes even a single retained chat; B must show only
+  // its own conversation, never A's transcript.
+  expect([...document.querySelectorAll('.nomi-session-tab')].map(tab => tab.textContent)).toEqual(['B 文件的问题'])
 
   await act(async () => { editor.load(aDoc) })
   expect(editor.state.doc.id).toBe(aDocId)
