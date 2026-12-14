@@ -415,8 +415,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   if (selectionNodes.some(node => node.kind === 'frame' || node.kind === 'section')) aiSelectionActions.push('make-prototype')
   const aiImageActions: DesignImageAiMenuAction[] = selectedDesignAiImage(editor)
     ? ['make-image', 'remove-background', 'boost-resolution'] : []
-  const aiMenu = figma && !empty && !layerPickerOnly && state.selection.length > 0 && <>
-    <div role="separator" />
+  const aiSection = !empty && !layerPickerOnly && state.selection.length > 0 && <>
     <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
       onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
       <span className="context-label">{locale === 'en' ? 'AI assistant…' : 'AI 设计助手…'}</span>
@@ -441,6 +440,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         <span className="context-label">{designImageAiMenuLabel(action, locale)}</span>
       </button>
     })}
+  </>
+  const aiMenu = figma && aiSection && <>
+    <div role="separator" />
+    {aiSection}
     <div role="separator" />
   </>
   let previousGroup = ''
@@ -457,6 +460,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <div role="separator" />
         </>}
         {!figma && !empty && state.selection.length > 0 ? <>
+          {aiSection && <>{aiSection}<div role="separator" /></>}
           {origin === 'canvas' && <>{branchButton('layers')}<div role="separator" /></>}
           {commandRows(['cut', 'copy', 'paste', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'delete'])}
           {branchButton('copy')}{branchButton('paste')}
