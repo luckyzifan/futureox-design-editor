@@ -19,6 +19,24 @@ export function hasSchema15Features(d: DesignDocument): boolean {
     events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
 }
 
+/** Interactive previews inject an uncommitted node beside the authored
+ * document. Admit that node at the same schema level the commit uses so a new
+ * (schema 2) document can show a live vector-brush stroke instead of failing
+ * kernel admission with "Vector brushes and component slots require schema 15". */
+export function previewSchemaVersion(
+  base: DesignDocument,
+  previews: readonly (DesignNode | null | undefined)[],
+  minimum = 2,
+): DesignDocument['schemaVersion'] {
+  let version = Math.max(minimum, base.schemaVersion)
+  const nodes = previews.filter((node): node is DesignNode => !!node)
+  if (!nodes.length) return version as DesignDocument['schemaVersion']
+  const probe: DesignDocument = { ...base, nodes: Object.fromEntries(nodes.map(node => [node.id, node])) }
+  if (version < 15 && hasSchema15Features(probe)) version = 15
+  if (version < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(probe)) version = INDIVIDUAL_STROKE_SCHEMA
+  return version as DesignDocument['schemaVersion']
+}
+
 export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {
   if (!n) return false
   return !!n.textRuns?.some(run => run?.variations !== undefined) ||

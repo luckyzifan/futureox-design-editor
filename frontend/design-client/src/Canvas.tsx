@@ -171,6 +171,7 @@ import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
+import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import type { DesignCheckVisual } from './check-designs-request'
@@ -2280,7 +2281,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         fonts: fonts ?? state.doc.fonts, nodes: { ...state.doc.nodes, [node.id]: node } })
     }
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}
-    return !drawingPreview?state.doc:{...state.doc,schemaVersion:drawingPreview.kind==='slice'?Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion:state.doc.schemaVersion,nodes:{...state.doc.nodes,[drawingPreview.id]:drawingPreview},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,drawingPreview.id]}:p)}
+    return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
   const [refineDocument, setRefineDocument] = useState(renderedDocument)
