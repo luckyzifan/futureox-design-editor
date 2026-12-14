@@ -3637,7 +3637,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
             onCapturePreview={source || desktopSession && (desktopStatus.dirty || !desktopStatus.revision) ? undefined : capturePreview}
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
-          {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && !openingOverlayActive && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
+          {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && !openingOverlayActive && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody}
+            action={{ label: activityText[locale].emptyAction, onAction: () => chooseTool('rectangle') }} />}
           {uiMode === 'sketch' ? null : designToolbar}
           {figmaChromeHidden && !showHome && (
             <button

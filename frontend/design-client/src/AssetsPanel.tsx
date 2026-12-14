@@ -198,7 +198,16 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         <button type="button" role="menuitem" onClick={() => void place()}>{tr('插入实例')}</button>
         <button type="button" role="menuitem" onClick={reveal}>{tr('查看主组件')}</button>
       </ActionContextMenu>}
-      {!items.length && <p className="muted">{tr('暂无匹配的组件')}</p>}
+      {!items.length && <div className="assets-empty">
+        <p className="muted">{tr('暂无匹配的组件')}</p>
+        <div className="assets-empty-actions">
+          {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}
+          <button type="button" disabled={!editor.state.selection.length}
+            onClick={() => void dispatchEditorCommand(editor, 'create-component')}>
+            {tr('◇ 从选择创建组件')}
+          </button>
+        </div>
+      </div>}
     </div>
   )
 }

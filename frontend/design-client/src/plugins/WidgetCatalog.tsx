@@ -6,10 +6,10 @@ import { acceptedDeclaredPlugins } from './catalog'
 import './plugin-panel.css'
 
 const labels = {
-  en: { title: 'Plugins & widgets', plugins: 'Plugins', widgets: 'Widgets', close: 'Close', run: 'Run',
+  en: { title: 'Plugins & widgets', plugins: 'Plugins', widgets: 'Widgets', close: 'Close', run: 'Run', clear: 'Clear search',
     search: 'Search local widgets', loading: 'Loading widgets…', empty: 'No local widgets found.',
     noMatch: 'No matching widgets.', unavailable: 'Could not load the local widget catalog.' },
-  'zh-CN': { title: '插件与小组件', plugins: '插件', widgets: '小组件', close: '关闭', run: '运行',
+  'zh-CN': { title: '插件与小组件', plugins: '插件', widgets: '小组件', close: '关闭', run: '运行', clear: '清除搜索',
     search: '搜索本机小组件', loading: '正在加载小组件…', empty: '本机目录中没有小组件。',
     noMatch: '没有匹配的小组件。', unavailable: '无法加载本机小组件目录。' },
 } as const
@@ -63,7 +63,13 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
           <input ref={search} type="search" value={query} maxLength={100}
             onChange={event => setQuery(event.currentTarget.value)} />
         </label>
-        {status && <p role="status">{status}</p>}
+        {status && <div className="widget-catalog-empty">
+          <p role="status">{status}</p>
+          {widgets !== null && <div className="plugin-empty-actions">
+            {!!filter && <button type="button" onClick={() => setQuery('')}>{copy.clear}</button>}
+            <button type="button" onClick={onOpenPlugins}>{copy.plugins}</button>
+          </div>}
+        </div>}
         {matches.length > 0 && <ul className="plugin-local-list" aria-label={copy.widgets}>
           {matches.map((widget, index) => <li key={`${widget.grant}:${index}`}>
             <span>{widget.name}</span>

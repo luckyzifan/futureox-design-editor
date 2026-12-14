@@ -7,6 +7,7 @@ import type { DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
 import { useSketchAppearance } from './sketch-appearance'
+import { SharedTooltipHost } from './shared-tooltip'
 import './styles.css'
 import './chrome-polish.css'
 import './sketch-prototyping.css'
@@ -47,6 +48,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       const details = document.querySelector<HTMLDetailsElement>('.prototype-player details[open]')
       if (details) {
         event.preventDefault()
+        details.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(nested => { nested.open = false })
         details.open = false
         details.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
         return
@@ -115,7 +117,8 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
   }, [host])
   if (error) return <p role="alert">{error}</p>
   if (!playback) return <progress aria-label="Loading" />
-  return <PrototypePlayer key={playback.generation} sketch document={playback.doc} startNode={playback.initial}
+  return <>
+    <PrototypePlayer key={playback.generation} sketch document={playback.doc} startNode={playback.initial}
     nativePreview={{
       follow: playback.follow, floating: playback.floating,
       onCurrent: id => {
@@ -136,6 +139,8 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       }
     }}
     onClose={() => void host.close()} />
+    <SharedTooltipHost />
+  </>
 }
 
 const bridge = window.prototypeWindow

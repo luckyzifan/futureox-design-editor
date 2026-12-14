@@ -20,6 +20,15 @@ const source = {
   canvasHandles: read('./CanvasMaterialAndShapeHandlesSvg.tsx'),
   layoutHandles: read('./CanvasLayoutHandles.tsx'),
   annotations: read('./CanvasSceneAnnotationsSvg.tsx'),
+  smartSelection: read('./CanvasSmartSelection.tsx'),
+  geometry: read('./geometry.ts'),
+  sharedTooltip: read('./shared-tooltip.tsx'),
+  main: read('./main.tsx'),
+  activity: read('./ActivityBanner.tsx'),
+  assets: read('./AssetsPanel.tsx'),
+  localHome: read('./LocalHome.tsx'),
+  pluginPanel: read('./plugins/PluginPanel.tsx'),
+  widgetCatalog: read('./plugins/WidgetCatalog.tsx'),
   actionMenu: read('./ActionContextMenu.tsx'),
   contextMenu: read('./CanvasContextMenu.tsx'),
   anchoredMenu: read('./anchored-menu.tsx'),
@@ -28,7 +37,6 @@ const source = {
   commandSearch: read('./CommandSearch.tsx'),
   specification: read('./SpecificationDialog.tsx'),
   sketchStyle: read('./SketchStyleSections.tsx'),
-  widgetCatalog: read('./plugins/WidgetCatalog.tsx'),
   variablesWorkspace: read('./VariablesWorkspace.tsx'),
 }
 const css = {
@@ -58,7 +66,9 @@ test('#2734/#2735 Sketch preview folds narrow controls and unwinds Escape from t
   expect(source.prototypePlayer).toContain('prototype-window-more')
   expect(source.prototypePlayer).toContain('prototype-narrow-toolbar')
   expect(source.prototypePlayer).toContain('当前页 · ')
-  expect(source.prototypePlayer).toContain('其他页面 · ')
+  expect(source.prototypePlayer).toContain("'其他页面'")
+  expect(source.prototypePlayer).toContain('prototype-frame-picker')
+  expect(source.prototypePlayer).not.toContain('<optgroup')
   expect(css.prototyping).toContain('@media (max-width: 560px)')
   expect(css.prototyping).toContain('.prototype-native .prototype-player > header > .prototype-narrow-toolbar { display: none; }')
   expect(source.prototypeWindow).toContain(".prototype-player details[open]")
@@ -73,6 +83,9 @@ test('#2736 docked Sketch prototyping, glass slider layout, dark tab and Figma r
   expect(css.styles).toContain('accent-color: var(--workspace-accent, #0d99ff);')
   expect(css.styles).toContain('.glass-settings-popover .number-field-with-slider > input[type="range"] { grid-row: 2; }')
   expect(source.glass).toContain('sliderResetValue={\'reset\' in setting ? setting.reset : undefined}')
+  expect(source.glass).toContain('sliderScale={mode === \'sketch\' ? 0.1 : 1}')
+  expect(source.fields).toContain('sliderScale = 1')
+  expect(source.fields).toContain('sliderValue(min)')
   expect(css.sketch).toContain('.properties-tab-buttons > [role=tab][aria-selected=true]')
   expect(source.editorChrome).toContain('rail-slot-hidden')
   expect(css.styles).toContain('.workspace-rail button.rail-slot-hidden { visibility: hidden; pointer-events: none; }')
@@ -207,6 +220,46 @@ test('#2747/#2748 dark canvas tokens, alert contrast, glass/transparency, toasts
   expect(css.styles).toContain('html[data-reduced-motion="true"] :is(')
   expect(css.figma).toContain('--workspace-accent: #0b74d1;')
   expect(css.styles).toContain('--workspace-surface: var(--workspace-panel);')
+})
+
+test('#2743/#2744 Smart Selection gap preview and authored hover contours', () => {
+  expect(source.smartSelection).toContain('smart-gap-preview-')
+  expect(source.smartSelection).toContain('setHoverAxis')
+  expect(source.smartSelection).toContain('gapBands(hoverAxis, true)')
+  expect(source.smartSelection).toContain('gapBands(dragAxis, false)')
+  expect(source.geometry).toContain('export function authoredContours')
+  expect(source.annotations).toContain('authoredContours(node)')
+  expect(source.annotations).toContain("node.kind === 'rectangle'")
+  expect(source.annotations).toContain('node.booleanOperation')
+  expect(source.smartSelection).toContain('setHoverAxis(null)')
+})
+
+test('#2745 shared tooltip host upgrades native titles with warm handoff and kbd capsules', () => {
+  expect(source.sharedTooltip).toContain('export function SharedTooltipHost')
+  expect(source.sharedTooltip).toContain('function tooltipParts')
+  expect(source.sharedTooltip).toContain('<kbd>{shortcut}</kbd>')
+  expect(source.sharedTooltip).toContain('new MutationObserver(dismiss)')
+  expect(source.sharedTooltip).toContain('sharedTooltipTitle')
+  expect(source.sharedTooltip).toContain('present(anchor, immediate')
+  expect(source.sharedTooltip).toContain('present(target, true)')
+  expect(source.main).toContain('<SharedTooltipHost />')
+  expect(source.editorChrome).toContain('<TooltipBubble')
+  expect(css.styles).toContain('.toolbar-tooltip kbd')
+})
+
+test('#2748 per-component badge palettes and five empty-state CTAs', () => {
+  expect(css.styles).toContain('--badge-danger-fg')
+  expect(css.styles).toContain('.settings-dialog [role="alert"]')
+  expect(css.styles).toContain('.shape-builder-dialog [role="alert"]')
+  expect(css.styles).toContain('.color-picker-popover [role="alert"]')
+  expect(css.styles).toContain('.sketch-edit-variants [role="alert"]')
+  expect(css.styles).toContain('.design-agent-dock .nomi-badge-danger')
+  expect(source.activity).toContain('className="canvas-empty-action"')
+  expect(source.app).toContain("action={{ label: activityText[locale].emptyAction")
+  expect(source.assets).toContain('assets-empty-actions')
+  expect(source.localHome).toContain('local-home-empty-actions')
+  expect(source.pluginPanel).toContain('plugin-empty-actions')
+  expect(source.widgetCatalog).toContain('plugin-empty-actions')
 })
 
 test('rotatedResizeCursor follows the transformed axis and flips diagonal semantics', () => {

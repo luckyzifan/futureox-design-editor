@@ -30,7 +30,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const { uiMode, locale } = useInterfacePreferences()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false)
+  const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false),[hoverAxis,setHoverAxis]=useState<'x'|'y'|null>(null)
   const hostRect=useRef<{left:number;top:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';gapIndex?:number;marked:string[];moved:boolean}|null>(null)
   const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
@@ -38,16 +38,16 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   visibleRef.current=visible
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
+  useEffect(()=>{cancel();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool])
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
-    const blur=()=>{cancel();setHover(false)}
+    const blur=()=>{cancel();setHover(false);setHoverAxis(null)}
     window.addEventListener('keydown',key,true);window.addEventListener('blur',blur)
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}
   },[editor])
   // Panning or zooming moves the dot band under a stationary pointer; the
   // cached hover would otherwise paint handles at stale screen coordinates.
-  useEffect(()=>{setHover(false);setMarked([])},[view.x,view.y,view.zoom,size.width,size.height])
+  useEffect(()=>{setHover(false);setHoverAxis(null);setMarked([])},[view.x,view.y,view.zoom,size.width,size.height])
   useEffect(()=>{
     const refreshRect=()=>{
       const el=host.current
@@ -163,6 +163,27 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       y: Math.max(8, Math.min(raw.y - 20, Math.max(8, size.height - 32 - (uiMode === 'figma' ? 64 : 8)))),
     }
   })() : null
+  // Figma previews every gap in the hovered axis, not just the dot under the
+  // pointer. The same geometry becomes the drag band once scrubbing starts.
+  const gapBands = (axis: 'x' | 'y', preview: boolean) => model && model[axis].slice(1).flatMap((track, index) => {
+    const band = gapBand(model[axis][index].bounds, track.bounds, axis)
+    if (band.width <= 0.01 || band.height <= 0.01) return []
+    const points = [
+      { x: band.x, y: band.y },
+      { x: band.x + band.width, y: band.y },
+      { x: band.x + band.width, y: band.y + band.height },
+      { x: band.x, y: band.y + band.height },
+    ].map(corner => { const p = screen(corner); return `${p.x},${p.y}` }).join(' ')
+    const center = screen({ x: band.x + band.width / 2, y: band.y + band.height / 2 })
+    const gap = axis === 'x' ? band.width : band.height
+    return [<g key={`band-${preview ? 'hover' : 'drag'}-${axis}-${index}`} pointerEvents="none">
+      <polygon data-testid={preview ? `smart-gap-preview-${axis}` : `smart-gap-band-${axis}`} points={points}
+        fill="#f24eaa" fillOpacity={preview ? 0.18 : 0.28} />
+      {preview && Math.max(band.width, band.height) * view.zoom >= 18 &&
+        <text x={center.x} y={center.y + 3} fill="#f24eaa" stroke="white" strokeWidth={2.5} paintOrder="stroke"
+          fontSize={10} fontWeight={600} textAnchor="middle">{Number(gap.toFixed(2))}</text>}
+    </g>]
+  })
   return <div ref={host} className="canvas-smart-selection" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
@@ -177,27 +198,21 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       </svg>
     </button>}
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
+      {showHandles && !dragAxis && hoverAxis && gapBands(hoverAxis, true)}
       {showHandles && model && model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?'#f24eaa':'white'} stroke="#f24eaa" strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
       {showHandles && model && (['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
         const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
         const mid=(prev[axis]+prev[length]+b[axis])/2,p=screen(axis==='x'?{x:mid,y:across}:{x:across,y:mid})
-        return <g key={axis+i} data-testid={`smart-gap-${axis}`} onPointerDown={e=>begin(e,axis)} style={{cursor:axis==='x'?'ew-resize':'ns-resize'}} pointerEvents="all">
+        return <g key={axis+i} data-testid={`smart-gap-${axis}`} onPointerDown={e=>begin(e,axis,undefined,i)}
+          onPointerEnter={()=>setHoverAxis(axis)}
+          onPointerLeave={e=>{if(e.relatedTarget instanceof Node&&e.currentTarget.contains(e.relatedTarget))return;setHoverAxis(current=>current===axis?null:current)}}
+          style={{cursor:axis==='x'?'ew-resize':'ns-resize'}} pointerEvents="all">
           <rect x={p.x-gapHandleSize/2} y={p.y-gapHandleSize/2} width={gapHandleSize} height={gapHandleSize} fill="transparent"/>
           <line x1={p.x-(axis==='y'?5:0)} y1={p.y-(axis==='x'?5:0)} x2={p.x+(axis==='y'?5:0)} y2={p.y+(axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
         </g>
       }))}
-      {dragAxis && model && model[dragAxis].slice(1).map((track, index) => {
-        const band = gapBand(model[dragAxis][index].bounds, track.bounds, dragAxis)
-        if (band.width <= 0.01 || band.height <= 0.01) return null
-        const points = [
-          { x: band.x, y: band.y },
-          { x: band.x + band.width, y: band.y },
-          { x: band.x + band.width, y: band.y + band.height },
-          { x: band.x, y: band.y + band.height },
-        ].map(corner => { const p = screen(corner); return `${p.x},${p.y}` }).join(' ')
-        return <polygon key={`band-${dragAxis}-${index}`} data-testid={`smart-gap-band-${dragAxis}`} points={points} fill="#f24eaa" fillOpacity={0.28} pointerEvents="none" />
-      })}
+      {dragAxis && gapBands(dragAxis, false)}
       {label&&labelPos&&<g pointerEvents="none" transform={`translate(${labelPos.x} ${labelPos.y})`}><rect width={labelWidth} height={24} rx={12} fill="#f24eaa"/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
     </svg>
   </div>

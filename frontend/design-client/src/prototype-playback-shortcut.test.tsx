@@ -9,7 +9,7 @@ import App from './App'
 import { Editor } from './engine'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
-import { blank, node } from './model'
+import { blank, node, uid } from './model'
 import * as localStore from './local-store'
 import { shortcutPreference } from './shortcut-preference'
 import * as startupPreview from './startup-preview'
@@ -113,9 +113,10 @@ test('Sketch page inspector plays any local start without editing or selecting i
   const starts = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-start-point button:first-child')]
   expect(starts().map(btn => btn.textContent)).toEqual(['Welcome','Cart'])
   await act(async () => starts()[1].click())
-  const picker = player()!.querySelector<HTMLSelectElement>('[aria-label="预览画框"]')!
-  expect(picker.value).toBe(left.id)
-  expect(picker.querySelector('optgroup')?.label).toBe('起点')
+  const picker = player()!.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!
+  expect(picker.dataset.current).toBe(left.id)
+  expect(picker.textContent).toContain('起点')
+  expect(picker.textContent).toContain('当前页')
   await closePlayer()
   unchanged(before, version, [])
   await act(async () => (starts()[0].nextElementSibling as HTMLButtonElement).click())
@@ -123,6 +124,40 @@ test('Sketch page inspector plays any local start without editing or selecting i
   expect(starts()).toHaveLength(0)
   await act(async () => { editor!.select([]); applyInterfaceLayout('figma') })
   expect(starts()).toHaveLength(0)
+})
+
+
+test('Sketch preview exposes cross-page frames through a nested Other Pages disclosure', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const doc = blank('Nested pages')
+  doc.schemaVersion = 35
+  const home = node('frame', 0, 0, 160, 180), account = node('frame', 0, 0, 120, 140)
+  home.name = 'Main'; account.name = 'Account'
+  doc.pages[0].name = 'Main Page'
+  doc.pages.push({ id: uid(), name: 'Admin', background: '#ffffff', children: [account.id] })
+  doc.nodes[home.id] = home; doc.nodes[account.id] = account
+  doc.pages[0].children.push(home.id)
+  doc.prototype = { interactions: {}, startNode: home.id }
+  await act(async () => { editor!.load(doc); canvas().focus() })
+  const starts = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-start-point button:first-child')]
+  await act(async () => starts()[0].click())
+  const picker = player()!.querySelector<HTMLDetailsElement>('[data-testid="prototype-frame-picker"]')!
+  expect(picker.dataset.current).toBe(home.id)
+  expect(picker.textContent).toContain('当前页')
+  expect(picker.textContent).toContain('其他页面')
+  expect(picker.textContent).toContain('Admin')
+  await act(async () => { picker.querySelector<HTMLElement>(':scope > summary')!.click() })
+  const pages = [...picker.querySelectorAll<HTMLDetailsElement>('.prototype-frame-picker-pages')]
+  expect(pages).toHaveLength(1)
+  await act(async () => { pages[0].open = true })
+  const admin = [...pages[0].querySelectorAll<HTMLDetailsElement>('.prototype-frame-picker-page')].find(page => page.textContent?.includes('Admin'))!
+  await act(async () => { admin.open = true })
+  const target = [...admin.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Account')!
+  await act(async () => target.click())
+  expect(picker.dataset.current).toBe(account.id)
+  expect(picker.open).toBe(false)
+  await closePlayer()
 })
 
 function unchanged(before: unknown, version: number, selection: readonly string[]) {

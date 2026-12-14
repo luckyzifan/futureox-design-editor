@@ -157,6 +157,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
         <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
           sliderLabel={mode === 'sketch' ? '模糊强度滑块' : undefined}
           sliderStep={mode === 'sketch' ? 'any' : undefined}
+          sliderScale={mode === 'sketch' ? 0.1 : 1}
           sliderResetValue={mode === 'sketch' ? 0 : undefined}
           unit="length" unitDescription={styleDescription} unitScale={styleScale} value={fx.radius}
           min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>

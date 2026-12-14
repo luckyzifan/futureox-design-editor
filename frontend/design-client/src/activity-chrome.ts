@@ -11,6 +11,7 @@ const zhCN = {
   importing: '正在导入设计…',
   emptyTitle: '空白画布',
   emptyBody: '选择工具，画出第一个图层。',
+  emptyAction: '绘制第一个图层',
 } as const
 const en: Record<keyof typeof zhCN, string> = {
   boot: 'Preparing the design kernel…',
@@ -20,6 +21,7 @@ const en: Record<keyof typeof zhCN, string> = {
   importing: 'Importing the design…',
   emptyTitle: 'Blank canvas',
   emptyBody: 'Choose a tool and draw the first layer.',
+  emptyAction: 'Draw the first layer',
 }
 export const activityText = { 'zh-CN': zhCN, en } as const
 

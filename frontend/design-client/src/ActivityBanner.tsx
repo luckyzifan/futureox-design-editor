@@ -12,10 +12,11 @@ export function ActivityBanner({ activity, label, children }: { activity: Activi
   </div>
 }
 
-export function EmptyCanvas({ title, body }: { title: string; body: string }) {
+export function EmptyCanvas({ title, body, action }: { title: string; body: string; action?: { label: string; onAction: () => void } }) {
   return <div className="canvas-empty" data-activity="ready">
     <img src={webPath('/branding/futureox-desgin.svg')} width="44" height="44" alt="" />
     <strong>{title}</strong>
     <span>{body}</span>
+    {action && <button type="button" className="canvas-empty-action" onClick={action.onAction}>{action.label}</button>}
   </div>
 }

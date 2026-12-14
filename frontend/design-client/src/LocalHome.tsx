@@ -464,7 +464,15 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
     </div>}
-   </div>})}{!ordered.length&&!partial&&ready&&<p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>}</div>)}
+   </div>})}{!ordered.length&&!partial&&ready&&<div className="local-home-empty-state">
+    <p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
+    {!query&&<div className="local-home-empty-actions">
+      {section==='trash'
+        ? <button type="button" disabled={disabled} onClick={()=>chooseSection('recent')}>{text.homeRecent}</button>
+        : <><button type="button" disabled={disabled} onClick={()=>void run(onNew)}>{text.newDesign}</button>
+          <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}>{text.openDesignFile}</button></>}
+    </div>}
+   </div>}</div>)}
   </div>
  </section>
 }

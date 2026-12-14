@@ -117,6 +117,22 @@ body { background: var(--workspace-canvas); }
 .canvas-empty img { width: 44px; height: 44px; }
 .canvas-empty strong { color: var(--workspace-text); font-size: 13px; font-weight: 600; }
 .canvas-empty span { font-size: 12px; line-height: 1.5; }
+.canvas-empty-action {
+  pointer-events: auto;
+  margin-top: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 7px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  font-size: 12px;
+  font-weight: 550;
+}
+.canvas-empty-action:hover:not(:disabled) { background: var(--workspace-hover); border-color: var(--workspace-accent); }
+.canvas-empty-action:active:not(:disabled) { transform: scale(.98); }
+.canvas-empty-action:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 1px; }
+.canvas-empty-action:disabled { cursor: default; opacity: .55; }
 @keyframes activity-slide { from { transform: translateX(-130%); } to { transform: translateX(340%); } }
 @keyframes canvas-empty-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
 /* Overlay scrollbars for panels, menus, and dialogs. The canvas keeps its own thumbs. */

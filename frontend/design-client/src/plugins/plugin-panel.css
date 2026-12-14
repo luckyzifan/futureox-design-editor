@@ -33,3 +33,12 @@
 .plugin-panel table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .plugin-panel th, .plugin-panel td { border-top: 1px solid var(--workspace-border); padding: 5px 6px; text-align: left; vertical-align: top; }
 .plugin-panel code { font-size: 11px; }
+.plugin-empty-state { display: grid; gap: 8px; }
+.plugin-empty-state p { margin: 0; }
+.plugin-empty-actions, .widget-catalog-empty { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.widget-catalog-empty { justify-content: space-between; gap: 10px; }
+.widget-catalog-empty p { margin: 0; flex: 1 1 180px; }
+.plugin-empty-actions button { min-height: 28px; padding: 0 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
+.plugin-empty-actions button:hover:not(:disabled) { background: var(--workspace-hover); border-color: var(--workspace-accent); }
+.plugin-empty-actions button:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 1px; }
+.plugin-empty-actions button:disabled { cursor: default; opacity: .55; }

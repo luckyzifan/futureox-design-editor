@@ -493,19 +493,19 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       // Non-native Sketch preview adapts beyond old 900px cap on 1600x1000 viewport
       expect(parseInt(scrollEl.style.width, 10)).toBeGreaterThan(950)
 
-      const frameSelect = player.querySelector<HTMLSelectElement>('select[aria-label="预览画框"], select[aria-label="Preview frame"]')!
-      expect(frameSelect.value).toBe(f1.id)
+      const framePicker = () => player.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!
+      expect(framePicker().dataset.current).toBe(f1.id)
 
       // ArrowRight steps to Checkout; R restarts to Landing
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }))
       })
-      expect(frameSelect.value).toBe(f2.id)
+      expect(framePicker().dataset.current).toBe(f2.id)
 
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true }))
       })
-      expect(frameSelect.value).toBe(f1.id)
+      expect(framePicker().dataset.current).toBe(f1.id)
 
       // Open overlay -> first Escape closes overlay, second Escape closes preview
       await act(async () => {
