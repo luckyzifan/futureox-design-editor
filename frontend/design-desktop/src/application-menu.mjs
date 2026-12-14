@@ -132,7 +132,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
-        { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+        // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
+        // takes the Alt form there, which the renderer also binds.
+        { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { label: 'Outlines', click: () => sendCommand('toggle-outlines') },
         { type: 'separator' },
       ] : figmaMenu ? [

@@ -196,8 +196,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
+    // Control+X is Cut on Windows and Linux, so the pixel grid takes the Alt
+    // form there. The native View menu shows the same chord.
+    bindings.push(platform === 'mac'
+      ? { command: 'toggle-pixel-grid', combo: 'Ctrl+X' }
+      : { command: 'toggle-pixel-grid', combo: 'Alt+X' })
     if (platform === 'mac') bindings.push(
-      { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
       { command: 'toggle-grid', combo: 'Ctrl+G' },
       { command: 'sketch-grid-settings', combo: 'Ctrl+Mod+G', physicalCode: 'KeyG' },
       { command: 'sketch-layout-settings', combo: 'Ctrl+Mod+L', physicalCode: 'KeyL' },
