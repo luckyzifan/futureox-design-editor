@@ -1488,6 +1488,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) } }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
+                    onFocus={(event) => event.currentTarget.select()}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
