@@ -79,7 +79,17 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
   if (field === 'fills') return { name, kind: 'paint', value: jsonClone(current.fills) }
   if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes) }
   if (field === 'textStyle') {
-    return { name, kind: 'text', value: jsonClone({ ...(current.textStyle || defaultTextStyle()), fontSize: current.fontSize }) }
+    const {
+      wrap: _wrap,
+      wrapStyle: _wrapStyle,
+      truncation: _truncation,
+      maxLines: _maxLines,
+      lineBoxBaseline: _lineBoxBaseline,
+      writingMode: _writingMode,
+      direction: _direction,
+      ...typography
+    } = current.textStyle || defaultTextStyle()
+    return { name, kind: 'text', value: jsonClone({ ...typography, wrap: false, fontSize: current.fontSize }) }
   }
   if (field === 'layoutGrids') {
     const grids = current.layoutGrids ?? (current.layoutGrid ? [current.layoutGrid] : [])

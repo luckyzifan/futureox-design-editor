@@ -55,7 +55,7 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   // Already-foreign entries continue to belong to their original library.
   // Do not gate sketchInstalledStyles on sharedStyleFidelity: Futureox-authored
   // libraries and .sketch files without fidelity metadata still own their styles.
-  const fidelity=source?.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown }>|undefined
+  const fidelity=source?.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown; model?:unknown }>|undefined
   const foreign=new Set<string>()
   if (source) {
     for (const table of ['foreignTextStyles','foreignLayerStyles']) {
@@ -76,11 +76,17 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
     wroteStyle=true
     if (fidelity && Object.hasOwn(fidelity,id)) {
       const corners=fidelity[id]?.nativeCornerSettings
-      if (corners !== undefined) {
-        localFidelity[key]={...localFidelity[key], nativeCornerSettings:structuredClone(corners)}
+      const model=style.kind==='text' ? fidelity[id]?.model : undefined
+      if (corners !== undefined || model !== undefined) {
+        const nextEntry: Record<string, unknown>={...localFidelity[key]}
+        if (corners !== undefined) nextEntry.nativeCornerSettings=structuredClone(corners)
+        else delete nextEntry.nativeCornerSettings
+        if (model !== undefined) nextEntry.model=structuredClone(model)
+        else delete nextEntry.model
+        localFidelity[key]=nextEntry
         wroteFidelity=true
       } else if (localFidelity[key]) {
-        const { nativeCornerSettings:_, ...rest }=localFidelity[key]
+        const { nativeCornerSettings:_, model:_m, ...rest }=localFidelity[key]
         localFidelity[key]=rest
         wroteFidelity=true
       }

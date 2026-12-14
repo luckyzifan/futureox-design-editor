@@ -424,10 +424,7 @@ fn component_override_path(path: &str) -> bool {
     let Some(key) = path.strip_prefix("componentOverrides.") else {
         return false;
     };
-    !key.is_empty()
-        && key.len() <= 128
-        && !key.contains('.')
-        && !key.chars().any(char::is_control)
+    !key.is_empty() && key.len() <= 128 && !key.contains('.') && !key.chars().any(char::is_control)
 }
 
 fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> bool {
@@ -558,7 +555,10 @@ fn fill_scopes_for_node(node_kind: Option<&str>) -> &'static [&'static str] {
     }
 }
 
-fn property_scopes_for_node(path: &str, node_kind: Option<&str>) -> Option<&'static [&'static str]> {
+fn property_scopes_for_node(
+    path: &str,
+    node_kind: Option<&str>,
+) -> Option<&'static [&'static str]> {
     if path == "width" || path == "height" || path.starts_with("sizing.") {
         return Some(WIDTH_HEIGHT_SCOPES);
     }
@@ -1007,7 +1007,9 @@ fn alias_cycle(system: &DesignSystem) -> bool {
         if let Some(variable) = system.variables.get(id) {
             for value in variable.values.values() {
                 if let Some(alias) = value.get("alias").and_then(Value::as_str) {
-                    if system.variables.contains_key(alias) && visit(system, alias, colors, depth + 1) {
+                    if system.variables.contains_key(alias)
+                        && visit(system, alias, colors, depth + 1)
+                    {
                         return true;
                     }
                 }
@@ -1017,7 +1019,10 @@ fn alias_cycle(system: &DesignSystem) -> bool {
         false
     }
     let mut colors = BTreeMap::new();
-    system.variables.keys().any(|id| visit(system, id, &mut colors, 0))
+    system
+        .variables
+        .keys()
+        .any(|id| visit(system, id, &mut colors, 0))
 }
 
 pub(crate) fn validate_modes(
@@ -1170,11 +1175,31 @@ pub(crate) fn resolve_node(
                 continue;
             }
             let mut value = style_with_defaults(shared)?;
-            // Sketch shares typography. Text box wrapping, fixed line box baseline,
-            // and un-included alignment belong to the layer receiving that style.
+            // Shared text styles carry typography, never box sizing. Text box
+            // wrapping, overflow truncation, fixed line-box baseline, and
+            // un-included alignment belong to the layer receiving that style.
             if field == "textStyle"
                 && let Some(local) = &n.text_style
             {
+                value["wrap"] = Value::Bool(local.wrap);
+                if shared.value.get("wrapStyle").is_none() {
+                    value["wrapStyle"] = Value::String(local.wrap_style.clone());
+                }
+                if shared.value.get("truncation").is_none() {
+                    value["truncation"] = Value::String(local.truncation.clone());
+                }
+                if shared.value.get("maxLines").is_none() {
+                    value["maxLines"] = match local.max_lines {
+                        Some(lines) => Value::from(lines),
+                        None => Value::Null,
+                    };
+                }
+                if shared.value.get("writingMode").is_none() {
+                    value["writingMode"] = Value::String(local.writing_mode.clone());
+                }
+                if shared.value.get("direction").is_none() {
+                    value["direction"] = Value::String(local.direction.clone());
+                }
                 let exclude_alignment = shared
                     .value
                     .get("includeAlignment")
@@ -1184,25 +1209,39 @@ pub(crate) fn resolve_node(
                     value["align"] = Value::String(local.align.clone());
                     value["verticalAlign"] = Value::String(local.vertical_align.clone());
                 }
-                if s.sketch_containers
+                let has_sketch_fidelity = s
+                    .sketch_containers
                     .get("sharedStyleFidelity")
                     .and_then(|styles| styles.get(id))
-                    .is_some()
-                {
-                    value["wrap"] = Value::Bool(local.wrap);
+                    .is_some();
+                let sketch_local_baseline = matches!(
+                    local.line_box_baseline.as_str(),
+                    "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+                );
+                let shared_has_baseline = shared
+                    .value
+                    .get("lineBoxBaseline")
+                    .and_then(Value::as_str)
+                    .is_some_and(|baseline| !baseline.is_empty());
+                if has_sketch_fidelity || sketch_local_baseline || !shared_has_baseline {
                     value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
-                    if shared.value.get("lineHeightAuto").and_then(Value::as_bool) != Some(false) {
-                        value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
-                    }
-                    if exclude_alignment
-                        || shared
+                }
+                if (has_sketch_fidelity || sketch_local_baseline)
+                    && shared.value.get("lineHeightAuto").and_then(Value::as_bool) != Some(false)
+                    && shared.value.get("lineHeightPixels").is_none()
+                {
+                    value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
+                }
+                if exclude_alignment
+                    || shared.value.get("verticalAlign").is_none()
+                    || ((has_sketch_fidelity || sketch_local_baseline)
+                        && shared
                             .value
                             .get("verticalAlign")
                             .and_then(Value::as_str)
-                            .is_none_or(|v| v == "top")
-                    {
-                        value["verticalAlign"] = Value::String(local.vertical_align.clone());
-                    }
+                            .is_none_or(|v| v == "top"))
+                {
+                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
                 }
             }
             json[field] = value;
@@ -1553,16 +1592,34 @@ mod mode_scope_tests {
         }))
         .unwrap();
         let tight = BTreeMap::from([("c".to_string(), "Tight".to_string())]);
-        resolve_node(Some(&system), &mut node, &Modes::default().with(&tight), |_| false)
-            .unwrap();
+        resolve_node(
+            Some(&system),
+            &mut node,
+            &Modes::default().with(&tight),
+            |_| false,
+        )
+        .unwrap();
         assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
         assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
         let loose = BTreeMap::from([("c".to_string(), "Loose".to_string())]);
-        resolve_node(Some(&system), &mut node, &Modes::default().with(&loose), |_| false)
-            .unwrap();
-        assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, Some(24.));
-        resolve_node(Some(&system), &mut node, &Modes::default().with(&tight), |_| false)
-            .unwrap();
+        resolve_node(
+            Some(&system),
+            &mut node,
+            &Modes::default().with(&loose),
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(
+            node.text_style.as_ref().unwrap().line_height_pixels,
+            Some(24.)
+        );
+        resolve_node(
+            Some(&system),
+            &mut node,
+            &Modes::default().with(&tight),
+            |_| false,
+        )
+        .unwrap();
         assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
         assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
     }
@@ -1896,16 +1953,56 @@ mod mode_scope_tests {
         let frame_only = vec!["FRAME_FILL".into()];
         let shape_only = vec!["SHAPE_FILL".into()];
         let text_only = vec!["TEXT_FILL".into()];
-        assert!(scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("frame")));
-        assert!(!scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("rectangle")));
-        assert!(!scope_allows_for_node(Some(&frame_only), "fills.0.color", Some("text")));
-        assert!(scope_allows_for_node(Some(&shape_only), "fills.0.color", Some("rectangle")));
-        assert!(!scope_allows_for_node(Some(&shape_only), "fills.0.color", Some("frame")));
-        assert!(scope_allows_for_node(Some(&text_only), "fills.0.color", Some("text")));
-        assert!(!scope_allows_for_node(Some(&text_only), "fills.0.color", Some("rectangle")));
-        assert!(scope_allows_for_node(Some(&vec!["EFFECT_COLOR".into()]), "effects.0.color", Some("frame")));
-        assert!(scope_allows_for_node(Some(&vec!["EFFECT_FLOAT".into()]), "effects.0.radius", Some("frame")));
-        assert!(scope_allows_for_node(Some(&vec!["FONT_FAMILY".into()]), "textStyle.fontId", Some("text")));
+        assert!(scope_allows_for_node(
+            Some(&frame_only),
+            "fills.0.color",
+            Some("frame")
+        ));
+        assert!(!scope_allows_for_node(
+            Some(&frame_only),
+            "fills.0.color",
+            Some("rectangle")
+        ));
+        assert!(!scope_allows_for_node(
+            Some(&frame_only),
+            "fills.0.color",
+            Some("text")
+        ));
+        assert!(scope_allows_for_node(
+            Some(&shape_only),
+            "fills.0.color",
+            Some("rectangle")
+        ));
+        assert!(!scope_allows_for_node(
+            Some(&shape_only),
+            "fills.0.color",
+            Some("frame")
+        ));
+        assert!(scope_allows_for_node(
+            Some(&text_only),
+            "fills.0.color",
+            Some("text")
+        ));
+        assert!(!scope_allows_for_node(
+            Some(&text_only),
+            "fills.0.color",
+            Some("rectangle")
+        ));
+        assert!(scope_allows_for_node(
+            Some(&vec!["EFFECT_COLOR".into()]),
+            "effects.0.color",
+            Some("frame")
+        ));
+        assert!(scope_allows_for_node(
+            Some(&vec!["EFFECT_FLOAT".into()]),
+            "effects.0.radius",
+            Some("frame")
+        ));
+        assert!(scope_allows_for_node(
+            Some(&vec!["FONT_FAMILY".into()]),
+            "textStyle.fontId",
+            Some("text")
+        ));
 
         // Page-level variableModes precedence + grid shared style resolution + extended binding resolution
         let mut doc: Document = serde_json::from_value(json!({
@@ -1948,5 +2045,142 @@ mod mode_scope_tests {
         // Page 2 overrides activeModes (Light) with Dark without changing Page 1!
         assert_eq!(doc.nodes["f2"].effects[0].color, "#445566");
         assert_eq!(doc.nodes["f2"].effects[0].radius, 18.0);
+    }
+
+    #[test]
+    fn issue_413_shared_text_style_preserves_layer_wrap_and_box_layout_properties() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 39,
+            "id": "issue-413",
+            "name": "Issue413",
+            "pages": [{"id": "p", "name": "Page 1", "background": "#ffffff", "children": ["fixed_sketch", "fixed_standard", "single_line"]}],
+            "designSystem": {
+                "sketchContainers": {
+                    "sharedStyleFidelity": {
+                        "sketch_body": {"color": "#555555"}
+                    }
+                },
+                "styles": {
+                    "sketch_body": {
+                        "name": "Body",
+                        "kind": "text",
+                        "value": {
+                            "fontId": "default",
+                            "weight": 700.0,
+                            "lineHeight": 1.3,
+                            "paragraphSpacing": 10.0,
+                            "fontSize": 13.0,
+                            "wrap": false
+                        }
+                    },
+                    "standard_heading": {
+                        "name": "Heading",
+                        "kind": "text",
+                        "value": {
+                            "fontId": "default",
+                            "weight": 600.0,
+                            "lineHeight": 1.4,
+                            "fontSize": 18.0,
+                            "wrap": false
+                        }
+                    },
+                    "wrapped_style": {
+                        "name": "LegacyWrapped",
+                        "kind": "text",
+                        "value": {
+                            "fontId": "default",
+                            "weight": 500.0,
+                            "fontSize": 14.0,
+                            "wrap": true
+                        }
+                    }
+                }
+            },
+            "nodes": {
+                "fixed_sketch": {
+                    "id": "fixed_sketch",
+                    "kind": "text",
+                    "text": "Fixed-box paragraph with Sketch shared style",
+                    "width": 260.0,
+                    "height": 356.0,
+                    "fontSize": 12.0,
+                    "sizing": {"width": "fixed", "height": "fixed"},
+                    "styleRefs": {"textStyle": "sketch_body"},
+                    "textStyle": {
+                        "fontId": "default",
+                        "wrap": true,
+                        "lineBoxBaseline": "nearest-point",
+                        "truncation": "ending",
+                        "maxLines": 12
+                    }
+                },
+                "fixed_standard": {
+                    "id": "fixed_standard",
+                    "kind": "text",
+                    "text": "Fixed-width paragraph with Figma/standard shared style",
+                    "width": 240.0,
+                    "height": 120.0,
+                    "fontSize": 12.0,
+                    "sizing": {"width": "fixed", "height": "hug"},
+                    "styleRefs": {"textStyle": "standard_heading"},
+                    "textStyle": {
+                        "fontId": "default",
+                        "wrap": true,
+                        "wrapStyle": "pretty",
+                        "truncation": "ending",
+                        "maxLines": 3
+                    }
+                },
+                "single_line": {
+                    "id": "single_line",
+                    "kind": "text",
+                    "text": "Single-line auto-width label",
+                    "width": 120.0,
+                    "height": 20.0,
+                    "fontSize": 12.0,
+                    "sizing": {"width": "hug", "height": "hug"},
+                    "styleRefs": {"textStyle": "wrapped_style"},
+                    "textStyle": {
+                        "fontId": "default",
+                        "wrap": false
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+
+        let sketch = doc.nodes["fixed_sketch"].text_style.as_ref().unwrap();
+        assert!(
+            sketch.wrap,
+            "Sketch shared style must not clobber fixed-box wrap=true"
+        );
+        assert_eq!(sketch.weight, 700.0);
+        assert_eq!(sketch.paragraph_spacing, 10.0);
+        assert_eq!(doc.nodes["fixed_sketch"].font_size, 13.0);
+        assert_eq!(sketch.line_box_baseline, "nearest-point");
+        assert_eq!(sketch.truncation, "ending");
+        assert_eq!(sketch.max_lines, Some(12));
+
+        let standard = doc.nodes["fixed_standard"].text_style.as_ref().unwrap();
+        assert!(
+            standard.wrap,
+            "Standard shared text style must not clobber fixed-width wrap=true"
+        );
+        assert_eq!(standard.weight, 600.0);
+        assert_eq!(doc.nodes["fixed_standard"].font_size, 18.0);
+        assert_eq!(standard.wrap_style, "pretty");
+        assert_eq!(standard.truncation, "ending");
+        assert_eq!(standard.max_lines, Some(3));
+
+        let single = doc.nodes["single_line"].text_style.as_ref().unwrap();
+        assert!(
+            !single.wrap,
+            "Shared style with wrap=true must not force single-line layer to wrap"
+        );
+        assert_eq!(single.weight, 500.0);
+        assert_eq!(doc.nodes["single_line"].font_size, 14.0);
     }
 }

@@ -88,14 +88,15 @@ impl Fonts {
     }
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         check_font(data)?;
-        let (is_variable, noto, pingfang) =
+        let (is_variable, noto, pingfang, has_colr) =
             ttf_parser::Face::parse(data, 0)
                 .ok()
-                .map_or((false, false, false), |face| {
+                .map_or((false, false, false, false), |face| {
                     (
                         face.is_variable(),
                         is_noto_sans_sc(&face),
                         is_pingfang_sc(&face),
+                        face.tables().colr.is_some(),
                     )
                 });
         self.data = Arc::new(data.to_vec());
@@ -103,6 +104,7 @@ impl Fonts {
         self.default_is_variable = is_variable;
         self.default_is_noto_sans_sc = noto;
         self.default_is_pingfang_sc = pingfang;
+        self.default_has_colr = has_colr;
         self.clear_derived_path_caches();
         self.refresh_resources_stamp();
         Ok(())
@@ -173,7 +175,10 @@ impl Fonts {
                     return Err("Ambiguous host font payload".into());
                 }
                 let digest = parse_hex_digest(share).ok_or("Invalid shared font digest")?;
-                Prepared::Shared { digest, index: input.index }
+                Prepared::Shared {
+                    digest,
+                    index: input.index,
+                }
             } else {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(input.data.as_bytes())
@@ -184,7 +189,10 @@ impl Fonts {
                 let face = ttf_parser::Face::parse(&bytes, input.index)
                     .map_err(|_| format!("Font face {} missing from host font", input.index))?;
                 host_keys.extend(face_name_keys(&face));
-                Prepared::Full { bytes: Arc::new(bytes), index: input.index }
+                Prepared::Full {
+                    bytes: Arc::new(bytes),
+                    index: input.index,
+                }
             };
             prepared.push((
                 source,
@@ -246,10 +254,14 @@ impl Fonts {
         bytes: Arc<Vec<u8>>,
         index: u32,
     ) -> Result<String, String> {
-        let (is_variable, pingfang) = {
+        let (is_variable, pingfang, has_colr) = {
             let parsed = ttf_parser::Face::parse(&bytes, index)
                 .map_err(|_| format!("Font face {index} missing from host font"))?;
-            (parsed.is_variable(), is_pingfang_sc(&parsed))
+            (
+                parsed.is_variable(),
+                is_pingfang_sc(&parsed),
+                parsed.tables().colr.is_some(),
+            )
         };
         self.local_source_fonts = true;
         let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
@@ -276,6 +288,7 @@ impl Fonts {
                     source_b64: None,
                     is_variable,
                     is_pingfang_sc: pingfang,
+                    has_colr,
                 },
             );
         }
@@ -601,7 +614,10 @@ impl Fonts {
     pub(crate) fn host_platform_font_payload_json(&self) -> PlatformFontPayload {
         self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
     }
-    pub(super) fn host_platform_font_payload_json_within(&self, limit: usize) -> PlatformFontPayload {
+    pub(super) fn host_platform_font_payload_json_within(
+        &self,
+        limit: usize,
+    ) -> PlatformFontPayload {
         let mut report = PlatformFontPayload {
             json: "[]".into(),
             faces: 0,
@@ -662,12 +678,18 @@ impl Fonts {
                 entry.insert("postscript".into(), serde_json::json!(postscript));
             }
             if shared {
-                let digest = face.digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                let digest = face
+                    .digest
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
                 entry.insert("shareDigest".into(), serde_json::json!(digest));
             } else {
                 entry.insert(
                     "data".into(),
-                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                    serde_json::json!(
+                        base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())
+                    ),
                 );
                 carried_files.insert(face.digest);
                 total += face.bytes.len();
@@ -732,7 +754,28 @@ impl Fonts {
         if spec.families.is_empty() || spec.families.len() > MAX_PLATFORM_FAMILIES {
             return 0;
         }
-        let mut dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        let dir_key = |dir: &PathBuf| {
+            let text = dir.to_string_lossy();
+            let trimmed = text.trim_end_matches(['\\', '/']);
+            if cfg!(windows) || text.contains('\\') || text.as_bytes().get(1) == Some(&b':') {
+                trimmed.to_lowercase()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in spec.dirs {
+            if !local_sources::is_rooted_font_path(&dir.to_string_lossy()) {
+                continue;
+            }
+            let key = dir_key(&dir);
+            if !key.is_empty() && dirs.iter().all(|existing| dir_key(existing) != key) {
+                dirs.push(dir);
+                if dirs.len() >= 8 {
+                    break;
+                }
+            }
+        }
         if dirs.is_empty() {
             return 0;
         }
@@ -745,7 +788,8 @@ impl Fonts {
             if dirs.len() >= 8 {
                 break;
             }
-            if dirs.iter().all(|existing| existing != &root) {
+            let key = dir_key(&root);
+            if !key.is_empty() && dirs.iter().all(|existing| dir_key(existing) != key) {
                 dirs.push(root);
             }
         }
@@ -830,7 +874,10 @@ impl Fonts {
         let mut installed = self.install_source_candidates_mode(first, platform_fallback);
         let missing: BTreeSet<String> = wanted
             .iter()
-            .filter(|name| self.local_face_id(name).is_none())
+            .filter(|name| {
+                self.local_face_id(name).is_none()
+                    || (platform_fallback && !self.local.platform_family_has_bold(name))
+            })
             .cloned()
             .collect();
         if !missing.is_empty() {
@@ -847,7 +894,8 @@ impl Fonts {
         names: &BTreeSet<String>,
         platform_fallback: bool,
     ) -> usize {
-        let mut installed = self.install_source_candidates_mode(index.candidates(names), platform_fallback);
+        let mut installed =
+            self.install_source_candidates_mode(index.candidates(names), platform_fallback);
         // A family still missing its regular face — or, in platform mode, a
         // real bold sibling the versioned file stems cannot name — may sit
         // behind a file name the stem index cannot match; the cached `name`
@@ -919,7 +967,9 @@ impl Fonts {
                 if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else { continue };
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
                 if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > read_budget {
                     continue;
                 }
@@ -931,8 +981,12 @@ impl Fonts {
             let wanted = compact_font_name(&name);
             let faces = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(256);
             for index in 0..faces {
-                let Ok(face) = ttf_parser::Face::parse(&data, index) else { continue };
-                let Some(rank) = source_face_rank(&face, &wanted) else { continue };
+                let Ok(face) = ttf_parser::Face::parse(&data, index) else {
+                    continue;
+                };
+                let Some(rank) = source_face_rank(&face, &wanted) else {
+                    continue;
+                };
                 let weight = face.weight().to_number();
                 let italic = face.is_italic() || face.is_oblique();
                 let candidate = |keys: BTreeSet<String>| SourceFaceChoice {
@@ -944,7 +998,8 @@ impl Fonts {
                     keys,
                 };
                 let slots = best.entry(name.clone()).or_default();
-                if want_regular && !(platform_fallback && rank == 3 && bold_or_italic_style(&face)) {
+                if want_regular && !(platform_fallback && rank == 3 && bold_or_italic_style(&face))
+                {
                     let replace = match &slots[0] {
                         None => true,
                         Some(current) => source_choice_preferred(
@@ -976,7 +1031,11 @@ impl Fonts {
             // Reading a file that no chosen face will use must not spend the
             // transfer budget; otherwise bold/oversized siblings starve later
             // families even though they were never installed.
-            if !best.values().flatten().flatten().any(|choice| choice.path == path)
+            if !best
+                .values()
+                .flatten()
+                .flatten()
+                .any(|choice| choice.path == path)
                 && let Some(data) = files.remove(&path)
             {
                 read_bytes = read_bytes.saturating_sub(data.len());
@@ -987,7 +1046,9 @@ impl Fonts {
         // so a bounded budget always spends coverage before weight fidelity.
         for slot in 0..2usize {
             for (name, slots) in &best {
-                let Some(choice) = slots[slot].as_ref() else { continue };
+                let Some(choice) = slots[slot].as_ref() else {
+                    continue;
+                };
                 if slot == 1 {
                     let regular = slots[0].as_ref();
                     if regular.is_some_and(|regular| {
@@ -1005,7 +1066,9 @@ impl Fonts {
                         continue;
                     }
                 }
-                let Some(data) = files.get(&choice.path).cloned() else { continue };
+                let Some(data) = files.get(&choice.path).cloned() else {
+                    continue;
+                };
                 let installed_face = if platform_fallback {
                     self.install_platform_fallback_face(data, choice.index, choice.keys.clone())
                 } else {
@@ -1034,6 +1097,7 @@ impl Fonts {
             default_is_variable: self.default_is_variable,
             default_is_noto_sans_sc: self.default_is_noto_sans_sc,
             default_is_pingfang_sc: self.default_is_pingfang_sc,
+            default_has_colr: self.default_has_colr,
             outlines: self.outlines.clone(),
             text_paths: Default::default(),
             rich_text_spans: Default::default(),
@@ -1103,6 +1167,7 @@ impl Fonts {
                     })?;
                     let is_variable = parsed.is_variable();
                     let pingfang = is_pingfang_sc(&parsed);
+                    let has_colr = parsed.tables().colr.is_some();
                     FontData {
                         bytes: Arc::new(bytes),
                         digest,
@@ -1110,6 +1175,7 @@ impl Fonts {
                         source_b64: Some(Arc::clone(&resource.data)),
                         is_variable,
                         is_pingfang_sc: pingfang,
+                        has_colr,
                     }
                 }
             };

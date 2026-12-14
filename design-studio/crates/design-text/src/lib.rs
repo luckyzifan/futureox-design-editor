@@ -48,6 +48,15 @@ pub struct VariationAxisInfo {
     pub max_value: f32,
 }
 
+/// One bottom-to-top vector layer of an OpenType `COLRv0` color glyph.
+/// `rgba` is `None` when `paletteIndex == 0xFFFF` (foreground text color), or
+/// `Some([r, g, b, a])` resolved from `CPAL` palette 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColrV0Layer {
+    pub glyph_id: GlyphId16,
+    pub rgba: Option<[u8; 4]>,
+}
+
 struct ExplicitCloseSink<'a, S> {
     inner: &'a mut S,
     start: Option<(f32, f32)>,
@@ -171,14 +180,27 @@ pub struct ShapingFace {
     index: u32,
     font: SkrifaFont,
     untracked_shaper_font: Option<SkrifaFont>,
+    has_bitmap_or_svg: bool,
+    has_colr: bool,
+    has_cpal: bool,
 }
 
 impl ShapingFace {
     /// Parse face `index` from `bytes` and apply `variations` when the face is variable.
     pub fn parse(bytes: Arc<Vec<u8>>, index: u32, variations: &[Variation]) -> Option<Self> {
         let font = parse_positioned_font(shared_blob(&bytes), index, variations)?;
-        let has_auto_trak = font.tables().data_for_tag(Tag::new(b"trak")).is_some()
-            && font.tables().data_for_tag(Tag::new(b"STAT")).is_some();
+        let raw_ref = skrifa::raw::FontRef::from_index(&bytes, index).ok()?;
+        let has_raw = |tag: &[u8; 4]| {
+            skrifa::raw::TableProvider::data_for_tag(&raw_ref, Tag::new(tag)).is_some()
+        };
+        let has_auto_trak = has_raw(b"trak") && has_raw(b"STAT");
+        let has_bitmap_or_svg = has_raw(b"sbix")
+            || has_raw(b"CBDT")
+            || has_raw(b"EBDT")
+            || has_raw(b"bdat")
+            || has_raw(b"SVG ");
+        let has_colr = has_raw(b"COLR");
+        let has_cpal = has_raw(b"CPAL");
         let untracked_shaper_font = if has_auto_trak {
             strip_sfnt_trak_tag(&bytes, index).and_then(|patched| {
                 parse_positioned_font(skrifa::font::Blob::from(patched), index, variations)
@@ -191,6 +213,9 @@ impl ShapingFace {
             index,
             font,
             untracked_shaper_font,
+            has_bitmap_or_svg,
+            has_colr,
+            has_cpal,
         })
     }
 
@@ -274,7 +299,9 @@ impl ShapingFace {
         let tables = self.font.tables();
         let os2 = tables.os2().ok();
         if let Some(os2) = os2.as_ref()
-            && os2.fs_selection().contains(SelectionFlags::USE_TYPO_METRICS)
+            && os2
+                .fs_selection()
+                .contains(SelectionFlags::USE_TYPO_METRICS)
         {
             return self.apply_mvar(*b"hasc", os2.s_typo_ascender());
         }
@@ -301,7 +328,9 @@ impl ShapingFace {
         let tables = self.font.tables();
         let os2 = tables.os2().ok();
         if let Some(os2) = os2.as_ref()
-            && os2.fs_selection().contains(SelectionFlags::USE_TYPO_METRICS)
+            && os2
+                .fs_selection()
+                .contains(SelectionFlags::USE_TYPO_METRICS)
         {
             return self.apply_mvar(*b"hdsc", os2.s_typo_descender());
         }
@@ -328,7 +357,9 @@ impl ShapingFace {
         let tables = self.font.tables();
         let os2 = tables.os2().ok();
         if let Some(os2) = os2.as_ref()
-            && os2.fs_selection().contains(SelectionFlags::USE_TYPO_METRICS)
+            && os2
+                .fs_selection()
+                .contains(SelectionFlags::USE_TYPO_METRICS)
         {
             return self.apply_mvar(*b"hlgp", os2.s_typo_line_gap());
         }
@@ -384,8 +415,7 @@ impl ShapingFace {
     pub fn is_slanted(&self) -> bool {
         matches!(
             self.font.default_attributes().style,
-            harfrust::font::attribute::Style::Italic
-                | harfrust::font::attribute::Style::Oblique(_)
+            harfrust::font::attribute::Style::Italic | harfrust::font::attribute::Style::Oblique(_)
         ) || self
             .font
             .style_metrics()
@@ -404,7 +434,10 @@ impl ShapingFace {
         if self.font.tables().hmtx().is_err() {
             return None;
         }
-        let advance = self.font.glyph_metrics().h_advance(GlyphId::from(glyph_id.0));
+        let advance = self
+            .font
+            .glyph_metrics()
+            .h_advance(GlyphId::from(glyph_id.0));
         if !advance.is_finite() || advance < 0.0 {
             return None;
         }
@@ -436,7 +469,10 @@ impl ShapingFace {
             start: None,
             cur: None,
         };
-        outline.draw(DrawMemory::Scratch, &mut adapter).ok().map(|_| ())
+        outline
+            .draw(DrawMemory::Scratch, &mut adapter)
+            .ok()
+            .map(|_| ())
     }
 
     /// Zero-copy raw SFNT table bytes from the original untouched font buffer.
@@ -447,13 +483,169 @@ impl ShapingFace {
     }
 
     /// True if the face exposes any bitmap or SVG glyph table (`sbix`, `CBDT`, `EBDT`, `bdat`, `SVG `).
+    #[inline]
     pub fn has_bitmap_or_svg_tables(&self) -> bool {
-        let tables = self.font.tables();
-        tables.data_for_tag(Tag::new(b"sbix")).is_some()
-            || tables.data_for_tag(Tag::new(b"CBDT")).is_some()
-            || tables.data_for_tag(Tag::new(b"EBDT")).is_some()
-            || tables.data_for_tag(Tag::new(b"bdat")).is_some()
-            || tables.data_for_tag(Tag::new(b"SVG ")).is_some()
+        self.has_bitmap_or_svg
+    }
+
+    /// True if the face exposes `COLR` or any bitmap/SVG glyph table where
+    /// `glyf`/`CFF` entries may be 0-contour placeholders.
+    #[inline]
+    pub fn has_color_or_non_outline_tables(&self) -> bool {
+        self.has_colr || self.has_bitmap_or_svg
+    }
+
+    /// True if the face exposes both `COLR` and `CPAL` tables.
+    #[inline]
+    pub fn has_colr_cpal(&self) -> bool {
+        self.has_colr && self.has_cpal
+    }
+
+    /// Decompose `glyph_id` into bottom-to-top OpenType `COLRv0` solid vector
+    /// layers resolved against `CPAL` palette 0. Returns `None` when the face
+    /// lacks `COLR`/`CPAL`, `glyph_id` has no v0 `BaseGlyphRecord`, any offset
+    /// or palette index is out of bounds, or no visible layer carries vector
+    /// outline contours (failing closed instead of painting a blank box).
+    pub fn colr_v0_layers(&self, glyph_id: GlyphId16) -> Option<Vec<ColrV0Layer>> {
+        const MAX_COLR_V0_LAYERS: usize = 256;
+        let read_u16 = |buf: &[u8], at: usize| -> Option<u16> {
+            let b = buf.get(at..at.checked_add(2)?)?;
+            Some(u16::from_be_bytes([b[0], b[1]]))
+        };
+        let read_u32 = |buf: &[u8], at: usize| -> Option<u32> {
+            let b = buf.get(at..at.checked_add(4)?)?;
+            Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
+
+        let colr = self.raw_table(*b"COLR")?;
+        let cpal = self.raw_table(*b"CPAL")?;
+        if colr.len() < 14 || cpal.len() < 14 {
+            return None;
+        }
+        let colr_version = read_u16(colr, 0)?;
+        if colr_version > 1 {
+            return None;
+        }
+        let num_base = usize::from(read_u16(colr, 2)?);
+        if num_base == 0 {
+            return None;
+        }
+        let base_offset = usize::try_from(read_u32(colr, 4)?).ok()?;
+        let layer_offset = usize::try_from(read_u32(colr, 8)?).ok()?;
+        let num_layers_total = usize::from(read_u16(colr, 12)?);
+        let base_bytes = num_base.checked_mul(6)?;
+        let base_records = colr.get(base_offset..base_offset.checked_add(base_bytes)?)?;
+        let layer_bytes = num_layers_total.checked_mul(4)?;
+        let layer_records = colr.get(layer_offset..layer_offset.checked_add(layer_bytes)?)?;
+
+        // Binary-search sorted 6-byte BaseGlyphRecord array for `glyph_id.0`.
+        let mut lo = 0usize;
+        let mut hi = num_base;
+        let mut matched: Option<(usize, usize)> = None;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let rec_at = mid * 6;
+            let gid = u16::from_be_bytes([base_records[rec_at], base_records[rec_at + 1]]);
+            match gid.cmp(&glyph_id.0) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let first = usize::from(u16::from_be_bytes([
+                        base_records[rec_at + 2],
+                        base_records[rec_at + 3],
+                    ]));
+                    let count = usize::from(u16::from_be_bytes([
+                        base_records[rec_at + 4],
+                        base_records[rec_at + 5],
+                    ]));
+                    matched = Some((first, count));
+                    break;
+                }
+            }
+        }
+        let (first_layer, layer_count) = matched?;
+        if layer_count == 0
+            || layer_count > MAX_COLR_V0_LAYERS
+            || first_layer.checked_add(layer_count)? > num_layers_total
+        {
+            return None;
+        }
+
+        // Parse CPAL palette 0.
+        let cpal_version = read_u16(cpal, 0)?;
+        if cpal_version > 1 {
+            return None;
+        }
+        let num_palette_entries = usize::from(read_u16(cpal, 2)?);
+        let num_palettes = usize::from(read_u16(cpal, 4)?);
+        let num_color_records = usize::from(read_u16(cpal, 6)?);
+        if num_palettes == 0 {
+            return None;
+        }
+        let colors_offset = usize::try_from(read_u32(cpal, 8)?).ok()?;
+        let indices_end = 12usize.checked_add(num_palettes.checked_mul(2)?)?;
+        if indices_end > cpal.len() {
+            return None;
+        }
+        let first_color_index = usize::from(read_u16(cpal, 12)?);
+        let color_bytes = num_color_records.checked_mul(4)?;
+        let color_records = cpal.get(colors_offset..colors_offset.checked_add(color_bytes)?)?;
+
+        struct NonEmptyProbe(bool);
+        impl PathSink for NonEmptyProbe {
+            fn move_to(&mut self, _: f32, _: f32) {}
+            fn line_to(&mut self, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn close(&mut self) {}
+        }
+
+        let mut out = Vec::with_capacity(layer_count);
+        let mut has_visible_ink = false;
+        for idx in first_layer..first_layer + layer_count {
+            let at = idx * 4;
+            let layer_gid = GlyphId16(u16::from_be_bytes([
+                layer_records[at],
+                layer_records[at + 1],
+            ]));
+            let palette_index = u16::from_be_bytes([layer_records[at + 2], layer_records[at + 3]]);
+            let rgba = if palette_index == 0xFFFF {
+                None
+            } else {
+                let entry = usize::from(palette_index);
+                if entry >= num_palette_entries {
+                    return None;
+                }
+                let record_index = first_color_index.checked_add(entry)?;
+                if record_index >= num_color_records {
+                    return None;
+                }
+                let c_at = record_index * 4;
+                // CPAL ColorRecord stores BGRA in sRGB.
+                let b = color_records[c_at];
+                let g = color_records[c_at + 1];
+                let r = color_records[c_at + 2];
+                let a = color_records[c_at + 3];
+                Some([r, g, b, a])
+            };
+            if rgba.is_none_or(|c| c[3] > 0) {
+                let mut probe = NonEmptyProbe(false);
+                if self.outline_glyph(layer_gid, &mut probe).is_some() && probe.0 {
+                    has_visible_ink = true;
+                }
+            }
+            out.push(ColrV0Layer {
+                glyph_id: layer_gid,
+                rgba,
+            });
+        }
+        has_visible_ink.then_some(out)
     }
 
     /// True if `COLR`+`CPAL` defines a layered/paint color glyph for `glyph_id`.
@@ -535,7 +727,8 @@ impl ShapingFace {
     ) -> Result<(), String> {
         let shaper_font = ShaperFont::new(self.shaper_target_font());
         let opts = ShapeOptions::new().plan(Some(plan)).features(features);
-        harfrust::shape(&shaper_font, buffer, opts).map_err(|e| format!("HarfRust shape failed: {e:?}"))
+        harfrust::shape(&shaper_font, buffer, opts)
+            .map_err(|e| format!("HarfRust shape failed: {e:?}"))
     }
 
     /// Shape `buffer` directly without an external plan cache.
@@ -546,7 +739,8 @@ impl ShapingFace {
     ) -> Result<(), String> {
         let shaper_font = ShaperFont::new(self.shaper_target_font());
         let opts = ShapeOptions::new().features(features);
-        harfrust::shape(&shaper_font, buffer, opts).map_err(|e| format!("HarfRust shape failed: {e:?}"))
+        harfrust::shape(&shaper_font, buffer, opts)
+            .map_err(|e| format!("HarfRust shape failed: {e:?}"))
     }
 }
 
@@ -596,5 +790,174 @@ mod tests {
         face.shape_with_plan(&plan, &[], &mut buf).expect("shaped");
         assert!(!buf.glyph_infos().is_empty());
         assert_eq!(buf.glyph_infos().len(), buf.glyph_positions().len());
+    }
+
+    fn rebuild_sfnt_with_tables(
+        font: &[u8],
+        extra: &[([u8; 4], Vec<u8>)],
+        zero_contour_gids: &[u16],
+    ) -> Vec<u8> {
+        let num_tables = usize::from(u16::from_be_bytes(font[4..6].try_into().unwrap()));
+        let mut tables = std::collections::BTreeMap::<[u8; 4], Vec<u8>>::new();
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag: [u8; 4] = font[rec..rec + 4].try_into().unwrap();
+            let off = u32::from_be_bytes(font[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(font[rec + 12..rec + 16].try_into().unwrap()) as usize;
+            tables.insert(tag, font[off..off + len].to_vec());
+        }
+        if !zero_contour_gids.is_empty() {
+            let index_to_loc_format =
+                i16::from_be_bytes(tables[b"head"][50..52].try_into().unwrap());
+            let loca = tables[b"loca"].clone();
+            let glyf = tables.get_mut(b"glyf").unwrap();
+            for &gid in zero_contour_gids {
+                let g = usize::from(gid);
+                let (start, end) = if index_to_loc_format == 0 {
+                    let s = usize::from(u16::from_be_bytes(
+                        loca[g * 2..g * 2 + 2].try_into().unwrap(),
+                    )) * 2;
+                    let e = usize::from(u16::from_be_bytes(
+                        loca[g * 2 + 2..g * 2 + 4].try_into().unwrap(),
+                    )) * 2;
+                    (s, e)
+                } else {
+                    let s = u32::from_be_bytes(loca[g * 4..g * 4 + 4].try_into().unwrap()) as usize;
+                    let e =
+                        u32::from_be_bytes(loca[g * 4 + 4..g * 4 + 8].try_into().unwrap()) as usize;
+                    (s, e)
+                };
+                assert!(
+                    end >= start + 10,
+                    "expected non-empty glyf record to zero contours"
+                );
+                glyf[start..start + 2].copy_from_slice(&0i16.to_be_bytes());
+            }
+        }
+        for (tag, data) in extra {
+            tables.insert(*tag, data.clone());
+        }
+        let count = tables.len() as u16;
+        let selector = count.ilog2() as u16;
+        let search_range = (1u16 << selector) * 16;
+        let range_shift = count * 16 - search_range;
+        let mut out = Vec::new();
+        out.extend_from_slice(&font[0..4]);
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+        let dir_end = 12 + usize::from(count) * 16;
+        out.resize(dir_end, 0);
+        for (idx, (tag, data)) in tables.iter().enumerate() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let offset = out.len() as u32;
+            let length = data.len() as u32;
+            out.extend_from_slice(data);
+            let rec = 12 + idx * 16;
+            out[rec..rec + 4].copy_from_slice(tag);
+            out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn colr_v0_extracts_cpal_layers_and_rejects_zero_contour_placeholders() {
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/lato/Lato-Regular.ttf");
+        let raw = std::fs::read(font_path).expect("bundled Lato-Regular.ttf");
+        let base_face = ShapingFace::parse(Arc::new(raw.clone()), 0, &[]).unwrap();
+        let gid_a = base_face.glyph_index('A').unwrap();
+        let gid_b = base_face.glyph_index('B').unwrap();
+        let gid_c = base_face.glyph_index('C').unwrap();
+        let gid_o = base_face.glyph_index('O').unwrap();
+        let gid_i = base_face.glyph_index('I').unwrap();
+
+        let mut bases = vec![(gid_a.0, 0u16, 2u16), (gid_b.0, 2u16, 1u16)];
+        bases.sort_by_key(|entry| entry.0);
+        // COLR v0 header (14 bytes) + BaseGlyphRecords (6 * 2 = 12) + LayerRecords (4 * 3 = 12)
+        let mut colr = Vec::new();
+        colr.extend_from_slice(&0u16.to_be_bytes()); // version 0
+        colr.extend_from_slice(&(bases.len() as u16).to_be_bytes());
+        colr.extend_from_slice(&14u32.to_be_bytes()); // baseGlyphRecordsOffset
+        colr.extend_from_slice(&26u32.to_be_bytes()); // layerRecordsOffset
+        colr.extend_from_slice(&3u16.to_be_bytes()); // numLayerRecords
+        for (gid, first_layer, num_layers) in bases {
+            colr.extend_from_slice(&gid.to_be_bytes());
+            colr.extend_from_slice(&first_layer.to_be_bytes());
+            colr.extend_from_slice(&num_layers.to_be_bytes());
+        }
+        for (layer_gid, palette_idx) in [(gid_o.0, 0u16), (gid_i.0, 0xFFFFu16), (gid_b.0, 1u16)] {
+            colr.extend_from_slice(&layer_gid.to_be_bytes());
+            colr.extend_from_slice(&palette_idx.to_be_bytes());
+        }
+
+        // CPAL v0 header (12 bytes + 1 palette index u16 = 14 bytes) + 2 BGRA records (8 bytes)
+        let mut cpal = Vec::new();
+        cpal.extend_from_slice(&0u16.to_be_bytes()); // version 0
+        cpal.extend_from_slice(&2u16.to_be_bytes()); // numPaletteEntries
+        cpal.extend_from_slice(&1u16.to_be_bytes()); // numPalettes
+        cpal.extend_from_slice(&2u16.to_be_bytes()); // numColorRecords
+        cpal.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset
+        cpal.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0]
+        // Entry 0: BGRA (0x10, 0x80, 0xF0, 0xFF) -> RGBA (0xF0, 0x80, 0x10, 0xFF)
+        cpal.extend_from_slice(&[0x10, 0x80, 0xF0, 0xFF]);
+        // Entry 1: BGRA (0x20, 0x40, 0x60, 0x80) -> RGBA (0x60, 0x40, 0x20, 0x80)
+        cpal.extend_from_slice(&[0x20, 0x40, 0x60, 0x80]);
+
+        let patched = rebuild_sfnt_with_tables(
+            &raw,
+            &[(*b"COLR", colr), (*b"CPAL", cpal)],
+            &[gid_b.0, gid_c.0],
+        );
+        let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("valid COLR face");
+        assert!(face.has_colr_cpal());
+        assert!(face.has_color_or_non_outline_tables());
+
+        let layers_a = face.colr_v0_layers(gid_a).expect("COLRv0 layers for A");
+        assert_eq!(
+            layers_a,
+            vec![
+                ColrV0Layer {
+                    glyph_id: gid_o,
+                    rgba: Some([0xF0, 0x80, 0x10, 0xFF]),
+                },
+                ColrV0Layer {
+                    glyph_id: gid_i,
+                    rgba: None,
+                },
+            ]
+        );
+        // Zero-contour layer fails closed instead of claiming valid COLRv0 ink.
+        assert!(face.colr_v0_layers(gid_b).is_none());
+        // Non-COLR zero-contour placeholder has no COLR entry and emits zero outline commands.
+        assert!(face.colr_v0_layers(gid_c).is_none());
+        struct Counter(usize);
+        impl PathSink for Counter {
+            fn move_to(&mut self, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn line_to(&mut self, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+                self.0 += 1;
+            }
+            fn close(&mut self) {
+                self.0 += 1;
+            }
+        }
+        let mut sink = Counter(0);
+        let _ = face.outline_glyph(gid_c, &mut sink);
+        assert_eq!(
+            sink.0, 0,
+            "0-contour placeholder glyf must emit zero outline commands"
+        );
     }
 }
