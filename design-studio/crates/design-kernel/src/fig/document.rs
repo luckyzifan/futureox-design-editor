@@ -870,6 +870,15 @@ fn scaled_fig_opacity_variable(
         memo.insert(id.to_string(), id.to_string());
         return id.to_string();
     }
+    // A variable with a mode above 1 is FIG's 0–100 opacity encoding; all its
+    // modes then scale together. A variable whose numeric modes are all 0–1 is
+    // already fractional and must be left alone (#2926). Aliases still carry a
+    // scaled percent copy through the chain.
+    let percent = source.values.values().any(|value| {
+        value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number > 1. && number <= 100.)
+    });
     let mut values = BTreeMap::new();
     let mut scaled = false;
     for (mode, value) in &source.values {
@@ -881,8 +890,12 @@ fn scaled_fig_opacity_variable(
             values.insert(mode.clone(), serde_json::json!({ "alias": next }));
         } else if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
             if (0. ..=100.).contains(&number) {
-                scaled = true;
-                values.insert(mode.clone(), serde_json::json!(number / 100.));
+                if percent {
+                    scaled = true;
+                    values.insert(mode.clone(), serde_json::json!(number / 100.));
+                } else {
+                    values.insert(mode.clone(), serde_json::json!(number));
+                }
             } else {
                 values.insert(mode.clone(), serde_json::json!(number));
             }
@@ -924,11 +937,15 @@ fn scaled_fig_opacity_variable(
 }
 
 fn percent_number_variable(variable: &Variable) -> bool {
+    // A value above 1 proves FIG's 0–100 opacity encoding. A variable whose
+    // modes are all 0–1 is already a fraction: 0.25 opacity must stay 0.25,
+    // not become 0.25% (#2926). Keep the 0–100 admission check so a negative
+    // or oversized mode still takes the per-use copy path.
     variable.kind == "number"
         && variable.values.values().any(|value| {
             value
                 .as_f64()
-                .is_some_and(|number| number.is_finite() && number > 0. && number <= 100.)
+                .is_some_and(|number| number.is_finite() && number > 1. && number <= 100.)
         })
         && variable.values.values().all(|value| {
             value
