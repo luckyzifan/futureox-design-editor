@@ -928,6 +928,7 @@ ipcMain.handle('design-desktop:design-agent-stream', async (event, value) => {
 })
 const externalMcp = createExternalMcpHost({
   storePath: () => path.join(app.getPath('userData'), 'mcp.json'),
+  allowExplicitLoopback: true,
 })
 registerMethods('external-mcp', externalMcp, [
   ['list', 'list', true], 'upsert', ['import-json', 'importJson'], 'remove',
@@ -3106,6 +3107,9 @@ else {
       let pluginLoadPromise
       if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       activePluginLoadPromise = pluginLoadPromise
+      if (!quitRequested && !smoke && !renderCheck) {
+        void externalMcp.autoConnectSaved().catch(() => {})
+      }
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
         void ensureLinuxFdMimeRegistered().catch(() => {})
       }

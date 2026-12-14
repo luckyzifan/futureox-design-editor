@@ -12,13 +12,38 @@ import {
 import {
   ASSET_BATCH_BYTES, ASSET_MIN_SCALE, ASSET_ONE_X_MAX, EXTENSION_TOOL_NAMES, FIGMA_ASSET_LIMIT,
   FIGMA_EXTENSION_TOOLS, FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FIND_PAGE,
-  FUTUREOX_FIGMA_STRICT_TOOLS_ENV, METADATA_NODE_ERROR, METADATA_NODE_HINT, NODE_INDEX_MAX_NODES,
-  NODE_INDEX_MAX_PAGES, OUTLINE_LIMIT, RAW_IMAGE_FORMAT,
-  RESOLVE_LIMIT, SELECTION_DETAIL, SVG_ASSET_ATTEMPTS, VARIABLE_WALK, asList, bindingRefs,
-  bytesFromPreview, clientList, done, downloadNodeIds, exportPlan, failure, identityOf,
-  imageConstName, libraryCatalog, libraryFor, modeSensitive, nodesInSubtree, selectSvgAssetNodes,
-  summarize, tool, unknownArguments, validateFigmaOperation,
+  FUTUREOX_FIGMA_STRICT_TOOLS_ENV, METADATA_NODES_INLINE_LIMIT, METADATA_NODE_ERROR,
+  METADATA_NODE_HINT, METADATA_RESPONSE_BUDGET, NODE_INDEX_MAX_NODES, NODE_INDEX_MAX_PAGES,
+  OUTLINE_LIMIT, RAW_IMAGE_FORMAT, RESOLVE_LIMIT, SELECTION_DETAIL, SVG_ASSET_ATTEMPTS,
+  VARIABLE_WALK, asList, bindingRefs, bytesFromPreview, clientList, done, downloadNodeIds,
+  exportPlan, failure, identityOf, imageConstName, libraryCatalog, libraryFor, modeSensitive,
+  nodesInSubtree, selectSvgAssetNodes, summarize, tool, unknownArguments, validateFigmaOperation,
 } from './figma-facade-helpers.mjs'
+
+function estimateMcpToolResponseBytes(value) {
+  const copy = { ...value, result: isRecord(value.result) ? { ...value.result } : value.result }
+  const modelText = copy.ok && isRecord(copy.result) && typeof copy.result.modelText === 'string'
+    ? copy.result.modelText
+    : undefined
+  if (modelText !== undefined) delete copy.result.modelText
+  const serialized = JSON.stringify(copy)
+  const text = modelText !== undefined && Buffer.byteLength(modelText) <= 65536
+    ? modelText
+    : Buffer.byteLength(serialized) <= 65536
+      ? serialized
+      : JSON.stringify({
+        ok: copy.ok, method: copy.method, documentId: copy.documentId, session: copy.session, revision: copy.revision,
+        summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.',
+      })
+  return Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text }], structuredContent: copy, isError: copy.ok === false }))
+}
+
+function canFitInAssetBatch(budget, bytes) {
+  return Buffer.isBuffer(bytes)
+    && bytes.length > 0
+    && budget.entries + 1 <= budget.maxEntries
+    && budget.bytes + bytes.length <= budget.maxBytes
+}
 
 export {
   FIGMA_ASSET_LIMIT, FIGMA_EXTENSION_TOOLS, FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS,
@@ -232,21 +257,23 @@ export class FigmaFacade {
 
   async collectNodes(query, context, identity) {
     const nodes = []
-    let cursor
+    let cursor = null
     const seenCursors = new Set()
+    let lastIdentity = identity
     for (let page = 0; page < 8 && nodes.length < OUTLINE_LIMIT; page += 1) {
       const found = await this.call('node.find', { ...query, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
       if (!found.ok) return found
+      lastIdentity = identityOf(found)
       const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
       nodes.push(...batch)
       cursor = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
-      if (!cursor) return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: nodes.length > OUTLINE_LIMIT, identity: identityOf(found) }
+      if (!cursor) return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: nodes.length > OUTLINE_LIMIT, nextCursor: null, identity: lastIdentity }
       if (!batch.length || seenCursors.has(cursor)) {
-        return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, identity: identityOf(found) }
+        return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, nextCursor: null, identity: lastIdentity }
       }
       seenCursors.add(cursor)
     }
-    return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, identity }
+    return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, nextCursor: cursor, identity: lastIdentity }
   }
 
   directNodePresent(response, expectedId) {
@@ -262,8 +289,22 @@ export class FigmaFacade {
       index.exhausted = true
       return { ok: true }
     }
-    while (!index.exhausted && index.pagesFetched < NODE_INDEX_MAX_PAGES && index.localIds.size < NODE_INDEX_MAX_NODES) {
+    while (true) {
       if (index.pagesFetched > 0 && stopWhen?.()) return { ok: true }
+      if (index.exhausted) return { ok: true }
+      if (index.inFlight) {
+        const settled = await index.inFlight
+        context.signal?.throwIfAborted()
+        if (settled && settled.ok === false && !settled.initiatorAborted) {
+          const { initiatorAborted: _, ...response } = settled
+          return response
+        }
+        continue
+      }
+      if (index.pagesFetched >= NODE_INDEX_MAX_PAGES || index.localIds.size >= NODE_INDEX_MAX_NODES) {
+        if (index.nextCursor) index.truncated = true
+        return { ok: true }
+      }
       const cursor = index.nextCursor
       if (index.pagesFetched > 0) {
         if (!cursor) {
@@ -275,41 +316,51 @@ export class FigmaFacade {
           index.exhausted = true
           return { ok: true }
         }
-        index.seenCursors.add(cursor)
       }
-      const found = await this.call('node.find', { allPages: true, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
-      if (!found.ok && found.error?.code === 'not_found') {
-        index.exhausted = true
-        return { ok: true }
-      }
-      if (!found.ok) return found
-      const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
-      index.pagesFetched += 1
-      for (const node of batch) {
-        if (typeof node?.id !== 'string') continue
-        if (!index.localIds.has(node.id)) {
-          index.localIds.add(node.id)
-          if (index.nodes.length < NODE_INDEX_MAX_NODES) index.nodes.push(node)
+      const fetchPage = (async () => {
+        try {
+          const found = await this.call('node.find', { allPages: true, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
+          if (!found.ok && found.error?.code === 'not_found') {
+            index.exhausted = true
+            return { ok: true }
+          }
+          if (!found.ok) return { ...found, initiatorAborted: Boolean(context.signal?.aborted) }
+          if (cursor) index.seenCursors.add(cursor)
+          const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
+          index.pagesFetched += 1
+          for (const node of batch) {
+            if (typeof node?.id !== 'string') continue
+            if (!index.localIds.has(node.id)) {
+              index.localIds.add(node.id)
+              if (index.nodes.length < NODE_INDEX_MAX_NODES) index.nodes.push(node)
+            }
+            const spoken = this.speak(node.id, pages)
+            if (!index.figmaToLocal.has(spoken)) index.figmaToLocal.set(spoken, node.id)
+          }
+          const next = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
+          index.nextCursor = next
+          if (!next) {
+            index.exhausted = true
+          } else if (!batch.length) {
+            index.truncated = true
+            index.exhausted = true
+          }
+          return { ok: true }
+        } catch (error) {
+          if (context.signal?.aborted) return { ok: false, initiatorAborted: true, error }
+          throw error
+        } finally {
+          if (index.inFlight === fetchPage) index.inFlight = null
         }
-        const spoken = this.speak(node.id, pages)
-        if (!index.figmaToLocal.has(spoken)) index.figmaToLocal.set(spoken, node.id)
-      }
-      const next = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
-      index.nextCursor = next
-      if (!next) {
-        index.exhausted = true
-        return { ok: true }
-      }
-      if (!batch.length) {
-        index.truncated = true
-        index.exhausted = true
-        return { ok: true }
+      })()
+      index.inFlight = fetchPage
+      const step = await fetchPage
+      if (step && step.ok === false) {
+        if (step.initiatorAborted && step.error instanceof Error) throw step.error
+        const { initiatorAborted: _, ...response } = step
+        return response
       }
     }
-    if (!index.exhausted && index.nextCursor) {
-      index.truncated = true
-    }
-    return { ok: true }
   }
 
   async resolveNode(figmaId, context, identity, { pattern = 'simple', allowLocalId = false } = {}) {
@@ -354,49 +405,51 @@ export class FigmaFacade {
         pagesFetched: 0,
         exhausted: !this.methodNames.has('node.find'),
         truncated: false,
+        inFlight: null,
       }
     }
+    const index = this.nodeIndex
     if (!figmaValid) {
-      if (this.nodeIndex.localIds.has(figmaId)) {
+      if (index.localIds.has(figmaId)) {
         return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
       }
-      if (!this.nodeIndex.exhausted) {
+      if (!index.exhausted) {
         const scanned = await this.advanceNodeIndex(
-          this.nodeIndex, pages.pages, context, resolvedIdentity,
-          () => this.nodeIndex.localIds.has(figmaId),
+          index, pages.pages, context, resolvedIdentity,
+          () => index.localIds.has(figmaId),
         )
         if (!scanned.ok) return scanned
-        if (this.nodeIndex.localIds.has(figmaId)) {
+        if (index.localIds.has(figmaId)) {
           return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: resolvedIdentity }
         }
       }
-      if ((!this.methodNames.has('node.find') || this.nodeIndex.truncated) && this.methodNames.has('node.get')) {
+      if ((!this.methodNames.has('node.find') || index.truncated) && this.methodNames.has('node.get')) {
         const direct = await this.call('node.get', { id: figmaId }, context, resolvedIdentity)
         if (this.directNodePresent(direct, figmaId)) {
           const spoken = this.speak(figmaId, pages.pages)
-          this.nodeIndex.localIds.add(figmaId)
-          if (!this.nodeIndex.figmaToLocal.has(spoken)) this.nodeIndex.figmaToLocal.set(spoken, figmaId)
+          index.localIds.add(figmaId)
+          if (!index.figmaToLocal.has(spoken)) index.figmaToLocal.set(spoken, figmaId)
           return { ok: true, localId: figmaId, figmaId: spoken, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
         }
       }
       return { ok: true, missing: true, figmaId, pages: pages.pages, identity: resolvedIdentity }
     }
-    let localId = this.nodeIndex.figmaToLocal.get(normalized)
+    let localId = index.figmaToLocal.get(normalized)
     if (localId) return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
-    if (!this.nodeIndex.exhausted) {
+    if (!index.exhausted) {
       const scanned = await this.advanceNodeIndex(
-        this.nodeIndex, pages.pages, context, resolvedIdentity,
-        () => this.nodeIndex.figmaToLocal.has(normalized),
+        index, pages.pages, context, resolvedIdentity,
+        () => index.figmaToLocal.has(normalized),
       )
       if (!scanned.ok) return scanned
-      localId = this.nodeIndex.figmaToLocal.get(normalized)
+      localId = index.figmaToLocal.get(normalized)
       if (localId) return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
     }
-    if ((!this.methodNames.has('node.find') || this.nodeIndex.truncated) && this.methodNames.has('node.get')) {
+    if ((!this.methodNames.has('node.find') || index.truncated) && this.methodNames.has('node.get')) {
       const direct = await this.call('node.get', { id: normalized }, context, resolvedIdentity)
       if (this.directNodePresent(direct, normalized)) {
-        this.nodeIndex.localIds.add(normalized)
-        this.nodeIndex.figmaToLocal.set(normalized, normalized)
+        index.localIds.add(normalized)
+        index.figmaToLocal.set(normalized, normalized)
         return { ok: true, localId: normalized, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
       }
     }
@@ -429,15 +482,16 @@ export class FigmaFacade {
     this.assetBaseUrl = this.autoAssetServer.url
   }
 
-  publishAsset(bytes, mimeType, filename) {
+  publishAsset(bytes, mimeType, filename, { protectedIds } = {}) {
     if (this.terminalSignal?.aborted) {
       return { error: 'Backend authorization session ended; export resources expired.', code: 'backend_session_ended' }
     }
     const base = this.assetBase()
     if (!base) return { error: 'Temporary asset URLs are not available on this connection.' }
     let published
-    try { published = this.assets.publish({ bytes, mimeType, filename }) }
+    try { published = this.assets.publish({ bytes, mimeType, filename, protectedIds }) }
     catch (error) { return { error: error?.message || 'The export could not be published', code: error?.code || 'artifact_unavailable' } }
+    if (protectedIds instanceof Set && typeof published?.id === 'string') protectedIds.add(published.id)
     const url = `${base}/assets/${published.id}`
     return { url, expiresAt: new Date(published.expiresAt).toISOString(), curl: curlForAsset(url, { requiresBearer: this.requiresAssetBearer() }) }
   }
@@ -493,11 +547,54 @@ export class FigmaFacade {
     const roots = resolved.kind === 'page'
       ? [{ id: resolved.figmaId, name: pages.pages.find(page => page.id === resolved.localId)?.name ?? '', type: 'canvas' }, ...spoken]
       : spoken
-    const xml = metadataXml(roots)
-    return done('get_metadata', found.identity ?? bound.identity, {
-      scope: resolved.kind === 'page' ? 'page' : 'subtree', fileKey: bound.fileKey, nodeId: resolved.figmaId,
-      xml, nodes: roots, truncated: found.truncated === true, modelText: xml,
+    const scope = resolved.kind === 'page' ? 'page' : 'subtree'
+    const resultIdentity = found.identity ?? bound.identity
+    const buildEnvelope = (subset, { includeNodes = false, truncated = false, nextCursor = null } = {}) => {
+      const xml = metadataXml(subset)
+      return done('get_metadata', resultIdentity, {
+        scope, fileKey: bound.fileKey, nodeId: resolved.figmaId,
+        xml,
+        ...(includeNodes ? { nodes: subset } : { nodesOmitted: true }),
+        nodeCount: subset.length,
+        truncated,
+        ...(truncated && nextCursor ? { nextCursor } : {}),
+        modelText: xml,
+      })
+    }
+    const baseTruncated = found.truncated === true
+    const baseNextCursor = baseTruncated ? (found.nextCursor ?? null) : null
+    let includedRoots = roots
+    let budgetTruncated = false
+    let envelope = buildEnvelope(includedRoots, {
+      includeNodes: false,
+      truncated: baseTruncated,
+      nextCursor: baseNextCursor,
     })
+    if (includedRoots.length > 1 && estimateMcpToolResponseBytes(envelope) > METADATA_RESPONSE_BUDGET) {
+      let lo = 1
+      let hi = includedRoots.length
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2)
+        const candidate = buildEnvelope(roots.slice(0, mid), { includeNodes: false, truncated: true })
+        if (estimateMcpToolResponseBytes(candidate) <= METADATA_RESPONSE_BUDGET) lo = mid
+        else hi = mid - 1
+      }
+      while (lo > 1 && estimateMcpToolResponseBytes(buildEnvelope(roots.slice(0, lo), { includeNodes: false, truncated: true })) > METADATA_RESPONSE_BUDGET) {
+        lo -= 1
+      }
+      includedRoots = roots.slice(0, lo)
+      budgetTruncated = true
+      envelope = buildEnvelope(includedRoots, { includeNodes: false, truncated: true })
+    }
+    if (!budgetTruncated && includedRoots.length <= METADATA_NODES_INLINE_LIMIT) {
+      const withNodes = buildEnvelope(includedRoots, {
+        includeNodes: true,
+        truncated: baseTruncated,
+        nextCursor: baseNextCursor,
+      })
+      if (estimateMcpToolResponseBytes(withNodes) <= METADATA_RESPONSE_BUDGET) return withNodes
+    }
+    return envelope
   }
 
   async selection(args, context) {
@@ -919,10 +1016,23 @@ export class FigmaFacade {
       targets.push(resolved)
     }
     await this.ensureAssetBase()
+    const storeMaxBytes = Number.isSafeInteger(this.assets?.maxBytes) && this.assets.maxBytes > 0
+      ? this.assets.maxBytes
+      : ASSET_BATCH_BYTES
+    const storeMaxEntries = Number.isSafeInteger(this.assets?.maxEntries) && this.assets.maxEntries > 0
+      ? this.assets.maxEntries
+      : 64
+    const batchBudget = {
+      bytes: 0,
+      entries: 0,
+      maxBytes: Math.min(ASSET_BATCH_BYTES, storeMaxBytes),
+      maxEntries: storeMaxEntries,
+      protectedIds: new Set(),
+    }
     const exports = []
+    let exportsTruncated = false
     const fetchedNodes = []
     const svgRoots = new Set()
-    let exportBytes = 0
     for (const target of targets) {
       context.signal?.throwIfAborted()
       const node = await this.call('node.get', { id: target.localId }, context, bound.identity)
@@ -933,12 +1043,28 @@ export class FigmaFacade {
       const plan = exportPlan(nodeRecord, normalizedArgs)
       const rendered = await this.renderAsset(target, plan, context, bound.identity)
       if (!rendered.ok) return rendered
-      exportBytes += rendered.bytes.length
-      if (exportBytes > ASSET_BATCH_BYTES) return failure('download_assets', 'artifact_unavailable', 'The batch exceeds the export byte budget. Use fewer nodes or a smaller scale.', bound.identity)
+      if (!canFitInAssetBatch(batchBudget, rendered.bytes)) {
+        if (exports.length === 0) {
+          return failure('download_assets', 'artifact_unavailable', 'The batch exceeds the export byte budget. Use fewer nodes or a smaller scale.', bound.identity)
+        }
+        exportsTruncated = true
+        break
+      }
       const extension = plan.format === 'jpg' ? 'jpg' : plan.format
       const mimeType = plan.format === 'svg' ? 'image/svg+xml' : plan.format === 'pdf' ? 'application/pdf' : plan.format === 'jpg' ? 'image/jpeg' : 'image/png'
-      const published = this.publishAsset(rendered.bytes, mimeType, `${target.figmaId.replace(/[^0-9A-Za-z_-]+/g, '-')}.${extension}`)
-      if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+      const published = this.publishAsset(
+        rendered.bytes, mimeType, `${target.figmaId.replace(/[^0-9A-Za-z_-]+/g, '-')}.${extension}`,
+        { protectedIds: batchBudget.protectedIds },
+      )
+      if (published.error) {
+        if (published.code === 'artifact_unavailable' && exports.length > 0) {
+          exportsTruncated = true
+          break
+        }
+        return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+      }
+      batchBudget.bytes += rendered.bytes.length
+      batchBudget.entries += 1
       if (plan.format === 'svg') svgRoots.add(target.localId)
       exports.push({
         nodeId: target.figmaId, format: plan.format, scale: plan.scale, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
@@ -959,9 +1085,22 @@ export class FigmaFacade {
       for (const [index, asset] of assets.entries()) {
         if (typeof asset?.base64 !== 'string' || typeof asset.mimeType !== 'string') continue
         const bytes = Buffer.from(asset.base64, 'base64')
+        if (!bytes.length) continue
+        if (!canFitInAssetBatch(batchBudget, bytes)) {
+          rawImagesTruncated = true
+          break
+        }
         const extension = asset.mimeType === 'image/jpeg' ? 'jpg' : asset.mimeType === 'image/webp' ? 'webp' : asset.mimeType === 'image/gif' ? 'gif' : 'png'
-        const published = this.publishAsset(bytes, asset.mimeType, `raw-${index + 1}.${extension}`)
-        if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+        const published = this.publishAsset(bytes, asset.mimeType, `raw-${index + 1}.${extension}`, { protectedIds: batchBudget.protectedIds })
+        if (published.error) {
+          if (published.code === 'artifact_unavailable') {
+            rawImagesTruncated = true
+            break
+          }
+          return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+        }
+        batchBudget.bytes += bytes.length
+        batchBudget.entries += 1
         rawImages.push({
           nodeId: this.speak(asset.nodeId, targets[0].pages), url: published.url, expiresAt: published.expiresAt, curl: published.curl,
           mimeType: asset.mimeType, format: RAW_IMAGE_FORMAT[asset.mimeType] ?? 'original',
@@ -979,18 +1118,32 @@ export class FigmaFacade {
       rawImagesTruncated = inlineFills.length > FIGMA_ASSET_LIMIT
       for (const [index, fill] of inlineFills.slice(0, FIGMA_ASSET_LIMIT).entries()) {
         const bytes = Buffer.from(fill.base64, 'base64')
+        if (!bytes.length) continue
+        if (!canFitInAssetBatch(batchBudget, bytes)) {
+          rawImagesTruncated = true
+          break
+        }
         const extension = fill.mimeType === 'image/jpeg' ? 'jpg' : fill.mimeType === 'image/webp' ? 'webp' : fill.mimeType === 'image/gif' ? 'gif' : 'png'
-        const published = this.publishAsset(bytes, fill.mimeType, `raw-${index + 1}.${extension}`)
-        if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+        const published = this.publishAsset(bytes, fill.mimeType, `raw-${index + 1}.${extension}`, { protectedIds: batchBudget.protectedIds })
+        if (published.error) {
+          if (published.code === 'artifact_unavailable') {
+            rawImagesTruncated = true
+            break
+          }
+          return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+        }
+        batchBudget.bytes += bytes.length
+        batchBudget.entries += 1
         rawImages.push({
           nodeId: fill.nodeId, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
           mimeType: fill.mimeType, format: RAW_IMAGE_FORMAT[fill.mimeType] ?? 'original',
         })
       }
     }
-    const vectors = await this.vectorAssetUrls(targets, svgRoots, context, bound.identity, exportBytes)
+    const vectors = await this.vectorAssetUrls(targets, svgRoots, context, bound.identity, batchBudget)
     if (!vectors.ok) return vectors
     const { svgAssets, svgAssetsTruncated, svgAssetsStatus } = vectors
+    const truncated = exportsTruncated || rawImagesTruncated || svgAssetsTruncated
     const lines = [
       ...exports.map(item => `${item.nodeId} ${item.format} ${item.url}`),
       ...rawImages.map(item => `raw ${item.nodeId} ${item.format} ${item.url}`),
@@ -999,6 +1152,8 @@ export class FigmaFacade {
     return done('download_assets', bound.identity, {
       fileKey: bound.fileKey, temporaryUrls: true, exports, rawImages, rawImagesTruncated,
       svgAssets, svgAssetsTruncated, svgAssetsStatus, svgAssetRule: 'futureox-vector-subtree',
+      truncated,
+      ...(exportsTruncated ? { exportsTruncated: true } : {}),
       modelText: `${lines.join('\n')}${lines.length ? '\n' : ''}${exports[0]?.curl ?? ''}`.trim(),
     })
   }
@@ -1016,9 +1171,9 @@ export class FigmaFacade {
   }
 
   /** SVG URLs for the local vector subtree. A rejected exporter scope is omitted.
-   * Running out of the attempt cap, the 20-asset cap, or the byte budget sets
-   * svgAssetsTruncated and keeps the renders and raw images already published. */
-  async vectorAssetUrls(targets, svgRoots, context, identity, exportBytes) {
+   * Running out of the attempt cap, the 20-asset cap, or the shared batch byte/entry budget
+   * sets svgAssetsTruncated and keeps the renders and raw images already published. */
+  async vectorAssetUrls(targets, svgRoots, context, identity, batchBudget) {
     if (!this.methodNames.has('vector.export') || !this.methodNames.has('node.find'))
       return { ok: true, svgAssets: [], svgAssetsTruncated: false, svgAssetsStatus: 'method_unavailable' }
     const selected = []
@@ -1046,6 +1201,10 @@ export class FigmaFacade {
         svgAssetsTruncated = true
         break
       }
+      if (batchBudget.entries >= batchBudget.maxEntries || batchBudget.bytes >= batchBudget.maxBytes) {
+        svgAssetsTruncated = true
+        break
+      }
       attempts += 1
       context.signal?.throwIfAborted()
       const rendered = await this.renderAsset(
@@ -1058,17 +1217,21 @@ export class FigmaFacade {
         continue
       }
       if (!rendered.bytes?.length) continue
-      exportBytes += rendered.bytes.length
-      if (exportBytes > ASSET_BATCH_BYTES) {
+      if (!canFitInAssetBatch(batchBudget, rendered.bytes)) {
         svgAssetsTruncated = true
         break
       }
       const spoken = this.speak(item.node.id, item.pages)
-      const published = this.publishAsset(rendered.bytes, 'image/svg+xml', `${spoken.replace(/[^0-9A-Za-z_-]+/g, '-')}.svg`)
+      const published = this.publishAsset(
+        rendered.bytes, 'image/svg+xml', `${spoken.replace(/[^0-9A-Za-z_-]+/g, '-')}.svg`,
+        { protectedIds: batchBudget.protectedIds },
+      )
       if (published.error) {
         svgAssetsTruncated = true
         break
       }
+      batchBudget.bytes += rendered.bytes.length
+      batchBudget.entries += 1
       svgAssets.push({
         nodeId: spoken, format: 'svg', scale: 1, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
         ...(typeof item.node.name === 'string' && item.node.name ? { name: item.node.name } : {}),

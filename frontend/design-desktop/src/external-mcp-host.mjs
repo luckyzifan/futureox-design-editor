@@ -29,6 +29,10 @@ const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const MAX_IMPORT_SERVERS = 64
 const MAX_ENV_ENTRIES = 64
 const MAX_HEADER_ENTRIES = 64
+const MAX_TOOL_LIST_PAGES = 32
+const MAX_EXTERNAL_TOOLS = 1024
+export const DEFAULT_MCP_PROTOCOL_VERSION = '2025-11-25'
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze(new Set(['2025-11-25', '2025-06-18', '2025-03-26']))
 const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo|eval|system|grant|revoke)(?:$|[_-])/i
 const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
 // Loader, runtime, and PATH/shell override keys must never be injected by external MCP configs.
@@ -79,7 +83,16 @@ export function isBlockedMcpIp(rawIp, { allowLoopback = false } = {}) {
   return true
 }
 
-function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false } = {}) {
+function isExplicitLoopbackHost(hostname) {
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1'
+}
+
+function isExplicitLoopbackIp(rawIp) {
+  const ip = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0]
+  return ip === '127.0.0.1' || ip === '::1'
+}
+
+function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false, allowExplicitLoopback = false } = {}) {
   const urlStr = String(rawUrl || '').trim()
   if (!/^https?:\/\//i.test(urlStr) || urlStr.length > 512) {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
@@ -97,9 +110,10 @@ function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false } = {}) {
   if (!hostname) {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
   }
+  const explicitLoopback = allowExplicitLoopback && isExplicitLoopbackHost(hostname)
   const isLoopbackName = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'ip6-localhost' || hostname === 'ip6-loopback'
   if (isLoopbackName) {
-    if (!allowLoopback) {
+    if (!allowLoopback && !explicitLoopback) {
       throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问本机回环地址`), { code: 'MCP_SSRF' })
     }
     return parsed
@@ -109,7 +123,7 @@ function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false } = {}) {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问内网或元数据地址`), { code: 'MCP_SSRF' })
   }
   if (isIP(hostname.split('%')[0])) {
-    if (isBlockedMcpIp(hostname, { allowLoopback })) {
+    if (isBlockedMcpIp(hostname, { allowLoopback: allowLoopback || explicitLoopback })) {
       throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问私网、回环或元数据地址`), { code: 'MCP_SSRF' })
     }
   }
@@ -146,7 +160,7 @@ export function inferToolDanger(tool) {
 }
 
 /** Normalizes a server entry from either UI form or pasted `{ mcpServers: ... }` JSON. */
-export function normalizeServerEntry(name, raw, { imported = false, allowLoopback = false } = {}) {
+export function normalizeServerEntry(name, raw, { imported = false, allowLoopback = false, allowExplicitLoopback = false } = {}) {
   const cleanName = String(name || '').trim()
   if (!NAME_RE.test(cleanName)) {
     throw Object.assign(new Error(`MCP 服务器名称不合法（仅允许字母、数字、._-，最长 64 字符）：${cleanName}`), { code: 'MCP_INVALID' })
@@ -166,7 +180,7 @@ export function normalizeServerEntry(name, raw, { imported = false, allowLoopbac
 
   if (transport === 'http') {
     const url = String(raw.url || '').trim()
-    validateHttpMcpUrl(url, cleanName, { allowLoopback })
+    validateHttpMcpUrl(url, cleanName, { allowLoopback, allowExplicitLoopback })
     const headers = {}
     if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
       let headerCount = 0
@@ -208,7 +222,7 @@ export function normalizeServerEntry(name, raw, { imported = false, allowLoopbac
 }
 
 /** Parses pasted Claude Desktop / Cursor / Nomi `mcp.json` text into normalized entries. */
-export function parseMcpJsonImport(rawText, { allowLoopback = false } = {}) {
+export function parseMcpJsonImport(rawText, { allowLoopback = false, allowExplicitLoopback = false } = {}) {
   let parsed
   try {
     parsed = JSON.parse(String(rawText || ''))
@@ -224,7 +238,7 @@ export function parseMcpJsonImport(rawText, { allowLoopback = false } = {}) {
   if (rawEntries.length > MAX_IMPORT_SERVERS) {
     throw Object.assign(new Error(`单次最多导入 ${MAX_IMPORT_SERVERS} 个 MCP 服务器条目`), { code: 'MCP_JSON' })
   }
-  return rawEntries.map(([name, cfg]) => normalizeServerEntry(name, cfg, { imported: true, allowLoopback }))
+  return rawEntries.map(([name, cfg]) => normalizeServerEntry(name, cfg, { imported: true, allowLoopback, allowExplicitLoopback }))
 }
 
 function redactServer(entry, runtime) {
@@ -347,6 +361,40 @@ export const MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024
 // external HTTP MCP server cannot exhaust main-process memory.
 export const MAX_HTTP_RESPONSE_BYTES = MAX_STDOUT_LINE_BYTES
 
+function negotiateProtocolVersion(initRes, serverName) {
+  const negotiated = typeof initRes?.protocolVersion === 'string' ? initRes.protocolVersion.trim() : ''
+  if (!negotiated || !SUPPORTED_MCP_PROTOCOL_VERSIONS.has(negotiated)) {
+    throw Object.assign(
+      new Error(`MCP 服务器 ${serverName} 返回了不受支持的协议版本：${negotiated || '(empty)'}`),
+      { code: 'MCP_PROTOCOL_VERSION' },
+    )
+  }
+  return negotiated
+}
+
+async function fetchAllTools(rpc) {
+  const tools = []
+  const seenNames = new Set()
+  const seenCursors = new Set()
+  let cursor
+  for (let page = 0; page < MAX_TOOL_LIST_PAGES; page += 1) {
+    const listed = await rpc('tools/list', cursor ? { cursor } : {}, 12_000)
+    const batch = Array.isArray(listed?.tools) ? listed.tools : []
+    for (const tool of batch) {
+      if (!tool || typeof tool !== 'object' || typeof tool.name !== 'string' || !tool.name) continue
+      if (seenNames.has(tool.name)) continue
+      seenNames.add(tool.name)
+      tools.push(tool)
+      if (tools.length >= MAX_EXTERNAL_TOOLS) return tools
+    }
+    const nextCursor = typeof listed?.nextCursor === 'string' && listed.nextCursor.length > 0 ? listed.nextCursor : ''
+    if (!nextCursor || seenCursors.has(nextCursor)) break
+    seenCursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return tools
+}
+
 function createStdioClient(entry, baseEnv = process.env, platform = process.platform, onFatal = null) {
   let proc = null
   let nextId = 1
@@ -357,6 +405,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
   const pending = new Map()
   let closed = false
   let disposed = false
+  let protocolVersion = ''
 
   function rejectAll(err) {
     for (const { reject, timer } of pending.values()) {
@@ -499,14 +548,17 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
         if (!disposed) onFatal?.(fatal)
       })
 
-      await rpc('initialize', {
-        protocolVersion: '2025-03-26',
+      const initRes = await rpc('initialize', {
+        protocolVersion: DEFAULT_MCP_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: { name: 'futureox-design-agent', version: '1.0.0' },
       }, 12_000)
+      protocolVersion = negotiateProtocolVersion(initRes, entry.name)
       try { sendRaw({ jsonrpc: '2.0', method: 'notifications/initialized' }) } catch {}
-      const listed = await rpc('tools/list', {}, 12_000)
-      return Array.isArray(listed?.tools) ? listed.tools : []
+      return fetchAllTools(rpc)
+    },
+    getProtocolVersion() {
+      return protocolVersion
     },
     async callTool(toolName, args) {
       return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
@@ -514,6 +566,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     dispose() {
       disposed = true
       closed = true
+      protocolVersion = ''
       rejectAll(new Error('MCP 连接已关闭'))
       stopProcess()
     },
@@ -561,19 +614,40 @@ async function readBoundedResponseText(response, maxBytes, serverName) {
   return null
 }
 
-function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes = MAX_HTTP_RESPONSE_BYTES, { allowLoopback = false, lookupImpl } = {}) {
+function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes = MAX_HTTP_RESPONSE_BYTES, { allowLoopback = false, allowExplicitLoopback = false, lookupImpl } = {}) {
   let nextId = 1
   let sessionId = ''
+  let protocolVersion = ''
+
+  function buildHeaders() {
+    const headers = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    }
+    for (const [k, v] of Object.entries(entry.headers || {})) {
+      const lower = k.toLowerCase()
+      if (lower === 'mcp-session-id' || lower === 'mcp-protocol-version') continue
+      headers[k] = v
+    }
+    if (sessionId) headers['mcp-session-id'] = sessionId
+    if (protocolVersion) headers['MCP-Protocol-Version'] = protocolVersion
+    return headers
+  }
 
   async function ensureSafeTarget() {
-    const parsed = validateHttpMcpUrl(entry.url, entry.name, { allowLoopback })
+    const parsed = validateHttpMcpUrl(entry.url, entry.name, { allowLoopback, allowExplicitLoopback })
     const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    const allowLookupLoopback = allowLoopback || (allowExplicitLoopback && isExplicitLoopbackHost(hostname))
     const shouldLookup = typeof lookupImpl === 'function' || (fetchImpl === globalThis.fetch && !isIP(hostname.split('%')[0]))
     if (shouldLookup) {
       const resolve = typeof lookupImpl === 'function' ? lookupImpl : systemLookup
       const records = await resolve(hostname, { all: true })
       if (!Array.isArray(records) || records.length === 0 ||
-          records.some(rec => isBlockedMcpIp(rec?.address, { allowLoopback }))) {
+          records.some(rec => isBlockedMcpIp(rec?.address, { allowLoopback: allowLookupLoopback }))) {
+        throw Object.assign(new Error(`MCP HTTP 服务器 ${entry.name} 解析到受限网络地址`), { code: 'MCP_SSRF' })
+      }
+      if (allowExplicitLoopback && !allowLoopback && hostname === 'localhost' &&
+          records.some(rec => !isExplicitLoopbackIp(rec?.address))) {
         throw Object.assign(new Error(`MCP HTTP 服务器 ${entry.name} 解析到受限网络地址`), { code: 'MCP_SSRF' })
       }
     }
@@ -584,12 +658,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), timeoutMs)
     try {
-      const headers = {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        ...(entry.headers || {}),
-      }
-      if (sessionId) headers['mcp-session-id'] = sessionId
+      const headers = buildHeaders()
       const response = await fetchImpl(entry.url, {
         method: 'POST',
         headers,
@@ -611,12 +680,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), timeoutMs)
     try {
-      const headers = {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        ...(entry.headers || {}),
-      }
-      if (sessionId) headers['mcp-session-id'] = sessionId
+      const headers = buildHeaders()
       const response = await fetchImpl(entry.url, {
         method: 'POST',
         headers,
@@ -668,30 +732,39 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
 
   return {
     async connect() {
-      await rpc('initialize', {
-        protocolVersion: '2025-03-26',
+      sessionId = ''
+      protocolVersion = ''
+      const initRes = await rpc('initialize', {
+        protocolVersion: DEFAULT_MCP_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: { name: 'futureox-design-agent', version: '1.0.0' },
       }, 12_000)
+      protocolVersion = negotiateProtocolVersion(initRes, entry.name)
       try { await notify('notifications/initialized') } catch {}
-      const listed = await rpc('tools/list', {}, 12_000)
-      return Array.isArray(listed?.tools) ? listed.tools : []
+      return fetchAllTools(rpc)
+    },
+    getProtocolVersion() {
+      return protocolVersion
     },
     async callTool(toolName, args) {
       return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
     },
     dispose() {
       sessionId = ''
+      protocolVersion = ''
     },
   }
 }
 
-export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform, maxHttpResponseBytes = MAX_HTTP_RESPONSE_BYTES, allowLoopback = false, lookupImpl } = {}) {
+export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform, maxHttpResponseBytes = MAX_HTTP_RESPONSE_BYTES, allowLoopback = false, allowExplicitLoopback = false, lookupImpl } = {}) {
   const filePath = () => typeof storePath === 'function' ? storePath() : storePath
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
   let serversCache = null
   let lastBackedUpCorruptRaw = null
+  let autoConnectPromise = null
+  let disposed = false
+  const urlPolicy = { allowLoopback, allowExplicitLoopback }
 
   async function quarantineCorruptConfig(file, raw) {
     if (lastBackedUpCorruptRaw === raw) return
@@ -728,7 +801,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       }
       const bag = parsed.mcpServers ?? {}
       for (const [name, cfg] of Object.entries(bag)) {
-        try { map.set(name, normalizeServerEntry(name, cfg, { allowLoopback })) } catch {}
+        try { map.set(name, normalizeServerEntry(name, cfg, urlPolicy)) } catch {}
       }
     }
     lastBackedUpCorruptRaw = null
@@ -760,7 +833,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     }
   }
 
-  return {
+  const host = {
     async list() {
       try {
         const map = await loadConfig()
@@ -774,7 +847,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     async upsert(value) {
       try {
         const map = await loadConfig()
-        const entry = normalizeServerEntry(value?.name, value, { allowLoopback })
+        const entry = normalizeServerEntry(value?.name, value, urlPolicy)
         // Preserve existing secrets if caller left headers/env omitted when updating metadata
         const prev = map.get(entry.name)
         if (prev && entry.transport === prev.transport) {
@@ -798,7 +871,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
 
     async importJson(value) {
       try {
-        const entries = parseMcpJsonImport(value?.json ?? value, { allowLoopback })
+        const entries = parseMcpJsonImport(value?.json ?? value, urlPolicy)
         const map = await loadConfig()
         const nextMap = new Map(map)
         for (const entry of entries) {
@@ -868,7 +941,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         }
         disconnectOne(name)
         const client = entry.transport === 'http'
-          ? createHttpClient(entry, fetchImpl, maxHttpResponseBytes, { allowLoopback, lookupImpl })
+          ? createHttpClient(entry, fetchImpl, maxHttpResponseBytes, { ...urlPolicy, lookupImpl })
           : createStdioClient(entry, env, platform, err => {
             // Nothing awaits an already connected client, so a failure on its
             // stdout has to move the runtime to `error` from here.
@@ -897,11 +970,55 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
             rt.error = String(err?.message || '连接失败')
           }
           try { client.dispose() } catch {}
-          return fail(err, 'MCP_CONNECT')
+          const code = typeof err?.code === 'string' && err.code.startsWith('MCP_') ? err.code : 'MCP_CONNECT'
+          return fail(err, code)
         }
       } catch (err) {
         return fail(err)
       }
+    },
+
+    async autoConnectSaved({ concurrency = 3 } = {}) {
+      if (disposed) return { status: 'ok', attempted: [], connected: [], failed: [] }
+      if (autoConnectPromise) return autoConnectPromise
+      const maxConcurrency = Number.isSafeInteger(concurrency) && concurrency >= 1 ? Math.min(concurrency, 8) : 3
+      const run = (async () => {
+        try {
+          const map = await loadConfig()
+          const targets = [...map.values()].filter(entry => {
+            if (entry.enabled === false || !entry.autoConnect) return false
+            const rt = runtimes.get(entry.name)
+            return !rt || (!rt.connected && rt.status !== 'connecting')
+          })
+          const attempted = []
+          const connected = []
+          const failed = []
+          if (!targets.length) return { status: 'ok', attempted, connected, failed }
+          let cursor = 0
+          const worker = async () => {
+            while (cursor < targets.length && !disposed) {
+              const entry = targets[cursor++]
+              if (!entry) break
+              const current = serversCache?.get(entry.name)
+              if (!current || current.enabled === false || !current.autoConnect) continue
+              const rt = runtimes.get(entry.name)
+              if (rt?.connected || rt?.status === 'connecting') continue
+              attempted.push(entry.name)
+              const res = await host.connect({ name: entry.name })
+              if (res.status === 'ok') connected.push(entry.name)
+              else failed.push({ name: entry.name, code: res.code, message: res.message })
+            }
+          }
+          await Promise.all(Array.from({ length: Math.min(maxConcurrency, targets.length) }, () => worker()))
+          return { status: 'ok', attempted, connected, failed }
+        } catch (err) {
+          return fail(err)
+        } finally {
+          if (autoConnectPromise === run) autoConnectPromise = null
+        }
+      })()
+      autoConnectPromise = run
+      return run
     },
 
     async disconnect(value) {
@@ -931,7 +1048,9 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     },
 
     dispose() {
+      disposed = true
       for (const name of [...runtimes.keys()]) disconnectOne(name)
     },
   }
+  return host
 }

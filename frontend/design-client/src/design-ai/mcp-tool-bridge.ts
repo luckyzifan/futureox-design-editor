@@ -1020,7 +1020,19 @@ export class DesignMcpBridge {
         })
         if (res.status !== 'ok') {
           const msg = res.status === 'error' ? res.message : '外部 MCP 调用失败'
-          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg, tainted: true }
+          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg, tainted: true, mutated: false }
+        }
+        const toolResult = res.result as Record<string, unknown> | null | undefined
+        if (toolResult && typeof toolResult === 'object' && toolResult.isError === true) {
+          const msg = extractExternalMcpError(toolResult)
+          return {
+            ok: false,
+            error: msg,
+            data: res.result,
+            tainted: true,
+            mutated: false,
+            output: JSON.stringify({ ok: false, error: msg, result: res.result }).slice(0, 14_000),
+          }
         }
         return {
           ok: true,
@@ -1181,6 +1193,29 @@ export class DesignMcpBridge {
       return imageError('DESIGN_AI_IMPORT', error instanceof Error ? error.message : '图片结果未能写入画布。')
     }
   }
+}
+
+function extractExternalMcpError(result: unknown): string {
+  if (result && typeof result === 'object') {
+    const rec = result as Record<string, unknown>
+    if (Array.isArray(rec.content)) {
+      const texts = rec.content
+        .map(item => {
+          if (!item || typeof item !== 'object') return ''
+          const block = item as Record<string, unknown>
+          return block.type === 'text' && typeof block.text === 'string' ? block.text.trim() : ''
+        })
+        .filter(Boolean)
+      if (texts.length > 0) return texts.join('\n').slice(0, 2000)
+    }
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error.trim().slice(0, 2000)
+    if (rec.error && typeof rec.error === 'object' && typeof (rec.error as Record<string, unknown>).message === 'string') {
+      const msg = ((rec.error as Record<string, unknown>).message as string).trim()
+      if (msg) return msg.slice(0, 2000)
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim().slice(0, 2000)
+  }
+  return '外部 MCP 工具返回错误 (isError=true)'
 }
 
 function extractNodeIds(value: unknown, depth = 0): string[] {
