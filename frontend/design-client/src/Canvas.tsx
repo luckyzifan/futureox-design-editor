@@ -1582,6 +1582,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
+  const consumedFitSession = useRef(-1)
   const lastOpenedSession = useRef(
     (openingSource || nativeSource || editor.initialFitSession === editor.sessionGeneration ||
       (fitInitialSession !== undefined && fitInitialSession === editor.sessionGeneration)) &&
@@ -1593,22 +1594,28 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
     if (renderPaused) return
-    const requested = editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session)
+    // The Home session prop can outlive this Canvas while a blank document gets
+    // its first root. Consume it once so the first shape never triggers a fit.
+    const requested = (editor.initialFitSession === session || (fitInitialSession !== undefined && fitInitialSession === session)) &&
+      consumedFitSession.current !== session
     if (lastOpenedSession.current === session && !requested) return
     if (editor.preservedViewSession === session) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
     const currentView = editor.state.view
     if (!(currentView.x === 40 && currentView.y === 40 && currentView.zoom === 1)) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
     const roots = entries.filter((entry) => entry.depth === 0)
     if (!roots.length) {
       editor.initialFitSession = -1
+      consumedFitSession.current = session
       lastOpenedSession.current = session
       return
     }
@@ -1616,6 +1623,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const height = host.current?.clientHeight || size.height
     if (width <= 0 || height <= 0) return
     editor.initialFitSession = -1
+    consumedFitSession.current = session
     lastOpenedSession.current = session
     const box = unionBounds(roots.map((entry) => entry.bounds))
     editor.set({
@@ -1623,7 +1631,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         ? fitSelectedBounds(box, { width, height }, 'sketch')
         : fitBounds(box, { width, height }, { maxZoom: 1 }),
     })
-  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused])
+  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused, fitInitialSession])
   const reveal = useSyncExternalStore(editor.subscribeReveal, editor.revealSnapshot)
   useLayoutEffect(() => {
     if (!reveal) return

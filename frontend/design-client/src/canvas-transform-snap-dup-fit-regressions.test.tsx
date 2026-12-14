@@ -792,6 +792,26 @@ function buildSketchImportDoc(): DesignDocument {
   return doc
 }
 
+test('#3008 a blank editor consumes the initial-fit request before its first layer', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  editor.load(blank('Untitled'))
+  const session = editor.sessionGeneration
+  await act(async () => {
+    root.render(<Canvas editor={editor} fitInitialSession={session} />)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+  const rect = node('rectangle', 90, 110, 200, 150)
+  await act(async () => {
+    editor.change('创建矩形', document => {
+      document.nodes[rect.id] = rect
+      document.pages[0].children.push(rect.id)
+    }, [rect.id])
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+})
+
 test('#2793 Sketch import fits and centers content on first mount (~191%), preserves coords, manual zoom, reopen, and preserved viewport', async () => {
   // 1280×660 Sketch window minus 240pt Layers and 256pt Inspector leaves a 784×660 canvas viewport.
   viewportWidth = 784

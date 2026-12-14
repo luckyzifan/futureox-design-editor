@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { blank, node, uid, validateDocument } from './model'
 import { primitivePoints } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationGhostWorldTransform, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, retainHeldCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
 
 const anchor = { x: 10.25, y: -9.75 }
@@ -192,7 +193,12 @@ test('rectangle, ellipse, polygon and frame stay armed; text and select do not',
 })
 
 test('polygon creation defaults to three vertices and arrow changes are bounded', () => {
+  interfacePreference.set({ uiMode: 'figma' })
   expect(createShapeSeed('polygon').points).toBe(3)
+  interfacePreference.set({ uiMode: 'sketch' })
+  expect(createShapeSeed('polygon').points).toBe(5)
+  expect(createShapeSeed('polygon', uid(), 3).points).toBe(3)
+  interfacePreference.set({ uiMode: 'figma' })
   expect(createShapeSeed('star').points).toBe(5)
   expect(createShapeSeed('star').innerRadius).toBeCloseTo(0.38196601125, 10)
   for (const kind of ['polygon', 'star'] as const) {
