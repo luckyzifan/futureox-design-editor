@@ -1072,6 +1072,92 @@ fieldset.dialog-card > legend + * {
   gap: 8px;
 }
 
+/* Portaled image sheets (Reduce File Size / Reduce Image Size, Remove Background).
+   .modal-card is their shared card surface: without a shell these dialogs rendered
+   as unstyled text over the blurred backdrop and their checklist collapsed (#3045). */
+.modal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  padding: 18px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 12px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.14));
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.modal-card > h3 {
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.modal-card > p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--workspace-muted, #666666);
+}
+
+.modal-card > progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--workspace-accent, #0d99ff);
+}
+
+.modal-card > .modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding-top: 2px;
+}
+
+/* One row per reduced image: name, size change, savings. */
+.modal-card .sketch-reduce-size-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.modal-card .sketch-reduce-size-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  font-size: 11px;
+}
+
+.modal-card .sketch-reduce-size-list > li > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-card .sketch-reduce-size-list > li > span:not(:first-child) {
+  color: var(--workspace-muted, #666666);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Automation / MCP modal layout */
 .remote-modal.automation-dialog {
   width: min(680px, calc(100vw - 32px));
