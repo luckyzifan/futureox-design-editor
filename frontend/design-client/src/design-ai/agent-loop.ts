@@ -311,8 +311,14 @@ async function runSingleStreamStep(
     reasoning: '',
     toolCalls: [],
   }
+  const cancelled = () => {
+    outcome.ok = false
+    outcome.error = { code: 'cancelled', message: '已停止生成。' }
+    return outcome
+  }
 
   const handleEvent = (ev: Record<string, unknown>) => {
+    if (signal.aborted) return
     const type = String(ev.type || '')
     if (type === 'meta') {
       outcome.provider = String(ev.provider || '')
@@ -373,23 +379,36 @@ async function runSingleStreamStep(
   }
 
   // Electron desktop IPC streaming path
-  if (desktop?.designAgent?.stream && desktop.designAgent.onStreamEvent) {
+  const agent = desktop?.designAgent
+  if (agent?.stream && agent.onStreamEvent) {
+    if (signal.aborted) return cancelled()
     const streamId = `st-${crypto.randomUUID()}`
-    const unsubscribe = desktop.designAgent.onStreamEvent(msg => {
+    const unsubscribe = agent.onStreamEvent(msg => {
       if (msg.streamId === streamId) handleEvent(msg.event)
     })
+    let stop!: () => void
+    const stopped = new Promise<void>(resolve => { stop = resolve })
     const onAbort = () => {
-      void desktop.designAgent?.abortStream?.({ streamId })
+      // Closing this turn must not wait for the provider, or for its abort IPC
+      // to respond. The host still receives a cancellation for this stream.
+      stop()
+      void Promise.resolve().then(() => agent.abortStream?.({ streamId })).catch(() => {})
     }
     signal.addEventListener('abort', onAbort, { once: true })
     try {
-      const result = await desktop.designAgent.stream({ ...payload, streamId })
-      if (result.status !== 'ok' && !outcome.error) {
-        outcome.error = {
+      if (signal.aborted) return cancelled()
+      const result = await Promise.race([agent.stream({ ...payload, streamId }), stopped])
+      if (!result || signal.aborted) return cancelled()
+      if (result.status !== 'ok') {
+        outcome.ok = false
+        outcome.error ??= {
           code: result.status === 'error' ? result.code : 'cancelled',
           message: result.status === 'error' ? result.message : '已停止生成。',
         }
       }
+    } catch (error) {
+      if (signal.aborted) return cancelled()
+      throw error
     } finally {
       signal.removeEventListener('abort', onAbort)
       unsubscribe()
@@ -570,7 +589,10 @@ export async function runStreamingAgentTurn(opts: {
       }
     }
 
-    if (!stepResult.ok && stepResult.error) {
+    if (!stepResult.ok) {
+      const error = stepResult.error ?? {
+        code: 'stream_incomplete', message: '模型连接在响应结束前中断，请重试。',
+      }
       return {
         ok: false,
         text: combinedText + stepResult.text,
@@ -583,8 +605,8 @@ export async function runStreamingAgentTurn(opts: {
         fallbackFrom,
         redactedCount,
         changes: allChanges,
-        cancelled: stepResult.error.code === 'cancelled',
-        error: stepResult.error,
+        cancelled: error.code === 'cancelled',
+        error,
       }
     }
 

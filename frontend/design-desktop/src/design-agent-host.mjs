@@ -664,15 +664,18 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       const payload = value && typeof value === 'object' ? { ...value } : {}
       delete payload.streamId
       const controller = new AbortController()
+      const { signal } = controller
       activeStreams.set(streamId, controller)
       try {
         const url = `${await ensure()}/v1/chat/stream`
+        signal.throwIfAborted()
         const response = await fetchImpl(url, {
           method: 'POST',
           headers: authHeaders({ 'content-type': 'application/json', accept: 'text/event-stream' }),
           body: JSON.stringify(payload),
-          signal: controller.signal,
+          signal,
         })
+        signal.throwIfAborted()
         if (!response.ok) {
           const errRaw = await readBoundedText(response, MAX_STREAM_ERROR_BYTES).catch(() => '')
           let errBody = {}
@@ -681,6 +684,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         }
         if (!response.body || typeof response.body.getReader !== 'function') {
           const text = await readBoundedText(response, MAX_STREAM_TEXT_BYTES)
+          signal.throwIfAborted()
           emitSseChunk(text, onEvent)
           return { status: 'ok' }
         }
@@ -691,6 +695,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         try {
           while (true) {
             const { done, value: chunk } = await reader.read()
+            signal.throwIfAborted()
             if (done) break
             if (!chunk || chunk.byteLength === 0) continue
             if (carryBytes + chunk.byteLength > MAX_STREAM_CARRY_BYTES) {
@@ -717,13 +722,17 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         }
         return { status: 'ok' }
       } catch (error) {
-        if (controller.signal.aborted) {
-          onEvent?.({ type: 'error', code: 'cancelled', message: '已停止生成。' })
+        if (signal.aborted) {
+          // An aborted request can finish unwinding after a retry owns this ID.
+          const current = activeStreams.get(streamId)
+          if (!current || current === controller) {
+            onEvent?.({ type: 'error', code: 'cancelled', message: '已停止生成。' })
+          }
           return { status: 'ok' }
         }
         return fail(error)
       } finally {
-        activeStreams.delete(streamId)
+        if (activeStreams.get(streamId) === controller) activeStreams.delete(streamId)
         void persistUsageSnapshot()
       }
     },
