@@ -532,6 +532,40 @@ test('#2252: win32 and linux expose in-app Open Recent submenu with safe reopen 
   }
 })
 
+test('Windows recents merge drive and UNC separator variants without changing the path used to reopen', async () => {
+  const drivePath = 'D:/designs/Mockup.FD'
+  const networkPath = '\\\\Studio\\Work\\reviews\\mockup.fd'
+  const fromSystem = ['d:\\DESIGNS\\mockup.fd', '//studio/work/REVIEWS/MOCKUP.FD']
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'fx-recent-path-variants-'))
+  try {
+    const filePath = path.join(dir, 'recents.json')
+    const options = { filePath, platform: 'win32', getSystemRecent: () => fromSystem }
+    const store = new RecentDocumentsStore(options)
+    await store.load()
+    store.add(drivePath)
+    store.add(networkPath)
+    await store.flush()
+    const reopened = new RecentDocumentsStore(options)
+    assert.deepEqual(await reopened.load(), [networkPath, drivePath])
+    assert.equal(recentMenuItemLabel(drivePath, reopened.list(), 'win32'), 'Mockup.FD (designs)')
+    assert.equal(recentMenuItemLabel(networkPath, reopened.list(), 'win32'), 'mockup.fd (reviews)')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('recent labels distinguish matching parent names and keep Linux names case-sensitive', async () => {
+  const windows = ['C:\\first\\Designs\\Mockup.FD', 'D:\\second\\designs\\mockup.fd', 'C:\\Mockup.fd']
+  assert.equal(recentMenuItemLabel(windows[0], windows, 'win32'), 'Mockup.FD (C:\\first\\Designs)')
+  assert.equal(recentMenuItemLabel(windows[1], windows, 'win32'), 'mockup.fd (D:\\second\\designs)')
+  assert.equal(recentMenuItemLabel(windows[2], windows, 'win32'), 'Mockup.fd (C:\\)')
+  const linux = ['/first/Mockup.FD', '/second/mockup.fd']
+  const store = new RecentDocumentsStore({ platform: 'linux', getSystemRecent: () => linux })
+  assert.deepEqual(await store.load(), linux)
+  assert.equal(recentMenuItemLabel(linux[0], linux, 'linux'), 'Mockup.FD')
+  assert.equal(recentMenuItemLabel(linux[1], linux, 'linux'), 'mockup.fd')
+})
+
 test('#2253: check-startup-formats reads stable canvas DOM/workspace identity without touching __reactFiber$', async () => {
   const scriptSource = await readFile(new URL('../scripts/check-startup-formats.mjs', import.meta.url), 'utf8')
   const helperSource = await readFile(new URL('../scripts/lib/document-identity.mjs', import.meta.url), 'utf8')

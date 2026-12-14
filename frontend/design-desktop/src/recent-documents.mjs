@@ -10,7 +10,6 @@ export const MAX_RECENT_DOCUMENTS = 10
 const MAX_RECENT_FILE_BYTES = 64 * 1024
 
 function canonicalKey(filePath, platform) {
-  // Compare Windows separator spellings without changing the path we reopen.
   return platform === 'win32' ? filePath.replaceAll('/', '\\').toLowerCase() : filePath
 }
 
@@ -32,11 +31,18 @@ export function sanitizeRecentDocuments(paths, platform = process.platform, limi
 export function recentMenuItemLabel(filePath, allPaths = [], platform = process.platform) {
   const pathApi = platform === 'win32' ? path.win32 : path.posix
   const base = pathApi.basename(filePath)
-  const labelKey = canonicalKey(base, platform)
-  const duplicates = allPaths.filter(entry => canonicalKey(pathApi.basename(entry), platform) === labelKey)
-  if (duplicates.length <= 1) return base
-  const parent = pathApi.basename(pathApi.dirname(filePath))
-  return parent ? `${base} (${parent})` : base
+  const baseKey = canonicalKey(base, platform)
+  const fileKey = canonicalKey(filePath, platform)
+  const duplicates = allPaths.filter(entry =>
+    canonicalKey(pathApi.basename(entry), platform) === baseKey && canonicalKey(entry, platform) !== fileKey)
+  if (!duplicates.length) return base
+
+  const directory = pathApi.dirname(filePath)
+  const parent = pathApi.basename(directory)
+  const parentKey = canonicalKey(parent, platform)
+  const ambiguous = duplicates.some(entry =>
+    canonicalKey(pathApi.basename(pathApi.dirname(entry)), platform) === parentKey)
+  return `${base} (${!parent || ambiguous ? directory : parent})`
 }
 
 export async function readRecentDocuments(filename, platform = process.platform) {
