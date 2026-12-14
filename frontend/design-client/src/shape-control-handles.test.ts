@@ -13,7 +13,7 @@ import {
 
 const full = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
 
-test('a closed ellipse keeps a single sweep point on the right edge', () => {
+test('a closed ellipse keeps a single sweep point inset inside the right radius', () => {
   expect(ellipseArcClosed(undefined)).toBe(true)
   expect(ellipseArcClosed(full)).toBe(true)
   expect(ellipseArcClosed({ sweepAngle: -Math.PI * 2, innerRadius: 0 })).toBe(true)
@@ -21,8 +21,9 @@ test('a closed ellipse keeps a single sweep point on the right edge', () => {
   expect(ellipseArcClosed({ ...full, sweepAngle: Math.PI })).toBe(false)
   const handles = ellipseHandlePoints(160, 100, full, true)
   expect(handles.map(handle => handle.field)).toEqual(['arcSweep'])
-  expect(handles[0].point.x).toBeCloseTo(160, 6)
+  expect(handles[0].point.x).toBeCloseTo(140, 6)
   expect(handles[0].point.y).toBeCloseTo(50, 6)
+  expect(handles[0].point.x).toBeLessThan(160)
   expect(showEllipseHandles(true, false, false)).toBe(false)
   expect(showEllipseHandles(true, true, false)).toBe(true)
   expect(showEllipseHandles(true, false, true)).toBe(true)

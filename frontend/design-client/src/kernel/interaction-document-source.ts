@@ -8,7 +8,7 @@ const sources=new WeakMap<DesignDocument,PoseSource & {readonly immutableBase: b
  * may request derivation from an acknowledged authored document. */
 export function interactionPatchedDocument(document:DesignDocument,patches:Record<string,{transform?:Matrix}>):DesignDocument {
   const immutableBase = immutableDocument(document)
-  const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=16&&entries.every(([id,p])=>
+  const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=64&&entries.every(([id,p])=>
     Object.hasOwn(document.nodes,id)&&Object.keys(p).every(key=>key==='transform')&&p.transform?.length===6&&p.transform.every(Number.isFinite))
   const transforms:Record<string,Matrix>={}
   if (eligible && immutableBase && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') {

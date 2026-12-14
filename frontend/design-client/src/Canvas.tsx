@@ -142,7 +142,8 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, shapeParameterCaption } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, lineEndpointLocalPoints, linePatchAfterEndpointDrag, shapeParameterCaption } from './shape-control-handles'
+import { FreehandWetInkOverlay } from './FreehandWetInkOverlay'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -1084,6 +1085,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const pencilFrame = useRef<number | null>(null)
   const pencilFitTick = useRef(0)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
+  const [heldFreehand, setHeldFreehand] = useState<{ node: DesignNode; session: number; page: string } | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<{ node: DesignNode; document: DesignDocument; session: number; page: string } | null>(null)
   const sketchSizes = useRef<Partial<Record<'frame' | 'graphic' | 'section', { width: number; height: number }>>>({})
@@ -1134,7 +1136,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return seed
   }
-  const drawingPreview = pencilPreview || shapePreview
+  // Active freehand strokes paint through FreehandWetInkOverlay instead of
+  // cloning the full document into renderedDocument on every rAF (#3079).
+  const drawingPreview = shapePreview
+  useLayoutEffect(() => {
+    if (!heldFreehand) return
+    if (heldFreehand.session !== editor.sessionGeneration ||
+        heldFreehand.page !== state.page ||
+        !retainHeldCreation(!!state.doc.nodes[heldFreehand.node.id], presentationScopeMatches && presented?.document === state.doc)) {
+      setHeldFreehand(null)
+    }
+  }, [heldFreehand, editor.sessionGeneration, state.page, state.doc, presentationScopeMatches, presented?.document])
+  const freehandWetInk = pencilPreview || (heldFreehand && state.doc.nodes[heldFreehand.node.id] ? heldFreehand.node : null)
   useLayoutEffect(() => {
     if (!heldCreation) return
     // Forget the ghost synchronously once its committed pixels are on screen
@@ -4589,7 +4602,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || (drag.current?.kind === 'rotate' && !gpuMove.current?.isActive()) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -4664,6 +4677,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.preview({ [d.node.id]: { arc: next.arc } })
           return
         }
+      }
+      if (d.parameter === 'lineEndpoint' && (d.handle === 0 || d.handle === 1)) {
+        const sourceDoc = d.sourceDocument || editor.state.doc
+        const parents = editor.parentMap(sourceDoc)
+        const parentId = parents.get(d.node.id)
+        const parentMatrix = parentId && sourceDoc.nodes[parentId]
+          ? worldMatrix(sourceDoc, parentId, parents)
+          : identity()
+        const snapPixels = editor.state.snapPixels && !e.ctrlKey
+        const patch = linePatchAfterEndpointDrag(d.node, parentMatrix, d.handle, p, e.shiftKey, snapPixels)
+        if (patch) editor.preview({ [d.node.id]: patch })
+        return
       }
       if (d.parameter === 'cornerRadius') {
         editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterScreenDrag(d.node.cornerRadius ?? 0, pointerScreen.y - d.screen.y, d.view.zoom) } }); return
@@ -5151,7 +5176,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
-    if (!d.cropFrame && d.kind === 'move' && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
+    if (!d.cropFrame && (d.kind === 'move' || d.kind === 'rotate') && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
     else clearFallbackMove()
     restoreGpuOverlays()
     if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
@@ -5250,6 +5275,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       try {
         draft.input.append(['nativeEvent' in e ? e.nativeEvent : e], draft.map, true, e.shiftKey)
         const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
+        if (n.opacity > 0) setHeldFreehand({ node: n, session: editor.sessionGeneration, page: editor.state.page })
         cancelPencil(false)
         if (n.opacity > 0) editor.addFreehand(n)
         if (draft.actionToken) actionTrace.finish(draft.actionToken, editor.state.version !== draft.actionRevision ? ActionOutcome.committed : ActionOutcome.unchanged, ActionReason.none)
@@ -5873,6 +5899,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return from ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
   })() : penLocalCursor, PEN_HIT_PX / zoom, penKeys.alt) : null
   const selectionChromeOn = !hideSelection && !hidePanChrome && marqueePreview === null && !!selected.length && !['vector', 'width', 'pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool)
+  const singleLineNode = chromeSelected.length === 1 && state.tool !== 'scale' && !cropFrame
+    ? chromeDocument.nodes[chromeSelected[0].id]
+    : undefined
+  const singleLineLocalEnds = lineEndpointLocalPoints(singleLineNode)
+  const lineWorldEndpoints = singleLineLocalEnds
+    ? [apply(chromeSelected[0].matrix, singleLineLocalEnds[0]), apply(chromeSelected[0].matrix, singleLineLocalEnds[1])] as const
+    : null
+  const startLineEndpointDrag = (e: React.PointerEvent, index: 0 | 1) => {
+    const id = chromeSelected[0]?.id
+    if (!id) return
+    start(e, 'parameter', index, id)
+    if (drag.current?.kind === 'parameter') {
+      drag.current.parameter = 'lineEndpoint'
+      editor.begin('调整直线端点')
+    }
+  }
   const measurementLabels = (overlay.commands.labels ?? []).filter(label => label.kind === 'measurement')
   const keyboardTarget = uiMode === 'figma' && keyboardPlacesTool(state.tool) && size.width > 0 && size.height > 0 &&
     !hidePanChrome && !keyboardMark && !ownedDrag && !textEdit && !editor.interactionActive && !state.busy
@@ -6761,7 +6803,21 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
                   vectorEffect="non-scaling-stroke" shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
-              {zoom <= 16 && showSelectionChrome && <polygon
+              {zoom <= 16 && showSelectionChrome && (lineWorldEndpoints ? <line
+                data-testid="canvas-selection-outline"
+                data-selection-role="object"
+                data-selection-chrome={selectionChromeKind}
+                opacity={documentChromeOpacity}
+                x1={lineWorldEndpoints[0].x}
+                y1={lineWorldEndpoints[0].y}
+                x2={lineWorldEndpoints[1].x}
+                y2={lineWorldEndpoints[1].y}
+                stroke={selectionAccent}
+                strokeWidth={SELECTION_UNION_STROKE_PX}
+                strokeDasharray={selectionDash}
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              /> : <polygon
                 data-testid="canvas-selection-outline"
                 data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
                 data-selection-chrome={selectionChromeKind}
@@ -6776,7 +6832,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 vectorEffect="non-scaling-stroke"
                 shapeRendering="crispEdges"
                 pointerEvents="none"
-              />}
+              />)}
               {zoom <= 16 && showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
                 corners={spatialOutline ?? drawnCorners} zoom={zoom} label={locale === 'en' ? 'Unlock' : '解锁图层'}
                 onUnlock={() => {
@@ -6784,16 +6840,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   void dispatchEditorCommand(editor, 'unlock-selection')
                 }} />}
               <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />
-              {zoom <= 16 && showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
+              {zoom <= 16 && showTransformHandles && lineWorldEndpoints && lineWorldEndpoints.map((pt, index) => (
+                <g key={`line-endpoint-${index}`} opacity={documentChromeOpacity}>
+                  <circle cx={pt.x} cy={pt.y} r={10 / zoom} fill="transparent" pointerEvents="all" style={{ cursor: 'move' }}
+                    onPointerDown={e => { e.stopPropagation(); startLineEndpointDrag(e, index as 0 | 1) }} />
+                  <circle data-testid={`line-endpoint-${index}`} cx={pt.x} cy={pt.y} r={4.5 / zoom}
+                    fill="white" stroke={selectionAccent} strokeWidth={1.25 / zoom} pointerEvents="none" />
+                </g>
+              ))}
+              {zoom <= 16 && showTransformHandles && !lineWorldEndpoints && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
                 stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />)}
-              {zoom <= 16 && showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
+              {zoom <= 16 && showTransformHandles && !lineWorldEndpoints && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
                 <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}
                   points={h.rotatePoints.map(p=>`${p.x},${p.y}`).join(' ')} fill="transparent" pointerEvents="all"
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
-              {zoom <= 16 && showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
+              {zoom <= 16 && showTransformHandles && !lineWorldEndpoints && <SelectionScaleHandles handles={drawnHandles}
                 figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity}
                 accent={selectionDash || chromeComponentSelection ? selectionAccent : undefined}
                 onResize={(event, index) => {
@@ -6910,6 +6974,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           setOrigin={setOrigin}
           chromeCopy={chromeCopy}
           onStart={(e, kind, handle) => start(e, kind, handle)}
+          lineWorldEndpoints={lineWorldEndpoints}
+          onStartLineEndpoint={startLineEndpointDrag}
         />
         {spatialPivot && (cameraFreeFlag
           ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
@@ -6987,6 +7053,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 stroke={uiMode === 'sketch' ? '#0d99ff' : undefined} strokeWidth={uiMode === 'sketch' ? 1 / zoom : undefined} />
               : <rect width={creationGhost.width} height={creationGhost.height} rx={creationGhost.radii?.[0] || 0} fill={creationVisiblePaint(creationGhost)} stroke="#0d99ff" strokeWidth={1 / zoom} />}
           </g>
+        </g>}
+        {freehandWetInk && <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
+          <FreehandWetInkOverlay node={freehandWetInk} />
         </g>}
       </svg>
       {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>

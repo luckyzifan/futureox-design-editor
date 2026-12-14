@@ -45,6 +45,8 @@ export function CanvasHighZoomSelectionChrome({
   setOrigin,
   chromeCopy,
   onStart,
+  lineWorldEndpoints,
+  onStartLineEndpoint,
 }: {
   zoom: number
   selectionChromeOn: boolean
@@ -78,11 +80,14 @@ export function CanvasHighZoomSelectionChrome({
   setOrigin: (next: { x: number; y: number }, visible?: boolean) => void
   chromeCopy: (typeof canvasText)[keyof typeof canvasText]
   onStart: (e: React.PointerEvent, kind: Drag['kind'], handle?: number) => void
+  lineWorldEndpoints?: readonly [Point, Point] | null
+  onStartLineEndpoint?: (e: React.PointerEvent, index: 0 | 1) => void
 }) {
   if (!(zoom > 16 && selectionChromeOn)) return null
   const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
   const outlineCorners = spatialOutline ?? drawnCorners
   const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
+  const lineScreenEnds = lineWorldEndpoints ? [toScreen(lineWorldEndpoints[0]), toScreen(lineWorldEndpoints[1])] as const : null
   return (
     <g
       data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined}
@@ -119,7 +124,22 @@ export function CanvasHighZoomSelectionChrome({
           )
         })}
       {showSelectionChrome &&
-        (dashedOutline ? (
+        (lineScreenEnds ? (
+          <line
+            data-testid="canvas-selection-outline"
+            data-selection-role="object"
+            data-selection-chrome={selectionChromeKind}
+            opacity={documentChromeOpacity}
+            x1={lineScreenEnds[0].x}
+            y1={lineScreenEnds[0].y}
+            x2={lineScreenEnds[1].x}
+            y2={lineScreenEnds[1].y}
+            stroke={selectionAccent}
+            strokeWidth={SELECTION_UNION_STROKE_PX}
+            strokeDasharray={dashedOutline}
+            pointerEvents="none"
+          />
+        ) : dashedOutline ? (
           <path
             data-testid="canvas-selection-outline"
             data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
@@ -162,7 +182,33 @@ export function CanvasHighZoomSelectionChrome({
           }}
         />
       )}
-      {showTransformHandles &&
+      {showTransformHandles && lineScreenEnds && onStartLineEndpoint && lineScreenEnds.map((pt, index) => (
+        <g key={`line-endpoint-${index}`} opacity={documentChromeOpacity}>
+          <circle
+            cx={pt.x}
+            cy={pt.y}
+            r={10}
+            fill="transparent"
+            pointerEvents="all"
+            style={{ cursor: 'move' }}
+            onPointerDown={(e) => {
+              e.stopPropagation()
+              onStartLineEndpoint(e, index as 0 | 1)
+            }}
+          />
+          <circle
+            data-testid={`line-endpoint-${index}`}
+            cx={pt.x}
+            cy={pt.y}
+            r={4.5}
+            fill="white"
+            stroke={selectionAccent}
+            strokeWidth={1.25}
+            pointerEvents="none"
+          />
+        </g>
+      ))}
+      {showTransformHandles && !lineScreenEnds &&
         drawnHandles.map((h) => {
           const a = toScreen(h.point),
             b = toScreen(h.next)
@@ -187,7 +233,7 @@ export function CanvasHighZoomSelectionChrome({
             />
           )
         })}
-      {showTransformHandles &&
+      {showTransformHandles && !lineScreenEnds &&
         canRotateSelection &&
         state.tool !== 'scale' &&
         drawnHandles.map((h) => (
@@ -212,7 +258,7 @@ export function CanvasHighZoomSelectionChrome({
             />
           </g>
         ))}
-      {showTransformHandles && (
+      {showTransformHandles && !lineScreenEnds && (
         <SelectionScaleHandles
           handles={drawnHandles}
           figma={uiMode === 'figma'}

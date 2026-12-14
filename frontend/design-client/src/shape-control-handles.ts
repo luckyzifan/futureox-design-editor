@@ -1,5 +1,6 @@
 import type { InterfaceLocale } from './interface-preference'
-import type { EllipseArc, Point } from './model'
+import { apply, inverse, multiply } from './commands/affine'
+import type { DesignNode, EllipseArc, Matrix, Network, Point } from './model'
 
 /** Full turn. A closed ellipse is this sweep with no inner hole. */
 const TAU = Math.PI * 2
@@ -27,9 +28,10 @@ function apart(a: Point, b: Point, gap: number) {
   return Math.hypot(a.x - b.x, a.y - b.y) >= gap
 }
 
-/** Closed ellipses expose one sweep point on the arc's end (the right edge
- * when the arc still starts at 0). An open arc or ring keeps start, sweep,
- * and inner points, moved apart when those angles would stack. */
+/** Closed ellipses expose one sweep point inset along the right radius (inside
+ * the contour and clear of the right bounding-box resize edge). An open arc or
+ * ring keeps start, sweep, and inner points, moved apart when those angles
+ * would stack. */
 export function ellipseHandlePoints(
   width: number,
   height: number,
@@ -41,7 +43,7 @@ export function ellipseHandlePoints(
   const sweep = arc?.sweepAngle ?? TAU
   const inner = arc?.innerRadius ?? 0
   const gap = Number.isFinite(minGap) && minGap > 0 ? minGap : 14
-  if (closed) return [{ field: 'arcSweep', point: onEllipse(width, height, start + sweep, 1) }]
+  if (closed) return [{ field: 'arcSweep', point: onEllipse(width, height, start + sweep, 0.75) }]
   const sweepPoint = onEllipse(width, height, start + sweep, 1)
   let startPoint = onEllipse(width, height, start, 1)
   for (const radius of [1, 0.72, 0.48]) {
@@ -182,4 +184,88 @@ export function shapeParameterCaption(
     return en ? `Ratio: ${text}` : `内径 ${text}`
   }
   return null
+}
+
+/** Local start/end coordinates for a 1D straight line or arrow layer so Select
+ * mode exposes two direct endpoint handles instead of an 8-handle 2D box. */
+export function lineEndpointLocalPoints(node: Pick<DesignNode, 'kind' | 'width' | 'connector' | 'network'> | undefined): [Point, Point] | null {
+  if (!node || node.kind !== 'line' || node.connector) return null
+  if (!node.network) {
+    if (!Number.isFinite(node.width)) return null
+    return [{ x: 0, y: 0 }, { x: node.width, y: 0 }]
+  }
+  const { vertices, edges } = node.network
+  if (vertices.length !== 2 || edges.length !== 1) return null
+  const edge = edges[0]
+  if (edge.c1 || edge.c2) return null
+  const start = vertices.find(v => v.id === edge.from)
+  const end = vertices.find(v => v.id === edge.to)
+  if (!start || !end) return null
+  return [{ x: start.x, y: start.y }, { x: end.x, y: end.y }]
+}
+
+/** Rebuild a straight line/arrow node patch when dragging one of its two
+ * endpoints freely in 360° (with optional 15° Shift snap), avoiding 2D
+ * bounding-box collapse on horizontal/vertical lines and negative flips. */
+export function linePatchAfterEndpointDrag(
+  node: DesignNode,
+  parentMatrix: Matrix,
+  endpointIndex: 0 | 1,
+  targetWorld: Point,
+  shift: boolean,
+  snapPixels: boolean,
+): Partial<DesignNode> | null {
+  const localEnds = lineEndpointLocalPoints(node)
+  if (!localEnds) return null
+  const det = parentMatrix[0] * parentMatrix[3] - parentMatrix[1] * parentMatrix[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
+  const invParent = inverse(parentMatrix)
+  const world = multiply(parentMatrix, node.transform)
+  const fixedWorld = apply(world, localEnds[endpointIndex === 0 ? 1 : 0])
+  let movedWorld = targetWorld
+  if (shift) {
+    const dx = movedWorld.x - fixedWorld.x
+    const dy = movedWorld.y - fixedWorld.y
+    const dist = Math.hypot(dx, dy)
+    if (dist > 1e-9) {
+      const step = Math.PI / 12
+      const angle = Math.round(Math.atan2(dy, dx) / step) * step
+      movedWorld = {
+        x: fixedWorld.x + Math.cos(angle) * dist,
+        y: fixedWorld.y + Math.sin(angle) * dist,
+      }
+    }
+  }
+  if (snapPixels) {
+    movedWorld = { x: Math.round(movedWorld.x), y: Math.round(movedWorld.y) }
+  }
+  const fixedParent = apply(invParent, fixedWorld)
+  const movedParent = apply(invParent, movedWorld)
+  if (![fixedParent.x, fixedParent.y, movedParent.x, movedParent.y].every(Number.isFinite)) return null
+  const startParent = endpointIndex === 0 ? movedParent : fixedParent
+  const endParent = endpointIndex === 0 ? fixedParent : movedParent
+  const minX = Math.min(startParent.x, endParent.x)
+  const minY = Math.min(startParent.y, endParent.y)
+  const rawWidth = Math.abs(endParent.x - startParent.x)
+  const rawHeight = Math.abs(endParent.y - startParent.y)
+  const width = Math.max(rawWidth === 0 ? 1 : 0.01, rawWidth)
+  const height = Math.max(rawHeight === 0 ? 1 : 0.01, rawHeight)
+  const existingEdge = node.network?.edges[0]
+  const startId = existingEdge?.from ?? `${node.id}:start`
+  const endId = existingEdge?.to ?? `${node.id}:end`
+  const edgeId = existingEdge?.id ?? `${node.id}:edge`
+  const network: Network = {
+    vertices: [
+      { id: startId, x: startParent.x - minX, y: startParent.y - minY },
+      { id: endId, x: endParent.x - minX, y: endParent.y - minY },
+    ],
+    edges: [{ id: edgeId, from: startId, to: endId }],
+    fillRule: node.network?.fillRule ?? 'evenodd',
+  }
+  return {
+    transform: [1, 0, 0, 1, minX, minY],
+    width,
+    height,
+    network,
+  }
 }
