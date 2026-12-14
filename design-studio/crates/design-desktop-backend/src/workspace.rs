@@ -67,6 +67,51 @@ const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 // before reuse and cleared on full commit, trash, restore, or close.
 const MAX_DELTA_HEAD_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+/// Pre-fix x86 sidecars stored a nonstandard digest of the exact same request
+/// bytes in SQLite receipts. A retry must match one full digest; current writes
+/// always record the canonical digest, and no other comparison guard changes.
+struct MutationRequestDigest {
+    canonical: String,
+    legacy_x86: LegacyMutationDigest,
+}
+enum LegacyMutationDigest {
+    Deferred(Box<[u8]>),
+    Computed(String),
+}
+impl MutationRequestDigest {
+    fn new(bytes: &[u8]) -> Self {
+        // Avoid a second hash on the normal small-request path. For a large
+        // delta, digest now rather than retaining its serialized bytes over
+        // the database reads, model validation and snapshot staging.
+        let legacy_x86 = if bytes.len() <= 16 * 1024 {
+            LegacyMutationDigest::Deferred(bytes.into())
+        } else {
+            LegacyMutationDigest::Computed(Self::legacy_digest(bytes))
+        };
+        Self {
+            canonical: hash(bytes),
+            legacy_x86,
+        }
+    }
+
+    fn legacy_digest(bytes: &[u8]) -> String {
+        use futureox_design_kernel::native_accel::{
+            digest32_to_hex, sha256_hw::legacy_x86_digest_for_migration,
+        };
+        digest32_to_hex(&legacy_x86_digest_for_migration(bytes))
+    }
+
+    fn matches(&self, stored: &str) -> bool {
+        stored == self.canonical
+            || (stored.len() == 64
+                && match &self.legacy_x86 {
+                    LegacyMutationDigest::Deferred(bytes) => stored == Self::legacy_digest(bytes),
+                    LegacyMutationDigest::Computed(digest) => stored == digest,
+                })
+    }
+}
+
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceDelta {
@@ -1684,11 +1729,11 @@ impl WorkspaceStore {
     async fn replay(
         tx: &mut Transaction<'_, Sqlite>,
         mutation: &str,
-        request_hash: &str,
+        request_hash: &MutationRequestDigest,
     ) -> Result<Option<Opened>> {
         let row = sqlx::query("SELECT m.request_hash,r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM mutations m JOIN revisions r ON r.document_id=m.document_id AND r.revision=m.revision WHERE m.mutation_id=?").bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(mutation).fetch_optional(&mut **tx).await.map_err(db)?;
         match row {
-            Some(row) if row.try_get::<String, _>("request_hash").map_err(db)? != request_hash => {
+            Some(row) if !request_hash.matches(&row.try_get::<String, _>("request_hash").map_err(db)?) => {
                 Err(BackendError::new(
                     "WORKSPACE_MUTATION_CONFLICT",
                     "mutationId was already used for different content; retry the identical request or choose a new mutationId",
@@ -1885,7 +1930,7 @@ impl WorkspaceStore {
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?
             .to_owned();
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!(["commit", expected, &digest]))
                 .unwrap()
                 .as_bytes(),
@@ -1946,7 +1991,7 @@ impl WorkspaceStore {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             &serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
                 .map_err(|error| invalid(&error.to_string()))?,
         );
@@ -2066,7 +2111,7 @@ impl WorkspaceStore {
         admitted: Option<Entry>,
         expected: Option<i64>,
         mutation: &str,
-        request_hash: &str,
+        request_hash: &MutationRequestDigest,
         verified_assets: &BTreeSet<(String, AssetKind)>,
     ) -> Result<Entry> {
         let mut tx = self.begin_immediate().await?;
@@ -2086,7 +2131,7 @@ impl WorkspaceStore {
             expected,
             false,
             mutation,
-            request_hash,
+            &request_hash.canonical,
             verified_assets,
         )
         .await?;
@@ -2205,7 +2250,7 @@ impl WorkspaceStore {
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!([
                 "milestone",
                 expected,
@@ -2267,7 +2312,7 @@ impl WorkspaceStore {
             expected,
             false,
             mutation,
-            &request_hash,
+            &request_hash.canonical,
             &verified_assets,
         )
         .await?;
@@ -2310,7 +2355,7 @@ impl WorkspaceStore {
             return Err(invalid("Duplicate document name must be 1–200 characters"));
         }
         self.require_reopen_reserve().await?;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!([
                 "duplicate-revision",
                 source_id,
@@ -2345,7 +2390,7 @@ impl WorkspaceStore {
             None,
             false,
             mutation,
-            &request_hash,
+            &request_hash.canonical,
             &verified_assets,
         )
         .await?;
@@ -2368,7 +2413,7 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!(["trash", id, expected, deleted]))
                 .unwrap()
                 .as_bytes(),
@@ -2398,7 +2443,7 @@ impl WorkspaceStore {
             Some(expected),
             deleted,
             mutation,
-            &request_hash,
+            &request_hash.canonical,
             &verified_assets,
         )
         .await?;
@@ -2417,7 +2462,7 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!(["purge", id, expected]))
                 .unwrap()
                 .as_bytes(),
@@ -2446,7 +2491,7 @@ impl WorkspaceStore {
         Self::delete_document_rows(&mut tx, id).await?;
         sqlx::query("INSERT INTO purge_receipts(mutation_id,request_hash,document_id,revision,name,hash,updated_at,purged_at) VALUES(?,?,?,?,?,?,?,?)")
             .bind(mutation)
-            .bind(&request_hash)
+            .bind(&request_hash.canonical)
             .bind(&head.id)
             .bind(head.revision)
             .bind(&head.name)
@@ -2534,7 +2579,7 @@ impl WorkspaceStore {
     async fn replay_purge(
         tx: &mut Transaction<'_, Sqlite>,
         mutation: &str,
-        request_hash: &str,
+        request_hash: &MutationRequestDigest,
     ) -> Result<Option<Entry>> {
         let row = sqlx::query("SELECT request_hash,document_id,revision,name,hash,updated_at FROM purge_receipts WHERE mutation_id=?")
             .bind(mutation)
@@ -2543,7 +2588,7 @@ impl WorkspaceStore {
             .map_err(db)?;
         let Some(row) = row else { return Ok(None) };
         let stored: String = row.try_get("request_hash").map_err(db)?;
-        if stored != request_hash {
+        if !request_hash.matches(&stored) {
             return Err(BackendError::new(
                 "WORKSPACE_MUTATION_CONFLICT",
                 "mutationId was already used for different content; retry the identical request or choose a new mutationId",
@@ -2572,7 +2617,7 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
+        let request_hash = MutationRequestDigest::new(
             serde_json::to_string(&json!(["restore", id, revision, expected]))
                 .unwrap()
                 .as_bytes(),
@@ -2613,7 +2658,7 @@ impl WorkspaceStore {
             Some(expected),
             false,
             mutation,
-            &request_hash,
+            &request_hash.canonical,
             &verified_assets,
         )
         .await?;

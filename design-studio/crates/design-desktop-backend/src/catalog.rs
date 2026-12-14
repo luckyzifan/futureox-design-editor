@@ -275,11 +275,21 @@ impl Catalog {
                 "Project name must contain 1–256 bytes",
             ));
         }
-        let id = hash(path_text.as_bytes());
-        let project = format!("project-{id}");
-        let directory = format!("directory-{id}");
         let timestamp = now();
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // Path is the durable identity. Retain existing IDs, including those
+        // assigned before the native SHA-NI digest was corrected.
+        let existing = sqlx::query("SELECT project_id,id FROM directories WHERE path=?")
+            .bind(path_text)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let (project, directory) = if let Some(row) = existing {
+            (row.try_get("project_id").map_err(db)?, row.try_get("id").map_err(db)?)
+        } else {
+            let id = hash(path_text.as_bytes());
+            (format!("project-{id}"), format!("directory-{id}"))
+        };
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM directories WHERE path<>?")
             .bind(path_text)
             .fetch_one(&mut *tx)
@@ -414,7 +424,7 @@ impl Catalog {
         files.sort_by(|a, b| a["relativePath"].as_str().cmp(&b["relativePath"].as_str()));
         let mut tx = self.pool.begin().await.map_err(db)?;
         let recent =
-            sqlx::query("SELECT relative_path,last_opened_at FROM files WHERE directory_id=?")
+            sqlx::query("SELECT id,relative_path,last_opened_at FROM files WHERE directory_id=?")
                 .bind(id)
                 .fetch_all(&mut *tx)
                 .await
@@ -423,18 +433,20 @@ impl Catalog {
                 .map(|r| {
                     (
                         r.get::<String, _>("relative_path"),
-                        r.get::<i64, _>("last_opened_at"),
+                        (r.get::<String, _>("id"), r.get::<i64, _>("last_opened_at")),
                     )
                 })
                 .collect::<HashMap<_, _>>();
         for f in &mut files {
-            f["lastOpenedAt"] = json!(
-                f["relativePath"]
-                    .as_str()
-                    .and_then(|key| recent.get(key))
-                    .copied()
-                    .unwrap_or(0)
-            );
+            if let Some((id, last_opened_at)) = f["relativePath"]
+                .as_str()
+                .and_then(|key| recent.get(key))
+            {
+                f["id"] = json!(id);
+                f["lastOpenedAt"] = json!(last_opened_at);
+            } else {
+                f["lastOpenedAt"] = json!(0);
+            }
         }
         sqlx::query("DELETE FROM files WHERE directory_id=?")
             .bind(id)

@@ -19,3 +19,6 @@ mod runtime_lifecycle;
 
 #[path = "workspace_assets.rs"]
 mod workspace_assets;
+
+#[path = "sha256_upgrade.rs"]
+mod sha256_upgrade;

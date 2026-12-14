@@ -40,11 +40,19 @@ fn sibling(database: &Path, suffix: &str) -> PathBuf {
     database.with_file_name(name)
 }
 
+fn format_marker(digest: &str) -> String {
+    format!("Futureox SQLite workspace reopen reserve v1\n{digest}\n")
+}
+
 fn marker(database: &Path) -> String {
-    format!(
-        "Futureox SQLite workspace reopen reserve v1\n{}\n",
-        crate::hash(database.as_os_str().as_encoded_bytes()),
-    )
+    format_marker(&crate::hash(database.as_os_str().as_encoded_bytes()))
+}
+
+fn legacy_marker(database: &Path) -> String {
+    use futureox_design_kernel::native_accel::{digest32_to_hex, sha256_hw::legacy_x86_digest_for_migration};
+    format_marker(&digest32_to_hex(&legacy_x86_digest_for_migration(
+        database.as_os_str().as_encoded_bytes(),
+    )))
 }
 
 #[cfg(test)]
@@ -222,9 +230,14 @@ fn verified_reserve_handle(database: &Path, path: &Path, reuse: Option<&mut fs::
     let Ok(current) = fs::symlink_metadata(path) else {
         return false;
     };
-    if footer != marker.as_bytes() || !regular_reserve(&current) {
+    if !regular_reserve(&current)
+        || (footer != marker.as_bytes() && footer != legacy_marker(database).as_bytes())
+    {
         return false;
     }
+    // A pre-fix footer is still bound to this database's exact path. Retain
+    // the existing locking and inode checks; do not rewrite a live reserve.
+    // The normal atomic replenish path always issues the standard SHA-256 footer.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

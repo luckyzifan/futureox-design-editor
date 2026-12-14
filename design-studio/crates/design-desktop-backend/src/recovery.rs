@@ -120,7 +120,18 @@ impl RecoveryStore {
         validate_hash(record.entry.source_hash.as_deref())?;
         // Reject a record whose id cannot name a recovery file before any rename.
         self.path(&record.entry.recovery_id)?;
-        if record.entry.hash != hash(&document)
+        // The old x86-native writer stored a nonstandard digest. Accept it
+        // only for an app-owned recovery record and only on exact recomputation
+        // after document_bytes has applied the same size and model validation.
+        // The next normal atomic recovery write will use the canonical digest.
+        let valid_digest = record.entry.hash.len() == 64
+            && (record.entry.hash == hash(&document) || {
+                use futureox_design_kernel::native_accel::{
+                    digest32_to_hex, sha256_hw::legacy_x86_digest_for_migration,
+                };
+                record.entry.hash == digest32_to_hex(&legacy_x86_digest_for_migration(&document))
+            });
+        if !valid_digest
             || record.document["id"].as_str() != Some(&record.entry.document_id)
             || record.document["name"].as_str() != Some(&record.entry.name)
             || record

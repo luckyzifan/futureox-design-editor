@@ -20,7 +20,7 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
+fn rust_sha256_block<const LEGACY_X86: bool>(state: &mut [u32; 8], blk: &[u8; 64]) {
     let mut w = [0_u32; 64];
     for i in 0..16 {
         w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
@@ -28,9 +28,19 @@ fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
         let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        // Older x86 SHA-NI code mutated the predecessor vector before the
+        // alignment which takes W[i-7]. The first three lanes of each group
+        // 16..=55 therefore add an extra low-sigma term of W[i-6].
+        // Preserve this only when validating old app-owned metadata.
+        let middle = if LEGACY_X86 && i < 56 && i % 4 != 3 {
+            let next = w[i - 6];
+            w[i - 7].wrapping_add(next.rotate_right(7) ^ next.rotate_right(18) ^ (next >> 3))
+        } else {
+            w[i - 7]
+        };
         w[i] = w[i - 16]
             .wrapping_add(s0)
-            .wrapping_add(w[i - 7])
+            .wrapping_add(middle)
             .wrapping_add(s1);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
@@ -61,14 +71,26 @@ fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
 
 /// Pure-Rust FIPS 180-4 SHA-256 reference oracle (also used on `wasm32`).
 pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    rust_scalar_digest::<false>(bytes)
+}
+
+/// Reproduce a historic nonstandard x86 SHA-NI result. This is not SHA-256.
+/// Only compare previously written, bounded, app-owned metadata after normal
+/// validation. Never use this to create a new digest or to attest external data.
+#[doc(hidden)]
+pub fn legacy_x86_digest_for_migration(bytes: &[u8]) -> [u8; 32] {
+    rust_scalar_digest::<true>(bytes)
+}
+
+fn rust_scalar_digest<const LEGACY_X86: bool>(bytes: &[u8]) -> [u8; 32] {
     let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
     let mut chunks = bytes.chunks_exact(64);
     for chunk in &mut chunks {
         let blk: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
-        rust_sha256_block(&mut state, blk);
+        rust_sha256_block::<LEGACY_X86>(&mut state, blk);
     }
     let rem = chunks.remainder();
     let mut tail = [0_u8; 128];
@@ -78,10 +100,10 @@ pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     tail[total_blocks * 64 - 8..total_blocks * 64].copy_from_slice(&bit_len.to_be_bytes());
     let first_blk: &[u8; 64] = tail[..64].try_into().expect("first tail block");
-    rust_sha256_block(&mut state, first_blk);
+    rust_sha256_block::<LEGACY_X86>(&mut state, first_blk);
     if total_blocks == 2 {
         let second_blk: &[u8; 64] = tail[64..128].try_into().expect("second tail block");
-        rust_sha256_block(&mut state, second_blk);
+        rust_sha256_block::<LEGACY_X86>(&mut state, second_blk);
     }
     let mut out = [0_u8; 32];
     for (i, word) in state.into_iter().enumerate() {
@@ -162,6 +184,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_x86_digest_matches_recorded_outputs_but_is_not_sha256() {
+        let inputs: &[(&[u8], &str)] = &[
+            (
+                b"abc",
+                "cc0955dcd66c73f6cd7b721504b8eab9095baf6f793a4aaca38342fc2d200e77",
+            ),
+            (
+                &[b'a'; 100],
+                "0e7a0bbcdd7eccaabd8bea10475dc637e674801a9b66ff46264c31c4c8f487d1",
+            ),
+        ];
+        for (bytes, legacy) in inputs {
+            assert_eq!(
+                digest32_to_hex(&legacy_x86_digest_for_migration(bytes)),
+                *legacy
+            );
+            assert_ne!(legacy_x86_digest_for_migration(bytes), sha256_digest(bytes));
+        }
+    }
+
+    #[test]
     fn hardware_c_and_rust_sha256_match_nist_vectors_and_all_padding_boundaries() {
         // NIST FIPS 180-4 canonical vectors
         assert_eq!(
@@ -186,10 +229,16 @@ mod tests {
             let c_scalar = scalar_sha256_digest(slice);
             let rs_scalar = rust_scalar_sha256_digest(slice);
             assert_eq!(hw, rs_scalar, "hw vs rust mismatch at len={len}");
-            assert_eq!(c_scalar, rs_scalar, "c_scalar vs rust mismatch at len={len}");
+            assert_eq!(
+                c_scalar, rs_scalar,
+                "c_scalar vs rust mismatch at len={len}"
+            );
         }
 
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        assert!(sha256_hw_supported(), "Apple Silicon must report ARMv8 SHA-256 active");
+        assert!(
+            sha256_hw_supported(),
+            "Apple Silicon must report ARMv8 SHA-256 active"
+        );
     }
 }
