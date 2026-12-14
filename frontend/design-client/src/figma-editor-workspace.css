@@ -1583,25 +1583,59 @@
   background: var(--workspace-field);
 }
 
-.figma-effects-add-select {
+.figma-effects-add-trigger {
   appearance: none;
   -webkit-appearance: none;
-  width: 26px !important;
-  min-width: 26px !important;
-  height: 26px !important;
-  padding: 0 !important;
-  border: 0 !important;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
   border-radius: 5px;
-  background: transparent !important;
+  background: transparent;
   color: var(--workspace-text);
   font-size: 14px;
   line-height: 26px;
   text-align: center;
-  text-align-last: center;
   cursor: pointer;
 }
-.figma-effects-add-select:hover:not(:disabled) {
-  background: var(--workspace-hover) !important;
+.figma-effects-add-trigger:hover:not(:disabled),
+.figma-effects-add-trigger[aria-expanded="true"] {
+  background: var(--workspace-hover);
+}
+/* Figma owns the effect menu so its scroll ends on a whole row (#2984).
+   A native select popup is drawn outside the DOM and cut the last effect. */
+.figma-effects-menu {
+  min-width: 196px;
+  /* No bottom padding: the whole-row bound must end exactly on a row's bottom
+     edge, otherwise the next row peeks out by the padding height (#2984). */
+  padding: 5px 5px 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 8px 24px #00000033, 0 2px 6px #0000001f;
+}
+.figma-effects-menu > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+}
+.figma-effects-menu > button:hover:not(:disabled) {
+  background: var(--workspace-hover);
+}
+.figma-effects-menu > button:disabled {
+  color: var(--workspace-muted);
+  opacity: .55;
 }
 
 .figma-sizing-modes {

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
+import { wholeRowsHeight } from './menu-rows'
 
 /** Same clamp as the tool popover: flip above/below the trigger, then stay inside the viewport. */
 export function clampAnchoredMenu(
@@ -22,11 +23,13 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', children, role, label, onKeyDown,
+  anchor, className, prefer = 'below', wholeRows = false, children, role, label, onKeyDown,
 }: {
   anchor: HTMLElement | null
   className?: string
   prefer?: 'above' | 'below'
+  /** Clip a scrolled below-menu to the last whole row instead of a partial one. */
+  wholeRows?: boolean
   children: ReactNode
   role?: string
   label?: string
@@ -34,6 +37,7 @@ export function AnchoredMenu({
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+  const [rowBound, setRowBound] = useState<number | null>(null)
   useEffect(() => {
     if (role !== 'menu' || !menu.current) return
     const apply = () => menu.current?.querySelectorAll<HTMLElement>('button:not([role]), a:not([role])')
@@ -60,11 +64,41 @@ export function AnchoredMenu({
       document.removeEventListener('scroll', place, true)
     }
   }, [anchor, prefer, children])
+  useLayoutEffect(() => {
+    const element = menu.current
+    if (!wholeRows || prefer !== 'below' || !position || !element) {
+      setRowBound(old => old === null ? old : null)
+      return
+    }
+    const room = Math.max(0, window.innerHeight - position.top - 8)
+    if (element.scrollHeight <= room) {
+      setRowBound(old => old === null ? old : null)
+      return
+    }
+    const style = window.getComputedStyle(element)
+    // `offsetTop` is measured from the padding edge, so the box ends on the
+    // row's bottom plus the two borders. Menus using this opt-in keep bottom
+    // padding at zero so the next row cannot peek through it (#2984).
+    const borderTop = parseFloat(style.borderTopWidth) || 0
+    const borderBottom = parseFloat(style.borderBottomWidth) || 0
+    const rows = Array.from(element.children, row => row instanceof HTMLElement
+      ? { top: row.offsetTop, height: row.offsetHeight }
+      : { top: 0, height: 0 })
+    if (!rows.some(row => row.height > 0)) {
+      setRowBound(old => old === null ? old : null)
+      return
+    }
+    const next = wholeRowsHeight(rows, room - borderTop - borderBottom) + borderTop + borderBottom
+    setRowBound(old => old === next ? old : next)
+  })
   const box = anchor?.getBoundingClientRect()
   const hasAnchorBox = !!box && (box.width > 0 || box.height > 0)
   const left = position?.left ?? (hasAnchorBox ? box.left : 8)
   const top = position?.top ?? (hasAnchorBox ? box.bottom + 8 : 48)
   return <div ref={menu} className={className} role={role} aria-label={label} onKeyDown={onKeyDown}
     style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden',
-      ...(prefer === 'below' ? { maxHeight: `calc(100dvh - ${Math.ceil(top)}px - 8px)`, overflowY: 'auto' } : {}) }}>{children}</div>
+      ...(prefer === 'below' ? {
+        maxHeight: rowBound === null ? `calc(100dvh - ${Math.ceil(top)}px - 8px)` : `${rowBound}px`,
+        overflowY: 'auto',
+      } : {}) }}>{children}</div>
 }
