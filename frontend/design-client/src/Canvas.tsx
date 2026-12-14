@@ -144,7 +144,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -4706,7 +4706,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
       }
       if (d.parameter === 'cornerRadius') {
-        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterScreenDrag(d.node.cornerRadius ?? 0, pointerScreen.y - d.screen.y, d.view.zoom) } }); return
+        const inverseMatrix = inverse(d.matrices[d.node.id])
+        const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
+        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y) } }); return
       }
       if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
           d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {
@@ -4807,7 +4809,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
       if (d.parameter === 'points') {
-        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((d.screen.y - pointerScreen.y) / 12)) } })
+        const inverseMatrix = inverse(d.matrices[d.node.id])
+        const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
+        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((origin.y - local.y) * d.view.zoom / 12)) } })
       } else {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const dx = (local.x - d.node.width / 2) / (d.node.width / 2)
