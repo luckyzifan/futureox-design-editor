@@ -538,6 +538,17 @@
 .editor-shell[data-ui-mode="figma"] .alignment-controls > button:hover:not(:disabled) {
   background: var(--workspace-selected);
 }
+/* The compact position row holds eight controls: six align buttons, More and
+   Tidy. The shared compact grid defines seven tracks, so Tidy wrapped alone to
+   a second line (#2960). Give the Figma row one track per control and let the
+   buttons fill their track instead of the 26px flex size. */
+.editor-shell[data-ui-mode="figma"] .inspector .compact-alignment:not([data-property-labels]) {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+.editor-shell[data-ui-mode="figma"] .inspector .compact-alignment:not([data-property-labels]) > button {
+  width: 100%;
+  min-width: 0;
+}
 .editor-shell[data-ui-mode="figma"] .layout-options,
 .editor-shell[data-ui-mode="figma"] .paint-options {
   margin: 4px 0 0;
@@ -1310,6 +1321,13 @@
   overflow: visible;
   text-overflow: clip;
 }
+/* Paint option captions stay unclipped, but the inline gradient angle field is
+   narrow enough that the caption can shrink below its text. Clip it to its own
+   box so the glyphs never paint over the angle value (#2959). */
+.editor-shell[data-ui-mode="figma"] .inspector .figma-paint-item .angle-field-row .number-field > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > span {
   max-width: none;
   overflow: visible;
@@ -1463,6 +1481,24 @@
 .figma-paint-item > .figma-paint-row-actions {
   grid-column: 2;
   grid-row: 1;
+}
+/* In the 241px inspector the inline fill row has ~212px for the angle dial,
+   value, flip and rotate. They do not fit, so the value box shrinks below its
+   caption, input and unit. Keep the value beside the dial and move the two
+   actions to a second line (#2959). */
+.editor-shell[data-ui-mode="figma"] .inspector .figma-paint-item .angle-field-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 6px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-paint-item .angle-field-row > .number-field {
+  grid-column: 2;
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-paint-item .angle-field-row > button {
+  grid-row: 2;
+  justify-self: start;
 }
 .editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-color-row {
   margin: 2px 0 4px;
@@ -1641,12 +1677,20 @@
   min-width: 0;
   height: 28px;
 }
-.figma-type-metrics {
+/* Line height and letter spacing each own a unit select. The inspector is
+   241px wide (~213px of content), so the shared two-column field grid leaves
+   ~104px per block and the line-height select + value overflow into letter
+   spacing (#2955). Keep each block on its own full-width row. The generic
+   `.field-grid` rule is more specific, so repeat the Figma selector here. */
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-metrics {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   margin-top: 5px;
   align-items: center;
+}
+.figma-type-metrics > * {
+  min-width: 0;
 }
 .figma-line-height-cell {
   display: flex;
@@ -1663,6 +1707,24 @@
 .figma-line-height-cell > .number-field {
   flex: 1;
   min-width: 64px;
+}
+/* The letter-spacing value and its px/% unit select form one row; a bare
+   sibling select otherwise drops below the flex field, misaligned (#2955). */
+.letter-spacing-field-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.letter-spacing-field-group > .number-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.letter-spacing-field-group > select {
+  flex: 0 1 52px;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 4px;
 }
 .figma-type-align-row {
   display: flex;
