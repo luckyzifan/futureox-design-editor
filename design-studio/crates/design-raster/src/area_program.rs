@@ -673,3 +673,36 @@ mod work_budget_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod display_fallback_tests {
+    use super::*;
+    use crate::math::Point;
+    /// A display-only analytic path with a bounded four-sample fallback: the
+    /// eight-row program is over budget while the four-sample program (the
+    /// export-profile layout) fits the same admission limit.
+    #[test]
+    fn dense_combs_exceed_the_eight_row_interval_budget_but_fit_four_samples() {
+        let contours: Vec<Contour> = (0..110)
+            .map(|i| Contour {
+                points: vec![
+                    Point::new(f64::from(i * 3), 0.),
+                    Point::new(f64::from(i * 3 + 2), 0.),
+                    Point::new(f64::from(i * 3 + 2), 200.),
+                    Point::new(f64::from(i * 3), 200.),
+                ],
+                closed: true,
+            })
+            .collect();
+        let rect = Rect::new(0, 0, 330, 200);
+        assert_eq!(
+            AreaProgram::compile_crop(&contours, rect, false, false)
+                .map(|_| ())
+                .unwrap_err(),
+            "Analytic scanline interval budget exceeded"
+        );
+        let sampled = AreaProgram::compile_crop(&contours, rect, false, true).unwrap();
+        assert_eq!(sampled.data[0], 3.);
+        assert!(sampled.data.len() <= MAX_FLOATS);
+    }
+}

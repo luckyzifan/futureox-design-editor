@@ -1182,6 +1182,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc = blank(name),
     warnings = boundedImportWarnings(),
     source: any[] = data.nodeChanges || []
+  // Host-owned archive marker, not document content. Futureox writes Auto as
+  // PERCENT 100 (authored 100% is RAW 1.0), so its own files need no measured
+  // native derived-text cache to restore the Auto flag.
+  const futureoxArchive = (() => {
+    const meta = files['meta.json']
+    if (!meta || meta.byteLength > 64 * 1024) return false
+    try { return JSON.parse(new TextDecoder().decode(meta))?.generator === 'futureox-design' } catch { return false }
+  })()
   assertFigSourceLayerCount(source.length)
   const capEntries: [string, Stroke['cap'], StrokeMarker][] = JSON.parse(fig_stroke_caps_json())
   const strokeCaps = new Map(capEntries.map(([name, cap, marker]) => [name, { cap, marker }]))
@@ -2095,7 +2103,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         const ratio = percent ? rec.lineHeight.value / 100 : rec.lineHeight.value
         if (ratio < .1 || ratio > 10) figNote(receipts, targetNode.id, `lineHeight=${rec.lineHeight.value}${percent ? '%' : 'em'}`)
         targetNode.textStyle.lineHeight = Math.max(.1, Math.min(10, ratio))
-        if (hasFigAutomaticLineHeight(rec, targetNode.fontSize)) {
+        if (hasFigAutomaticLineHeight(rec, targetNode.fontSize, futureoxArchive)) {
           targetNode.textStyle.lineHeightAuto = true
           targetNode.textStyle.lineBoxBaseline = 'figma-font-metrics'
         } else {

@@ -49,11 +49,15 @@ const fontName = (font: any): string | undefined => font?.postscript || [font?.f
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
 /** Older FIG exports encode Auto as PERCENT 100. Require a measured
- * auto-resizing box whose lines advance by the rounded intrinsic height. */
-export function hasFigAutomaticLineHeight(record: any, size: number): boolean {
+ * auto-resizing box whose lines advance by the rounded intrinsic height.
+ * A Futureox archive marks the author in meta.json: its writer emits PERCENT
+ * 100 only for Auto (an authored 100% is RAW 1.0), so no derived native cache
+ * is needed there. Native Figma archives keep the measured check. */
+export function hasFigAutomaticLineHeight(record: any, size: number, trustedGenerator = false): boolean {
   if (record.lineHeight?.units !== 'PERCENT' || record.lineHeight.value !== 100 ||
-      !['WIDTH_AND_HEIGHT', 'HEIGHT'].includes(record.textAutoResize) ||
       record.textData?.styleOverrideTable?.some((run: any) => run.lineHeight !== undefined)) return false
+  if (trustedGenerator) return true
+  if (!['WIDTH_AND_HEIGHT', 'HEIGHT'].includes(record.textAutoResize)) return false
   const derived = record.derivedTextData
   const lines = derived?.baselines
   const intrinsic = derived?.fontMetaData?.[0]?.fontLineHeight * size

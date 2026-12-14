@@ -79,11 +79,12 @@ test('SVG capability reporting rejects effects and non-isolated translucent grou
   expect(svgExportIssues(doc, doc.pages[0].id)).toContain('带透明度或蒙版的穿透组')
 })
 
-test('kernel-only blends and tiled or adjusted images are explicit SVG issues', () => {
+test('kernel-only blends and native-period tiled or adjusted images are explicit SVG issues', () => {
   const doc = blank(), blend = node('rectangle', 0, 0, 40, 30), image = node('rectangle', 50, 0, 40, 30)
   doc.schemaVersion = 38
   blend.blend = 'linear-burn'
-  const tiled = { ...paint('#ffffff', 'image'), image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII=', tile: { mode: 'grid' as const, size: [10, 10] as [number, number], offset: [0, 0] as [number, number] } }
+  // A native-size period (0 = decoded image extent) has no export-time cell.
+  const tiled = { ...paint('#ffffff', 'image'), image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII=', tile: { mode: 'grid' as const, size: [0, 0] as [number, number], offset: [0, 0] as [number, number] } }
   image.fills = [tiled]
   doc.nodes = { [blend.id]: blend, [image.id]: image }
   doc.pages[0].children = [blend.id, image.id]
@@ -104,4 +105,36 @@ test('real WASM SVG export applies viewport scale and opt-in precision without m
   expect(rounded.source).toContain(`width="${Number((original.box.width * 2).toFixed(2))}"`)
   expect(rounded.source).not.toBe(original.source)
   expect(JSON.stringify(doc)).toBe(before)
+})
+
+test('an authored-period image tile exports as an exact SVG pattern (#2627)', () => {
+  const doc = blank()
+  doc.schemaVersion = 14
+  const n = node('rectangle', 0, 0, 200, 120)
+  const fill = paint('#000000', 'image')
+  fill.image = 'data:image/png;base64,iVBORw0KGgo='
+  fill.tile = {
+    mode: 'stagger_horizontal', size: [40, 30], offset: [6, 4],
+    alignment: ['start', 'start'], scale: 1, rotation: 90, spacing: [4, 2],
+  }
+  n.fills = [fill]
+  doc.nodes[n.id] = n
+  doc.pages[0].children = [n.id]
+  expect(svgExportIssues(doc, doc.pages[0].id)).toEqual([])
+  const source = svgSource(doc, doc.pages[0].id).source
+  expect(source).toContain('<pattern')
+  expect(source).toContain('width="80" height="60"')
+  expect(source).toMatch(/patternTransform="matrix\(6\.123[^)]*\)"/)
+  expect(source.match(/<image\b/g)).toHaveLength(5)
+  // The even row band carries the half-period brick offset; the odd band
+  // keeps the authored phase.
+  expect(source).toContain('x="-20" y="0"')
+  expect(source).toContain('x="40" y="30"')
+  // A native-size period has no decoded extent in the exporter and stays a
+  // strict-SVG issue instead of guessing a cell.
+  fill.tile = { mode: 'grid', size: [0, 0], offset: [0, 0] }
+  expect(svgExportIssues(doc, doc.pages[0].id)).toContain('扩展渐变或图片裁切')
+  fill.tile = { mode: 'grid', size: [40, 30], offset: [0, 0] }
+  fill.adjust = { exposure: 0.2, contrast: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0, color: 0 }
+  expect(svgExportIssues(doc, doc.pages[0].id)).toContain('扩展渐变或图片裁切')
 })

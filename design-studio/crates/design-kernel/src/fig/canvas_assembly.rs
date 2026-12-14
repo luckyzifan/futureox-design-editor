@@ -341,6 +341,18 @@ pub fn document_from_canvas(
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
 ) -> Result<Document, Error> {
+    document_from_canvas_generated(tree, images, kiwi_blobs, None)
+}
+
+/// `generator` is the optional `meta.json` author marker. Futureox writes
+/// `PERCENT 100` only for Auto line height (an authored 100% is `RAW 1.0`),
+/// so its own archives can restore Auto without the native derived-text cache.
+pub fn document_from_canvas_generated(
+    tree: &Value,
+    images: BTreeMap<String, Vec<u8>>,
+    kiwi_blobs: Vec<Vec<u8>>,
+    generator: Option<&str>,
+) -> Result<Document, Error> {
     let mut doc = Document {
         reviews: Vec::new(),
         design_system: None,
@@ -402,6 +414,7 @@ pub fn document_from_canvas(
         kiwi_blobs,
         display_p3,
         records: records.clone(),
+        futureox_generator: generator == Some("futureox-design"),
     };
     let mut document_notes: Vec<String> = Vec::new();
     let mut mixed_srgb_in_p3 = false;
@@ -1575,8 +1588,8 @@ pub(super) fn attach_children(
 
 /// Native `.fig` import into the kernel document model.
 pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
-    let (tree, images, kiwi_blobs, name) = parse_fig_archive(bytes)?;
-    let mut doc = document_from_canvas(&tree, images, kiwi_blobs)?;
+    let (tree, images, kiwi_blobs, name, generator) = parse_fig_archive(bytes)?;
+    let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
     if doc.name == "Document"
         && let Some(name) = name
     {

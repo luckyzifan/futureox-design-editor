@@ -11,6 +11,7 @@ import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
+import { svgTileExpressible } from './svg-image-tile'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
@@ -637,7 +638,11 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
       issues.add('半透明阴影挖空')
     const unsupported = (p:Paint, key:string) =>
       p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' ||
-      (p.kind === 'image' && ((p.tile && p.tile.mode !== 'none') || (!!p.adjust && !isIdentityImageAdjust(p.adjust)))) ||
+      // A tiled image paints as an exact SVG `<pattern>` when both cell
+      // periods are authored; a native-size period or an image adjustment
+      // has no lossless SVG filter form and still rasterises.
+      (p.kind === 'image' && (!svgTileExpressible(p.tile) && !!p.tile && p.tile.mode !== 'none' ||
+        (!!p.adjust && !isIdentityImageAdjust(p.adjust)))) ||
       ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb' && !ramps?.has(key))
     let fill = 0, stroke = 0
     if (n.fills.some(p=>unsupported(p, p.visible ? `paint-${id}-${fill++}` : '')) ||

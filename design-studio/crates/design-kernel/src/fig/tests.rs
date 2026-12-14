@@ -1751,7 +1751,7 @@ mod conversion_tests {
         assert!(style.line_height_auto);
         assert_eq!(style.line_box_baseline, "figma-font-metrics");
         text["derivedTextData"]["layoutSize"]["y"] = json!(30);
-        assert!(!has_fig_automatic_line_height(&text, 30.));
+        assert!(!has_fig_automatic_line_height(&text, 30., false));
         changes.pop();
         changes.push(text);
         let explicit = document_from_canvas(
@@ -2614,6 +2614,7 @@ mod conversion_tests {
         ];
         let importer = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::from([("test".into(), png_1x1)]),
             kiwi_blobs: vec![],
             records: BTreeMap::new(),
@@ -2672,6 +2673,7 @@ mod conversion_tests {
         // directly.
         let importer = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
             records: BTreeMap::new(),
@@ -2700,6 +2702,7 @@ mod conversion_tests {
     fn text_case_full_enum_maps() {
         let importer = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
             records: BTreeMap::new(),
@@ -2734,6 +2737,7 @@ mod conversion_tests {
     fn native_image_filters_use_shader_domain_values() {
         let importer = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
             records: BTreeMap::new(),
@@ -3089,6 +3093,7 @@ mod conversion_tests {
     fn noise_effects_and_per_effect_blend_modes_import_and_render() {
         let importer = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
             records: BTreeMap::new(),
@@ -3316,6 +3321,7 @@ mod conversion_tests {
 
         let imp = FigImporter {
             display_p3: false,
+            futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![vec![1, 2, 3]],
             records: BTreeMap::new(),

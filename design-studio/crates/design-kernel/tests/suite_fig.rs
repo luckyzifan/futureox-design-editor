@@ -67,3 +67,6 @@ mod figma_viewport_backdrop;
 
 #[path = "fig_wire_compatibility.rs"]
 mod fig_wire_compatibility;
+
+#[path = "fig_auto_line_height_2475.rs"]
+mod fig_auto_line_height_2475;

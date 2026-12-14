@@ -27,6 +27,12 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
     descriptionEn: 'Show canvas target, selection, active MCP tools, and token usage',
   },
   {
+    name: 'page',
+    aliases: ['summary', 'summarize'],
+    description: '本地汇总当前页的画板、图层、文字、组件与变量（不消耗模型 Token）',
+    descriptionEn: 'Summarize the active page locally: frames, layers, text, components and variables',
+  },
+  {
     name: 'screenshot',
     aliases: ['shot', 'capture'],
     description: '截取当前选中图层或画板 PNG 并附着到输入框（支持多模态视觉问答）',

@@ -110,6 +110,74 @@ export function importFonts(target: DesignDocument, source: DesignDocument, node
   }
 }
 const graphemeSegmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
+const wordSegmenter = new Intl.Segmenter('und', { granularity: 'word' })
+
+/** Double-click range. The platform word segmenter supplies the boundary
+ * (scripts, CJK runs and punctuation all follow the host rules). A
+ * non-word-like segment resolves to the single grapheme under the caret so a
+ * double click on a long space run cannot select unrelated copy. */
+export function wordRangeAt(text: string, offset: number): [number, number] | null {
+  if (!text.length) return null
+  const at = Math.max(0, Math.min(text.length, offset))
+  for (const part of wordSegmenter.segment(text)) {
+    if (part.index > at) break
+    const end = part.index + part.segment.length
+    if (at >= end) continue
+    if (part.isWordLike) return [part.index, end]
+    // A non-word segment (spaces, punctuation) resolves to the single
+    // grapheme under the caret instead of the whole run.
+    for (const grapheme of graphemeSegmenter.segment(part.segment)) {
+      const start = part.index + grapheme.index
+      const graphemeEnd = start + grapheme.segment.length
+      if (at < graphemeEnd) return [start, graphemeEnd]
+    }
+    return [part.index, end]
+  }
+  // A caret at the end of a word run selects the last word instead of the
+  // empty position after it.
+  if (at === text.length) {
+    let last: [number, number] | null = null
+    for (const part of wordSegmenter.segment(text)) {
+      if (part.isWordLike) last = [part.index, part.index + part.segment.length]
+    }
+    if (last) return last
+  }
+  return null
+}
+
+/** Option/Alt word navigation. Skips runs that are not word-like so a caret
+ * beside punctuation lands on the neighbouring word, not on the space. */
+export function adjacentWordBoundary(text: string, offset: number, direction: -1 | 1): number {
+  const at = Math.max(0, Math.min(text.length, offset))
+  if (direction > 0) {
+    for (const part of wordSegmenter.segment(text)) {
+      if (!part.isWordLike) continue
+      const end = part.index + part.segment.length
+      if (end > at) return end
+    }
+    return text.length
+  }
+  let previous = 0
+  for (const part of wordSegmenter.segment(text)) {
+    if (!part.isWordLike) continue
+    const start = part.index
+    const end = start + part.segment.length
+    if (at > start && at <= end) return start
+    if (end < at) previous = start
+  }
+  return previous
+}
+
+/** Triple-click paragraph range: the newline-delimited paragraph under the
+ * caret, excluding the break itself. Wrapped lines stay inside one paragraph. */
+export function paragraphRangeAt(text: string, offset: number): [number, number] {
+  const at = Math.max(0, Math.min(text.length, offset))
+  const start = text.lastIndexOf('\n', Math.max(0, at - 1)) + 1
+  let end = text.indexOf('\n', at)
+  if (end < 0) end = text.length
+  if (end > start && text[end - 1] === '\r') end -= 1
+  return [start, Math.max(start, end)]
+}
 /** Ascending grapheme starts, plus the end offset. */
 export function graphemeBoundaries(text: string): number[] {
   const out = [0]

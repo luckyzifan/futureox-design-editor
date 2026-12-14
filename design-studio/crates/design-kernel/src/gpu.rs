@@ -2517,7 +2517,17 @@ impl Compiler<'_> {
         let program = if let Some(program) = self.programs.get(slot.0, &input) { program }
         else if let Some(program) = phase_contours.and_then(|phase| self.shifted_program(slot.0, input, phase)) { program }
         else {
-            let compiled = crate::area_program::AreaProgram::compile_crop(contours,crop,even_odd,self.compatible)?;
+            let compiled = match crate::area_program::AreaProgram::compile_crop(contours,crop,even_odd,self.compatible) {
+                Ok(program) => program,
+                // Interactive display only. A path whose eight-row analytic
+                // interval program is over budget still fits the same
+                // four-correlated-sample program the export profile uses.
+                // Exports keep failing closed; the display keeps its frame.
+                Err(error) if !self.compatible
+                    && error == "Analytic scanline interval budget exceeded" =>
+                    crate::area_program::AreaProgram::compile_crop(contours,crop,even_odd,true)?,
+                Err(error) => return Err(error),
+            };
             let phase = phase_contours.filter(|_| self.keep_program_phase).cloned();
             let program = Arc::new(CachedProgram::new(compiled, phase));
             self.programs.insert(slot.0,input,Arc::clone(&program)); program

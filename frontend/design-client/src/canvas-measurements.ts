@@ -155,6 +155,26 @@ export function altMeasurementTarget(input: {
   return input.hover
 }
 
+/** Option-hover target inside a selected frame. A shallow hit under the
+ * pointer is often the selected frame itself; Figma then measures the hovered
+ * child against that frame (its padding), not the frame against its parent.
+ * Returns null when the pointer is not over a descendant of the selection so
+ * the existing parent-gap fallback still applies. */
+export function measurementHoverTarget(
+  selection: readonly string[],
+  shallow: string | null,
+  deep: string | null,
+  parents: ReadonlyMap<string, string>,
+): string | null {
+  if (!selection.length || !shallow) return null
+  if (!selection.includes(shallow)) return shallow
+  if (!deep || deep === shallow || selection.includes(deep)) return null
+  for (let at = parents.get(deep); at; at = parents.get(at)) {
+    if (selection.includes(at)) return deep
+  }
+  return null
+}
+
 const distanceText = (value: number) => String(Number(value.toFixed(2)))
 const boxEdges = (box: Bounds): Measurement[] => [
   segment(box.x, box.y, box.x + box.width, box.y, 'horizontal'),

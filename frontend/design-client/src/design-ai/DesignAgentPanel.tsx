@@ -4,6 +4,7 @@ import {
   ArrowDown,
   BookOpen,
   Camera,
+  ChevronRight,
   Check,
   Copy,
   ExternalLink,
@@ -58,6 +59,7 @@ import {
   SLASH_COMMANDS,
   type PermissionMode,
 } from './slash-commands'
+import { AGENT_TASK_GROUPS, pageSummaryCard, summarizePage, type AgentTaskGroup } from './agent-tasks'
 import { lintDesignDocument } from './design-linter'
 import {
   DEFAULT_CRITIQUE_THRESHOLD,
@@ -278,6 +280,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
+  const [taskGroup, setTaskGroup] = useState<string | null>('tidy')
+  // Layers the user removed from the *next* prompt only. The canvas selection
+  // itself is untouched, matching Figma's per-prompt context chip.
+  const [excludedSelection, setExcludedSelection] = useState<string[]>([])
   const [mcpToolStats, setMcpToolStats] = useState({ active: 17, total: 152, externalConnected: 0 })
   const [sessionUsage, setSessionUsage] = useState<StreamUsage>({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
   const [savedSessions, setSavedSessions] = useState<SavedSession[]>(() => loadStoredSessions())
@@ -751,6 +757,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       return true
     }
 
+    if (cmd.name === 'page') {
+      pushSystemCard(pageSummaryCard(summarizePage(snapshot.doc, page?.id), locale === 'en' ? 'en' : 'zh'))
+      return true
+    }
+
     if (cmd.name === 'lint') {
       const report = lintDesignDocument(snapshot.doc, {
         pageId: page?.id,
@@ -1158,7 +1169,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const send = useCallback(async (
     message: string,
     pageId = target,
-    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[]; editCut?: { rows: Row[]; llmMessages: LlmMessage[] } },
+    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[]; editCut?: { rows: Row[]; llmMessages: LlmMessage[] }; selection?: readonly string[] },
   ) => {
     const text = message.trim()
     if (!text) return
@@ -1196,7 +1207,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const pendingImages = options?.images ?? [...attachments]
     const skillPrefix = activeSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${activeSkillNote}"]\n` : ''
     const referencedIds = parseLayerRefs(text).map(ref => ref.id)
-    const layerContext = buildLayerContextBlock(editor.state.doc, editor.state.selection, referencedIds, uiMode)
+    const layerContext = buildLayerContextBlock(editor.state.doc, options?.selection ?? editor.state.selection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
     const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
     const editCut = options?.editCut
@@ -1369,7 +1380,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     // Legacy / local-rules synchronous turn path (preserves 100% of existing lifecycle & availability behavior)
-    const context = snapshotContext(editor, pageId, text)
+    const context = snapshotContext(editor, pageId, text, options?.selection)
     const fence: AgentFence = { documentId: context.document_id, session: context.session, revision: context.revision }
     const baseRows = editCut?.rows
     const finishLocalRows = (turn: AgentTurn, extra?: Row[]) => {
@@ -1472,12 +1483,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
   }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, selectedModel, sessionUsage, target, uiMode, useKnowledgeBase])
 
+  const contextSelection = useMemo(
+    () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
+    [snapshot.selection, excludedSelection],
+  )
+  // A per-prompt exclusion never outlives the canvas selection it referred to.
+  const selectionKey = snapshot.selection.join('\n')
+  useEffect(() => { setExcludedSelection([]) }, [selectionKey])
+
   const submitComposer = (text: string, pageId = target) => {
     if (editingDraft) {
-      void send(text, pageId, { editCut: { rows: editingDraft.rows, llmMessages: editingDraft.llmMessages } })
+      void send(text, pageId, { editCut: { rows: editingDraft.rows, llmMessages: editingDraft.llmMessages }, selection: contextSelection })
       return
     }
-    void send(text, pageId)
+    void send(text, pageId, { selection: contextSelection })
   }
 
   // Auto-dispatch next pending queued message once the current turn finishes
@@ -1817,8 +1836,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       <p className="design-agent-context" data-selection-count={snapshot.selection.length}>
         {snapshot.selection.length > 0
           ? (locale === 'en'
-            ? `Selection: ${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` +${snapshot.selection.length - 3}` : ''} — included as context when you send.`
-            : `当前选区：${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` 等 ${snapshot.selection.length} 个图层` : ''}；发送时会附带图层上下文。`)
+            ? `Selection: ${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` +${snapshot.selection.length - 3}` : ''} — included as context when you send; × removes it from this prompt only.`
+            : `当前选区：${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` 等 ${snapshot.selection.length} 个图层` : ''}；发送时会附带图层上下文，× 可仅从本次提示移除。`)
           : (locale === 'en'
             ? `No layer selected — questions use the current page${page ? ` “${page.name}”` : ''}.`
             : `未选择图层，将使用当前页${page ? `「${page.name}」` : ''}作为上下文。`)}
@@ -1834,6 +1853,51 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   ? 'Reference a Frame, Graphic, Section, Stack, or Component with @ or the selection chip, or hover a page row AI button.'
                   : '用 @ 或「引用选区」插入 Frame / Graphic / Section / Stack / Component 图层胶囊，或悬停页面列表里的 AI 做定向修改。')
                 : tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
+              <div className="nomi-task-groups" data-testid="agent-task-groups">
+                {AGENT_TASK_GROUPS.map((group: AgentTaskGroup) => {
+                  const open = taskGroup === group.id
+                  return (
+                    <div key={group.id} className={`nomi-task-group${open ? ' is-open' : ''}`}>
+                      <button
+                        type="button"
+                        className="nomi-task-group-head"
+                        aria-expanded={open}
+                        data-task-group={group.id}
+                        onClick={() => setTaskGroup(current => current === group.id ? null : group.id)}
+                      >
+                        <ChevronRight size={12} aria-hidden="true" />
+                        <span>{locale === 'en' ? group.labelEn : group.label}</span>
+                      </button>
+                      {open && (
+                        <div className="nomi-task-list">
+                          {group.tasks.map(task => {
+                            const disabled = busy || (task.needsSelection === true && contextSelection.length === 0)
+                            return (
+                              <button
+                                key={task.id}
+                                type="button"
+                                className="nomi-task-item"
+                                data-task={task.id}
+                                disabled={disabled}
+                                title={task.needsSelection === true && contextSelection.length === 0
+                                  ? (locale === 'en' ? 'Select a layer first' : '请先选择图层')
+                                  : (locale === 'en' ? task.detailEn : task.detail)}
+                                onClick={() => {
+                                  if (disabled) return
+                                  void send(task.run.input, target, task.run.kind === 'prompt' ? { selection: contextSelection } : undefined)
+                                }}
+                              >
+                                <span>{locale === 'en' ? task.labelEn : task.label}</span>
+                                <small>{locale === 'en' ? task.detailEn : task.detail}</small>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
               <div className="nomi-empty-hints">
                 <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>{locale === 'en' ? '/mcp Tools' : '/mcp 查看工具'}</button>
                 <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>{locale === 'en' ? '/memory Design memory' : '/memory 设计记忆'}</button>
@@ -2119,6 +2183,51 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   </span>
                 </button>
               ))}
+            </div>
+          )}
+
+          {snapshot.selection.length > 0 && (
+            <div
+              className="nomi-layer-pill-bar nomi-context-pill-bar"
+              data-testid="agent-selection-context"
+              aria-label={locale === 'en' ? 'Selection context for this prompt' : '本次提示的选区上下文'}
+            >
+              {snapshot.selection.slice(0, 24).map(id => {
+                const name = snapshot.doc.nodes[id]?.name || id
+                const excluded = excludedSelection.includes(id)
+                return (
+                  <span key={id} className={`nomi-layer-pill-wrap${excluded ? ' is-excluded' : ''}`}>
+                    <button
+                      type="button"
+                      className={`nomi-node-chip nomi-layer-pill${excluded ? ' is-muted' : ''}`}
+                      data-context-node={id}
+                      data-excluded={excluded ? 'true' : undefined}
+                      title={locale === 'en' ? `Reveal ${name} on canvas` : `在画布中定位 ${name}`}
+                      onClick={() => selectCanvasNode(id)}
+                    >
+                      <Layers size={11} aria-hidden="true" />
+                      <span>{name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="nomi-layer-pill-remove"
+                      data-context-toggle={id}
+                      aria-pressed={excluded}
+                      aria-label={excluded
+                        ? (locale === 'en' ? `Include ${name} again` : `重新附带 ${name}`)
+                        : (locale === 'en' ? `Remove ${name} from this prompt` : `从本次提示移除 ${name}`)}
+                      title={excluded
+                        ? (locale === 'en' ? 'Include again' : '重新附带')
+                        : (locale === 'en' ? 'Remove from this prompt only' : '仅从本次提示移除')}
+                      onClick={() => setExcludedSelection(current => excluded
+                        ? current.filter(item => item !== id)
+                        : [...current, id])}
+                    >
+                      {excluded ? <RotateCcw size={10} /> : <X size={10} />}
+                    </button>
+                  </span>
+                )
+              })}
             </div>
           )}
 

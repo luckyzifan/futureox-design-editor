@@ -44,7 +44,7 @@ export function assistantStatus(assistant: string, failure?: AgentFailure | null
   return `执行者：${label}`
 }
 
-export function snapshotContext(editor: Editor, targetPageId: string, message = '') {
+export function snapshotContext(editor: Editor, targetPageId: string, message = '', selection: readonly string[] = editor.state.selection) {
   const doc = editor.state.doc
   const pages = userPages(doc)
   const targetKnown = pages.some(page => page.id === targetPageId)
@@ -71,7 +71,7 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
   for (const ref of parseLayerRefs(message)) addWithAncestors(ref.id)
   const requestsTitle = message.includes('标题')
   if (requestsTitle) addTitles()
-  for (const id of editor.state.selection) addWithAncestors(id)
+  for (const id of selection) addWithAncestors(id)
   if (!requestsTitle) addTitles()
   for (const item of indexed) {
     if (chosen.size >= AGENT_CONTEXT_NODE_LIMIT) break
@@ -98,7 +98,7 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
     target_page_id: targetPageId,
     pages: pages.map(page => ({ id: page.id, name: page.name })),
     nodes,
-    selection: editor.state.selection,
+    selection: [...selection],
     omissions,
     document_id: doc.id,
     session: editor.sessionGeneration,

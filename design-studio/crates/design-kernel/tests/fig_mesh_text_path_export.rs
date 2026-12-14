@@ -24,6 +24,7 @@ fn base_doc() -> Document {
             name: "Main Page".into(),
             children: Vec::new(),
             background: "#ffffff".into(),
+            variable_modes: Default::default(),
         }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),
