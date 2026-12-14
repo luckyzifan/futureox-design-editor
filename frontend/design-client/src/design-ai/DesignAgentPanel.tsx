@@ -1944,7 +1944,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       <header className="design-agent-header">
         <h2>
           <Sparkles size={14} />
-          {tr('设计助手')}
+          <span className="design-agent-title-text">{tr('设计助手')}</span>
         </h2>
         <button
           type="button"
@@ -1987,7 +1987,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <AppWindow size={13} />
         </button>}
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
-        <button type="button" aria-pressed="true" onClick={closeAssistant}>{tr('切换')}</button>
+        <button
+          type="button"
+          className="nomi-header-icon-btn"
+          aria-label={locale === 'en' ? 'Close the design assistant' : '关闭设计助手'}
+          title={locale === 'en' ? 'Close assistant' : '关闭助手'}
+          onClick={closeAssistant}
+        >
+          <X size={13} />
+        </button>
       </header>
 
       {visibleSessions.length > 1 && (
