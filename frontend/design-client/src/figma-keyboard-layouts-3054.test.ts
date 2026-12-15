@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { createInterfacePreference, FIGMA_KEYBOARD_LAYOUTS, INTERFACE_PREFERENCE_KEY, isFigmaKeyboardLayout } from './interface-preference'
-import { resolveShortcut, shortcutBindings, shortcutLabels, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { createInterfacePreference, FIGMA_KEYBOARD_LAYOUTS, INTERFACE_PREFERENCE_KEY, isFigmaKeyboardLayout, type FigmaKeyboardLayout } from './interface-preference'
+import { resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 
 function key(value: string, overrides: Partial<ShortcutKey> = {}): ShortcutKey {
   return {
@@ -93,4 +93,40 @@ test('#3054 every mapped layout keeps unique chords on every platform', () => {
       const bindings = shortcutBindings({ profile: 'figma-like', platform, uiMode: 'figma', keyboardLayout, desktop: true })
       expect(new Set(bindings.map(binding => binding.combo)).size, `${keyboardLayout} ${platform}`).toBe(bindings.length)
     }
+})
+
+test('#3054 layout remapping preserves Sketch-specific shortcuts when Sketch explicitly uses the Figma profile on macOS', () => {
+  const layouts: readonly (FigmaKeyboardLayout | undefined)[] = [
+    undefined,
+    ...FIGMA_KEYBOARD_LAYOUTS.map(layout => layout.id as FigmaKeyboardLayout),
+  ]
+  for (const keyboardLayout of layouts) {
+    const context: ShortcutContext = {
+      uiMode: 'sketch',
+      profile: 'figma-like',
+      profileExplicit: true,
+      platform: 'mac',
+      desktop: true,
+      ...(keyboardLayout ? { keyboardLayout } : {}),
+    }
+    const bindings = shortcutBindings(context)
+    const snappingCombos = bindings.filter(binding => binding.command === 'toggle-pixel-snapping').map(binding => binding.combo)
+    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`).toContain('Ctrl+Mod+X')
+    expect(new Set(snappingCombos).size, `keyboardLayout=${String(keyboardLayout)}`).toBe(snappingCombos.length)
+    expect(resolveShortcut(key('x', { ctrlKey: true, metaKey: true }), context)?.command, `keyboardLayout=${String(keyboardLayout)}`)
+      .toBe('toggle-pixel-snapping')
+    expect(shortcutLabel('toggle-pixel-snapping', context), `keyboardLayout=${String(keyboardLayout)}`).toBe('⌃⌘X')
+    // Other Sketch-specific macOS and boolean chords stay intact alongside Figma layout bindings.
+    expect(bindings).toContainEqual({ command: 'create-component', combo: 'Mod+Y' })
+    expect(bindings).toContainEqual({ command: 'section-selection', combo: 'Ctrl+S' })
+    expect(bindings).toContainEqual({ command: 'round-to-pixel', combo: 'Mod+Shift+P' })
+    expect(bindings).toContainEqual({ command: 'boolean-add', combo: 'Mod+Alt+A', physicalCode: 'KeyA' })
+    expect(bindings).toContainEqual({ command: 'boolean-union', combo: 'Mod+Alt+U', physicalCode: 'KeyU' })
+    expect(bindings).toContainEqual({ command: 'boolean-subtract', combo: 'Mod+Alt+S', physicalCode: 'KeyS' })
+    expect(bindings).toContainEqual({ command: 'boolean-intersect', combo: 'Mod+Alt+I', physicalCode: 'KeyI' })
+    expect(bindings).toContainEqual({ command: 'boolean-exclude', combo: 'Mod+Alt+X', physicalCode: 'KeyX' })
+    // Figma's own layout-remapped pixel-snapping chord remains available too.
+    const expectedFigmaSnapping = keyboardLayout === 'de-qwertz' ? 'Shift+#' : "Mod+Shift+'"
+    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`).toContain(expectedFigmaSnapping)
+  }
 })

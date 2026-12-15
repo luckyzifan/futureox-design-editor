@@ -135,16 +135,32 @@ function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): Shortc
   if (command === 'open-command-search') return combo === 'Mod+/'
     ? { ...binding, combo: `Mod+${symbols.commandSearch.key}`, physicalCode: symbols.commandSearch.physicalCode }
     : binding
-  if (command === 'select-parent') return { ...binding, combo: symbols.selectParent.key, physicalCode: symbols.selectParent.physicalCode }
-  if (command === 'toggle-ui') return { ...binding, ...symbols.toggleUi }
-  if (command === 'toggle-pixel-grid') return { ...binding, ...symbols.pixelGrid }
-  if (command === 'toggle-pixel-snapping') return { ...binding, ...symbols.pixelSnapping }
-  if (command === 'remove-fill') return { ...binding, ...symbols.removeFill }
-  if (command === 'remove-stroke') return { ...binding, ...symbols.removeStroke }
+  if (command === 'select-parent') return combo === '\\'
+    ? { ...binding, combo: symbols.selectParent.key, physicalCode: symbols.selectParent.physicalCode }
+    : binding
+  if (command === 'toggle-ui') return combo === 'Mod+\\'
+    ? { ...binding, ...symbols.toggleUi }
+    : binding
+  if (command === 'toggle-pixel-grid') return combo === "Shift+'"
+    ? { ...binding, ...symbols.pixelGrid }
+    : binding
+  if (command === 'toggle-pixel-snapping') return combo === "Mod+Shift+'"
+    ? { ...binding, ...symbols.pixelSnapping }
+    : binding
+  if (command === 'remove-fill') return combo === 'Alt+/' || combo === 'Alt+,'
+    ? { ...binding, ...symbols.removeFill }
+    : binding
+  if (command === 'remove-stroke') return combo === 'Shift+/'
+    ? { ...binding, ...symbols.removeStroke }
+    : binding
   if (command === 'bring-forward' || command === 'bring-to-front')
-    return { ...binding, combo: combo.replace(']', symbols.bringForward.key), physicalCode: symbols.bringForward.physicalCode }
+    return combo.includes(']')
+      ? { ...binding, combo: combo.replace(']', symbols.bringForward.key), physicalCode: symbols.bringForward.physicalCode }
+      : binding
   if (command === 'send-backward' || command === 'send-to-back')
-    return { ...binding, combo: combo.replace('[', symbols.sendBackward.key), physicalCode: symbols.sendBackward.physicalCode }
+    return combo.includes('[')
+      ? { ...binding, combo: combo.replace('[', symbols.sendBackward.key), physicalCode: symbols.sendBackward.physicalCode }
+      : binding
   return binding
 }
 

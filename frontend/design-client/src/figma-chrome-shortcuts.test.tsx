@@ -524,3 +524,22 @@ test('Sketch workspace toggles Components view on Ctrl+2 and returns to Canvas o
   await press(document.activeElement ?? document.body, '1', { code: 'Digit1', ctrlKey: true })
   expect(toggle().getAttribute('aria-pressed')).toBe('false')
 })
+
+test('Sketch workspace with explicit Figma shortcut profile keeps Ctrl+Cmd+X pixel snapping on macOS (#3054)', async () => {
+  await render()
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch', figmaKeyboardLayout: 'us-qwerty' })
+    shortcutPreference.set('figma-like')
+    editor!.set({ snapPixels: true })
+    canvas().focus()
+  })
+  const before = editor!.authoredDocument
+  const toggledOff = await press(canvas(), 'x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(toggledOff.defaultPrevented).toBe(true)
+  expect(editor!.state.snapPixels).toBe(false)
+  const toggledOn = await press(canvas(), 'x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(toggledOn.defaultPrevented).toBe(true)
+  expect(editor!.state.snapPixels).toBe(true)
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
+})
