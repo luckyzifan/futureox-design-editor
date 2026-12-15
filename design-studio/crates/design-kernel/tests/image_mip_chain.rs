@@ -310,6 +310,45 @@ fn sampler_renders_minified_images_from_selected_levels() {
 }
 
 #[test]
+fn mip_toggle_repaints_exact_and_tiled_frames() {
+    use futureox_design_kernel::{Engine, RenderOptions};
+    let uri = gradient_png(8, 8);
+    let document = json!({
+        "schemaVersion":4,"id":"d","name":"mip-toggle",
+        "pages":[{"id":"p","name":"p","children":["a"],"background":"#ffffff"}],
+        "nodes":{"a":{"id":"a","kind":"rectangle","width":2,"height":2,
+            "fills":[{"kind":"image","color":"#000000","image":uri,"fit":"stretch"}]}}
+    }).to_string();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p","width":2,"height":2,"transparent":true,"rasterProfile":"analytic",
+        "view":{"x":0,"y":0,"zoom":1}
+    })).unwrap();
+    let reference = |mips: bool| {
+        let mut engine = Engine::new();
+        engine.load_document(&document).unwrap();
+        engine.set_image_mips(mips);
+        engine.render_unretained(&options).unwrap()
+    };
+    let disabled = reference(false);
+    let enabled = reference(true);
+    assert_ne!(disabled, enabled);
+
+    let mut engine = Engine::new();
+    engine.load_document(&document).unwrap();
+    for (mips, expected) in [(false, &disabled), (true, &enabled), (false, &disabled)] {
+        engine.set_image_mips(mips);
+        assert_eq!(&engine.render(&options).unwrap(), expected);
+    }
+
+    let mut engine = Engine::new();
+    engine.load_document(&document).unwrap();
+    for (mips, expected) in [(false, &disabled), (true, &enabled), (false, &disabled)] {
+        engine.set_image_mips(mips);
+        assert_eq!(&engine.render_tiled_frame(&options, None).unwrap().rgba, expected);
+    }
+}
+
+#[test]
 fn sketch_bitmap_minifies_with_box_levels_and_keeps_intrinsic_pixels() {
     use futureox_design_kernel::{Engine, RenderOptions};
     let image = gradient_png(16, 16);

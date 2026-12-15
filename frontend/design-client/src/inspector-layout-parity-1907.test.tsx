@@ -202,6 +202,14 @@ test('selection color hex keeps its own flexible column beside the eyedropper, c
   expect(figmaWorkspaceCss).toMatch(/\.selection-color-select \{\s*flex-shrink: 0;/)
 })
 
+test('#3297 Sketch selection color compacts fixed controls and reserves the complete sRGB readout', () => {
+  expect(sketchWorkspaceCss).toMatch(/\.selection-color-row \{\s*gap: 2px;/)
+  expect(sketchWorkspaceCss).toMatch(/\.color-input \{ display: flex; flex: 1; min-width: 0; align-items: center; gap: 2px; \}/)
+  expect(sketchWorkspaceCss).toMatch(/\.color-gamut-badge \{ padding-inline: 2px; \}/)
+  expect(sketchWorkspaceCss).toMatch(/input\.color-readout \{ flex: 1; width: 0; min-width: 82px; height: 25px; padding: 0 4px;/)
+  expect(sketchWorkspaceCss).toMatch(/\.selection-color-row \.color-input input\.color-readout \{ min-width: 82px; \}/)
+})
+
 test('Figma constraint diagram is open and rewires constraints from the blue edge widget', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const instance = await mountInspector('figma')

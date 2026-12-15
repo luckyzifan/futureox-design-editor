@@ -72,6 +72,61 @@ fn exact_viewport_cache_rejects_a_mismatched_or_edited_frame() {
     assert!(engine.exact_viewports.is_empty(), "quantisation changes glyph pixels without a revision");
 }
 
+#[test]
+fn text_quantization_toggle_repaints_reloaded_and_tiled_frames() {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .unwrap();
+    let document = json!({
+        "schemaVersion":1,"id":"text-toggle","name":"text-toggle",
+        "pages":[{"id":"p","name":"p","children":["text"],"background":"#ffffff"}],
+        "nodes":{"text":{"id":"text","kind":"text","text":"Figma 设计 · abc 123\nQWERTY",
+            "transform":[1,0,0,1,19.375,21.125],"width":245,"height":87,"fontSize":23,
+            "fills":[{"kind":"solid","color":"#302c88"}]}}
+    }).to_string();
+    let options = analytic(0.25, 384, 216);
+    let reference = |quantized: bool| {
+        let mut engine = Engine::new();
+        engine.load_font(&font).unwrap();
+        engine.set_text_quantization(quantized);
+        engine.load_document(&document).unwrap();
+        engine.render_unretained(&options).unwrap()
+    };
+    let disabled = reference(false);
+    let enabled = reference(true);
+    assert_ne!(disabled, enabled);
+
+    let mut engine = Engine::new();
+    engine.load_font(&font).unwrap();
+    engine.load_document(&document).unwrap();
+    for (quantized, expected) in [(false, &disabled), (true, &enabled), (false, &disabled)] {
+        engine.set_text_quantization(quantized);
+        assert_eq!(&engine.render(&options).unwrap(), expected);
+        engine.load_document(&document).unwrap();
+        assert_eq!(&engine.render(&options).unwrap(), expected);
+    }
+
+    let tiled_options = analytic(0., 384, 216);
+    let tiled_reference = |quantized: bool| {
+        let mut engine = Engine::new();
+        engine.load_font(&font).unwrap();
+        engine.set_text_quantization(quantized);
+        engine.load_document(&document).unwrap();
+        engine.render_unretained(&tiled_options).unwrap()
+    };
+    let tiled_disabled = tiled_reference(false);
+    let tiled_enabled = tiled_reference(true);
+    let mut engine = Engine::new();
+    engine.load_font(&font).unwrap();
+    engine.load_document(&document).unwrap();
+    for (quantized, expected) in [(false, &tiled_disabled), (true, &tiled_enabled), (false, &tiled_disabled)] {
+        engine.set_text_quantization(quantized);
+        assert_eq!(&engine.render_tiled_frame(&tiled_options, None).unwrap().rgba, expected);
+    }
+}
+
 fn viewport_engine() -> Engine {
     let mut engine = Engine::new();
     engine

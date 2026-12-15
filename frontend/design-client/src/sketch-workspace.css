@@ -838,8 +838,9 @@
     .paint-inline-alpha:focus-within { outline: 2px solid var(--workspace-accent); }
   }
   .selection-color-row {
-    gap: 6px;
-    .color-input { display: flex; flex: 1; min-width: 0; align-items: center; gap: 4px; }
+    gap: 2px;
+    .color-input { display: flex; flex: 1; min-width: 0; align-items: center; gap: 2px; }
+    .color-gamut-badge { padding-inline: 2px; }
     input[type=color],
     .color-swatch-trigger {
       appearance: none; -webkit-appearance: none; flex: 0 0 21px; width: 21px; height: 21px; padding: 0;
@@ -847,7 +848,7 @@
     }
     input[type=color]::-webkit-color-swatch-wrapper { padding: 0; border: 0; border-radius: 50%; }
     input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
-    input.color-readout { flex: 1; width: 0; min-width: 76px; height: 25px; padding: 0 5px;
+    input.color-readout { flex: 1; width: 0; min-width: 82px; height: 25px; padding: 0 4px;
       background-color: var(--workspace-field); font-size: 11px; letter-spacing: normal; }
     .selection-color-count { min-width: 15px; max-width: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
@@ -966,7 +967,7 @@
     span { font-size: 10px; color: var(--workspace-muted); }
     &:focus-within { outline: 2px solid var(--workspace-accent); }
   }
-  .selection-color-row .color-input input.color-readout { min-width: 73px; }
+  .selection-color-row .color-input input.color-readout { min-width: 82px; }
   .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure {
     margin-block: -25px 0;
     /* The closed disclosure occupies the reserved slot beside the axes. */
