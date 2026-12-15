@@ -3590,7 +3590,7 @@ pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
         "data:image/png;base64,"
             .len()
             .saturating_add(entry.saturating_div(3).saturating_add(1).saturating_mul(4))
-            .clamp(MAX_FIG_EMBEDDED_IMAGE_URI_BYTES, 128 * 1024 * 1024)
+            .max(MAX_FIG_EMBEDDED_IMAGE_URI_BYTES)
     } else {
         MAX_FIG_EMBEDDED_IMAGE_URI_BYTES
     }
@@ -3637,19 +3637,30 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
+    // A retained PNG may be taller than a single texture. Admission only
+    // requires an addressable decode row. Device allocation and full surface
+    // decoding still enforce their own host-owned budgets.
+    let streamed = declared_encoded_srgb && !color_managed && mime == "image/png"
+        && bytes.get(28) == Some(&0);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(320 * 1024 * 1024);
+    if !streamed {
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+    }
+    limits.max_alloc = Some((320 * 1024 * 1024).min(crate::capacity::memory_budget_bytes()));
     reader.limits(limits);
     let decoder = reader
         .into_decoder()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+    if width == 0 || height == 0 || (!streamed && (width > 8192 || height > 8192)) {
         return Err("Image exceeds maximum supported dimensions".into());
     }
-    if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
+    if streamed {
+        if u64::from(width) * 16 > crate::capacity::memory_budget_bytes() / 8 {
+            return Err("PNG scanline exceeds the available working memory".into());
+        }
+    } else if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
         return Err("Image exceeds maximum supported pixel budget".into());
     }
     let color_type = decoder.color_type();

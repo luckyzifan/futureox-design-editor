@@ -1284,6 +1284,18 @@ mod wasm {
         geometry.validate().map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&geometry).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+    /// Share the exact native Sketch PNG header and color admission path
+    /// with the editor before publishing imported document state.
+    #[wasm_bindgen]
+    pub fn validate_sketch_srgb_png(bytes: &[u8]) -> Result<(), JsValue> {
+        let mime = scene::validate_embedded_image_bytes_with_limit(
+            bytes, false, true, scene::embedded_image_uri_limit("data:image/png;base64,"),
+        ).map_err(|e| JsValue::from_str(&e))?;
+        if mime != "image/png" {
+            return Err(JsValue::from_str("Expected a Sketch PNG"));
+        }
+        Ok(())
+    }
     #[wasm_bindgen]
     pub fn validate_document_json(json: &str) -> Result<(), JsValue> {
         super::validate_document_json(json).map_err(|e| JsValue::from_str(&e))
@@ -4086,6 +4098,31 @@ mod wasm {
             serde_json::from_str(paint).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let stops = crate::svg_gradient::stops(&paint).map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&stops).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// A full Sketch import can be larger than the browser's maximum
+    /// string. Transfer one node at a time and release its Rust allocation
+    /// immediately. The JS document is published only after the last node.
+    #[wasm_bindgen]
+    pub fn import_sketch_document(bytes: &[u8]) -> Result<JsValue, JsValue> {
+        let mut report = interop::import_sketch_report(bytes)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let nodes = std::mem::take(&mut report.document.nodes);
+        let parse = |json: Result<String, serde_json::Error>| {
+            js_sys::JSON::parse(&json.map_err(|e| JsValue::from_str(&e.to_string()))?)
+        };
+        let result = parse(serde_json::to_string(&report))?;
+        let document = js_sys::Reflect::get(&result, &"document".into())?;
+        let entries = Array::new();
+        for (id, node) in nodes {
+            let value = parse(serde_json::to_string(&node))?;
+            entries.push(&Array::of2(&JsValue::from_str(&id), &value));
+        }
+        let table = js_sys::Object::from_entries(&entries)?;
+        if !js_sys::Reflect::set(&document, &"nodes".into(), &table)? {
+            return Err(JsValue::from_str("Sketch layer table could not be installed"));
+        }
+        Ok(result)
     }
 
     #[wasm_bindgen]

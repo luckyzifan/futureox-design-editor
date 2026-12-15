@@ -16,6 +16,7 @@ import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
 import { validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { validate_sketch_srgb_png } from './generated/design-kernel/design_kernel'
 import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-image'
 import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
@@ -1311,7 +1312,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   const managed = !!d.colorManagement, knownColors = new Set<string>(), knownImages = new Set<string>()
   const maxEmbeddedPngUriBytes = Math.max(
     MAX_FIG_IMAGE_URI_BYTES,
-    Math.min(128 * 1024 * 1024, 23 + Math.ceil(Math.max(4 * 1024 * 1024, documentCapacity().documentBytes) / 3) * 4),
+    23 + Math.ceil(Math.max(4 * 1024 * 1024, documentCapacity().documentBytes) / 3) * 4,
   )
   const validEmbeddedRaster = (uri: string): boolean => {
     if (knownImages.has(uri)) return true
@@ -1336,8 +1337,12 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       }
-      const checked = validateFigImageBytes(bytes, managed, maxUriBytes)
-      if (checked.mime !== declaredMime) return false
+      if (!managed && declaredMime === 'image/png' && d.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1) {
+        validate_sketch_srgb_png(bytes)
+      } else {
+        const checked = validateFigImageBytes(bytes, managed, maxUriBytes)
+        if (checked.mime !== declaredMime) return false
+      }
     } catch {
       return false
     }

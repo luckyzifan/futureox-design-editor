@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
-import { import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
+import { import_sketch_document, import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import { PreparationChannel } from './kernel/preparation-channel'
 import { RenderKernel } from './kernel/render-kernel'
 
@@ -82,4 +82,12 @@ test('#2904 preparation image decoder carries the sRGB declaration', async () =>
     expect(linear[0]).not.toBe(linear[4])
     expect(kernel.image_rgba8(uri).length).toBe(8)
   } finally { channel.close(); ports.port2.close(); assets.free(); remote.free() }
+})
+
+test('per-layer transfer preserves every member of the small Sketch codec report', () => {
+  const bytes = archive(1)
+  const next = import_sketch_document(bytes)
+  const previous = JSON.parse(import_sketch_json(bytes))
+  expect(next).toEqual(previous)
+  expect(embeddedBytes(embeddedUri(next.document))).toEqual(Uint8Array.from(Buffer.from(PNG16, 'base64')))
 })

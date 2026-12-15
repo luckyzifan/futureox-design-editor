@@ -118,9 +118,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     let cacheKey: string | undefined
     if (format === 'sketch' || format === 'sketch-library') {
       await initializeKernelModule()
-      const { import_sketch_json, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
+      const { import_sketch_document, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      result = JSON.parse(format==='sketch-library' ? import_sketch_library_json(bytes) : import_sketch_json(bytes))
+      result = format === 'sketch-library' ? JSON.parse(import_sketch_library_json(bytes)) : import_sketch_document(bytes)
       for (const [id, value] of Object.entries(result.document.nodes))
         result.document.nodes[id] = nodeFromKernel(value)
       if (format !== 'sketch-library') result.document.id = uid()
