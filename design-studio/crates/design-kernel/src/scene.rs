@@ -944,7 +944,10 @@ impl GlassParameters {
         self.bevel_size.unwrap_or(1.)
     }
     pub fn chromatic_aberration(&self) -> f32 {
-        (self.dispersion as f32) * 0.2_f32
+        // Native Sketch custom glass separates the channels by ~9% of the
+        // displacement per unit dispersion (measured 1x, dispersion 0.21).
+        let scale = if self.material.is_some() { 0.18_f32 } else { 0.2_f32 };
+        (self.dispersion as f32) * scale
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
