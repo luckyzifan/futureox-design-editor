@@ -149,6 +149,7 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -699,9 +700,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const message = String(error)
         const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
         const layer = slot && request.document.nodes[slot[1]]
-        editor.notify(!layer ? message : locale === 'en'
+        const localized = sketchExportFailureText(error, locale)
+        editor.notify(localized ?? (!layer ? message : locale === 'en'
           ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
-          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`)
+          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
       }
     }
     finally { exports.finish(request) }
