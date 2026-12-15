@@ -7284,6 +7284,7 @@ impl Engine {
         let fractional_phase = options.view.x.fract() != 0. || options.view.y.fract() != 0.;
         let backdrop_viewport = assembly == TiledAssembly::Exact
             && self.analytic_backdrop_requires_viewport(options)?;
+        self.warm_tile_worker_proofs(&options.page_id);
         // Only two consecutive misses of the same off-bucket analytic camera
         // may copy a frame into the shared exact viewport cache. Continuous
         // zoom or pan changes the key on every request, so it stays on the
@@ -7487,6 +7488,14 @@ impl Engine {
         Ok((status?, previous_level, telemetry))
     }
 
+    /// Workers are fresh snapshots per tile batch. Warm the camera-independent
+    /// revision proofs so snapshots share them instead of re-walking the page
+    /// for every tile.
+    fn warm_tile_worker_proofs(&mut self, page_id: &str) {
+        let _ = self.scene_features();
+        let _ = self.plain_roots_for(page_id);
+    }
+
     /// An isolated engine sharing fonts, decoded images and flattened path
     /// caches through Arc clones — the worker context Sketch's
     /// `_doParallelRasterisationOfScene` draws through (one CGContext per
@@ -7543,9 +7552,9 @@ impl Engine {
             pan_tiles: Vec::new(),
             settled_off_bucket_exact: None,
             image_planes: crate::image_plane::ImagePlaneCache::default(),
-            analytic_backdrop_page: None,
-            scene_features: None,
-            plain_root_cache: None,
+            analytic_backdrop_page: self.analytic_backdrop_page.clone(),
+            scene_features: self.scene_features,
+            plain_root_cache: self.plain_root_cache.clone(),
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
             false_half_fixes: Vec::new(),
@@ -8255,6 +8264,12 @@ impl crate::tiled_renderer::TileRasterSource for Engine {
         if request.options.raster_profile != crate::fidelity::RasterProfile::Analytic
             || self.color_settings().is_some()
         {
+            return Ok(());
+        }
+        // A page with no backdrop reader cannot emit any padding term; the
+        // cached page proof replaces the structural walks `tile_backdrop_padding`
+        // would otherwise run for every admitted tile.
+        if !self.page_has_backdrop_effects(&request.options.page_id)? {
             return Ok(());
         }
         let tile = crate::math::Rect::new(0, 0, request.options.width, request.options.height);
