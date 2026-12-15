@@ -11,6 +11,8 @@ import postcss from 'postcss'
 import { ShortcutReference } from './ShortcutReference'
 import { closeShortcutReference, requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference } from './interface-preference'
+import { interfaceText, platformModifierText } from './interface-messages'
+import { shortcutPlatform } from './shortcut-profiles'
 import { shortcutPreference } from './shortcut-preference'
 import { ViewControls } from './ViewControls'
 import { LayoutPanel } from './LayoutPanel'
@@ -165,7 +167,7 @@ test('#3432 the zoom menu help note targets whole CJK words in both layouts', as
   expect(declarations('.view-menu-body > small')).toMatchObject({
     'word-break': 'keep-all', 'overflow-wrap': 'anywhere',
   })
-  const expected = '滚轮 / 双指移动平移；Ctrl / ⌘＋滚轮、双指捏合缩放。空格拖动或 H 手形工具平移。'
+  const expected = platformModifierText(interfaceText['zh-CN'].viewNavigationHelp, shortcutPlatform())
   for (const uiMode of ['figma', 'sketch'] as const) {
     interfacePreference.set({ locale: 'zh-CN', uiMode })
     const editor = new Editor(blank('缩放菜单'))
