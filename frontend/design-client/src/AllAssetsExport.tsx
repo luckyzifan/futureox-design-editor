@@ -141,6 +141,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   }
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
+  const mounted = useRef(true)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
   const [saving, setSaving] = useState(false)
   const [savingDir, setSavingDir] = useState(false)
@@ -164,7 +165,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       input.indeterminate = selected > 0 && selected < executable.length
     }
   })
-  useEffect(() => () => { request.current?.abort() }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      request.current?.abort()
+    }
+  }, [])
   useLayoutEffect(() => {
     if (!currentRun?.counts.delivered) {
       setLinks({ zip: '', files: new Map() })
@@ -268,12 +275,31 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     if (!english) return message
     return messageEnglish[message] ?? message
   }
+  function hasContextChanged(documentId: string, revision: number, pageId: string, session: number): boolean {
+    const now = editor.snapshot()
+    return (
+      now.doc.id !== documentId ||
+      now.version !== revision ||
+      now.page !== pageId ||
+      editor.sessionGeneration !== session
+    )
+  }
   async function exportToFolder() {
     if (busy || savingDir || !checked.size || !desktop?.exportAssetsDirectory) return
     setSavingDir(true)
     try {
-      const completed = await execute(checked, null)
-      if (!completed) return
+      const executed = await execute(checked, null)
+      if (!executed) return
+      const { run: completed, aborted, contextChanged, session } = executed
+      if (
+        !mounted.current ||
+        aborted ||
+        contextChanged ||
+        completed.counts.cancelled > 0 ||
+        hasContextChanged(completed.documentId, completed.revision, completed.pageId, session)
+      ) {
+        return
+      }
       const entries = completed.items
         .filter(item => item.status === 'delivered' && item.bytes)
         .map(item => ({ path: item.task.path, bytes: item.bytes! }))
@@ -285,6 +311,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         return
       }
       const written = await desktop.exportAssetsDirectory({ entries })
+      if (!mounted.current || hasContextChanged(completed.documentId, completed.revision, completed.pageId, session)) return
       if (written.status === 'ok') {
         setProgress(failedCount > 0
           ? text(`已导出 ${written.count} 个文件到「${written.displayName}」（${failedCount} 个预设失败）`, `Exported ${written.count} file(s) to “${written.displayName}” (${failedCount} preset(s) failed)`)
@@ -293,12 +320,17 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         setProgress(written.message)
       }
     } catch (error) {
-      setProgress(String(error instanceof Error ? error.message : error))
+      if (mounted.current) setProgress(String(error instanceof Error ? error.message : error))
     } finally {
-      setSavingDir(false)
+      if (mounted.current) setSavingDir(false)
     }
   }
-  async function execute(ids: ReadonlySet<string>, previous: AllAssetRun | null): Promise<AllAssetRun | null> {
+  async function execute(ids: ReadonlySet<string>, previous: AllAssetRun | null): Promise<{
+    run: AllAssetRun
+    aborted: boolean
+    contextChanged: boolean
+    session: number
+  } | null> {
     if (busy || !ids.size || !commitExportEdits(editor)) return null
     const current = editor.snapshot()
     if (selection && (current.doc.id !== selection.documentId || current.page !== selection.pageId ||
@@ -310,8 +342,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     const controller = new AbortController()
     request.current = controller
     const stop = editor.subscribe(() => {
-      const now = editor.snapshot()
-      if (now.doc.id !== current.doc.id || now.version !== current.version || now.page !== current.page || editor.sessionGeneration !== session) controller.abort()
+      if (hasContextChanged(current.doc.id, current.version, current.page, session)) controller.abort()
     })
     setBusy(true)
     setProgress(text('正在按预设导出…', 'Exporting presets…'))
@@ -333,23 +364,30 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           webpQuality,
         },
         onItem: () => {
+          if (!mounted.current || controller.signal.aborted) return
           seen += 1
           reportDesktopProgress(total > 0 ? seen / total : 1)
           setProgress(text(`正在导出 ${seen}/${total}…`, `Exporting ${seen}/${total}…`))
         },
       })
       if (request.current !== controller) return null
+      const contextChanged = hasContextChanged(current.doc.id, current.version, current.page, session)
+      const aborted = !mounted.current || controller.signal.aborted || contextChanged || next.counts.cancelled > 0
       const merged = previous ? mergeAllAssetRuns(previous, next) : next
-      setRun(merged)
-      setRunEncoding(encodingForRun)
-      setProgress('')
-      return merged
+      if (mounted.current) {
+        if (!contextChanged) {
+          setRun(merged)
+          setRunEncoding(encodingForRun)
+        }
+        setProgress('')
+      }
+      return { run: merged, aborted, contextChanged, session }
     } finally {
       reportDesktopProgress(-1)
       stop()
       if (request.current === controller) {
         request.current = null
-        setBusy(false)
+        if (mounted.current) setBusy(false)
       }
     }
   }

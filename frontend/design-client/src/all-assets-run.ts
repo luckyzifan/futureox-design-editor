@@ -206,7 +206,9 @@ export async function runAllAssets(input: {
             pixels += encoded.width * encoded.height - task.pixelCount
           if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
           if (!encoded.bytes.byteLength) throw new Error('导出结果为空')
-          item = { task, status: 'delivered', bytes: encoded.bytes, sha256: await sha256Hex(encoded.bytes), width: encoded.width, height: encoded.height }
+          const sha256 = await sha256Hex(encoded.bytes)
+          if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
+          item = { task, status: 'delivered', bytes: encoded.bytes, sha256, width: encoded.width, height: encoded.height }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           item = { task, status: cancelled(message, signal) ? 'cancelled' : 'failed', message }
