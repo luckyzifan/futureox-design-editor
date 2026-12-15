@@ -91,6 +91,24 @@ impl Iv {
         if !self.is_bounded() || !other.is_bounded() {
             return Self::unbounded();
         }
+        // Strictly signed intervals have known extrema. Select the same
+        // endpoint products as the general case, leaving signed zero and
+        // crossing intervals on the four-product path.
+        if self.lo > 0. {
+            if other.lo > 0. {
+                return Self::new(self.lo * other.lo, self.hi * other.hi);
+            }
+            if other.hi < 0. {
+                return Self::new(self.hi * other.lo, self.lo * other.hi);
+            }
+        } else if self.hi < 0. {
+            if other.lo > 0. {
+                return Self::new(self.lo * other.hi, self.hi * other.lo);
+            }
+            if other.hi < 0. {
+                return Self::new(self.hi * other.hi, self.lo * other.lo);
+            }
+        }
         let v = [
             self.lo * other.lo,
             self.lo * other.hi,
@@ -620,6 +638,19 @@ fn min_interior_speed(p: [Point; 4]) -> (f64, f64) {
     best
 }
 
+/// The derivative of a cubic is a convex combination of its three
+/// derivative controls. A strictly separated coordinate proves this piece
+/// cannot contain a stationary point. Otherwise run the original root search.
+fn possible_cusp(p: [Point; 4], threshold: f64) -> bool {
+    let controls = [p[1] - p[0], p[2] - p[1], p[3] - p[2]];
+    // The controls here are one third of the derivative, leaving a margin
+    // over the stationary-speed threshold even at the extrema.
+    !(controls.iter().all(|v| v.x > threshold)
+        || controls.iter().all(|v| v.x < -threshold)
+        || controls.iter().all(|v| v.y > threshold)
+        || controls.iter().all(|v| v.y < -threshold))
+}
+
 fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String> {
     let mut segs = Vec::new();
     for (index, segment) in track.segments.iter().enumerate() {
@@ -634,13 +665,16 @@ fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String
                 jet: line_jet(a, b),
             }),
             Segment::Cubic(curve) => {
-                let (t, speed) = min_interior_speed(curve.0);
                 let scale = curve
                     .0
                     .iter()
                     .fold(0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()))
                     .max(1.);
-                if (0.02..0.98).contains(&t) && speed < 1e-8 * scale {
+                let threshold = 1e-8 * scale;
+                if possible_cusp(curve.0, threshold)
+                    && let (t, speed) = min_interior_speed(curve.0)
+                    && (0.02..0.98).contains(&t) && speed < threshold
+                {
                     let (left, right) = split_bezier(curve.0, t);
                     let mut left_work = 0;
                     let (l0, l1) = Curve(left)
@@ -1092,8 +1126,14 @@ impl Mapper {
         let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
         let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
         let mut bound = 0_f64;
+        let span4 = (u1 - u0).powi(4);
         for seg in self.overlapping(s0, s1) {
             bound = bound.max(Self::fourth_on_segment(seg, &sx, &hx));
+            // The maximum cannot decrease. Once subdivision is required,
+            // later pieces cannot make the current interval admissible.
+            if bound * span4 / 384. > FIT_ERROR {
+                break;
+            }
         }
         bound
     }
@@ -1671,6 +1711,33 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_product_extrema_match_all_four_corners() {
+        for lo in -3..=3 {
+            for hi in lo..=3 {
+                for start in -3..=3 {
+                    for end in start..=3 {
+                        let a = Iv::new(lo as f64, hi as f64);
+                        let b = Iv::new(start as f64, end as f64);
+                        let v = [a.lo*b.lo, a.lo*b.hi, a.hi*b.lo, a.hi*b.hi];
+                        let product = a.mul(b);
+                        assert_eq!(product.lo, v.into_iter().fold(f64::INFINITY, f64::min));
+                        assert_eq!(product.hi, v.into_iter().fold(f64::NEG_INFINITY, f64::max));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cusp_filter_keeps_turnarounds_and_stationary_controls() {
+        let points = |xs: [f64;4]| xs.map(|x| Point::new(x, 1.));
+        assert!(!possible_cusp(points([0.,1.,2.,3.]), 1e-8));
+        assert!(!possible_cusp(points([3.,2.,1.,0.]), 1e-8));
+        assert!(possible_cusp(points([0.,1.,0.,1.]), 1e-8));
+        assert!(possible_cusp(points([0.,0.,0.,1.]), 1e-8));
+    }
 
     #[test]
     fn polynomial_range_encloses_a_parabola() {

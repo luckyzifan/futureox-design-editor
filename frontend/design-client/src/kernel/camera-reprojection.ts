@@ -228,6 +228,7 @@ export class CameraReprojection {
     return { active: placed, changed, view: shown }
   }
   private cachedStage: SVGSVGElement | null = null
+  private stagePose?: { x: number; y: number; scale: number; css: string }
   /** The selection stage may already use the projected camera while the bitmap
    * still uses its capture camera. Compute the delta from the SVG's own geometry. */
   private syncStageTransform(shown?: CanvasCamera) {
@@ -236,12 +237,19 @@ export class CameraReprojection {
       const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
       stage = found && 'style' in found ? (found as SVGSVGElement) : null
       this.cachedStage = stage
+      this.stagePose = undefined
     }
     if (!stage) return
     const style = stage.style
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
     const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
     const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
+    const previous = this.stagePose
+    // Input, React and worker acknowledgements can all visit the same pose.
+    // CSSOM serializes calc() expressions. Compare the browser's own value,
+    // including any outside reset, before building and parsing the CSS again.
+    if (shown && previous && previous.scale === scale && previous.x === shown.x &&
+        previous.y === shown.y && previous.css === style.transform) return
     const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
       ? this.canvas.style.transform : ''
     const delta = shown && chromeZoom > 0
@@ -250,6 +258,9 @@ export class CameraReprojection {
           : '')
       : safeFallback
     if (style.transform !== delta) style.transform = delta
+    this.stagePose = shown && scale > 0 && scale <= 16 && style.transform
+      ? { x: shown.x, y: shown.y, scale, css: style.transform }
+      : undefined
   }
   dispose() { this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

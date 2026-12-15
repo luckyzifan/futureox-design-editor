@@ -360,6 +360,12 @@ test('stage chrome projects from its own SVG camera CSS variables without double
   // Repeating the identical camera/backing skips redundant DOM attribute mutations.
   const second = f.projection.update(f.backing, view, 100, 80, true)
   expect(second.changed).toBe(false)
+  stage.style.transform = ''
+  f.projection.update(f.backing, view, 100, 80, true)
+  expect(stage.style.transform).toContain('scale(1)')
+  stage.style.setProperty('--canvas-chrome-zoom', '1')
+  f.projection.update(f.backing, view, 100, 80, true)
+  expect(stage.style.transform).toContain('scale(2)')
   f.projection.update({ ...f.backing, view }, view, 100, 80, true)
   expect(stage.style.transform).toBe('')
   f.projection.dispose()
