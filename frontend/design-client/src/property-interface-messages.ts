@@ -823,6 +823,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "透明渐变": "transparent gradients",
   "蒙版混合效果": "mask blend effects",
   "替换图片": "Replace image",
+  "图片预览": "Image preview",
+  "无图片": "No image",
   "未覆盖的字形由已有后备字体和内置字体处理；内置与导入字体仅保留在本机，不会联网下载。": "Uncovered glyphs use local fallback and built-in fonts; built-in and imported fonts stay local with no network downloads.",
   "应用后将统一所选文字的字体，保留字号、字重和颜色。": "Applies this font to selected text while preserving size, weight, and color.",
   "名称、样式或 PostScript": "Name, style, or PostScript",

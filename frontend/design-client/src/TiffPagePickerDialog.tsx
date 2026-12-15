@@ -4,6 +4,8 @@ import { extractTiffPages, type ExtractedTiffPage, type RasterAdmissionColorSett
 import { node, paint, type Point } from './model'
 
 export type MultiPageTiffImportRequest = {
+  /** Stable queue identity so a queued picker mounts fresh state for each file (#3403). */
+  id?: string
   fileName: string
   data: string
   pages: TiffPageInfo[]
