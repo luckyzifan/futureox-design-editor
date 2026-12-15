@@ -9470,6 +9470,14 @@ impl Painter<'_> {
                                         if alpha == 0. {
                                             continue;
                                         }
+                                        // MCP uses its own sine and UNORM rounding. Preserve the
+                                        // previous ties-to-even byte conversion for all other profiles.
+                                        if self.profile == crate::fidelity::RasterProfile::FigmaMcp {
+                                            *pixel = crate::effects::figma_dithered_pixel(
+                                                *pixel, x0 + x as i32, y0 + y as i32, self.profile,
+                                            )?;
+                                            continue;
+                                        }
                                         let phase = [
                                             (x0 + x as i32).rem_euclid(512) as u32,
                                             (y0 + y as i32).rem_euclid(512) as u32,

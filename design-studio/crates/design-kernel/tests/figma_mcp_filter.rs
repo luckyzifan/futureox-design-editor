@@ -84,3 +84,69 @@ fn mcp_filter_dither_improves_original_exports_without_changing_the_chrome_profi
         );
     }
 }
+
+#[test]
+fn mcp_full_frame_backdrop_uses_the_requested_sine_arithmetic() {
+    let document = json!({
+        "schemaVersion": 4, "id": "mcp-full-frame-backdrop", "name": "backdrop",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 128, "height": 128,
+                "clip": false, "fills": [{"kind": "solid", "color": "#4477dd"}], "children": ["lens"]},
+            "lens": {"id": "lens", "kind": "vector", "width": 128, "height": 128,
+                "fills": [],
+                "effects": [{"kind": "background-blur", "radius": 4, "color": "#000000"}],
+                "network": {
+                    "fillRule": "nonzero",
+                    "vertices": [
+                        {"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 128, "y": 0},
+                        {"id": "c", "x": 128, "y": 128}, {"id": "d", "x": 0, "y": 128}
+                    ],
+                    "edges": [
+                        {"id": "ab", "from": "a", "to": "b"}, {"id": "bc", "from": "b", "to": "c"},
+                        {"id": "cd", "from": "c", "to": "d"}, {"id": "da", "from": "d", "to": "a"}
+                    ]
+                }}
+        }
+    });
+    let mut engine = Engine::new();
+    engine.load_document(&document.to_string()).unwrap();
+    for profile in ["figma", "figmaMcp"] {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 128, "height": 128,
+            "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": profile
+        }))
+        .unwrap();
+        let actual = engine.render(&options).unwrap();
+        // These samples are exactly on the legacy codec's half-code edge.
+        // Sharing the MCP quantizer would change the blue channel to 220.
+        if profile == "figma" {
+            for x in [3, 45] {
+                let i = (128 + x) * 4;
+                assert_eq!(&actual[i..i+4], &[68, 119, 221, 255]);
+            }
+        }
+        for y in 60..68u32 {
+            for x in 60..68u32 {
+                let mut samples = Vec::new();
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let phase = [x * 2 + dx, y * 2 + dy];
+                        let noise = if profile == "figmaMcp" {
+                            futureox_design_kernel::figma_gradient::software_dither_offset(phase)
+                        } else {
+                            futureox_design_kernel::figma_gradient::dither_offset(phase).unwrap()
+                        };
+                        let base = [68. / 255., 119. / 255., 221. / 255., 1.];
+                        let mut rgba = base.map(|value| (value + noise).abs().min(1.));
+                        rgba[3] = 1.;
+                        samples.extend(rgba.map(futureox_design_kernel::figma_sampling::encode_unorm8));
+                    }
+                }
+                let expected = futureox_design_kernel::fidelity::downsample(&samples, 1, 1);
+                let index = ((y * 128 + x) * 4) as usize;
+                assert_eq!(&actual[index..index + 4], &expected, "{profile} at ({x},{y})");
+            }
+        }
+    }
+}
