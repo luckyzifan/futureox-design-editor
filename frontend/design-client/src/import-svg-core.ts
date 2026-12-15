@@ -430,12 +430,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   let editableText = false
   let count = 0
   let imageVerifier: VectorEngine | undefined
-  const verifyEmbeddedRaster = (uri: string) => {
+  const verifyEmbeddedRaster = (uri: string): [number, number] => {
     imageVerifier ??= new VectorEngine()
     const info = JSON.parse(imageVerifier.image_info(uri)) as unknown
     if (!Array.isArray(info) || info.length < 2 || typeof info[0] !== 'number' || typeof info[1] !== 'number' || info[0] < 1 || info[1] < 1) {
       throw new Error('SVG 内嵌图片数据无效或已损坏')
     }
+    return [info[0], info[1]]
   }
   const admitElement = (depth: number) => {
     if (depth > 64 || ++count > 20000) throw new Error('SVG 节点或层级超限')
@@ -1422,6 +1423,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           )
           const symVb = parseSvgViewBox(target.getAttribute('viewBox'))
           let vbMatrix: Matrix | undefined
+          let symbolViewportSize: { width: number; height: number } | undefined
           if (symVb) {
             const useW = el.hasAttribute('width')
               ? length(el, 'width', symVb[2], elFontSize)
@@ -1436,6 +1438,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             if (useW <= 0 || useH <= 0) {
               return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth, elFontSize)
             }
+            symbolViewportSize = { width: useW, height: useH }
             vbMatrix = svgViewportTransform(symVb, useW, useH, target.getAttribute('preserveAspectRatio'))
           }
           const childMatrix = vbMatrix ? multiply(symTransform, vbMatrix) : symTransform
@@ -1450,7 +1453,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal) : []
           const symBlend = resolveBlend(symPres.mixBlendMode)
           const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal'
-          let childParent = g.children
+          const symOverflow = (ownDeclaredProperty(symPres, target, 'overflow') || '').trim().toLowerCase()
+          let contentParent = g.children
+          if (symbolViewportSize && symOverflow !== 'visible') {
+            const viewportFrame = node('frame', 0, 0, symbolViewportSize.width, symbolViewportSize.height)
+            viewportFrame.name = `${target.getAttribute('id') || 'symbol'} / viewport`
+            viewportFrame.fills = []
+            viewportFrame.strokes = []
+            viewportFrame.clip = true
+            doc.nodes[viewportFrame.id] = viewportFrame
+            g.children.push(viewportFrame.id)
+            contentParent = viewportFrame.children
+          }
+          let childParent = contentParent
           if (symContainer) {
             const sg = node('group')
             sg.name = target.getAttribute('id') || 'symbol'
@@ -1461,7 +1476,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             sg.visible = symPres.display !== 'none'
             sg.transform = childMatrix
             doc.nodes[sg.id] = sg
-            g.children.push(sg.id)
+            contentParent.push(sg.id)
             childParent = sg.children
           }
           const symViewport = symVb ? { width: symVb[2], height: symVb[3] } : viewport
@@ -1473,7 +1488,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }),
           )
           if (!symContainer && !isIdentity) {
-            for (const childId of g.children) {
+            for (const childId of contentParent) {
               doc.nodes[childId].transform = multiply(childMatrix, doc.nodes[childId].transform)
             }
           }
@@ -2118,8 +2133,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           throw new Error('SVG 内嵌图片数据无效或已损坏')
         }
         const compactHref = `data:image/${canonicalMime};base64,${compactBase64}`
+        let embeddedSize: [number, number]
         try {
-          verifyEmbeddedRaster(compactHref)
+          embeddedSize = verifyEmbeddedRaster(compactHref)
         } catch {
           throw new Error('SVG 内嵌图片数据无效或已损坏')
         }
@@ -2127,13 +2143,44 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         // Any standard <align> <meetOrSlice> pair maps to stretch/contain/cover.
         if (!/^(?:none|(?:xMin|xMid|xMax)(?:YMin|YMid|YMax)(?: (?:meet|slice))?)$/.test(aspect))
           throw new Error('SVG 图片的 preserveAspectRatio 无效；原文件未修改')
-        n.fills = [
-          {
-            ...paint('#ffffff', 'image'),
-            image: compactHref,
-            fit: aspect === 'none' ? 'stretch' : aspect.endsWith('slice') ? 'cover' : 'contain',
-          },
-        ]
+        const fit: Paint['fit'] = aspect === 'none' ? 'stretch' : aspect.endsWith('slice') ? 'cover' : 'contain'
+        const imagePaint: Paint = { ...paint('#ffffff', 'image'), image: compactHref, fit }
+        if (fit !== 'stretch' && n.width > 0 && n.height > 0) {
+          const align = aspect.split(' ')[0]
+          const mode = aspect.endsWith('slice') ? 'slice' : 'meet'
+          const ax = align.includes('xMax') ? 1 : align.includes('xMid') ? 0.5 : 0
+          const ay = align.includes('YMax') ? 1 : align.includes('YMid') ? 0.5 : 0
+          const [iw, ih] = embeddedSize
+          const scale = mode === 'slice'
+            ? Math.max(n.width / iw, n.height / ih)
+            : Math.min(n.width / iw, n.height / ih)
+          const scaledW = iw * scale
+          const scaledH = ih * scale
+          const offsetX = ax === 0 ? 0 : (n.width - scaledW) * ax
+          const offsetY = ay === 0 ? 0 : (n.height - scaledH) * ay
+          const centeredX = (n.width - scaledW) * 0.5
+          const centeredY = (n.height - scaledH) * 0.5
+          const tolerance = 1e-9 * Math.max(1, n.width, n.height)
+          if (Math.abs(offsetX - centeredX) > tolerance || Math.abs(offsetY - centeredY) > tolerance) {
+            // Paint transforms map image UV [0,1] to normalized node coordinates.
+            // The node rectangle itself clips slice overflow; no centered fallback.
+            const transform: Matrix = [
+              scaledW / n.width,
+              0,
+              0,
+              scaledH / n.height,
+              offsetX / n.width,
+              offsetY / n.height,
+            ]
+            const determinant = transform[0] * transform[3] - transform[1] * transform[2]
+            if (transform.every(value => Number.isFinite(value) && Math.abs(value) <= 1e7) && determinant >= 1e-12) {
+              imagePaint.transform = transform
+            } else {
+              warnings.add('SVG 图片 preserveAspectRatio 锚点超出可编辑精度范围，已按居中导入')
+            }
+          }
+        }
+        n.fills = [imagePaint]
       } else {
         if (budget.strictTree) throw new Error('SVG 图片必须内嵌 PNG/JPEG/WebP/GIF')
         warnings.add('SVG 外链图片已替换为占位图层（未加载外部链接）')
@@ -2179,12 +2226,36 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       s.paint = makePaint(resolvedStroke, n, box, svgFraction(style['stroke-opacity'] || '1', 'stroke-opacity'))
       s.cap = (style['stroke-linecap'] || 'butt').trim().toLowerCase() as typeof s.cap
       s.join = (style['stroke-linejoin'] || 'miter').trim().toLowerCase() as typeof s.join
+      let pathLengthScale = 1
+      if (['path', 'line', 'polyline', 'polygon', 'rect', 'circle', 'ellipse'].includes(tag)) {
+        const rawPathLength = el.getAttribute('pathLength')
+        if (rawPathLength !== null && rawPathLength.trim() !== '') {
+          const declaredPathLength = svgNumber(rawPathLength, 'pathLength')
+          if (!(declaredPathLength > 0)) throw new Error('SVG pathLength 必须为正数')
+          const measuredSubpaths =
+            shapeSubpaths ??
+            (tag === 'rect'
+              ? [rectSubpath(box.x, box.y, n.width, n.height, n.radii[0])]
+              : tag === 'circle' || tag === 'ellipse'
+                ? [ellipseSubpath(box.x + n.width / 2, box.y + n.height / 2, n.width / 2, n.height / 2)]
+                : [])
+          const actualLength = measuredSubpaths.reduce((sum, sp) => sum + subpathArcLength(sp), 0)
+          if (actualLength > 0) {
+            pathLengthScale = actualLength / declaredPathLength
+            if (!Number.isFinite(pathLengthScale)) throw new Error('SVG pathLength 超出可编辑范围')
+          }
+        }
+      }
       s.dash = svgStrokeDasharray(style['stroke-dasharray'] || '')
       s.dashOffset = svgLength(style['stroke-dashoffset'] || '0', 'stroke-dashoffset', {
         percentBase: viewportDiagonal,
         emBase: elFontSize,
         remBase: rootFontSize,
       })
+      if (pathLengthScale !== 1) {
+        if (s.dash) s.dash = scaleDashString(s.dash, pathLengthScale)
+        s.dashOffset *= pathLengthScale
+      }
       if (style['stroke-miterlimit']) {
         const limit = svgNumber(style['stroke-miterlimit'], 'stroke-miterlimit')
         if (limit < 1 || limit > 1000) throw Error('SVG stroke-miterlimit 超出可编辑范围')
