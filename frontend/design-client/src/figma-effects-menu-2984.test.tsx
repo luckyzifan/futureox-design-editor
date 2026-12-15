@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+// Issue #2984: the Figma "add effect" popup was a native select. At 940 px its
+// scroll box could stop halfway through the last row (透视), because Chromium
+// draws and sizes that popup outside the DOM. The app now owns the menu and
+// bounds its scroll to the last whole row, reusing the #2969 helper.
+// jsdom has no layout engine, so the menu gets a fixed row pitch.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { Inspector } from './Inspector'
+import { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
+import { blank, node, paint } from './model'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const ROW = 28, PAD = 5, BORDER = 1
+let root: Root | undefined
+let editor: Editor | undefined
+let restoreLayout: (() => void) | undefined
+
+beforeEach(() => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  if (typeof globalThis.ResizeObserver !== 'function') {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as typeof ResizeObserver
+  }
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = undefined
+  editor?.dispose()
+  editor = undefined
+  restoreLayout?.()
+  restoreLayout = undefined
+  interfacePreference.reset()
+  document.body.replaceChildren()
+})
+
+async function mount() {
+  const doc = blank('Effects menu')
+  const rect = node('rectangle', 10, 20, 228, 201)
+  rect.fills = [paint('#ff8a00')]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  editor = new Editor(doc)
+  editor.select([rect.id])
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(<Inspector editor={editor!} />) })
+  return editor
+}
+
+function box(left: number, top: number, width: number, height: number) {
+  return { left, top, right: left + width, bottom: top + height, width, height, x: left, y: top, toJSON() {} }
+}
+
+/** Fixed menu geometry for the 1440x940 Linux window. */
+function layout(triggerTop = 600) {
+  const descriptors: [object, string, PropertyDescriptor | undefined][] = []
+  const define = (target: object, name: string, descriptor: PropertyDescriptor) => {
+    descriptors.push([target, name, Object.getOwnPropertyDescriptor(target, name)])
+    Object.defineProperty(target, name, { configurable: true, ...descriptor })
+  }
+  define(window, 'innerHeight', { get: () => 940, set: () => {} })
+  define(HTMLElement.prototype, 'getBoundingClientRect', {
+    value: function (this: HTMLElement) {
+      if (this.classList.contains('figma-effects-add-trigger')) return box(1300, triggerTop, 26, 26)
+      if (this.classList.contains('figma-effects-menu')) return box(1120, triggerTop + 26, 196, 2 * (PAD + BORDER) + ROW * this.children.length)
+      return box(0, 0, 0, 0)
+    },
+  })
+  define(HTMLElement.prototype, 'offsetTop', {
+    get(this: HTMLElement) {
+      const parent = this.parentElement
+      if (!parent?.classList.contains('figma-effects-menu')) return 0
+      // Browsers measure offsetTop from the padding edge (the top border is
+      // excluded), which is why the bound adds both borders back.
+      return PAD + ROW * Array.prototype.indexOf.call(parent.children, this)
+    },
+  })
+  define(HTMLElement.prototype, 'offsetHeight', {
+    get(this: HTMLElement) { return this.parentElement?.classList.contains('figma-effects-menu') ? ROW : 0 },
+  })
+  define(Element.prototype, 'scrollHeight', {
+    get(this: Element) {
+      return this.classList.contains('figma-effects-menu') ? 2 * (PAD + BORDER) + ROW * this.children.length : 0
+    },
+  })
+  const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation(() => ({
+    paddingBottom: '0px', borderTopWidth: `${BORDER}px`, borderBottomWidth: `${BORDER}px`,
+  }) as unknown as CSSStyleDeclaration)
+  restoreLayout = () => {
+    computed.mockRestore()
+    for (const [target, name, descriptor] of descriptors.reverse()) {
+      if (descriptor) Object.defineProperty(target, name, descriptor)
+      else delete (target as Record<string, unknown>)[name]
+    }
+  }
+}
+
+test('#2984 the effect menu lists 透视 last and still applies an effect', async () => {
+  const live = await mount()
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.figma-effects-menu[role="menu"]')!
+  expect(menu).not.toBeNull()
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+  expect(items.map(item => item.textContent)).toEqual([
+    '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理', '颜色调整',
+    '高斯模糊', '运动模糊', '缩放模糊', '淡化', '3D 变换', '透视',
+  ])
+  expect(items.at(-1)?.dataset.effectKind).toBe('perspective')
+  await act(async () => { items[2].click() })
+  expect(live.state.doc.nodes[editor!.state.selection[0]].effects[0].kind).toBe('blur')
+  expect(document.querySelector('.figma-effects-menu')).toBeNull()
+})
+
+test('#2984 a short window ends the menu scroll on the bottom edge of a whole row', async () => {
+  await mount()
+  layout(600)
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
+  expect(menu).not.toBeNull()
+  // The 26 px trigger at y=600 ends at 626; the menu opens 8 px below it and
+  // has 298 px of room. The box ends after the 10th whole row (content end
+  // 285) plus its two 1 px borders: 287 px. The menu has no bottom padding, so
+  // the 11th row cannot peek through it.
+  const maxHeight = Number.parseFloat(menu.style.maxHeight)
+  expect(menu.style.top).toBe('634px')
+  expect(maxHeight).toBe(287)
+  expect(maxHeight).toBeLessThan(940 - 634 - 8)
+  const contentBottom = maxHeight - BORDER
+  const rows = [...menu.children].map(row => ({
+    top: (row as HTMLElement).offsetTop + BORDER,
+    end: (row as HTMLElement).offsetTop + BORDER + (row as HTMLElement).offsetHeight,
+  }))
+  expect(rows.some(row => row.top < contentBottom && row.end > contentBottom)).toBe(false)
+  expect(rows.at(9)!.end).toBe(contentBottom)
+  expect(rows.at(10)!.top).toBe(contentBottom)
+  expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
+})

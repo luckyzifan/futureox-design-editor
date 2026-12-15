@@ -80,7 +80,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
       return parent && (parent.componentSet || dormantVariantSet(document, parent))
     })) return []
     const chrome = frameChromeLabel(node, selectedIds.has(entry.id), input.uiMode)
-    const text = input.uiMode === 'figma' && chrome.kind === 'frame-title'
+    // Both layouts keep a frame title inside its own frame. Sketch used the raw
+    // name, so at overview zoom long names overlapped neighbouring frames (#2983).
+    const text = chrome.kind === 'frame-title'
       ? fitFrameTitle(node.name, Math.floor(node.width * zoom) - 4)
       : node.name
     return text ? [{anchor: apply(entry.matrix,{x:0,y:0}),

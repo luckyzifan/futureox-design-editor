@@ -13,6 +13,7 @@ import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
 import { BlurEffectPanel } from './BlurEffectPanel'
+import { EffectsAddMenu } from './EffectsAddMenu'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { SketchFrameTemplates } from './SketchTemplateBrowser'
@@ -736,6 +737,49 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <RepeatPanel editor={editor} node={n} />
     </details>}
   </>
+  const addEffectChoice = (choice: string) => {
+    if (choice === 'fade') {
+      if (canUseSketchFade(n) && !n.sketchFade) {
+        update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加淡化')
+        editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+      }
+      return
+    }
+    if (choice === 'pose' || choice === 'perspective') {
+      if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
+      return
+    }
+    const kind = choice as Effect['kind'] | ''
+    if (!kind || n.effects.length >= 16) return
+    if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
+    const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
+    if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
+    if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
+    if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
+    update(target => {
+      if (target.effects.length >= 16 || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
+      if (added.glass) prepareGlassFill(target, uiMode)
+      target.effects.push(added)
+    }, '添加效果')
+    if (added.glass) setGlassToOpen(added.id)
+    else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
+  }
+  const effectAddItems = [
+    ...(Object.keys(effects) as Effect['kind'][]).filter(kind =>
+      uiMode !== 'sketch' || kind !== 'blur' && kind !== 'zoom-blur').map(kind => ({
+      value: kind,
+      label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
+        uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
+      disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects),
+    })),
+    ...(canUseSketchFade(n) ? [{
+      value: 'fade', label: locale === 'en' ? 'Fade' : '淡化', disabled: !!n.sketchFade,
+    }] : []),
+    ...(allowSpatial ? [
+      { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },
+      { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
+    ] : []),
+  ]
   return (
     <>
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
@@ -1497,54 +1541,21 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
-          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : <select
-              className={uiMode === 'figma' ? 'figma-effects-add-select' : undefined}
+          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
+            ? <EffectsAddMenu items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
+            : <select
               aria-label={tr("添加效果")}
               title={tr("添加效果")}
               value=""
               onChange={(e) => {
-                const choice = e.currentTarget.value
-                if (choice === 'fade') {
-                  if (canUseSketchFade(n) && !n.sketchFade) {
-                    update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加淡化')
-                    editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
-                  }
-                  e.currentTarget.value = ''
-                  return
-                }
-                if (choice === 'pose' || choice === 'perspective') {
-                  if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
-                  return
-                }
-                const kind = choice as Effect['kind'] | ''
-                if (!kind || n.effects.length >= 16) return
-                if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
-                const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
-                if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
-                if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
-                if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
-                update(target => {
-                  if (target.effects.length >= 16 || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
-                  if (added.glass) prepareGlassFill(target, uiMode)
-                  target.effects.push(added)
-                }, '添加效果')
-                if (added.glass) setGlassToOpen(added.id)
-                else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
+                addEffectChoice(e.currentTarget.value)
+                e.currentTarget.value = ''
               }}
             >
-              <option value="">{uiMode === 'figma' ? '＋' : tr("＋ 添加")}</option>
-              {(Object.keys(effects) as Effect['kind'][]).filter(kind =>
-                uiMode !== 'sketch' || kind !== 'blur' && kind !== 'zoom-blur').map(kind => (
-                <option key={kind} value={kind} disabled={uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)}>
-                  {tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
-                    uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind])}
-                </option>
-              ))}
-              {canUseSketchFade(n) && <option value="fade" disabled={!!n.sketchFade}>{locale === 'en' ? 'Fade' : '淡化'}</option>}
-              {allowSpatial && <>
-                <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
-                <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
-              </>}
+              <option value="">{tr("＋ 添加")}</option>
+              {effectAddItems.map(item => <option key={item.value} value={item.value} disabled={item.disabled}>
+                {item.label}
+              </option>)}
             </select>}</span>
           </h3>
 

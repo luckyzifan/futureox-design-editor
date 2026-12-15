@@ -704,8 +704,16 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     )
     const blurTriggers = mount.querySelectorAll('.blur-settings-trigger')
     expect(blurTriggers.length).toBeGreaterThanOrEqual(3)
-    const addEffectSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Add effect"]')!
-    expect([...addEffectSelect.options].map(o => o.value)).toContain('fade')
+    const addEffectTrigger = mount.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger[aria-label="Add effect"]')!
+    expect(addEffectTrigger).not.toBeNull()
+    await act(async () => addEffectTrigger.click())
+    const effectItems = [...document.querySelectorAll<HTMLButtonElement>('.figma-effects-menu [role="menuitem"]')]
+    expect(effectItems.map(item => item.dataset.effectKind)).toContain('fade')
+    const fadeItem = effectItems.find(item => item.dataset.effectKind === 'fade')!
+    expect(fadeItem.textContent).toBe('Fade')
+    await act(async () => fadeItem.click())
+    expect(editor.state.doc.nodes[r.id].sketchFade).toBeDefined()
+    expect(document.querySelector('.figma-effects-menu')).toBeNull()
   })
 
   test('#2777.5 Popover dismiss & interaction fixes (Stack, Fade, SharedStyle, LayerStyle, Variables, Slot, Audio, CommandSearch, MakeGrid, RotateCopies, DesignTools, SharedStyleEditor, ComponentsView, ModelPicker, CornerRadius)', async () => {

@@ -396,14 +396,21 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     })
     expect(search!.value).toBe('Frame')
     expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('Noise image preset')
-    expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Layer blur' : 'Gaussian blur')
-    expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Motion & Zoom Blur' : 'Motion blur')
-    expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Zoom Blur' : 'Zoom blur')
     if (uiMode === 'sketch') {
+      expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe('Layer blur')
+      expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe('Motion & Zoom Blur')
+      expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe('Zoom Blur')
       const adjustments = document.querySelector('section[aria-label="Color Adjust"]')
       expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="Enable color adjust"]')?.checked).toBe(false)
     } else {
-      expect(document.querySelector('option[value="color-controls"]')?.textContent).toBe('Color adjustments')
+      const addEffect = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger[aria-label="Add effect"]')!
+      expect(addEffect).not.toBeNull()
+      await act(async () => addEffect.click())
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="gaussian-blur"]')?.textContent).toBe('Gaussian blur')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="motion-blur"]')?.textContent).toBe('Motion blur')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="zoom-blur"]')?.textContent).toBe('Zoom blur')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="color-controls"]')?.textContent).toBe('Color adjustments')
+      await act(async () => addEffect.click())
     }
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('Outline')
     if (uiMode === 'sketch') {

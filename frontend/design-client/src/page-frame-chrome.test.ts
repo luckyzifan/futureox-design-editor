@@ -81,6 +81,29 @@ test('Figma keeps a nested title off its selected parent and fits long labels to
   expect(overlay(.01).uiIdentity).not.toBe(overlay(.11).uiIdentity)
 })
 
+test('Sketch fits long frame titles to their own frame at overview scale (#2983)', () => {
+  const doc = blank('Pages')
+  const long = node('frame', 0, 0, 1440, 900)
+  long.name = '02_E-Commerce_Product'
+  const short = node('frame', 1600, 0, 1440, 900)
+  short.name = 'A'
+  doc.nodes = { [long.id]: long, [short.id]: short }
+  doc.pages[0].children = [long.id, short.id]
+  const entries = scene(doc, doc.pages[0].id)
+  const labelsAt = (zoom: number) => canvasOverlayCommands({
+    document: doc, pageId: doc.pages[0].id, epoch: 1, tool: 'select', pixelGrid: false, canTransform: true,
+    selected: [], owners: [], frameTitles: entries, localSelection: null, selectionCorners: [],
+    selectionBox: { x: 0, y: 0, width: 1440, height: 900 }, measurementTarget: null, uiMode: 'sketch', zoom,
+  }).commands.labels?.filter(label => label.kind === 'frame-title') ?? []
+  const overview = labelsAt(.06)
+  expect(overview.find(label => label.owners?.at(-1) === long.id)?.text).toMatch(/…$/)
+  expect(overview.find(label => label.owners?.at(-1) === long.id)?.text).not.toBe(long.name)
+  // The short neighbour is already inside its frame and keeps its whole name.
+  expect(overview.find(label => label.owners?.at(-1) === short.id)?.text).toBe('A')
+  // At working zoom the same title is not shortened.
+  expect(labelsAt(1).find(label => label.owners?.at(-1) === long.id)?.text).toBe(long.name)
+})
+
 test('overlay uiIdentity stays zoom-invariant without active target measurement and updates when Option spacing zooms', () => {
   const doc = blank('Zoom identity')
   const left = node('rectangle', 0, 0, 40, 40)
