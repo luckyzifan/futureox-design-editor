@@ -239,7 +239,7 @@ test('unsupported CSS transforms are explicit, and CSS transform:none overrides 
 })
 
 test('unsupported, nonfinite and negative dash lengths never become invalid native stroke data', () => {
-  for (const dash of ['1,,2', '1,', ',1', '-1 2', '1e309', '1%', '1em', '1e-7', '10000001'])
+  for (const dash of ['1,,2', '1,', ',1', '-1 2', '1e309', '1em', '1e-7', '10000001', '1px%', '-5%', '1e309%', '1 %'])
     expect(() => importSvg(svg(`<rect width="10" height="20" fill="none" stroke="#000000" stroke-dasharray="${dash}"/>`))).toThrow(/stroke-dasharray/)
 })
 
