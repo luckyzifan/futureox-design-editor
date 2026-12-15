@@ -964,7 +964,7 @@ pub fn geometry(json: &str) -> Result<String, String> {
 pub fn stroke_geometry(json: &str) -> Result<String, String> {
     let n: scene::Node = serde_json::from_str(json).map_err(|e| e.to_string())?;
     n.validate_strokes()?;
-    let (_, path) = n.paths()?;
+    let path = n.stroke_profile_path()?;
     let cs = path.flatten(math::Transform::default(), 0.01)?;
     let result = n
         .strokes

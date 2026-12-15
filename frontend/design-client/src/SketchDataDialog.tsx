@@ -143,11 +143,11 @@ export function SketchDataDialog({
         className="frame-preset-panel sketch-replacement-panel"
         role="dialog"
         aria-modal="true"
-        aria-label={tx('Sketch Data 本地数据填充', 'Sketch Data Population')}
+        aria-label={tx('Sketch 本地数据填充', 'Sketch Data Population')}
         onKeyDown={event => modalKeyDown(event, onClose)}
       >
         <header>
-          <strong>{tx('Sketch Data 本地数据填充', 'Sketch Data Population')}</strong>
+          <strong>{tx('Sketch 本地数据填充', 'Sketch Data Population')}</strong>
           <button
             type="button"
             className="dialog-close-btn"

@@ -417,8 +417,9 @@ function nodeVariablePaths(fieldName: string, node: DesignDocument['nodes'][stri
       : undefined
   }
   const polygon = node.kind === 'polygon' || node.kind === 'star'
+  const scalarCorner = polygon || (node.kind === 'ellipse' && node.arc != null)
   if (fieldName === 'CORNER_RADIUS') {
-    return polygon ? ['cornerRadius'] : ['radii.0', 'radii.1', 'radii.2', 'radii.3']
+    return scalarCorner ? ['cornerRadius'] : ['radii.0', 'radii.1', 'radii.2', 'radii.3']
   }
   const corners: Record<string, string> = {
     RECTANGLE_TOP_LEFT_CORNER_RADIUS: 'radii.0',
@@ -426,7 +427,7 @@ function nodeVariablePaths(fieldName: string, node: DesignDocument['nodes'][stri
     RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS: 'radii.2',
     RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS: 'radii.3',
   }
-  if (corners[fieldName]) return polygon ? undefined : [corners[fieldName]]
+  if (corners[fieldName]) return scalarCorner ? undefined : [corners[fieldName]]
   return VARIABLE_FIELDS[fieldName] ? [VARIABLE_FIELDS[fieldName]] : undefined
 }
 

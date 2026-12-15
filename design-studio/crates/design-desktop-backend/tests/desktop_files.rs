@@ -405,6 +405,62 @@ fn recovery_hash_tampering_is_detected_and_not_overwritten() {
 }
 
 #[test]
+fn legacy_x86_shani_recovery_records_remain_readable_and_upgrade_on_write() {
+    let f = Fixture::new();
+    f.backend
+        .recovery_write("legacy", &document(), None, None)
+        .unwrap();
+    let path = f.root.join("recovery/legacy.recovery.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let doc_bytes = serde_json::to_vec(&record["document"]).unwrap();
+    let legacy_hash = futureox_design_kernel::native_accel::legacy_sha256_hex(&doc_bytes);
+    let canonical_hash = futureox_design_kernel::native_accel::sha256_hex(&doc_bytes);
+    assert_ne!(legacy_hash, canonical_hash);
+    record["hash"] = json!(legacy_hash);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    // Simulate an upgrade: a fresh backend reads the record written by a
+    // pre-fix x86 SHA-NI build without rewriting the snapshot.
+    let upgraded = Backend::new(&f.root.join("recovery")).unwrap();
+    let list = upgraded.recovery_list().unwrap();
+    assert!(list.issues.is_empty(), "{:?}", list.issues);
+    assert_eq!(list.entries.len(), 1);
+    assert_eq!(list.entries[0].hash, legacy_hash);
+    let restored = upgraded.recovery_read("legacy").unwrap();
+    assert_eq!(restored.document, document());
+    assert_eq!(fs::read(&path).unwrap(), serde_json::to_vec(&record).unwrap());
+
+    // The next write migrates the snapshot to the canonical digest.
+    let rewritten = upgraded
+        .recovery_write("legacy", &document(), None, None)
+        .unwrap();
+    assert_eq!(rewritten.hash, canonical_hash);
+    let migrated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(migrated["hash"], json!(canonical_hash));
+    assert_eq!(upgraded.recovery_read("legacy").unwrap().entry.hash, canonical_hash);
+
+    // Real tampering with a legacy hash still fails closed and is not
+    // overwritten by a later write.
+    let mut tampered = migrated;
+    tampered["hash"] = json!(legacy_hash);
+    tampered["document"]["name"] = json!("tampered");
+    let tampered_bytes = serde_json::to_vec(&tampered).unwrap();
+    fs::write(&path, &tampered_bytes).unwrap();
+    assert_eq!(
+        upgraded.recovery_read("legacy").unwrap_err().code,
+        "INVALID_RECOVERY"
+    );
+    assert_eq!(
+        upgraded
+            .recovery_write("legacy", &document(), None, None)
+            .unwrap_err()
+            .code,
+        "INVALID_RECOVERY"
+    );
+    assert_eq!(fs::read(&path).unwrap(), tampered_bytes);
+}
+
+#[test]
 fn recovery_list_does_not_reflect_untrusted_persisted_warnings() {
     let f = Fixture::new();
     f.backend

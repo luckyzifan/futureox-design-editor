@@ -1016,7 +1016,7 @@ export function TextStylePanel({
           <label className="text-style-text-field"><span className="text-style-field-label">{tr("后备字体")}</span><input
               aria-label={tr("后备字体")}
               type="text"
-              placeholder={tr("逗号分隔字体资源 id")}
+              placeholder={tr("逗号分隔字体资源编号")}
               value={fallbacksDraft}
               onChange={(e) => setFallbacksDraft(e.currentTarget.value)}
               onBlur={() => { pending.current.commit() }}

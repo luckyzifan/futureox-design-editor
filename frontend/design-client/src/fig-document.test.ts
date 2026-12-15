@@ -138,6 +138,36 @@ test('variable set aliases resolve by publish key and supported fields bind', ()
   validateDocument(doc)
 })
 
+test('FIG variable CORNER_RADIUS binds an ellipse arc to the scalar field', () => {
+  const doc = blank('Arc corner radius')
+  doc.schemaVersion = 7
+  const arc = node('ellipse', 0, 0, 80, 64)
+  arc.arc = { startAngle: 0.25, sweepAngle: 1.5, innerRadius: 0.4 }
+  doc.nodes = { [arc.id]: arc }
+  doc.pages[0].children = [arc.id]
+  const records = new Map<string, Record<string, unknown>>([
+    ['1:3', { type: 'VARIABLE_SET', name: 'Tokens', key: 'set-key', variableSetModes: [
+      { name: 'Light', id: { sessionID: 9, localID: 1 } },
+    ] }],
+    ['1:4', { type: 'VARIABLE', name: 'Corner', key: 'corner-key', variableResolvedType: 'FLOAT',
+      variableSetID: { assetRef: { key: 'set-key' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 6 } } },
+      ] } }],
+    ['1:6', { type: 'ELLIPSE', guid: { sessionID: 1, localID: 6 },
+      arcData: { startingAngle: 0.25, endingAngle: 1.75, innerRadius: 0.4 },
+      variableConsumptionMap: { entries: [
+        { variableField: 'CORNER_RADIUS', variableData: { value: { alias: { assetRef: { key: 'corner-key' } } } } },
+        { variableField: 'RECTANGLE_TOP_LEFT_CORNER_RADIUS', variableData: { value: { alias: { assetRef: { key: 'corner-key' } } } } },
+      ] } }],
+  ])
+  importFigVariableNodes(doc, records, new Map([['1:6', arc.id]]))
+  expect(arc.bindings?.cornerRadius).toBe('1:4')
+  expect(arc.bindings?.['radii.0']).toBeUndefined()
+  expect(arc.bindings?.['radii.1']).toBeUndefined()
+  validateDocument(doc)
+})
+
 test('node modes and counter-axis bindings follow the variable collection', () => {
   const doc = blank('Modes')
   doc.schemaVersion = 6

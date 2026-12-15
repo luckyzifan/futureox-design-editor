@@ -1,4 +1,4 @@
-use futureox_design_kernel::{Engine, RenderOptions, View, fidelity::RasterProfile, math::{Point,Transform}, path::Command, scene::{Document,Network}, vector_brush::{VectorBrush,paths}};
+use futureox_design_kernel::{Engine, RenderOptions, View, fidelity::RasterProfile, math::{Point,Transform}, path::Command, scene::{Document,Network,Node}, vector_brush::{VectorBrush,paths}};
 use serde_json::json;
 fn network(points:&[(f64,f64)],closed:bool)->Network{
     serde_json::from_value(json!({"vertices":points.iter().enumerate().map(|(i,(x,y))|json!({"id":i.to_string(),"x":x,"y":y})).collect::<Vec<_>>(),"edges":(0..points.len()-usize::from(!closed)).map(|i|json!({"id":format!("e{i}"),"from":i.to_string(),"to":((i+1)%points.len()).to_string()})).collect::<Vec<_>>(),"fillRule":"nonzero"})).unwrap()
@@ -392,4 +392,46 @@ fn dynamic_stroke_perturbs_and_smooths_guides_deterministically() {
     assert_eq!(wiggled_stroke, doc.nodes["wiggled"].paths().unwrap().1, "dynamicStroke must be deterministic");
     let reopened: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
     assert_eq!(reopened.nodes["wiggled"].dynamic_stroke, doc.nodes["wiggled"].dynamic_stroke);
+}
+
+#[test]
+fn hidden_guided_pressure_profile_expands_along_the_open_guide_not_the_closed_brush_outline() {
+    // #3306: Heist keeps the pressure profile on a hidden helper stroke whose
+    // widths differ at the open guide's two ends (0.4 vs 1.84). Expanding that
+    // hidden stroke used to project the profile onto the generated closed
+    // brush outline and fail the closed seam check.
+    let guide = network(&[(12., 22.), (50., 42.), (82., 30.), (120., 68.)], false);
+    let mut stretch_brush = brush();
+    stretch_brush.mode = "stretch".into();
+    stretch_brush.width = 12.;
+    let node: Node = serde_json::from_value(json!({
+        "id": "heist", "kind": "vector", "width": 120, "height": 80,
+        "transform": [1, 0, 0, 1, 0, 0],
+        "fills": [{"kind": "solid", "color": "#2668b0"}],
+        "strokes": [{
+            "paint": {"kind": "solid", "color": "#2668b0"},
+            "width": 12, "align": "center", "cap": "butt", "join": "miter", "miterLimit": 4,
+            "visible": false,
+            "widthProfile": [
+                {"position": 0.0, "left": 0.4, "right": 0.4},
+                {"position": 0.5, "left": 2.0, "right": 2.0},
+                {"position": 1.0, "left": 1.84, "right": 1.84}
+            ]
+        }],
+        "network": guide,
+        "vectorBrush": stretch_brush
+    }))
+    .unwrap();
+    node.validate_strokes().unwrap();
+    let fill = node.paths().unwrap().0;
+    assert!(!fill.commands.is_empty(), "generated brush fill stays available");
+    let expanded: Vec<Vec<Vec<Point>>> = serde_json::from_str(
+        &futureox_design_kernel::stroke_geometry(&serde_json::to_string(&node).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(expanded.len(), 1);
+    let points: Vec<Point> = expanded[0].iter().flatten().copied().collect();
+    assert!(!points.is_empty(), "hidden guide profile expands along the open guide");
+    assert!(points.iter().any(|point| point.x < 40.), "contour spans the guide start");
+    assert!(points.iter().any(|point| point.x > 80.), "contour spans the guide tail");
 }
