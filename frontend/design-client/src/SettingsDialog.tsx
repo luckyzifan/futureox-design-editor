@@ -23,9 +23,17 @@ import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'layers' | 'exports' | 'saving' | 'agent' | 'diagnostics'
+export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
+const settingsSectionListeners = new Set<(section: SettingsSection) => void>()
+export function requestSettingsSection(section: SettingsSection) {
+  for (const listener of settingsSectionListeners) listener(section)
+}
+export function subscribeSettingsSection(listener: (section: SettingsSection) => void): () => void {
+  settingsSectionListeners.add(listener)
+  return () => { settingsSectionListeners.delete(listener) }
+}
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
-  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
+  { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
@@ -37,16 +45,17 @@ const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: 
 ]
 
 /** The parent binds bindEditorSettings(editor) for the complete Editor lifetime. */
-export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, workspaceControls, busy = false }: {
+export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, workspaceControls, busy = false, initialSection }: {
   editor: Editor
   onClose: () => void
   desktop?: boolean
   returnFocus?: HTMLElement | null
   workspaceControls?: ReactNode
   busy?: boolean
+  initialSection?: SettingsSection
 }) {
   const text = useInterfaceText()
-  const { uiMode, locale, sketchFrameOrder, marqueeContainMode } = useInterfacePreferences()
+  const { uiMode, locale, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
     : [...commonSections]
@@ -60,8 +69,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
-  const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>('input')
-  const section = tab
+  const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
+  const section = sections.some(item => item.id === tab) ? tab : sections[0].id
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
   const nudgeGuard = useRef<(() => boolean) | null>(null)
@@ -190,6 +199,67 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             }}>{text[label]}</button>)}
         </div>
         <div className="settings-content">
+          <section role="tabpanel" id={`${id}-panel-accessibility`} aria-labelledby={`${id}-tab-accessibility`} hidden={section !== 'accessibility'} data-testid="accessibility-settings-panel">
+            <div className="settings-card">
+              <h3>{locale === 'en' ? 'Accessibility settings' : '无障碍设置'}</h3>
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="a11y-screen-reader"
+                  checked={figmaScreenReader}
+                  onChange={event => { setMessage(''); interfacePreference.set({ figmaScreenReader: event.target.checked }) }}
+                />
+                <span>{locale === 'en' ? 'Adapt content to screen readers' : '适配屏幕阅读器内容'}</span>
+              </label>
+              <p className="settings-help">
+                {locale === 'en'
+                  ? 'Expose richer ARIA landmarks and live announcements for canvas selection and document structure.'
+                  : '为画布选区和文档结构提供更完整的 ARIA 语义与实时朗读提示。'}
+              </p>
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="a11y-simplify-actions-focus"
+                  checked={figmaSimplifyActionsFocus}
+                  onChange={event => { setMessage(''); interfacePreference.set({ figmaSimplifyActionsFocus: event.target.checked }) }}
+                />
+                <span>{locale === 'en' ? 'Simplify focus navigation in the Actions menu' : '简化操作菜单中的焦点导航'}</span>
+              </label>
+              <p className="settings-help">
+                {locale === 'en'
+                  ? 'Keep Tab focus directly on the Actions search box and command results instead of auxiliary header controls.'
+                  : '在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。'}
+              </p>
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="a11y-enhanced-contrast"
+                  checked={figmaEnhancedContrast}
+                  onChange={event => { setMessage(''); interfacePreference.set({ figmaEnhancedContrast: event.target.checked }) }}
+                />
+                <span>{locale === 'en' ? 'Enhanced contrast for the Figma UI' : '为界面启用增强对比度'}</span>
+              </label>
+              <p className="settings-help">
+                {locale === 'en'
+                  ? 'Increase contrast for panel borders, muted labels, and keyboard focus outlines across the editor.'
+                  : '提高面板边框、弱化文字标签以及键盘焦点轮廓的对比度。'}
+              </p>
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="a11y-ignore-text-shortcuts"
+                  checked={figmaIgnoreTextShortcuts}
+                  onChange={event => { setMessage(''); interfacePreference.set({ figmaIgnoreTextShortcuts: event.target.checked }) }}
+                />
+                <span>{locale === 'en' ? 'Ignore Figma-specific shortcuts in text fields' : '在文本字段中忽略 Figma 专用快捷键'}</span>
+              </label>
+              <p className="settings-help">
+                {locale === 'en'
+                  ? 'Disable Figma-specific typography shortcuts while editing text so system and assistive shortcuts take priority.'
+                  : '编辑文字时禁用 Figma 专用排版快捷键，优先保留系统与辅助工具快捷键。'}
+              </p>
+            </div>
+          </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
             <div className="settings-card">
               <h3>{text.keyboard}</h3>

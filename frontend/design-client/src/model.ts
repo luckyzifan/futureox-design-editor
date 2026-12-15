@@ -446,6 +446,8 @@ export type Constraints = {
   vertical: ConstraintAnchor
   referenceWidth?: number | null
   referenceHeight?: number | null
+  /** Figma group constraint edits are solved against the enclosing frame. */
+  frameScoped?: boolean
 }
 /** A missing alignment keeps the original stretched grid. Count 0 means Auto. */
 export const MAX_LAYOUT_GRIDS = 16
@@ -533,7 +535,7 @@ export type DesignNode = {
   guides?: RulerGuide[]
   textPath?: {network:Network;offset:number;normal:number;reverse:boolean}
   pathOffset?:number
-  connector?: {from:ConnectorEndpoint;to:ConnectorEndpoint;style:'straight'|'elbow'}
+  connector?: {from:ConnectorEndpoint;to:ConnectorEndpoint;style:'straight'|'elbow';labelPosition?:number;labelBackground?:boolean}
   board?: {kind:string;rows?:number;columns?:number;language?:string}
   repeat?: RepeatTransform
   layoutGrid?: LayoutGrid

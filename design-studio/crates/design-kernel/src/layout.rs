@@ -215,6 +215,11 @@ pub struct Constraints {
     pub vertical: Anchor,
     pub reference_width: Option<f64>,
     pub reference_height: Option<f64>,
+    /// Figma group constraint edits are applied to member layers against the
+    /// enclosing frame (#3169). Documents authored before that distinction
+    /// keep their group-local constraint behaviour (#3210 review).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_scoped: Option<bool>,
 }
 impl Node {
     pub fn sizing_value(&self) -> Sizing {
@@ -2166,6 +2171,105 @@ fn is_quarter_turn(t: Transform) -> bool {
     a.abs() < 1e-6 && d.abs() < 1e-6 && (b.abs() - 1.).abs() < 1e-6 && (c.abs() - 1.).abs() < 1e-6
 }
 
+fn is_transparent_constraint_group(doc: &Document, node: &Node) -> bool {
+    if node.kind != "group"
+        || node.graphic
+        || node.instance.is_some()
+        || node.boolean_operation.is_some()
+        || crate::sketch_smart_layout::has_model(doc, node)
+    {
+        return false;
+    }
+    let [a, b, c, d, _, _] = node.transform.0;
+    (a - 1.).abs() < 1e-6 && b.abs() < 1e-6 && c.abs() < 1e-6 && (d - 1.).abs() < 1e-6
+}
+
+fn is_frame_scoped_constraint(constraint: &Constraints) -> bool {
+    constraint.frame_scoped == Some(true)
+}
+
+/// Apply enclosing frame constraints to frame-scoped descendants inside
+/// transparent Figma/Sketch groups (#3169). Legacy member constraints without
+/// the marker stay group-local and are solved by the group's own constrain
+/// pass (#3210 review). Returns `true` if any frame-scoped member was solved.
+#[allow(clippy::too_many_arguments)]
+fn constrain_transparent_group_members(
+    doc: &mut Document,
+    group_id: &str,
+    offset_x: f64,
+    offset_y: f64,
+    frame_w: f64,
+    frame_h: f64,
+    use_master_source: bool,
+) -> bool {
+    let Some(group_snapshot) = doc.nodes.get(group_id).cloned() else {
+        return false;
+    };
+    let next_ox = offset_x + group_snapshot.transform.0[4];
+    let next_oy = offset_y + group_snapshot.transform.0[5];
+    let mut handled_any = false;
+
+    for child_id in &group_snapshot.children {
+        let Some(child_ref) = doc.nodes.get(child_id) else {
+            continue;
+        };
+        if is_transparent_constraint_group(doc, child_ref) {
+            if constrain_transparent_group_members(
+                doc,
+                child_id,
+                next_ox,
+                next_oy,
+                frame_w,
+                frame_h,
+                use_master_source,
+            ) {
+                handled_any = true;
+            }
+            continue;
+        }
+        let Some(c) = child_ref.constraints.clone() else {
+            continue;
+        };
+        if !is_frame_scoped_constraint(&c) {
+            continue;
+        }
+        handled_any = true;
+        let [legacy_x, legacy_y] =
+            crate::interop::sketch_resize_axes(doc, child_ref, use_master_source);
+        let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
+        let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
+        let ref_w = c.reference_width.unwrap_or(frame_w);
+        let ref_h = c.reference_height.unwrap_or(frame_h);
+        let n = doc.nodes.get_mut(child_id).unwrap();
+        let (fx, nw) = constrained_axis(
+            next_ox + n.transform.0[4],
+            n.width,
+            ref_w,
+            frame_w,
+            horizontal,
+            legacy_x,
+            None,
+        );
+        let (fy, nh) = constrained_axis(
+            next_oy + n.transform.0[5],
+            n.height,
+            ref_h,
+            frame_h,
+            vertical,
+            legacy_y,
+            None,
+        );
+        n.transform.0[4] = fx - next_ox;
+        n.transform.0[5] = fy - next_oy;
+        resize(n, nw, nh);
+        let mut updated = c;
+        updated.reference_width = Some(frame_w);
+        updated.reference_height = Some(frame_h);
+        n.constraints = Some(updated);
+    }
+    handled_any
+}
+
 fn constrain(doc: &mut Document, parent: &str) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
@@ -2206,9 +2310,39 @@ fn constrain(doc: &mut Document, parent: &str) {
             }
             continue;
         }
+        let (in_flow, is_transparent_group) = {
+            let child_ref = &doc.nodes[&id];
+            let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
+            let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
+            let is_transparent_group = parent_is_frame
+                && !in_flow
+                && is_transparent_constraint_group(doc, child_ref);
+            (in_flow, is_transparent_group)
+        };
+        if is_transparent_group
+            && constrain_transparent_group_members(
+                doc,
+                &id,
+                0.,
+                0.,
+                w,
+                h,
+                use_master_source,
+            )
+        {
+            continue;
+        }
         let child_ref = &doc.nodes[&id];
-        let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
-        let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
+        if !parent_is_frame
+            && child_ref
+                .constraints
+                .as_ref()
+                .is_some_and(is_frame_scoped_constraint)
+        {
+            // Frame-scoped group members were already solved by their
+            // enclosing frame pass. Never reapply them against a group box.
+            continue;
+        }
         let relative_in_frame = parent_is_frame && !in_flow;
         if child_ref.constraints.is_none()
             && !(relative_in_frame

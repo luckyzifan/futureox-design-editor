@@ -3363,6 +3363,7 @@ impl<'a> Importer<'a> {
                 vertical: constraint_anchor(y),
                 reference_width: None,
                 reference_height: None,
+                frame_scoped: None,
             });
             node.bindings.insert(
                 "sketchLegacyConstraints".into(),

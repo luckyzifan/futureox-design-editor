@@ -381,6 +381,10 @@ export function ViewControls({
               onChange={event => interfacePreference.set({ figmaAnnotations: event.currentTarget.checked })} />
               {label('标注', 'Annotations')}
             </label>
+            <label><input type="checkbox" data-testid="view-toggle-mask-outlines" checked={preferences.figmaMaskOutlines}
+              onChange={event => interfacePreference.set({ figmaMaskOutlines: event.currentTarget.checked })} />
+              {label('蒙版轮廓', 'Mask outlines')}
+            </label>
           </>}
           {!sketch && <label><input type="checkbox" checked={figmaPropertyLabels}
             onChange={event => interfacePreference.set({ figmaPropertyLabels: event.currentTarget.checked })} />

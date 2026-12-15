@@ -2290,6 +2290,7 @@ fn constraints_round_trip_with_center_reported() {
         vertical: crate::layout::Anchor::Stretch,
         reference_width: None,
         reference_height: None,
+        frame_scoped: None,
     });
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), child);
@@ -2306,6 +2307,7 @@ fn constraints_round_trip_with_center_reported() {
         vertical: crate::layout::Anchor::Scale,
         reference_width: None,
         reference_height: None,
+        frame_scoped: None,
     });
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), child);

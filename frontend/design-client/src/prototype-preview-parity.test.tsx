@@ -194,6 +194,7 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
     doc.prototype = {
       flows: [{ id: 'flow-1', name: 'Main Flow', startNode: s1.id }],
       interactions: {
+        [s1.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: s2.id }] }],
         [trigger.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: modal.id }] }],
       },
     }
@@ -213,7 +214,7 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       expect(player.dataset.presentMode).toBe('true')
       expect(player.dataset.stageTone).toBe('dark')
       expect(player.dataset.scaleMode).toBe('fit')
-      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('1 / 3')
+      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('1 / 2')
 
       // Responsive sizing exceeds old 900px cap on 1440x900 stage
       const scrollEl = host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
@@ -231,11 +232,11 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }))
       })
-      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('2 / 3')
+      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('2 / 2')
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true }))
       })
-      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('1 / 3')
+      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('1 / 2')
 
       // Flows sidebar opens and jumps to Analytics
       await act(async () => {
@@ -245,7 +246,7 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       expect(sidebar).not.toBeNull()
       const analyticsBtn = [...sidebar.querySelectorAll('button')].find(b => b.textContent?.includes('Analytics'))!
       await act(async () => { analyticsBtn.click() })
-      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('2 / 3')
+      expect(host.querySelector('[data-testid="prototype-frame-counter"]')?.textContent).toContain('2 / 2')
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true }))
       })

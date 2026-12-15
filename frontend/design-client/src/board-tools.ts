@@ -43,8 +43,81 @@ export type BoardTool = keyof typeof boardToolNames
 export function boardToolLabel(tool: BoardTool, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   return locale === 'en' ? boardToolNamesEn[tool] : boardToolNames[tool]
 }
+const TABLE_DEFAULT_COL_WIDTH = 160
+const TABLE_DEFAULT_ROW_HEIGHT = 64
+const CODE_BLOCK_PADDING = 16
+const CODE_BLOCK_MIN_LINES = 4
+
+export function codeBlockHeightForText(
+  text: string,
+  width = 560,
+  fontSize = 16,
+  lineHeight = 1.4,
+): number {
+  const innerWidth = Math.max(40, width - CODE_BLOCK_PADDING * 2)
+  const charWidth = Math.max(4, fontSize * 0.6)
+  const charsPerLine = Math.max(1, Math.floor(innerWidth / charWidth))
+  const rawLines = text.split('\n')
+  let visualLines = 0
+  for (const line of rawLines) {
+    visualLines += Math.max(1, Math.ceil(Math.max(1, line.length) / charsPerLine))
+  }
+  const effectiveLines = Math.max(CODE_BLOCK_MIN_LINES, visualLines)
+  const linePx = Math.max(18, Math.ceil(fontSize * lineHeight))
+  return Math.max(120, Math.ceil(effectiveLines * linePx + CODE_BLOCK_PADDING * 2))
+}
+
+export function syncCodeBlockHeight(doc: DesignDocument, rootId: string): boolean {
+  const root = doc.nodes[rootId]
+  if (!root || root.board?.kind !== 'code-block') return false
+  const textChild = root.children.map(cid => doc.nodes[cid]).find(n => n?.kind === 'text')
+  if (!textChild) return false
+  const lineHeight = textChild.textStyle?.lineHeight ?? 1.4
+  const nextHeight = codeBlockHeightForText(textChild.text, root.width, textChild.fontSize || 16, lineHeight)
+  const innerW = Math.max(16, root.width - CODE_BLOCK_PADDING * 2)
+  const innerH = Math.max(24, nextHeight - CODE_BLOCK_PADDING * 2)
+  let changed = false
+  if (root.clip !== false) { root.clip = false; changed = true }
+  if (Math.abs(root.height - nextHeight) > 0.5) { root.height = nextHeight; changed = true }
+  if (Math.abs(textChild.width - innerW) > 0.5) { textChild.width = innerW; changed = true }
+  if (Math.abs(textChild.height - innerH) > 0.5) { textChild.height = innerH; changed = true }
+  if (textChild.transform[4] !== CODE_BLOCK_PADDING || textChild.transform[5] !== CODE_BLOCK_PADDING) {
+    textChild.transform = [1, 0, 0, 1, CODE_BLOCK_PADDING, CODE_BLOCK_PADDING]
+    changed = true
+  }
+  if (textChild.constraints) {
+    if (textChild.constraints.referenceWidth !== root.width || textChild.constraints.referenceHeight !== nextHeight) {
+      textChild.constraints = { ...textChild.constraints, referenceWidth: root.width, referenceHeight: nextHeight }
+      changed = true
+    }
+  }
+  return changed
+}
+
+function tableCellInsets(cellWidth: number, cellHeight: number): [number, number] {
+  const insetX = Math.min(16, Math.max(6, Math.floor(cellWidth * 0.1)))
+  const insetY = Math.min(16, Math.max(6, Math.floor(cellHeight * 0.15)))
+  return [insetX, insetY]
+}
+
+function layoutCellText(cellNode: DesignNode, textNode: DesignNode, cellWidth: number, cellHeight: number) {
+  const [insetX, insetY] = tableCellInsets(cellWidth, cellHeight)
+  textNode.transform = [1, 0, 0, 1, insetX, insetY]
+  textNode.width = Math.max(16, cellWidth - insetX * 2)
+  textNode.height = Math.max(20, cellHeight - insetY * 2)
+  textNode.constraints = {
+    horizontal: 'stretch',
+    vertical: 'stretch',
+    referenceWidth: cellWidth,
+    referenceHeight: cellHeight,
+  }
+  cellNode.width = cellWidth
+  cellNode.height = cellHeight
+}
+
 function label(text: string, width: number, height: number, size = 20) {
-  const n = node('text', 16, 16, Math.max(1, width - 32), Math.max(1, height - 32))
+  const [insetX, insetY] = tableCellInsets(width, height)
+  const n = node('text', insetX, insetY, Math.max(16, width - insetX * 2), Math.max(20, height - insetY * 2))
   n.text = text
   n.fontSize = size
   n.textStyle = { ...defaultTextStyle(), wrap: true }
@@ -60,16 +133,21 @@ function cell(row: number, column: number, width: number, height: number, locale
   frame.strokes = [stroke('#d4d4d4', 1)]
   frame.children = [text.id]
   frame.sizing = { ...defaultSizing(), width: 'fill' }
-  text.constraints = {
-    horizontal: 'stretch',
-    vertical: 'stretch',
-    referenceWidth: width,
-    referenceHeight: height,
-  }
+  layoutCellText(frame, text, width, height)
   return [frame, text]
 }
+export function tableGridDimensionsForBox(box: Pick<Bounds, 'width' | 'height'>): { rows: number; columns: number } {
+  const columns = Math.max(1, Math.min(12, Math.round(Math.max(40, box.width) / TABLE_DEFAULT_COL_WIDTH)))
+  const rows = Math.max(1, Math.min(20, Math.round(Math.max(40, box.height) / TABLE_DEFAULT_ROW_HEIGHT)))
+  return { rows, columns }
+}
 /** Whiteboard tools author ordinary editable shapes/text, rendered by the same Rust kernel. */
-export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en' = 'zh-CN'): { root: string; nodes: DesignNode[];fonts?:DesignDocument['fonts'] } {
+export function boardObjects(
+  tool: BoardTool,
+  box: Bounds,
+  locale: 'zh-CN' | 'en' = 'zh-CN',
+  tableDims?: { rows: number; columns: number },
+): { root: string; nodes: DesignNode[];fonts?:DesignDocument['fonts'] } {
   const { x, y } = box,
     width = Math.max(40, box.width),
     height = Math.max(40, box.height)
@@ -79,12 +157,19 @@ export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en
   root.board = { kind: tool }
   root.name = boardToolLabel(tool, locale)
   if (tool === 'table') {
-    root.board = { kind: tool, rows: 3, columns: 3 }
+    const dims = tableDims ?? tableGridDimensionsForBox({ width, height })
+    const rows = Math.max(1, Math.min(50, Math.round(dims.rows)))
+    const columns = Math.max(1, Math.min(30, Math.round(dims.columns)))
+    const cellW = Math.max(64, width / columns)
+    const cellH = Math.max(40, height / rows)
+    root.width = cellW * columns
+    root.height = cellH * rows
+    root.board = { kind: tool, rows, columns }
     root.fills = []
-    root.layout = { ...defaultLayout(), mode: 'grid', columns: 3, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
-    for (let row = 0; row < 3; row++)
-      for (let col = 0; col < 3; col++) {
-        const children = cell(row, col, width / 3, height / 3, locale)
+    root.layout = { ...defaultLayout(), mode: 'grid', columns, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
+    for (let row = 0; row < rows; row++)
+      for (let col = 0; col < columns; col++) {
+        const children = cell(row, col, cellW, cellH, locale)
         root.children.push(children[0].id)
         nodes.push(...children)
       }
@@ -146,8 +231,14 @@ export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en
     nodes.push(shape, text)
   }
   if(tool==='code-block'){
-    const font=codeFontResource();root.board={kind:tool,language:'javascript'};root.clip=true
+    const font=codeFontResource();root.board={kind:tool,language:'javascript'};root.clip=false
     const text=nodes.find(n=>n.kind==='text')!;text.textStyle={...defaultTextStyle(),fontId:font.id,fallbacks:['default'],wrap:true}
+    const autoHeight = Math.max(height, codeBlockHeightForText(text.text, width, text.fontSize || 16, text.textStyle.lineHeight ?? 1.4))
+    root.height = autoHeight
+    text.transform = [1, 0, 0, 1, CODE_BLOCK_PADDING, CODE_BLOCK_PADDING]
+    text.width = Math.max(16, width - CODE_BLOCK_PADDING * 2)
+    text.height = Math.max(24, autoHeight - CODE_BLOCK_PADDING * 2)
+    text.constraints = { horizontal: 'stretch', vertical: 'stretch', referenceWidth: width, referenceHeight: autoHeight }
     return {root:root.id,nodes,fonts:{[font.id]:font.resource}}
   }
   return { root: root.id, nodes }
@@ -189,37 +280,98 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     '修改表格行列',
     (doc) => {
       const root = doc.nodes[id],
-        oldRows = root.board?.rows || 3,
-        oldCols = root.board?.columns || 3,
+        oldRows = Math.max(1, root.board?.rows || 3),
+        oldCols = Math.max(1, root.board?.columns || 3),
+        colWidth = Math.max(64, root.width / oldCols),
+        rowHeight = Math.max(40, root.height / oldRows),
         children = [...root.children],
         next: string[] = []
+      root.width = colWidth * columns
+      root.height = rowHeight * rows
       for (let r = 0; r < rows; r++)
         for (let c = 0; c < columns; c++) {
-          if (r < oldRows && c < oldCols) next.push(children[r * oldCols + c])
-          else {
-            const added = cell(r, c, root.width / columns, root.height / rows, locale)
+          if (r < oldRows && c < oldCols && children[r * oldCols + c]) {
+            next.push(children[r * oldCols + c])
+          } else {
+            const added = cell(r, c, colWidth, rowHeight, locale)
             for (const n of added) doc.nodes[n.id] = n
             next.push(added[0].id)
           }
         }
-      const remove = (id: string) => {
-        doc.nodes[id]?.children.forEach(remove)
-        delete doc.nodes[id]
+      const remove = (nodeId: string) => {
+        doc.nodes[nodeId]?.children.forEach(remove)
+        delete doc.nodes[nodeId]
       }
-      children.filter((id) => !next.includes(id)).forEach(remove)
+      children.filter((cid) => !next.includes(cid)).forEach(remove)
       root.children = next
       root.board = { kind: 'table', rows, columns }
       root.layout = { ...defaultLayout(), ...root.layout, mode: 'grid', columns }
-      for (const id of next) {
-        doc.nodes[id].width = root.width / columns
-        doc.nodes[id].height = root.height / rows
+      for (const cid of next) {
+        const cellNode = doc.nodes[cid]
+        if (!cellNode) continue
+        cellNode.width = colWidth
+        cellNode.height = rowHeight
+        for (const textId of cellNode.children) {
+          const textNode = doc.nodes[textId]
+          if (textNode?.kind === 'text') layoutCellText(cellNode, textNode, colWidth, rowHeight)
+        }
       }
     },
     [id],
   )
 }
 
-export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box: Bounds) {
+export function findTableCellContext(
+  doc: DesignDocument,
+  textNodeId: string,
+): { tableId: string; cellId: string; index: number; rows: number; columns: number } | null {
+  let cellId: string | null = null
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.children.includes(textNodeId)) {
+      cellId = candidate.id
+      break
+    }
+  }
+  if (!cellId) return null
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.board?.kind === 'table' && candidate.children.includes(cellId)) {
+      const index = candidate.children.indexOf(cellId)
+      const rows = Math.max(1, candidate.board.rows || 3)
+      const columns = Math.max(1, candidate.board.columns || 3)
+      return { tableId: candidate.id, cellId, index, rows, columns }
+    }
+  }
+  return null
+}
+
+/** Step to the adjacent FigJam table cell in row-major order (#3170).
+ * Tab on the last cell appends a new row when within limits so editing continues smoothly. */
+export function stepTableCellTextId(
+  editor: Editor,
+  textNodeId: string,
+  delta: 1 | -1,
+  locale: 'zh-CN' | 'en' = 'zh-CN',
+): string | null {
+  const doc = editor.state.doc
+  const ctx = findTableCellContext(doc, textNodeId)
+  if (!ctx) return null
+  const table = doc.nodes[ctx.tableId]
+  if (!table) return null
+  const nextIndex = ctx.index + delta
+  if (nextIndex >= 0 && nextIndex < table.children.length) {
+    const targetCell = doc.nodes[table.children[nextIndex]]
+    return targetCell?.children.find(cid => doc.nodes[cid]?.kind === 'text') ?? null
+  }
+  if (delta === 1 && ctx.rows < 50 && (ctx.rows + 1) * ctx.columns <= 600) {
+    resizeTable(editor, ctx.tableId, ctx.rows + 1, ctx.columns, locale)
+    const updated = editor.state.doc.nodes[ctx.tableId]
+    const targetCell = updated ? editor.state.doc.nodes[updated.children[nextIndex]] : undefined
+    return targetCell?.children.find(cid => editor.state.doc.nodes[cid]?.kind === 'text') ?? null
+  }
+  return null
+}
+
+export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box: Bounds, locale: 'zh-CN' | 'en' = 'zh-CN') {
   const result = {...source,nodes:structuredClone(source.nodes)},
     root = result.nodes.find((n) => n.id === result.root)!,
     oldWidth = root.width,
@@ -228,9 +380,30 @@ export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box:
     root.transform = [1, 0, 0, 1, box.x, box.y]
     return result
   }
+  if (root.board?.kind === 'table') {
+    const dims = tableGridDimensionsForBox(box)
+    const rebuilt = boardObjects('table', box, locale, dims)
+    const rebuiltRoot = rebuilt.nodes.find(n => n.id === rebuilt.root)!
+    rebuiltRoot.id = root.id
+    rebuilt.root = root.id
+    return rebuilt
+  }
   root.transform = [1, 0, 0, 1, box.x, box.y]
   root.width = Math.max(40, box.width)
   root.height = Math.max(40, box.height)
+  if (root.board?.kind === 'code-block') {
+    const textNode = result.nodes.find(n => n.kind === 'text')
+    if (textNode) {
+      const minH = codeBlockHeightForText(textNode.text, root.width, textNode.fontSize || 16, textNode.textStyle?.lineHeight ?? 1.4)
+      root.height = Math.max(root.height, minH)
+      root.clip = false
+      textNode.transform = [1, 0, 0, 1, CODE_BLOCK_PADDING, CODE_BLOCK_PADDING]
+      textNode.width = Math.max(16, root.width - CODE_BLOCK_PADDING * 2)
+      textNode.height = Math.max(24, root.height - CODE_BLOCK_PADDING * 2)
+      textNode.constraints = { horizontal: 'stretch', vertical: 'stretch', referenceWidth: root.width, referenceHeight: root.height }
+    }
+    return result
+  }
   const sx = root.width / oldWidth,
     sy = root.height / oldHeight
   for (const n of result.nodes) {

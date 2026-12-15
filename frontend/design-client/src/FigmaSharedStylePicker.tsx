@@ -80,6 +80,8 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
   if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes) }
   if (field === 'textStyle') {
     const {
+      align: _align,
+      verticalAlign: _verticalAlign,
       wrap: _wrap,
       wrapStyle: _wrapStyle,
       truncation: _truncation,
@@ -89,7 +91,11 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
       direction: _direction,
       ...typography
     } = current.textStyle || defaultTextStyle()
-    return { name, kind: 'text', value: jsonClone({ ...typography, wrap: false, fontSize: current.fontSize }) }
+    return {
+      name,
+      kind: 'text',
+      value: jsonClone({ ...typography, wrap: false, includeAlignment: false, fontSize: current.fontSize }),
+    }
   }
   if (field === 'layoutGrids') {
     const grids = current.layoutGrids ?? (current.layoutGrid ? [current.layoutGrid] : [])

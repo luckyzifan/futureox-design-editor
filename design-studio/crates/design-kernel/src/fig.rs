@@ -1921,11 +1921,18 @@ impl FigImporter {
                             anchor: None,
                         }),
                 );
+                let label_position = change
+                    .get("connectorTextMidpoint")
+                    .and_then(|v| v.get("offset"))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0. ..=1.).contains(v));
                 node.connector = Some(
                     (crate::connectors::Connector {
                         from,
                         to,
                         style: style.into(),
+                        label_position,
+                        label_background: None,
                     })
                     .into(),
                 );
@@ -3981,6 +3988,7 @@ impl FigImporter {
                 vertical,
                 reference_width: None,
                 reference_height: None,
+                frame_scoped: None,
             };
             if let Some((w, h)) = reference {
                 if w.is_finite() && w > 0. {

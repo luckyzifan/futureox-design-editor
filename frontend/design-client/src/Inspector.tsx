@@ -48,7 +48,7 @@ import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLoca
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
 import { selectionPivotWorld } from './selection-pivot'
-import { canAutoPinChild, nextConstraint } from './layout-constraints'
+import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
@@ -427,9 +427,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     ? figmaPositionOffset(s.doc, n.id, parents)
     : frameDistance ? { x: frameDistance.offsetX, y: frameDistance.offsetY } : { x: 0, y: 0 }
   const constraintFlow = !!constraintParent?.layout && constraintParent.layout.mode !== 'none'
+  const figmaConstraintFrame = uiMode === 'figma' && constraintParent?.kind === 'frame' && !constraintParent.graphic && (!constraintFlow || !!n.sizing?.absolute)
+    ? constraintParent
+    : undefined
+  const figmaGroupMembers = uiMode === 'figma' && n.kind === 'group' && !n.graphic && !n.instance && !n.booleanOperation
+    ? figmaGroupConstraintMembers(s.doc, n)
+    : null
+  // #3167: Section children have no constraints (kernel constrain() early-returns on section).
+  // #3169: Figma groups directly inside a frame propagate constraints to their member layers.
   const directFrameConstraints = !!constraintParent && !constraintParent.graphic
-    && (constraintParent.kind === 'frame' || constraintParent.kind === 'section')
+    && constraintParent.kind === 'frame'
     && (!constraintFlow || !!n.sizing?.absolute)
+    && (uiMode !== 'figma' || n.kind !== 'group' || !figmaGroupMembers || figmaGroupMembers.length > 0)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
     (constraintParent?.kind === 'group' && canAutoPinChild(constraintParent, n))))
   const updateBounds = (edit: (node: DesignNode) => void, label?: string) => {
@@ -501,6 +510,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
     if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />
+    if (field === 'height' && n.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
     if (n.sizing?.[field] === 'relative' && !n.sizing.absolute &&
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
       return <CalculatedDimension label={label} value={value} />
@@ -928,10 +938,43 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             editor={editor} node={n}
             disabled={s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
           : (() => {
-            const hAnchor = n.constraints?.horizontal || 'start'
-            const vAnchor = n.constraints?.vertical || 'start'
-            const hText = tr({ start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' }[hAnchor])
-            const vText = tr({ start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' }[vAnchor])
+            const constraintTargets = figmaGroupMembers && figmaGroupMembers.length > 0 ? figmaGroupMembers : [n]
+            const refFrame = figmaConstraintFrame ?? constraintParent
+            const readAxisAnchor = (axis: 'horizontal' | 'vertical') => {
+              const first = constraintTargets[0]?.constraints?.[axis] || 'start'
+              return constraintTargets.every(item => (item.constraints?.[axis] || 'start') === first) ? first : 'mixed' as const
+            }
+            const hAnchor = readAxisAnchor('horizontal')
+            const vAnchor = readAxisAnchor('vertical')
+            const anchorNames = { start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放', mixed: '混合' } as const
+            const vAnchorNames = { start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放', mixed: '混合' } as const
+            const hText = tr(anchorNames[hAnchor])
+            const vText = tr(vAnchorNames[vAnchor])
+            const applyFigmaConstraint = (edit: (target: DesignNode) => void) => {
+              if (figmaGroupMembers && figmaGroupMembers.length > 0) {
+                const memberIds = figmaGroupMembers.map(item => item.id)
+                editor.updateProperties([...memberIds, n.id], (target) => {
+                  if (target.id === n.id) {
+                    delete target.constraints
+                    return
+                  }
+                  edit(target)
+                  if (refFrame && target.constraints) {
+                    target.constraints.referenceWidth = refFrame.width
+                    target.constraints.referenceHeight = refFrame.height
+                    target.constraints.frameScoped = true
+                  }
+                }, '修改约束')
+              } else {
+                update(node => {
+                  edit(node)
+                  if (refFrame && node.constraints) {
+                    node.constraints.referenceWidth = refFrame.width
+                    node.constraints.referenceHeight = refFrame.height
+                  }
+                }, '修改约束')
+              }
+            }
             return (
               <details className="figma-constraints-disclosure" open>
                 <summary className="figma-constraints-summary">
@@ -946,44 +989,51 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       ['right', 'horizontal', 'end', tr('右侧')],
                       ['bottom', 'vertical', 'end', tr('底部')],
                     ] as const).map(([edge, axis, anchor, label]) => {
-                      const current = n.constraints?.[axis] || 'start'
+                      const current = axis === 'horizontal' ? hAnchor : vAnchor
                       return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
                         aria-pressed={current === anchor || current === 'stretch'}
                         title={tr('按住 Shift 同时约束对边')}
-                        onClick={event => update(node => {
+                        onClick={event => applyFigmaConstraint(node => {
                           node.constraints = { horizontal: 'start', vertical: 'start', ...node.constraints, [axis]: nextConstraint(node.constraints?.[axis] || 'start', anchor, event.shiftKey) }
-                        }, '修改约束')} />
+                        })} />
                     })}
                     <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-                      aria-pressed={(n.constraints?.horizontal || 'start') === 'center' && (n.constraints?.vertical || 'start') === 'center'}
-                      onClick={() => update(node => {
+                      aria-pressed={hAnchor === 'center' && vAnchor === 'center'}
+                      onClick={() => applyFigmaConstraint(node => {
                         node.constraints = { horizontal: 'center', vertical: 'center', ...node.constraints }
                         node.constraints.horizontal = 'center'
                         node.constraints.vertical = 'center'
-                      }, '修改约束')} />
+                      })} />
                   </div>
                   <div className="figma-constraints-selects">
-                    {(['horizontal', 'vertical'] as const).map((axis, idx) => (
-                      <select
-                        key={axis}
-                        aria-label={tr(idx ? '垂直约束' : '水平约束')}
-                        value={n.constraints?.[axis] || 'start'}
-                        onChange={(e) => update(node => {
-                          node.constraints = {
-                            horizontal: 'start',
-                            vertical: 'start',
-                            ...node.constraints,
-                            [axis]: e.target.value as NonNullable<DesignNode['constraints']>['horizontal'],
-                          }
-                        }, '修改约束')}
-                      >
-                        <option value="start">{idx ? tr("顶部") : tr("左侧")}</option>
-                        <option value="center">{tr("居中")}</option>
-                        <option value="end">{idx ? tr("底部") : tr("右侧")}</option>
-                        <option value="stretch">{idx ? tr("上下拉伸") : tr("左右拉伸")}</option>
-                        <option value="scale">{tr("比例缩放")}</option>
-                      </select>
-                    ))}
+                    {(['horizontal', 'vertical'] as const).map((axis, idx) => {
+                      const axisValue = axis === 'horizontal' ? hAnchor : vAnchor
+                      return (
+                        <select
+                          key={axis}
+                          aria-label={tr(idx ? '垂直约束' : '水平约束')}
+                          value={axisValue}
+                          onChange={(e) => {
+                            const nextVal = e.target.value as NonNullable<DesignNode['constraints']>['horizontal']
+                            applyFigmaConstraint(node => {
+                              node.constraints = {
+                                horizontal: 'start',
+                                vertical: 'start',
+                                ...node.constraints,
+                                [axis]: nextVal,
+                              }
+                            })
+                          }}
+                        >
+                          {axisValue === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
+                          <option value="start">{idx ? tr("顶部") : tr("左侧")}</option>
+                          <option value="center">{tr("居中")}</option>
+                          <option value="end">{idx ? tr("底部") : tr("右侧")}</option>
+                          <option value="stretch">{idx ? tr("上下拉伸") : tr("左右拉伸")}</option>
+                          <option value="scale">{tr("比例缩放")}</option>
+                        </select>
+                      )
+                    })}
                   </div>
                 </div>
               </details>
@@ -1175,7 +1225,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
               </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
-              {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
+              {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label><button type="button" data-testid="detach-text-path" onClick={()=>update(target=>{delete target.textPath},'解除路径文本')}>{locale==='en'?'Remove from path':'从路径移除'}</button></>}
               {(() => {
                 const rawFontSizeControl = (
                   <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}

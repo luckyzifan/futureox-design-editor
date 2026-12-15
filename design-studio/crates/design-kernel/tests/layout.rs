@@ -594,3 +594,60 @@ fn uniform_grid_justify_borders_and_authored_hug_stay_stable_across_solves() {
     close(d.nodes["p"].height, 50.);
     close(d.nodes["p"].width, 400.);
 }
+
+#[test]
+fn legacy_group_local_constraints_stay_relative_to_the_group() {
+    // A pre-#3169 document pinned a member to the group's own box. Opening and
+    // solving it must not reinterpret the same constraint against the frame.
+    let mut d: Document = serde_json::from_value(json!({
+        "schemaVersion": 10,
+        "id": "d",
+        "name": "legacy-group-constraints",
+        "pages": [{"id": "page", "name": "page", "background": "#ffffff", "children": ["p"]}],
+        "nodes": {
+            "p": {"id": "p", "kind": "frame", "width": 400.0, "height": 200.0, "children": ["g"]},
+            "g": {"id": "g", "kind": "group", "width": 100.0, "height": 100.0,
+                "transform": [1, 0, 0, 1, 20.0, 20.0], "children": ["c"]},
+            "c": {"id": "c", "kind": "rectangle", "width": 40.0, "height": 30.0,
+                "transform": [1, 0, 0, 1, 60.0, 20.0],
+                "constraints": {"horizontal": "end", "vertical": "start",
+                    "referenceWidth": 100.0, "referenceHeight": 100.0}}
+        }
+    }))
+    .unwrap();
+    solve(&mut d);
+    close(d.nodes["c"].transform.0[4], 60.0);
+    close(d.nodes["c"].transform.0[5], 20.0);
+    close(d.nodes["c"].width, 40.0);
+}
+
+#[test]
+fn frame_scoped_group_members_scale_against_the_enclosing_frame() {
+    let mut d: Document = serde_json::from_value(json!({
+        "schemaVersion": 10,
+        "id": "d",
+        "name": "frame-scoped-group-constraints",
+        "pages": [{"id": "page", "name": "page", "background": "#ffffff", "children": ["p"]}],
+        "nodes": {
+            "p": {"id": "p", "kind": "frame", "width": 300.0, "height": 200.0, "children": ["g"]},
+            "g": {"id": "g", "kind": "group", "width": 300.0, "height": 40.0,
+                "transform": [1, 0, 0, 1, 0.0, 0.0], "children": ["l", "r"]},
+            "l": {"id": "l", "kind": "rectangle", "width": 100.0, "height": 40.0,
+                "constraints": {"horizontal": "scale", "vertical": "start",
+                    "referenceWidth": 300.0, "referenceHeight": 200.0, "frameScoped": true}},
+            "r": {"id": "r", "kind": "rectangle", "width": 100.0, "height": 40.0,
+                "transform": [1, 0, 0, 1, 200.0, 0.0],
+                "constraints": {"horizontal": "scale", "vertical": "start",
+                    "referenceWidth": 300.0, "referenceHeight": 200.0, "frameScoped": true}}
+        }
+    }))
+    .unwrap();
+    solve(&mut d);
+    close(d.nodes["l"].width, 100.0);
+    close(d.nodes["r"].transform.0[4], 200.0);
+    d.nodes.get_mut("p").unwrap().width = 600.0;
+    solve(&mut d);
+    close(d.nodes["l"].width, 200.0);
+    close(d.nodes["r"].width, 200.0);
+    close(d.nodes["r"].transform.0[4], 400.0);
+}

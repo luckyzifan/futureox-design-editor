@@ -62,6 +62,7 @@ import {
   fitInlinePreviewWindow,
   nextFigmaScaleMode,
   orderedPageFrames,
+  orderedSteppablePreviewFrames,
   scaleDeviceMetrics,
   shouldUseTransparentOverlay,
   type FigmaScaleMode,
@@ -1071,8 +1072,8 @@ export function PrototypePlayer({
   const stickyIds = stickySplit?.ids ?? new Set<string>()
   const pageFlows = useMemo(() => sketch ? [] : prototypeFlowsOnPage(source, page.id), [sketch, source, page.id])
   const steppableFrames = useMemo(
-    () => orderedPageFrames(source, page.id, sketch),
-    [source, page.id, sketch],
+    () => orderedSteppablePreviewFrames(source, page.id, current, sketch),
+    [source, page.id, current, sketch],
   )
   const currentFrameIndex = steppableFrames.findIndex(item => item.id === current)
   const stageColor = PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? ''

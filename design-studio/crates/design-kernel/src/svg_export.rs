@@ -681,9 +681,10 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
     // geometry lives in disposable derived children. Resolve on a private copy
     // so the caller's document is untouched.
     let mut resolved = None;
-    if crate::vector_brush::has_layered_brushes(doc) {
+    if crate::vector_brush::has_layered_brushes(doc) || crate::connectors::has_connector_labels(doc) {
         let mut copy = doc.clone();
         crate::vector_brush::resolve_layers(&mut copy)?;
+        crate::connectors::resolve_labels(&mut copy, None)?;
         resolved = Some(copy);
     }
     let doc = resolved.as_ref().unwrap_or(doc);
