@@ -4,7 +4,7 @@ import { FileMark } from './chrome-icons'
 import type { DesktopSession } from './desktop-session'
 import type { WorkspaceDocument } from './desktop'
 import { modalKeyDown } from './modal-keyboard'
-import { libraryHistoryTitle, libraryVersionLine, useProfessionalDialogText } from './professional-dialog-messages'
+import { formatLocalTimestamp, libraryHistoryTitle, libraryVersionLine, useProfessionalDialogText } from './professional-dialog-messages'
 
 export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -59,7 +59,7 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
         <div className={visibleDocuments.length ? 'dialog-list remote-list' : 'remote-list'}>
           {visibleDocuments.map(d => <div className="local-file-row" key={d.id}>
             <button type="button" style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10, border: 0, background: 'transparent', cursor: 'pointer' }} disabled={busy || d.deleted} onClick={() => void action(async () => { if (await session.openWorkspace(d.id)) onClose(); else throw new Error(session.status.error || '当前设计已保留') })}>
-              <span className="library-file-icon"><FileMark name={d.name} size={20} /></span><span className="library-file-name"><b>{d.name}</b><small>{libraryVersionLine(d.revision, new Date(d.updatedAt).toLocaleString(), locale)}</small></span>
+              <span className="library-file-icon"><FileMark name={d.name} size={20} /></span><span className="library-file-name"><b>{d.name}</b><small>{libraryVersionLine(d.revision, formatLocalTimestamp(d.updatedAt, locale), locale)}</small></span>
             </button>
             <button type="button" className="dialog-btn library-row-action" disabled={busy} onClick={() => void action(async () => {
               const r = await session.listRevisions(d.id)
@@ -77,7 +77,7 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
         {history && <section className="dialog-card library-history" style={{ marginTop: 4 }} aria-label={tr('文档历史版本')}>
           <h3>{libraryHistoryTitle(history.document.name, locale)}</h3>
           <p className="dialog-status-note">{tr('恢复会创建新版本，保留现有历史。')}</p>
-          {history.revisions.map(r => <div className="local-file-row" key={r.revision}><span>{libraryVersionLine(r.revision, new Date(r.updatedAt).toLocaleString(), locale)}</span>
+          {history.revisions.map(r => <div className="local-file-row" key={r.revision}><span>{libraryVersionLine(r.revision, formatLocalTimestamp(r.updatedAt, locale), locale)}</span>
             <button type="button" className="dialog-btn" disabled={busy || r.revision === history.document.revision} onClick={() => void action(async () => {
               if (await session.restoreWorkspace(history.document.id, r.revision, history.document.revision)) onClose()
               else throw new Error(session.status.error || '当前设计已保留')

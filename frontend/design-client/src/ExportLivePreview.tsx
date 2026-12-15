@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ColorOutput } from './color'
 import type { ExportTarget } from './export-metadata'
 import { buildPreviewDragExportFile, deliverExportDrag } from './export-drag'
+import { presentExportError } from './export-error-text'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
 import type { DesignDocument } from './model'
 
@@ -135,6 +136,6 @@ export function ExportLivePreview({
         : <span>{label('正在计算输出尺寸…', 'Calculating output size…')}</span>}
       <span>{label(`按 ${scale}x`, `at ${scale}x`)}</span>
     </figcaption>
-    {note && <p className="dialog-status-note">{note}</p>}
+    {note && <p className="dialog-status-note">{presentExportError(note, label)}</p>}
   </figure>
 }

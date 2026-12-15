@@ -6,7 +6,7 @@ import { FileMark } from './chrome-icons'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { UiModeSwitch } from './UiModeSwitch'
-import { translateProfessional } from './professional-dialog-messages'
+import { formatLocalTimestamp, translateProfessional } from './professional-dialog-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { HomeEntry,HomeSource } from './local-home-source'
@@ -440,7 +440,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
    {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
    {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
-    const when = new Date(entry.updatedAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')
+    const when = formatLocalTimestamp(entry.updatedAt, locale)
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
     const current = source.currentId === entry.id

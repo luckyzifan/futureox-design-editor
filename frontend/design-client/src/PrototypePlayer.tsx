@@ -220,7 +220,7 @@ function SketchFramePicker({ picker, current, locale, className, onSelect }: {
     <button key={node.id} type="button" role="menuitem" data-frame-id={node.id}
       aria-current={node.id === current ? 'true' : undefined}
       className={node.id === current ? 'is-current' : undefined}
-      onClick={() => choose(node.id)}>{node.name || node.id}</button>
+      onClick={() => choose(node.id)}><span>{node.name || node.id}</span></button>
   )
   return <details ref={root} className={`prototype-frame-picker${className ? ` ${className}` : ''}`}
     data-testid="prototype-frame-picker" data-current={current}>

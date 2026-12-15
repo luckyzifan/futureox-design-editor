@@ -206,3 +206,100 @@ async fn oversized_catalog_is_rejected_without_truncation() {
     assert!(Catalog::open(&f.db()).await.is_err());
     assert_eq!(fs::metadata(f.db()).unwrap().len(), before);
 }
+
+#[tokio::test]
+async fn legacy_x86_shani_catalog_ids_survive_regrant_and_rescan() {
+    let f = Fixture::new();
+    let root = f.0.join("selected");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("existing.fd"), b"a").unwrap();
+    let root = root.canonicalize().unwrap();
+    let path_text = root.to_str().unwrap();
+    let legacy_hash = futureox_design_kernel::native_accel::legacy_sha256_hex(path_text.as_bytes());
+    let legacy_project_id = format!("project-{legacy_hash}");
+    let legacy_dir_id = format!("directory-{legacy_hash}");
+    let legacy_file_id = futureox_design_kernel::native_accel::legacy_sha256_hex(
+        format!("{legacy_dir_id}/existing.fd").as_bytes(),
+    );
+    // Seed the catalog with rows a pre-fix x86 SHA-NI build issued.
+    let c = Catalog::open(&f.db()).await.unwrap();
+    c.close().await;
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(f.db()))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO projects VALUES(?,?,?)")
+        .bind(&legacy_project_id)
+        .bind("Legacy")
+        .bind(1_i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO directories VALUES(?,?,?,?)")
+        .bind(&legacy_dir_id)
+        .bind(&legacy_project_id)
+        .bind(path_text)
+        .bind(1_i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO files VALUES(?,?,?,?,?,?,?)")
+        .bind(&legacy_file_id)
+        .bind(&legacy_dir_id)
+        .bind("existing.fd")
+        .bind(1_i64)
+        .bind(1_i64)
+        .bind(1_i64)
+        .bind(0_i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    fs::write(root.join("new.fd"), b"b").unwrap();
+    let reopened = Catalog::open(&f.db()).await.unwrap();
+    let registered = reopened.register(&root, Some("Renamed")).await.unwrap();
+    assert_eq!(
+        registered["directory"]["id"].as_str(),
+        Some(legacy_dir_id.as_str())
+    );
+    assert_eq!(
+        registered["project"]["id"].as_str(),
+        Some(legacy_project_id.as_str())
+    );
+    let scan = reopened
+        .scan(&legacy_dir_id, &root, &AtomicBool::new(false))
+        .await
+        .unwrap();
+    let files = scan["files"].as_array().unwrap();
+    let existing = files
+        .iter()
+        .find(|file| file["relativePath"] == "existing.fd")
+        .unwrap();
+    assert_eq!(existing["id"].as_str(), Some(legacy_file_id.as_str()));
+    let new_file = files
+        .iter()
+        .find(|file| file["relativePath"] == "new.fd")
+        .unwrap();
+    let canonical_file_id = futureox_design_kernel::native_accel::sha256_hex(
+        format!("{legacy_dir_id}/new.fd").as_bytes(),
+    );
+    assert_eq!(
+        new_file["id"].as_str(),
+        Some(canonical_file_id.as_str())
+    );
+    let list = reopened.list().await.unwrap();
+    assert_eq!(
+        list["projects"][0]["id"].as_str(),
+        Some(legacy_project_id.as_str())
+    );
+    assert_eq!(
+        list["directories"][0]["id"].as_str(),
+        Some(legacy_dir_id.as_str())
+    );
+    assert!(list["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|file| file["id"].as_str() == Some(legacy_file_id.as_str())));
+    reopened.close().await;
+}

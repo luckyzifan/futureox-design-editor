@@ -10,6 +10,7 @@ import {
   type ExportPresetItem,
 } from './export-presets'
 import { useInterfacePreferences } from './interface-preference'
+import './export-presets-manager.css'
 
 const EMPTY_ITEM = (): ExportPresetItem => ({ scale: 1, suffix: '', format: 'png', mode: 'suffix' })
 
@@ -204,13 +205,19 @@ export function ExportPresetsManager({
             data-preset-id={preset.id}
             style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', border: '1px solid var(--workspace-border, #e2e4ea)', borderRadius: 6 }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <strong style={{ fontSize: 12 }}>{preset.name}</strong>
-              <div style={{ display: 'flex', gap: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <strong
+                title={preset.name}
+                style={{ fontSize: 12, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+              >
+                {preset.name}
+              </strong>
+              <div style={{ display: 'flex', gap: 4, flexShrink: 0, flexWrap: 'nowrap', marginLeft: 'auto' }}>
                 {onApply && (
                   <button
                     type="button"
                     className="dialog-btn"
+                    style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                     onClick={() => {
                       onApply(preset)
                       setStatus(tx(`已应用预设「${preset.name}」`, `Applied preset "${preset.name}".`))
@@ -219,12 +226,18 @@ export function ExportPresetsManager({
                     {tx('应用', 'Apply')}
                   </button>
                 )}
-                <button type="button" className="dialog-btn" onClick={() => startEdit(preset)}>
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => startEdit(preset)}
+                >
                   {tx('编辑', 'Edit')}
                 </button>
                 <button
                   type="button"
                   className="dialog-btn"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() => {
                     if (exportPresetsPreference.deletePreset(preset.id)) {
                       if (editingId === preset.id) setEditingId(null)
@@ -236,10 +249,13 @@ export function ExportPresetsManager({
                 </button>
               </div>
             </div>
-            <small style={{ color: 'var(--workspace-muted, #6b7280)' }}>
-              {preset.items
-                .map(item => `${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`)
-                .join(' · ')}
+            <small className="export-preset-description">
+              {preset.items.map((item, index) => (
+                <span key={index} className="export-preset-description-item" style={{ whiteSpace: 'nowrap' }}>
+                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`}
+                  {index < preset.items.length - 1 ? ' · ' : ''}
+                </span>
+              ))}
             </small>
           </div>
         ))}

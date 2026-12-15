@@ -267,6 +267,16 @@ export function previewPageLabel(name: string, locale: InterfaceLocale) {
 export function libraryVersionLine(revision: number, when: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Version ${revision} · ${when}` : `版本 ${revision} · ${when}`
 }
+/** Locale-aware local timestamp for library, history and home rows. Stored values stay epoch milliseconds. */
+export function formatLocalTimestamp(value: number | string | Date, locale: InterfaceLocale): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  try {
+    return date.toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')
+  } catch {
+    return date.toISOString()
+  }
+}
 export function libraryHistoryTitle(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `${name} · Version history` : `${name} · 历史版本`
 }

@@ -632,7 +632,16 @@ test('#2645-5: SVG export, Copy as SVG, and importSvg support standard shadows, 
   const placed = Object.values(symDoc.nodes).find(n => n.name === 'placed')!
   expect(placed.kind).toBe('group')
   expect(placed.transform).toEqual([1, 0, 0, 1, 10, 20])
-  const inner = symDoc.nodes[placed.children[0]]
+  // <use> width/height establish the symbol viewport; default overflow clips to it.
+  const symbolViewport = symDoc.nodes[placed.children[0]]
+  expect(symbolViewport.kind).toBe('frame')
+  expect(symbolViewport).toMatchObject({
+    width: 48,
+    height: 48,
+    clip: true,
+    transform: [1, 0, 0, 1, 0, 0],
+  })
+  const inner = symDoc.nodes[symbolViewport.children[0]]
   expect(inner.kind).toBe('rectangle')
   expect(inner.fills[0].color).toBe('#e11d48')
   expect(inner.transform).toEqual([2, 0, 0, 2, 4, 4])

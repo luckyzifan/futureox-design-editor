@@ -12,7 +12,7 @@
 .settings-content { min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .settings-content h3 { margin: 0 0 14px; font-size: 14px; }
 .settings-content h3:not(:first-child) { margin-top: 28px; }
-.settings-content p { line-height: 1.7; overflow-wrap: anywhere; }
+.settings-content p { line-height: 1.7; overflow-wrap: anywhere; word-break: keep-all; }
 .settings-content [hidden] { display: none !important; }
 .settings-dialog .keyboard-profile-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0; border: 0; }
 .settings-dialog .keyboard-profile-settings select { min-height: 38px; width: 100%; padding: 7px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; color: var(--workspace-text); background: var(--workspace-field); }
@@ -70,7 +70,7 @@
 .settings-content h3 { font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--workspace-text); }
 .settings-content h3:not(:first-child) { margin-top: 18px; }
 .settings-control { padding: 8px 0; }
-.settings-help, .settings-dialog .keyboard-profile-settings small { font-size: 11px; line-height: 1.45; margin-top: 4px; }
+.settings-help, .settings-dialog .keyboard-profile-settings small { font-size: 11px; line-height: 1.45; margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
 .settings-dialog .keyboard-profile-settings select, .settings-dialog .interface-settings select,
 .settings-dialog .nudge-settings input, .settings-select-row select { min-height: 30px; padding: 4px 10px; font: inherit; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }
 .settings-dialog .nudge-settings input { width: 110px; font-variant-numeric: tabular-nums; text-align: right; }
@@ -112,3 +112,40 @@
 .settings-cloud-form button { justify-self: start; }
 .settings-cloud-form [role="status"] { grid-column: 1 / -1; margin: 2px 0 0; font-size: 11px; color: var(--workspace-muted); }
 @media (max-width: 560px) { .settings-cloud-form { grid-template-columns: minmax(0, 1fr); } }
+
+/* The cache-memory select is an in-app listbox; keep its trigger styled like the
+   other settings selects instead of the generic content-button rule. */
+.settings-dialog .settings-content .settings-select-row .app-select > .app-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--workspace-field);
+}
+.settings-dialog .app-select-menu > button.app-select-option {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-text);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: start;
+  white-space: nowrap;
+}
+.settings-dialog .app-select-menu > button.app-select-option:hover:not(:disabled),
+.settings-dialog .app-select-menu > button.app-select-option.is-active {
+  background: var(--workspace-hover);
+}
+.settings-dialog .app-select-menu > button.app-select-option[aria-selected="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-accent);
+  font-weight: 600;
+}
+.settings-dialog .app-select-menu > button.app-select-option:focus-visible {
+  outline: none;
+}

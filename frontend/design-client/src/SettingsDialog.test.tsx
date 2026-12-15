@@ -232,18 +232,24 @@ test('non-canvas preference families emit only bounded family identifiers after 
   expect(JSON.stringify(rows)).not.toContain('Settings DOM')
 })
 
-test('page memory tier select persists, resets and never edits the document or undo history', async () => {
+test('page memory tier menu persists, resets and never edits the document or undo history', async () => {
   const original = editor.snapshot().doc, version = editor.state.version
   await act(async () => root.render(<Harness />)); await tab('画布辅助')
-  const select = dialog().querySelector<HTMLSelectElement>('select[id$="-memory-tier"]')!
-  expect(select.value).toBe('balanced')
-  await act(async () => { select.value = 'expanded'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const trigger = () => dialog().querySelector<HTMLButtonElement>('[data-testid="settings-memory-tier"]')!
+  const chooseMemory = async (value: string) => {
+    await act(async () => { trigger().click() })
+    const option = dialog().querySelector<HTMLButtonElement>(`[data-testid="settings-memory-tier-menu"] [role="option"][data-value="${value}"]`)!
+    await act(async () => { option.click() })
+  }
+  expect(dialog().querySelector('select[id$="-memory-tier"]')).toBeNull()
+  expect(trigger().textContent).toContain('均衡：96 MiB，最多 8 个非活动页面')
+  await chooseMemory('expanded')
   expect(pageMemoryPreference.getSnapshot()).toBe('expanded')
   expect(localStorage.getItem(PAGE_MEMORY_PREFERENCE_KEY)).toBe('expanded')
   expect(editor.snapshot().doc).toBe(original); expect(editor.state.version).toBe(version); expect(editor.canUndo).toBe(false)
   await act(async () => button('完成').click()); await act(async () => mount.querySelector('button')!.click())
   await tab('画布辅助')
-  expect(dialog().querySelector<HTMLSelectElement>('select[id$="-memory-tier"]')!.value).toBe('expanded')
+  expect(trigger().textContent).toContain('更多：192 MiB，最多 16 个非活动页面')
   await act(async () => pageMemoryPreference.reset())
-  expect(dialog().querySelector<HTMLSelectElement>('select[id$="-memory-tier"]')!.value).toBe('balanced')
+  expect(trigger().textContent).toContain('均衡：96 MiB，最多 8 个非活动页面')
 })
