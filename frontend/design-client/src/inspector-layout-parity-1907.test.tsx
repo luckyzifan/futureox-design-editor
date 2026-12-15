@@ -132,7 +132,7 @@ test('Sketch border weight and smart-layout select keep their full labels inside
   expect(sketchWorkspaceCss).toMatch(/\.sketch-border-main \.number-field > \.number-scrub \{[^}]*flex: none;[^}]*text-overflow: clip;/)
   expect(sketchWorkspaceCss).toMatch(/\.sketch-border-main \.number-field input \{[^}]*min-width: 16px;/)
   // CSS cascade: the select drops the 7px shared padding that clipped 无.
-  expect(sketchWorkspaceCss).toMatch(/\.sketch-smart-layout-editor :is\(select, \.menu-select-trigger\) \{[^}]*padding-block: 0;[^}]*line-height: calc\(var\(--sketch-row\) - 2px\);/)
+  expect(sketchWorkspaceCss).toMatch(/\.sketch-smart-layout-editor \.menu-select-trigger \{[^}]*padding-block: 0;[^}]*line-height: calc\(var\(--sketch-row\) - 2px\);/)
   // Sketch says Stack, not Figma's auto-layout suggestion term.
   expect(document.body.textContent).not.toContain('建议自动布局')
   const stackSuggestion = [...document.querySelectorAll('button')].find(button => button.textContent === '建议层叠…')

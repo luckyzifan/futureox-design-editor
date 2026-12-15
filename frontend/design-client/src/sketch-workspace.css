@@ -309,7 +309,10 @@
   }
   .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
   /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
-  .inspector .sketch-smart-layout-editor :is(select, .menu-select-trigger) {
+  .inspector .sketch-smart-layout-editor select {
+    height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
+  }
+  .inspector .sketch-smart-layout-editor .menu-select-trigger {
     height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
   }
   .inspector-scroll > section:has(.sketch-position-fields) {
@@ -386,7 +389,7 @@
   .layout-panel details.layout-options { margin-block: 5px; color: var(--workspace-muted); }
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
-  .sketch-layer-style select,
+  .sketch-layer-style select { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
   .sketch-layer-style .menu-select-trigger { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
   .sketch-layer-style-actions { position: static; display: flex; align-items: center; gap: 2px; margin-left: auto; }
   .sketch-layer-style-actions button { font-size: 0; width: 22px; height: 22px; padding: 3px; }
@@ -1074,7 +1077,8 @@
     border: 1px solid currentColor; border-radius: 50%; height: 15px; width: 15px; padding: 1px;
   }
   .sketch-layer-style-actions > button:disabled:not(:first-child) { display: none; }
-  .sketch-layer-style:has(.sketch-layer-style-actions) > label :is(select, .menu-select-trigger) { padding-inline-start: 29px; }
+  .sketch-layer-style:has(.sketch-layer-style-actions) > label select { padding-inline-start: 29px; }
+  .sketch-layer-style:has(.sketch-layer-style-actions) > label .menu-select-trigger { padding-inline-start: 29px; }
   .sketch-layer-style > label { position: relative; }
   .sketch-layer-style > label .style-icon {
     color: var(--workspace-muted); position: absolute; left: 9px; top: 50%;

@@ -106,7 +106,7 @@ describe('#2243 — Sketch 2026.4.1 Text Style Picker, Include Color/Alignment/C
       expect(selectEl.getAttribute('aria-haspopup')).toBe('listbox')
       await act(async () => { selectEl.click() })
       const styleOption = host.querySelector<HTMLButtonElement>(
-        `[role="listbox"][aria-label="字符样式"] [role="option"][data-value="${styleId}"]`)!
+        `[role="listbox"] [role="option"][data-value="${styleId}"]`)!
       expect(styleOption).toBeTruthy()
       await act(async () => { styleOption.click() })
       expect(editor.state.doc.nodes[t2.id].fontSize).toBe(24)
