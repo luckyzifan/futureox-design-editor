@@ -272,16 +272,38 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     if (busy || savingDir || !checked.size || !desktop?.exportAssetsDirectory) return
     setSavingDir(true)
     try {
+      const session = editor.sessionGeneration
       const completed = await execute(checked, null)
-      if (!completed?.complete) return
+      if (!completed) return
+      const now = editor.snapshot()
+      if (editor.sessionGeneration !== session || completed.documentId !== now.doc.id ||
+          completed.pageId !== now.page || completed.revision !== now.version) {
+        setProgress(text('文档已变化，未写入任何文件。', 'The document changed. No files were written.'))
+        return
+      }
+      // Encoding success alone is not a filesystem receipt. Keep folder
+      // writes atomic and show the failed tasks in the existing result list.
+      const { delivered, failed, cancelled, blocked, conflict } = completed.counts
+      if (!completed.complete) {
+        setProgress(text(
+          `未写入任何文件。已生成 ${delivered} 个，${failed} 个预设失败，取消 ${cancelled} 个，受阻或冲突 ${blocked + conflict} 个。`,
+          `No files written. Generated ${delivered}, failed ${failed}, cancelled ${cancelled}, blocked or conflicting ${blocked + conflict}.`,
+        ))
+        return
+      }
       const entries = completed.items
         .filter(item => item.status === 'delivered' && item.bytes)
         .map(item => ({ path: item.task.path, bytes: item.bytes! }))
-      if (!entries.length) return
+      if (!entries.length || entries.length !== checked.size) {
+        setProgress(text('导出内容不完整，未写入任何文件。', 'Export data is incomplete. No files were written.'))
+        return
+      }
       const written = await desktop.exportAssetsDirectory({ entries })
       if (written.status === 'ok') {
         setProgress(text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
-      } else if (written.status !== 'cancelled') {
+      } else if (written.status === 'cancelled') {
+        setProgress(text('已取消选择文件夹，未写入任何文件。', 'Folder selection cancelled. No files were written.'))
+      } else {
         setProgress(written.message)
       }
     } catch (error) {
