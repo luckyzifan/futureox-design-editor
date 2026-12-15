@@ -1,6 +1,6 @@
 import { TriangleAlert } from 'lucide-react'
 import { svgGradientOption } from './svg-perceptual'
-import { selectionParentBounds } from './canvas-view'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
@@ -86,6 +86,29 @@ import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
 
 type Preview = { name: string; url: string; blob: Blob; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
+
+/** The live preview caption reports the same logical layer size as the canvas
+ * W × H chip (local geometry in world-basis units). Export bounds include the
+ * ink of strokes and effects; a stroked 180 × 130 layer must not be labelled
+ * 182 × 132 just because the SVG viewport carries its ink margin. Actual file
+ * pixels still use the export bounds. */
+export function layerPreviewPixelSize(
+  doc: import('./model').DesignDocument,
+  node: DesignNode,
+  box: import('./model').Bounds,
+  scale: number,
+): { width: number; height: number } {
+  let width = box.width, height = box.height
+  if (node.kind !== 'slice' && doc.nodes[node.id]) {
+    const local = selectionLocalBounds(doc, node.id)
+    const basis = worldMatrix(doc, node.id)
+    const localWidth = local.width * Math.hypot(basis[0], basis[1])
+    const localHeight = local.height * Math.hypot(basis[2], basis[3])
+    if (localWidth > 0 && localHeight > 0) { width = localWidth; height = localHeight }
+  }
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
 export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
   const { uiMode } = useInterfacePreferences()
   const figmaMode = figmaModeProp ?? false
@@ -200,8 +223,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
         const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
         const scale = sketchExportScale(size, box)
-        const outW = Math.max(1, Math.round(box.width * scale))
-        const outH = Math.max(1, Math.round(box.height * scale))
+        // A plain layer preset without ink bounds reports the same logical size
+        // as the canvas W × H chip. Text-ink, slice and explicit-region targets
+        // keep the generated viewport's own dimensions.
+        const out = target.kind === 'selection' && target.nodeIds.length === 1 &&
+          target.nodeIds[0] === node.id && !target.bounds && !target.boundsMode && node.kind !== 'slice'
+          ? layerPreviewPixelSize(editor.state.doc, node, box, scale)
+          : { width: Math.max(1, Math.round(box.width * scale)), height: Math.max(1, Math.round(box.height * scale)) }
+        const outW = out.width, outH = out.height
         const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
         const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
         const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected

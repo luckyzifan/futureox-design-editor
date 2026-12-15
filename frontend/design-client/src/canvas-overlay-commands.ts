@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
 import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
-import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
+import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, selectionSizePillTextBounds } from './selection-size-label'
 import { selectionOutlineMembers } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
 import type { CanvasLabel } from './kernel/gpu/canvas-labels'
@@ -43,6 +43,8 @@ export type CanvasOverlayInputs = {
   zoom?: number
   uiMode?: UiMode
   alignmentReference?: string | null
+  /** Displayed scene entries used only to keep the size chip off canvas text. */
+  sceneEntries?: readonly SceneEntry[]
 }
 
 /** One command producer for Canvas and capture-ownership tests. Geometry is
@@ -110,6 +112,20 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const sketchGestureHidesSize = uiMode === 'sketch' && (input.gestureKind === 'move' || input.gestureKind === 'rotate')
   const rawSizeText = showSelection ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
   const sizeText = restingSketchBox || sketchGestureHidesSize ? '' : rawSizeText
+  const sizePill = sizeText
+    ? (() => {
+        const base = uiMode === 'figma'
+          ? selectionSizePillLayout(selectionCorners, selectionBox)
+          : { anchor: { x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y + selectionBox.height },
+              basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+        // Freeze avoidance while a live gesture translates the selection: the
+        // chosen edge is part of uiIdentity and must not churn beneath an
+        // already-captured move/rotate/scale overlay.
+        if (input.activeGesture || !input.sceneEntries) return base
+        const textBounds = selectionSizePillTextBounds(document, input.sceneEntries, selected.map(entry => entry.id))
+        return avoidSelectionSizePillText(base, selectionBox, { textBounds, zoom, text: sizeText })
+      })()
+    : undefined
   // Tenths of a degree. A frozen overlay identity kept the W×H chip on the
   // pre-rotation box while the glyphs turned. Prefix 4 also retires labels
   // from before the warm pill frame.
@@ -129,15 +145,13 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
   const uiIdentity = JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
+    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
   const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
+    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if (sizeText) {
-    const pill = uiMode === 'figma'
-      ? selectionSizePillLayout(selectionCorners, selectionBox)
-      : { anchor: { x: selectionBox.x + selectionBox.width / 2, y: selectionBox.y + selectionBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+    const pill = sizePill!
     labels.push({
       anchor: pill.anchor,
       offset: { x: 0, y: pill.offsetY },

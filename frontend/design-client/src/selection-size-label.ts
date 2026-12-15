@@ -1,4 +1,5 @@
 import type { Bounds, Matrix, Point } from './model'
+import { selectionChromeChipWidth } from './canvas-measurements'
 
 // Display-only formatting for the on-canvas W×H chip. Two decimal places match
 // the selection chip in Figma and drop float noise such as 20.6079998016.
@@ -27,7 +28,11 @@ export type SelectionSizePillLayout = {
   angle: number
   /** Outward clearance from edge midpoint to text baseline (CSS px). */
   offsetY: number
+  /** Edge chosen after avoiding canvas text. Absent on the legacy default layout. */
+  placement?: SelectionSizePillPlacement
 }
+
+export type SelectionSizePillPlacement = 'bottom' | 'top' | 'right' | 'left'
 
 /** Place the Figma W × H size pill cleanly outside the most downward-facing
  * screen edge of the selection quad, tilted along that edge and always upright. */
@@ -80,4 +85,99 @@ export function selectionSizePillLayout(
     angle: rawAngle,
     offsetY,
   }
+}
+
+/** Canvas-authored text that the selection-size chip must not cover. Text is
+ * drawn by the document scene, so it has world bounds just like a layer; the
+ * selected subtree is excluded because its own content belongs to the
+ * selection rather than to the space the pill is clearing. */
+export function selectionSizePillTextBounds(
+  document: { nodes: Record<string, { kind?: string; visible?: boolean } | undefined> },
+  entries: readonly { id: string; bounds: Bounds; ancestors: readonly string[] }[],
+  selectedIds: readonly string[],
+): Bounds[] {
+  if (!selectedIds.length) return []
+  const selected = new Set(selectedIds)
+  const result: Bounds[] = []
+  for (const entry of entries) {
+    if (selected.has(entry.id) || entry.ancestors.some(id => selected.has(id))) continue
+    const node = document.nodes[entry.id]
+    if (node?.kind !== 'text' || node.visible === false) continue
+    const bounds = entry.bounds
+    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) ||
+        !(bounds.width > 0) || !(bounds.height > 0)) continue
+    result.push(bounds)
+  }
+  return result
+}
+
+function pillChipQuad(layout: SelectionSizePillLayout, chipWidth: number, zoom: number): Point[] {
+  const width = chipWidth / zoom
+  const top = layout.offsetY - 13, bottom = layout.offsetY + 5
+  const [ux, uy, nx, ny] = layout.basis
+  return [
+    [-width / 2, top], [width / 2, top], [width / 2, bottom], [-width / 2, bottom],
+  ].map(([x, y]) => ({ x: layout.anchor.x + ux * x + nx * y, y: layout.anchor.y + uy * x + ny * y }))
+}
+
+function quadIntersectsBounds(quad: readonly Point[], box: Bounds): boolean {
+  const corners: Point[] = [
+    { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
+    { x: box.x + box.width, y: box.y + box.height }, { x: box.x, y: box.y + box.height },
+  ]
+  const axes: Point[] = [{ x: 1, y: 0 }, { x: 0, y: 1 }]
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i], b = quad[(i + 1) % 4]
+    axes.push({ x: -(b.y - a.y), y: b.x - a.x })
+  }
+  for (const axis of axes) {
+    if (axis.x === 0 && axis.y === 0) continue
+    let qMin = Infinity, qMax = -Infinity, rMin = Infinity, rMax = -Infinity
+    for (const p of quad) { const v = p.x * axis.x + p.y * axis.y; qMin = Math.min(qMin, v); qMax = Math.max(qMax, v) }
+    for (const p of corners) { const v = p.x * axis.x + p.y * axis.y; rMin = Math.min(rMin, v); rMax = Math.max(rMax, v) }
+    if (qMax <= rMin || rMax <= qMin) return false
+  }
+  return true
+}
+
+export type SelectionSizePillTextAvoidance = {
+  /** Visible canvas text bounds in the same space as the pill layout. */
+  textBounds: readonly Bounds[]
+  /** Canvas zoom; the chip is a fixed CSS-pixel size. */
+  zoom: number
+  /** The displayed W × H label, used for the chip width. */
+  text: string
+}
+
+const PILL_CLEARANCE = 8
+const PILL_FONT_SIZE = 10
+
+/** Keep the established placement when its chip is clear. Otherwise try the
+ * nearest upright alternatives (above, then beside the selection) in order and
+ * take the first that covers no authored text. A completely crowded selection
+ * keeps the default placement instead of oscillating. This is geometry-only:
+ * callers must freeze it during a live gesture so the retained overlay
+ * identity stays stable while a layer moves past text. */
+export function avoidSelectionSizePillText(
+  layout: SelectionSizePillLayout,
+  selectionBox: Bounds,
+  avoidance: SelectionSizePillTextAvoidance | undefined,
+): SelectionSizePillLayout {
+  if (!avoidance || !avoidance.textBounds.length ||
+      !(avoidance.zoom > 0) || !Number.isFinite(avoidance.zoom)) return layout
+  const chipWidth = selectionChromeChipWidth(avoidance.text, PILL_FONT_SIZE) + 12
+  const clear = (candidate: SelectionSizePillLayout) =>
+    !avoidance.textBounds.some(box => quadIntersectsBounds(pillChipQuad(candidate, chipWidth, avoidance.zoom), box))
+  if (clear(layout)) return layout
+  const { x, y, width, height } = selectionBox
+  const centerX = x + width / 2, centerY = y + height / 2
+  const sideAnchorX = (PILL_CLEARANCE + chipWidth / 2) / avoidance.zoom
+  const sideAnchorY = centerY - (layout.offsetY - 4) / avoidance.zoom
+  const candidates: SelectionSizePillLayout[] = [
+    { anchor: { x: centerX, y }, basis: [1, 0, 0, 1], angle: 0, offsetY: -layout.offsetY, placement: 'top' },
+    { anchor: { x: x + width + sideAnchorX, y: sideAnchorY }, basis: [1, 0, 0, 1], angle: 0, offsetY: layout.offsetY, placement: 'right' },
+    { anchor: { x: x - sideAnchorX, y: sideAnchorY }, basis: [1, 0, 0, 1], angle: 0, offsetY: layout.offsetY, placement: 'left' },
+  ]
+  for (const candidate of candidates) if (clear(candidate)) return candidate
+  return layout
 }

@@ -3074,3 +3074,32 @@ test('#1946: Finder open-file queues .sketch and .fig alongside .fd and exposes 
     await state.dispose()
   }
 })
+
+test('#3239 Sketch Insert > Image primes renderer user activation before place-image', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    assert.equal((await state.invoke('renderer-ready')).status, 'ok')
+    assert.equal((await state.invoke('set-interface-mode', 'sketch')).status, 'ok')
+    const primed = []
+    state.window.webContents.executeJavaScript = async (code, userGesture) => {
+      primed.push([code, userGesture])
+      return undefined
+    }
+    state.sent.length = 0
+    const insert = state.menu.find(item => item.label === 'Insert').submenu
+    insert.find(item => item.label === 'Image…').click()
+    await state.waitFor(() => state.sent.length === 1)
+    assert.deepEqual(primed, [['1', true]])
+    assert.deepEqual(state.sent, [['design-desktop:command', 'place-image']])
+
+    // Other menu commands still reach the renderer directly without priming.
+    state.sent.length = 0
+    primed.length = 0
+    insert.find(item => item.label === 'Rectangle').click()
+    assert.deepEqual(primed, [])
+    assert.deepEqual(state.sent, [['design-desktop:command', 'set-tool-rectangle']])
+  } finally {
+    await state.dispose()
+  }
+})
