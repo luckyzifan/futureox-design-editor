@@ -1,5 +1,5 @@
 //! Process-scoped native sessions; source paths never confer a durable write grant.
-use crate::sketch_file::{InspectRequest, load_session};
+use crate::sketch_file::{InspectRequest, Native, load_session};
 use futureox_design_kernel::sketch::{CommandEnvelope, Layer, Owner, Session, SketchCommand};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,10 +10,19 @@ use std::{
     },
 };
 
-#[derive(Default)]
-pub(crate) struct Sessions(Mutex<Option<OpenSession>>, Mutex<Option<Status>>);
+pub(crate) struct Sessions(
+    Mutex<Option<OpenSession>>,
+    Mutex<Option<Status>>,
+    pub(crate) PathBuf,
+);
+impl Sessions {
+    pub fn new(root: PathBuf) -> Self {
+        Self(Mutex::new(None), Mutex::new(None), root)
+    }
+}
 struct OpenSession {
-    session: Session,
+    session: Native,
+    offset: usize,
     _source_path: PathBuf,
     saved_revision: u64,
     saved_as: bool,
@@ -32,6 +41,9 @@ pub(crate) struct Status {
     pub redo_count: usize,
     pub layers: Vec<LayerSummary>,
     pub layers_truncated: bool,
+    pub layer_offset: usize,
+    pub layer_count: usize,
+    pub source_backed: bool,
     pub persistence: &'static str,
 }
 #[derive(Deserialize)]
@@ -81,46 +93,62 @@ pub(crate) struct LayerSummary {
 }
 fn status(open: &OpenSession) -> Status {
     let s = &open.session;
-    fn visit(
-        layer: &Layer,
-        page: &str,
-        depth: usize,
-        layers: &mut Vec<LayerSummary>,
-        truncated: &mut bool,
-    ) {
-        if layers.len() >= 512 {
-            *truncated = true;
-            return;
+    const BATCH: usize = 512;
+    let (layers, count, undo_count, redo_count) = match s {
+        Native::Tree(session) => {
+            fn visit(
+                layer: &Layer,
+                page: &str,
+                depth: usize,
+                offset: usize,
+                count: &mut usize,
+                layers: &mut Vec<LayerSummary>,
+            ) {
+                if *count >= offset && layers.len() < BATCH {
+                    layers.push(LayerSummary {
+                        id: layer.id().into(),
+                        name: layer
+                            .fields()
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .chars()
+                            .take(120)
+                            .collect(),
+                        page_id: page.into(),
+                        depth,
+                    });
+                }
+                *count += 1;
+                for child in layer.children() {
+                    visit(child, page, depth + 1, offset, count, layers);
+                }
+            }
+            let mut layers = Vec::new();
+            let mut count = 0;
+            for page in session.document().pages() {
+                visit(
+                    page.root(),
+                    page.root().id(),
+                    0,
+                    open.offset,
+                    &mut count,
+                    &mut layers,
+                );
+            }
+            let history = session.history_status();
+            (layers, count, history.undo_count, history.redo_count)
         }
-        layers.push(LayerSummary {
-            id: layer.id().into(),
-            name: layer
-                .fields()
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect(),
-            page_id: page.into(),
-            depth,
-        });
-        for child in layer.children() {
-            visit(child, page, depth + 1, layers, truncated);
+        Native::Source(source) => {
+            let (undo, redo) = source.history();
+            (
+                source.layers(open.offset, BATCH),
+                source.count(),
+                undo,
+                redo,
+            )
         }
-    }
-    let mut layers = Vec::new();
-    let mut truncated = false;
-    for page in s.document().pages() {
-        visit(
-            page.root(),
-            page.root().id(),
-            0,
-            &mut layers,
-            &mut truncated,
-        );
-    }
-    let history = s.history_status();
+    };
     Status {
         owner: s.owner().clone(),
         active: true,
@@ -128,10 +156,13 @@ fn status(open: &OpenSession) -> Status {
         saved_revision: open.saved_revision,
         dirty: s.revision() != open.saved_revision || open.save_uncertain,
         save_uncertain: open.save_uncertain,
-        undo_count: history.undo_count,
-        redo_count: history.redo_count,
+        undo_count,
+        redo_count,
         layers,
-        layers_truncated: truncated,
+        layers_truncated: count > BATCH,
+        layer_offset: open.offset,
+        layer_count: count,
+        source_backed: matches!(s, Native::Source(_)),
         persistence: if open.saved_as && !open.save_uncertain && s.revision() == open.saved_revision
         {
             "native-file-saved"
@@ -158,6 +189,8 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
     pub owner: Owner,
+    #[serde(default, rename = "layerOffset")]
+    pub layer_offset: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -298,7 +331,12 @@ impl Sessions {
         open.session
             .assert_current(owner, revision)
             .map_err(|e| e.to_string())?;
-        project(&open.session)
+        match &open.session {
+            Native::Tree(s) => project(s),
+            Native::Source(_) => {
+                Err("Use the on-demand canvas for this file-backed Sketch operation".into())
+            }
+        }
     }
     pub fn leaf_frame(&self, request: LeafFrameQuery) -> Result<LeafFrameStatus, String> {
         self.with_snapshot(&request.owner, request.expected_revision, |session| {
@@ -351,10 +389,16 @@ impl Sessions {
         Ok(status(open))
     }
     pub fn status(&self, request: Identity) -> Result<Status, String> {
-        let slot = self.0.lock().map_err(|_| "Sketch session unavailable")?;
-        if let Some(open) = slot.as_ref()
+        let mut slot = self.0.lock().map_err(|_| "Sketch session unavailable")?;
+        if let Some(open) = slot.as_mut()
             && open.session.owner() == &request.owner
         {
+            if let Some(offset) = request.layer_offset {
+                if offset >= status(open).layer_count {
+                    return Err("Invalid layer offset".into());
+                }
+                open.offset = offset;
+            }
             return Ok(status(open));
         }
         let closed = self.1.lock().map_err(|_| "Sketch session unavailable")?;
@@ -377,10 +421,11 @@ impl Sessions {
             ));
         }
         let path = request.path.clone();
-        let session = load_session(request, cancel, FAILURE)?;
+        let session = load_session(&self.2, request, cancel, FAILURE)?;
         cancelled(cancel).map_err(|message| crate::BackendError::new(FAILURE, message))?;
         let open = OpenSession {
             session,
+            offset: 0,
             _source_path: path,
             saved_revision: 0,
             saved_as: false,
@@ -518,12 +563,13 @@ impl Sessions {
             .assert_current(&request.owner, request.expected_revision)
             .map_err(|e| e.to_string())?;
         cancelled(cancel)?;
-        let bytes = open
-            .session
-            .document()
-            .to_sketch()
-            .map_err(|e| e.to_string())?;
-        let outcome = crate::sketch_save::save_new(&request.path, &bytes, cancel)?;
+        let outcome = match &open.session {
+            Native::Tree(s) => {
+                let bytes = s.document().to_sketch().map_err(|e| e.to_string())?;
+                crate::sketch_save::save_new(&request.path, &bytes, cancel)?
+            }
+            Native::Source(s) => s.save(&request.path, cancel).map_err(|e| e.to_string())?,
+        };
         open.save_uncertain = !outcome.directory_synced;
         if outcome.directory_synced {
             open.saved_revision = open.session.revision();

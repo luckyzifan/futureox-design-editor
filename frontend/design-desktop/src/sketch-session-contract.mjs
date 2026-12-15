@@ -9,15 +9,21 @@ export function admitSketchSession(value, owner) {
       typeof value.saveUncertain !== 'boolean' || value.dirty !== (value.revision !== value.savedRevision || value.saveUncertain) || !['memory-only-unsaved', 'native-file-saved'].includes(value.persistence) ||
       !Number.isInteger(value.undoCount) || value.undoCount < 0 || value.undoCount > 32 || !Number.isInteger(value.redoCount) || value.redoCount < 0 || value.redoCount > 32 ||
       !Array.isArray(value.layers) || value.layers.length > 512 || typeof value.layersTruncated !== 'boolean') fail()
+  const paged = value.layerOffset !== undefined || value.layerCount !== undefined || value.sourceBacked !== undefined
+  if (paged && (!Number.isSafeInteger(value.layerOffset) || value.layerOffset < 0 ||
+      !Number.isSafeInteger(value.layerCount) || value.layerCount < value.layerOffset + value.layers.length ||
+      typeof value.sourceBacked !== 'boolean' || value.layers.length !== Math.min(512, value.layerCount - value.layerOffset) ||
+      value.layersTruncated !== (value.layerCount > 512))) fail()
   const ids = new Set()
   const layers = value.layers.map(layer => {
     if (!layer || typeof layer.id !== 'string' || !layer.id || layer.id.length > 128 || ids.has(layer.id) || typeof layer.pageId !== 'string' || layer.pageId.length > 128 ||
-        typeof layer.name !== 'string' || layer.name.length > 240 || !Number.isInteger(layer.depth) || layer.depth < 0 || layer.depth > 128) fail()
+        typeof layer.name !== 'string' || layer.name.length > 240 || !Number.isSafeInteger(layer.depth) || layer.depth < 0) fail()
     ids.add(layer.id)
     return { id: layer.id, name: layer.name, pageId: layer.pageId, depth: layer.depth }
   })
   return { owner: { ...owner }, active: value.active, revision: value.revision, savedRevision: value.savedRevision, saveUncertain: value.saveUncertain, dirty: value.dirty, persistence: value.persistence,
-    undoCount: value.undoCount, redoCount: value.redoCount, layers, layersTruncated: value.layersTruncated }
+    undoCount: value.undoCount, redoCount: value.redoCount, layers, layersTruncated: value.layersTruncated,
+    ...(paged ? { layerOffset: value.layerOffset, layerCount: value.layerCount, sourceBacked: value.sourceBacked } : {}) }
 }
 export function validSketchFrame(value) {
   return value && typeof value === 'object' && !Array.isArray(value) &&

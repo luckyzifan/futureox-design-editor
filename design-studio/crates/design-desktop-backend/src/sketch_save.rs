@@ -6,7 +6,6 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-const LIMIT: usize = 64 * 1024 * 1024;
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub(crate) struct SaveOutcome {
@@ -26,6 +25,48 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
+pub(crate) fn new_destination(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute()
+        || path
+            .to_str()
+            .is_none_or(|p| p.len() > 32768 || p.contains('\0'))
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sketch"))
+    {
+        return Err("Invalid trusted Sketch destination".into());
+    }
+    // Windows only resolves paths beyond MAX_PATH through `\\?\`; a long save
+    // destination must reach the same file as its admission checks. On macOS,
+    // normalize only Apple's verified `/tmp`, `/var`, `/etc` -> `/private/...`
+    // root aliases before checking every ancestor for user symlinks.
+    let path = crate::workspace_path::normalize_macos_private_alias(path);
+    let path = crate::storage::normalize_long_path(&path);
+    let parent = path
+        .parent()
+        .ok_or("Missing Sketch destination directory")?;
+    // Reject symlinks/reparse-style indirections visible at admission. This is
+    // not a sandbox against a hostile process replacing ancestor directories.
+    for ancestor in parent.ancestors() {
+        let probe = crate::storage::normalize_long_path(ancestor);
+        let m =
+            fs::symlink_metadata(&probe).map_err(|_| "Sketch destination directory unavailable")?;
+        if !m.is_dir() || m.file_type().is_symlink() {
+            return Err("Sketch destination requires ordinary directories".into());
+        }
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(_) => return Err("Sketch destination already exists; choose a new name".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Sketch destination cannot be checked".into()),
+    }
+    Ok(path)
+}
+
 pub(crate) fn save_new(
     path: &Path,
     bytes: &[u8],
@@ -47,49 +88,12 @@ fn save_with_hooks(
     sync: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<SaveOutcome, String> {
     cancelled(cancel)?;
-    if !path.is_absolute()
-        || path
-            .to_str()
-            .is_none_or(|p| p.len() > 32768 || p.contains('\0'))
-        || path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-        || !path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("sketch"))
-    {
-        return Err("Invalid trusted Sketch destination".into());
-    }
-    if bytes.len() > LIMIT {
-        return Err("Sketch snapshot exceeds 64 MiB".into());
-    }
-    futureox_design_kernel::sketch::Document::from_sketch(bytes)
-        .map_err(|_| "Invalid native Sketch snapshot")?;
-    // Windows only resolves paths beyond MAX_PATH through `\\?\`; a long save
-    // destination must reach the same file as its admission checks. On macOS,
-    // normalize only Apple's verified `/tmp`, `/var`, `/etc` -> `/private/...`
-    // root aliases before checking every ancestor for user symlinks.
-    let path = crate::workspace_path::normalize_macos_private_alias(path);
-    let path = crate::storage::normalize_long_path(&path);
+    let path = new_destination(path)?;
     let parent = path
         .parent()
         .ok_or("Missing Sketch destination directory")?;
-    // Reject symlinks/reparse-style indirections visible at admission. This is
-    // not a sandbox against a hostile process replacing ancestor directories.
-    for ancestor in parent.ancestors() {
-        let probe = crate::storage::normalize_long_path(ancestor);
-        let m = fs::symlink_metadata(&probe)
-            .map_err(|_| "Sketch destination directory unavailable")?;
-        if !m.is_dir() || m.file_type().is_symlink() {
-            return Err("Sketch destination requires ordinary directories".into());
-        }
-    }
-    match fs::symlink_metadata(&path) {
-        Ok(_) => return Err("Sketch destination already exists; choose a new name".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("Sketch destination cannot be checked".into()),
-    }
+    futureox_design_kernel::sketch::Document::from_sketch(bytes)
+        .map_err(|_| "Invalid native Sketch snapshot")?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Clock unavailable")?
@@ -184,7 +188,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn deep_destination_beyond_max_path_saves_through_the_extended_prefix() {
-        let test_root = std::env::temp_dir().join(format!("futureox-sketch-deep-{}", crate::unique_id()));
+        let test_root =
+            std::env::temp_dir().join(format!("futureox-sketch-deep-{}", crate::unique_id()));
         fs::create_dir(&test_root).unwrap();
         let base = test_root.canonicalize().unwrap();
         let mut directory = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());

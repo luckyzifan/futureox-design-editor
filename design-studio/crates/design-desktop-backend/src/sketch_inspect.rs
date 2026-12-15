@@ -20,9 +20,28 @@ pub(crate) struct Inspection {
 fn count(layer: &Layer) -> usize {
     1 + layer.children().iter().map(count).sum::<usize>()
 }
-pub(crate) fn inspect(request: InspectRequest, cancel: &AtomicBool) -> Result<Inspection> {
+pub(crate) fn inspect(
+    root: &std::path::Path,
+    request: InspectRequest,
+    cancel: &AtomicBool,
+) -> Result<Inspection> {
     const FAILURE: &str = "SKETCH_ADMISSION_FAILED";
-    let session = load_session(request, cancel, FAILURE)?;
+    let session = match load_session(root, request, cancel, FAILURE)? {
+        crate::sketch_file::Native::Tree(s) => s,
+        crate::sketch_file::Native::Source(s) => {
+            return Ok(Inspection {
+                owner: s.owner().clone(),
+                page_count: s.page_count(),
+                layer_count: s.count(),
+                editable: false,
+                renderable: false,
+                preview: Preview::Unavailable {
+                    reason: "Open the on-demand canvas to preview this file-backed Sketch archive"
+                        .into(),
+                },
+            });
+        }
+    };
     let page_count = session.document().pages().len();
     let layer_count = session
         .document()

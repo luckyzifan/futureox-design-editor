@@ -44,7 +44,7 @@ writeMethods.add('plugin.storage.write')
 for(const method of ['large.open','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo','large.export'])writeMethods.add(method)
 // Keep execution deadlines and cooperative cancellation on the same long-job set.
 // Chunk reads are bounded control/data transfers, not another scene preparation.
-const largeDocumentJobs = new Set(['large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
+const largeDocumentJobs = new Set(['sketch.session.open','sketch.session.saveAs','sketch.inspect','large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
 // Read-only enumeration jobs are safe to time out per request: the result is
 // not a durable write, and the backend scan observes cooperative cancellation.
 // A timed-out read never stops the sidecar; it gets a structured error and the

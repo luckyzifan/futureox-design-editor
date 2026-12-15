@@ -241,7 +241,7 @@ impl Backend {
             fonts: fonts::FontCatalog::system_with_cache(
                 recovery_dir.join("font-catalog-v1.json"),
             ),
-            sketch_sessions: sketch_session::Sessions::default(),
+            sketch_sessions: sketch_session::Sessions::new(recovery_dir.to_path_buf()),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
             files: Mutex::new(file_session::FileSessions::new()),
         })

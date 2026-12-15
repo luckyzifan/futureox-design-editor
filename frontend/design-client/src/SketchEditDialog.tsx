@@ -15,6 +15,15 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   useEffect(() => { controller.activate(); return () => controller.dispose() }, [controller])
   const close = async () => { if (await controller.close()) onClose() }
   const s = state.session, blocked = state.pending || state.uncertain
+  const offset = s?.layerOffset ?? 0
+  const total = s?.layerCount ?? 0
+  const jump = (start: number) => {
+    setSelected('')
+    setName('')
+    setPageId('')
+    void controller.refresh(start)
+  }
+  const en = locale === 'en'
   return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget && !state.pending) void close() }}>
     <section className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title"
       onKeyDown={event => modalKeyDown(event, () => { if (!state.pending) void close() })}>
@@ -50,7 +59,15 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                     {s.layers.map(layer => <option key={layer.id} value={layer.id}>{sketchLayerOption(layer.depth, layer.name, layer.id, locale)}</option>)}
                   </select>
                 </label>
-                {s.layersTruncated && <p className="dialog-status-note">{tr('此入口仅列出前 512 个原生页/图层，未列出的内容仍保留在内核中。')}</p>}
+                {s.layersTruncated && total > 0 && (
+                  <div className="dialog-row">
+                    <button type="button" className="dialog-btn" disabled={blocked || !offset}
+                      onClick={() => jump(Math.max(0, offset - 512))}>{en ? 'Previous' : '上一组'}</button>
+                    <span role="status">{offset + 1}–{offset + s.layers.length} / {total}</span>
+                    <button type="button" className="dialog-btn" disabled={blocked || offset + s.layers.length >= total}
+                      onClick={() => jump(offset + s.layers.length)}>{en ? 'Next' : '下一组'}</button>
+                  </div>
+                )}
                 <div className="dialog-row">
                   <label className="dialog-field" style={{ flex: 1 }}>
                     <span>{tr('新名称')}</span>
@@ -59,11 +76,17 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                   <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name || new TextEncoder().encode(name).length > 4096} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
                 </div>
               </div>
+              {!s.sourceBacked && <>
               <SketchFrameEditor bridge={bridge} session={s} controller={controller} selected={selected} blocked={blocked} />
               <SketchLegacyResizeEditor key={`legacy:${JSON.stringify([s.owner, s.revision, selected])}`} controller={controller} selected={selected} blocked={blocked} />
               <SketchTextOverrideEditor bridge={bridge} session={s} key={`text:${JSON.stringify([s.owner, s.revision, selected])}`} controller={controller} selected={selected} blocked={blocked} />
+              </>}
             </div>
             <div className="sketch-edit-stage">
+              {s.sourceBacked ? <p className="dialog-status-note">
+                {en ? 'This archive uses a local disk index. Browse and rename layers, undo changes or save a new Sketch file here. Use Open large JSON / Sketch for canvas editing.'
+                  : '本机已建立磁盘索引。可在这里浏览全部图层、重命名、撤销和另存为新 Sketch 文件。要编辑画布，请使用「打开大型 JSON / Sketch」。'}
+              </p> : (
               <div className="dialog-card">
                 <div className="dialog-row">
                   <label className="dialog-field" style={{ flex: 1 }}>
@@ -76,6 +99,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                 </div>
                 <SketchSessionPreview bridge={bridge} session={s} pageId={pageId} />
               </div>
+              )}
             </div>
           </div>
         )}

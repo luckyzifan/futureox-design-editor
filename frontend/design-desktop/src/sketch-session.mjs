@@ -181,12 +181,14 @@ export class SketchSessionHost {
     return { status: 'ok', ...admitSessionPreview(result, owner, revision, value.pageId) }
   }
   async status(value) { return this.#exclusive(async () => {
-    fields(value, ['owner'])
+    fields(value, ['owner', 'layerOffset'])
+    const { layerOffset } = value
+    if (layerOffset !== undefined && (!Number.isSafeInteger(layerOffset) || layerOffset < 0)) throw new Error('Invalid Sketch layer offset')
     this.#clearIfSidecarRestarted()
     const active = this.#active
     if (!active || active.window !== this.currentWindow() || !equalOwner(value.owner, active.status.owner)) throw new Error('Inactive Sketch session')
     try {
-      active.status = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner)
+      active.status = admit(await this.request('sketch.session.status', { owner: active.status.owner, ...(layerOffset === undefined ? {} : { layerOffset }) }), active.status.owner)
     } catch (error) {
       if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(error))) {
         this.#active = undefined

@@ -18,8 +18,8 @@ test('native Sketch size rejection gives a localized alternate open route and le
   }, () => window)
   await assert.rejects(host.open(), { code })
   assert.deepEqual(await host.open(), { status: 'cancelled' })
-  assert.match(resultError(error, 'en').message, /64 MiB.*Open large JSON \/ Sketch.*on demand/)
-  assert.match(resultError(error, 'zh-CN').message, /64 MiB.*打开大型 JSON \/ Sketch.*按需/)
+  assert.match(resultError(error, 'en').message, /Open large JSON \/ Sketch.*on demand/)
+  assert.match(resultError(error, 'zh-CN').message, /打开大型 JSON \/ Sketch.*按需/)
 })
 
 test('native session bridge fences ownership and confirms discard after a lost rename reply', async () => {

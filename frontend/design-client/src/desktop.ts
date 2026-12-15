@@ -122,7 +122,7 @@ export interface SourceFileBridge {
 }
 export type DesktopClipboard = { forma?: string; figma?: string; figmaMeta?: string; text?: string; svg?: string; image?: string; pngScale?: 2 }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
-export type SketchSessionStatus = Readonly<{ owner: SketchSessionOwner; active: boolean; revision: number; savedRevision: number; saveUncertain: boolean; dirty: boolean; undoCount: number; redoCount: number; layers: { id: string; name: string; pageId: string; depth: number }[]; layersTruncated: boolean; persistence: 'memory-only-unsaved' | 'native-file-saved' }>
+export type SketchSessionStatus = Readonly<{ owner: SketchSessionOwner; active: boolean; revision: number; savedRevision: number; saveUncertain: boolean; dirty: boolean; undoCount: number; redoCount: number; layers: { id: string; name: string; pageId: string; depth: number }[]; layersTruncated: boolean; layerOffset?: number; layerCount?: number; sourceBacked?: boolean; persistence: 'memory-only-unsaved' | 'native-file-saved' }>
 export type SketchNativeFrame = { x: number; y: number; width: number; height: number }
 export type SketchTextTargets = { owner: SketchSessionOwner; revision: number; instanceId: string; targets: { targetPath: string; layerId: string }[] }
 export type SketchTextValue = { owner: SketchSessionOwner; revision: number; instanceId: string; targetPath: string; explicitText: string | null; masterText: string | null }
@@ -137,7 +137,7 @@ export interface SketchSessionBridge {
   setLeafFrame(request: { owner: SketchSessionOwner; expectedRevision: number; layerId: string } & SketchNativeFrame): Promise<DesktopResult<SketchSessionStatus>>
   preview(request: { owner: SketchSessionOwner; expectedRevision: number; pageId: string }): Promise<DesktopResult<import('../../design-desktop/src/sketch-preview-contract.mjs').SessionPreview>>
   saveAs(request: { owner: SketchSessionOwner; expectedRevision: number }): Promise<DesktopResult<SketchSessionStatus & { displayName: string; saveWarning?: string }>>
-  status(request: { owner: SketchSessionOwner }): Promise<DesktopResult<SketchSessionStatus>>
+  status(request: { owner: SketchSessionOwner; layerOffset?: number }): Promise<DesktopResult<SketchSessionStatus>>
   undo(request: { owner: SketchSessionOwner; expectedRevision: number }): Promise<DesktopResult<SketchSessionStatus>>
   redo(request: { owner: SketchSessionOwner; expectedRevision: number }): Promise<DesktopResult<SketchSessionStatus>>
   open(): Promise<DesktopResult<SketchSessionStatus & { displayName: string }>>

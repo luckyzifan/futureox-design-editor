@@ -746,7 +746,7 @@ fn dispatch(
         ),
         "sketch.inspect" => {
             let request = parse_params::<crate::sketch_inspect::InspectRequest>(params)?;
-            output(crate::sketch_inspect::inspect(request, cancel)?)
+            output(crate::sketch_inspect::inspect(&backend.sketch_sessions.2,request, cancel)?)
         }
         "video.encode" => encode_video(params, cancel),
         "health" => {

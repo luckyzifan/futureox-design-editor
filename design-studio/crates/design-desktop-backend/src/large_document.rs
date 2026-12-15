@@ -22,6 +22,7 @@ use std::{
 const HISTORY_LIMIT: usize = 32;
 const HISTORY_BYTES: usize = 64 * 1024 * 1024;
 mod checkpoint_io;
+pub(crate) mod native_sketch;
 #[cfg(test)]
 mod checkpoint_tests;
 mod index;

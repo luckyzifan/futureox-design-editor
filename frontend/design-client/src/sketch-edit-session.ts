@@ -37,10 +37,10 @@ export class SketchEditSession {
     if (result.status === 'cancelled') { this.set({ uncertain: false }); return }
     this.set({ session: this.admit(result), displayName: result.status === 'ok' ? result.displayName : '', uncertain: false })
   }) }
-  refresh() { return this.run(async () => {
+  refresh(layerOffset?: number) { return this.run(async () => {
     const owner = this.state.session?.owner
     if (!owner) return
-    const session = this.admit(await this.bridge.status({ owner })); this.set({ session: session.active ? session : null, uncertain: false })
+    const session = this.admit(await this.bridge.status({ owner, ...(layerOffset === undefined ? {} : { layerOffset }) })); this.set({ session: session.active ? session : null, uncertain: false })
   }) }
   private mutate(work: (s: SketchSessionStatus) => Promise<DesktopResult<SketchSessionStatus>>) { return this.run(async () => {
     if (!this.state.session || this.state.uncertain) throw new Error('没有已核对的 Sketch 编辑会话')
