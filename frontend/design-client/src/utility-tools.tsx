@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { boardObjects, boardToolLabel, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
+import { boardObjects, boardToolDefaultSize, boardToolLabel, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
 import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './sketch-path-commands'
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
@@ -311,7 +311,7 @@ export function useUtilityTools(
         g.board = { root: root.id, nodes: [root] }
       }
       if (!g.board && tool in boardToolNames) {
-        const size = tool === 'table' ? [480, 192] : tool === 'code-block' ? [560, 240] : [240, 240]
+        const size = boardToolDefaultSize(tool as BoardTool)
         g.board = boardObjects(tool as BoardTool, { x: p.x, y: p.y, width: size[0], height: size[1] }, locale)
       }
       if (tool === 'text-path') {

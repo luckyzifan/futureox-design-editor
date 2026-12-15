@@ -83,7 +83,7 @@ import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type Smar
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
-import { boardTextEntryTarget } from './board-tools'
+import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -2322,6 +2322,36 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     boardTextCreatedFor.current = text.id
     setTextEdit(text.id)
   }, [editor, setTextEdit])
+  // FigJam's Cmd/Ctrl+Enter commits the note being edited and starts the next
+  // sticky immediately to its right. Creation is a fresh undo step; typing in
+  // the new note amends it exactly like a newly placed sticky.
+  const createNextSticky = useCallback((textId: string) => {
+    const doc = editor.state.doc
+    const root = stickyNoteRootForText(doc, textId)
+    if (!root) return false
+    const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+    const parentId = editor.parentMap(doc).get(root.id) ?? editor.state.page
+    const committed = editor.change(
+      locale === 'en' ? 'Create sticky note' : '创建便签',
+      (draft) => {
+        for (const n of created.nodes) draft.nodes[n.id] = n
+        const page = draft.pages.find(p => p.id === parentId)
+        if (page) {
+          const at = page.children.indexOf(root.id)
+          page.children.splice(at < 0 ? page.children.length : at + 1, 0, created.root)
+          return
+        }
+        const parent = draft.nodes[parentId]
+        if (!parent) throw new Error(locale === 'en' ? 'The original sticky note has no parent.' : '找不到原便签的父级')
+        const at = parent.children.indexOf(root.id)
+        parent.children.splice(at < 0 ? parent.children.length : at + 1, 0, created.root)
+      },
+      [created.root],
+    )
+    if (committed.status !== 'committed') return false
+    beginBoardTextEdit({ tool: 'sticky', created })
+    return true
+  }, [beginBoardTextEdit, editor, locale])
   const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit,editSelectedText)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
@@ -6578,6 +6608,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }}
           discardIfEmpty={textCreatedFor.current === textEdit}
           newLayer={textCreatedFor.current === textEdit || boardTextCreatedFor.current === textEdit}
+          onPrimaryEnter={() => { createNextSticky(textEdit) }}
         />
       )}
       {keyboardTarget && <div aria-hidden="true" data-testid="keyboard-placement-target" className="keyboard-placement-target"
