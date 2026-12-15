@@ -23,6 +23,8 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import type { DesktopBridge } from './desktop'
 import DesignAgentPanel from './design-ai/DesignAgentPanel'
+import { DesignAgentDock } from './design-ai/DesignAgentDock'
+import { getAgentDock, openAgentDock, resetAgentDockForTests, setAgentDockOpen } from './design-ai/design-agent-dock'
 import { SLASH_COMMANDS } from './design-ai/slash-commands'
 
 let root: Root | undefined
@@ -83,6 +85,7 @@ afterEach(async () => {
   host?.remove()
   host = undefined
   document.body.innerHTML = ''
+  resetAgentDockForTests()
   editor?.dispose()
   editor = undefined
   vi.restoreAllMocks()
@@ -187,4 +190,46 @@ test('#3092 the palette CSS owns fixed viewport positioning above the assistant 
   const tokens = declarations('.design-agent-panel, .nomi-settings-backdrop, .nomi-settings-modal, .nomi-model-popover, .nomi-slash-palette, .nomi-ctx-ring-tip')
   expect(tokens['--cd-radius-lg']).toBe('12px')
   expect(tokens['--cd-shadow-popover']).toBe('0 8px 24px rgba(0, 0, 0, 0.14)')
+})
+
+test('#3092 closing the assistant sidebar immediately removes portaled slash and @ palettes and does not resurrect them on reopen', async () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(<DesignAgentDock editor={editor!} desktop={stubHost()} />) })
+  await act(async () => { openAgentDock({ pageId: editor!.state.page, send: false }); await Promise.resolve() })
+
+  const dock = document.getElementById('design-agent-dock')!
+  expect(dock.hidden).toBe(false)
+
+  await typeInto('/')
+  expect(document.body.querySelector('.nomi-slash-palette')).not.toBeNull()
+  expect(document.body.querySelectorAll('.nomi-slash-item').length).toBe(SLASH_COMMANDS.length)
+
+  // Close the sidebar via the assistant header toggle button while `/` palette is open.
+  const headerClose = document.querySelector<HTMLButtonElement>('.design-agent-header button[aria-pressed="true"]')!
+  expect(headerClose).not.toBeNull()
+  await act(async () => { headerClose.click(); await Promise.resolve() })
+
+  expect(getAgentDock().open).toBe(false)
+  expect(dock.hidden).toBe(true)
+  expect(document.body.querySelectorAll('.nomi-slash-palette, [data-composer-palette], .nomi-slash-item')).toHaveLength(0)
+
+  // Reopening the sidebar keeps the draft without resurrecting a stale slash palette.
+  await act(async () => { setAgentDockOpen(true); await Promise.resolve() })
+  expect(dock.hidden).toBe(false)
+  expect(document.body.querySelectorAll('.nomi-slash-palette, [data-composer-palette], .nomi-slash-item')).toHaveLength(0)
+
+  // Editing the draft while visible opens the palette again, and closing removes `@` mentions too.
+  await typeInto('/m')
+  expect(document.body.querySelector('.nomi-slash-palette')).not.toBeNull()
+  await typeInto('@Hero')
+  expect(document.body.querySelector('.nomi-layer-mention-palette')).not.toBeNull()
+
+  await act(async () => { headerClose.click(); await Promise.resolve() })
+  expect(getAgentDock().open).toBe(false)
+  expect(document.body.querySelectorAll('.nomi-layer-mention-palette, [data-composer-palette], .nomi-slash-item')).toHaveLength(0)
+
+  await act(async () => { setAgentDockOpen(true); await Promise.resolve() })
+  expect(document.body.querySelectorAll('.nomi-layer-mention-palette, [data-composer-palette], .nomi-slash-item')).toHaveLength(0)
 })

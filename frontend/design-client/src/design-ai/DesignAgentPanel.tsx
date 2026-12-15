@@ -288,9 +288,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [poppedOut, setPoppedOut] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
-  // Escape closes the `/` palette without touching the draft (#3096): the panel is
-  // derived from `input`, so a dismissal flag hides it until the text changes again.
+  // Escape or closing the assistant hides the derived `/` and `@` palettes
+  // without touching the draft (#3096, #3092); editing the text while visible
+  // re-opens them.
   const [slashDismissed, setSlashDismissed] = useState(false)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
   const [taskGroup, setTaskGroup] = useState<string | null>('tidy')
   // Layers the user removed from the *next* prompt only. The canvas selection
   // itself is untouched, matching Figma's per-prompt context chip.
@@ -348,10 +350,27 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   )
   const nodes = snapshot.doc.nodes
   const knownNodeIds = useMemo(() => ({ has: (id: string) => Object.hasOwn(nodes, id) }), [nodes])
-  const slashMatches = useMemo(() => (slashDismissed ? [] : filterSlashCommands(input)), [input, slashDismissed])
-  // Editing the draft re-opens the palette that Escape dismissed.
-  useEffect(() => { if (slashDismissed) setSlashDismissed(false) }, [input])
-  const atMention = useMemo(() => (slashMatches.length ? null : activeAtMention(input, cursorPos)), [input, cursorPos, slashMatches.length])
+  const slashMatches = useMemo(() => (active && !slashDismissed ? filterSlashCommands(input) : []), [active, input, slashDismissed])
+  // Editing the draft while the panel is visible re-opens a palette that Escape
+  // or hiding the assistant dismissed.
+  useEffect(() => {
+    if (!active) return
+    if (slashDismissed) setSlashDismissed(false)
+    if (mentionDismissed) setMentionDismissed(false)
+  }, [input])
+  // Portaled overlays live on document.body outside #design-agent-dock, so
+  // hiding the sidebar cannot rely on ancestor display:none. Clear every
+  // composer popup and lightbox whenever the assistant hides so none remain
+  // visible/clickable while closed or resurrect stale popups on reopen (#3092).
+  useEffect(() => {
+    if (active) return
+    setSlashDismissed(true)
+    setMentionDismissed(true)
+    setSlashIndex(0)
+    setMentionIndex(0)
+    setLightboxSrc(null)
+  }, [active])
+  const atMention = useMemo(() => (active && !mentionDismissed && !slashMatches.length ? activeAtMention(input, cursorPos) : null), [active, mentionDismissed, input, cursorPos, slashMatches.length])
   const mentionPageId = page ? target : snapshot.page
   const mentionMatches = useMemo(
     () => (atMention ? listMentionableLayers(snapshot.doc, mentionPageId, snapshot.selection, atMention.query, uiMode, 14) : []),
@@ -1686,11 +1705,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
   }
 
+  const closeAssistant = useCallback(() => {
+    setSlashDismissed(true)
+    setMentionDismissed(true)
+    setSlashIndex(0)
+    setMentionIndex(0)
+    setLightboxSrc(null)
+    onClose()
+  }, [onClose])
+
   const dismissEntry = () => {
     if (localWritePrompt) { decideLocalWrite(false); return }
     if (editingDraft) { cancelEditingDraft(); return }
     if (input) pageDrafts.current.set(target, input)
-    onClose()
+    closeAssistant()
     queueMicrotask(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }))
   }
 
@@ -1902,7 +1930,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <AppWindow size={13} />
         </button>}
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
-        <button type="button" aria-pressed="true" onClick={onClose}>{tr('切换')}</button>
+        <button type="button" aria-pressed="true" onClick={closeAssistant}>{tr('切换')}</button>
       </header>
 
       {visibleSessions.length > 1 && (
@@ -2255,8 +2283,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             if (event.dataTransfer?.files?.length) addImageFiles(event.dataTransfer.files)
           }}
         >
-          {slashMatches.length > 0 && !busy && (
-            <ComposerPalette anchor={composerBoxRef} label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
+          {active && slashMatches.length > 0 && !busy && (
+            <ComposerPalette anchor={composerBoxRef} active={active} label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
               {slashMatches.map((cmd, idx) => (
                 <button
                   key={cmd.name}
@@ -2278,8 +2306,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </ComposerPalette>
           )}
 
-          {mentionMatches.length > 0 && !busy && slashMatches.length === 0 && (
-            <ComposerPalette anchor={composerBoxRef} className="nomi-layer-mention-palette" label={locale === 'en' ? 'Reference layer' : '引用图层'}>
+          {active && mentionMatches.length > 0 && !busy && slashMatches.length === 0 && (
+            <ComposerPalette anchor={composerBoxRef} active={active} className="nomi-layer-mention-palette" label={locale === 'en' ? 'Reference layer' : '引用图层'}>
               {mentionMatches.map((layer, idx) => (
                 <button
                   key={layer.id}
@@ -2415,6 +2443,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             onChange={event => {
               const value = event.target.value
               setInput(value)
+              setSlashDismissed(false)
+              setMentionDismissed(false)
               pageDrafts.current.set(target, value)
               setCursorPos(event.target.selectionStart ?? value.length)
               setSlashIndex(0)
@@ -2481,6 +2511,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
+                  event.stopPropagation()
+                  setMentionDismissed(true)
                   setCursorPos(0)
                   return
                 }
@@ -2656,7 +2688,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </form>
 
-      {lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
+      {active && lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
 
       {settingsOpen && (
         <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />
@@ -2722,8 +2754,9 @@ function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' 
  * the palette is portaled to <body> and placed in viewport coordinates; CSS owns
  * `position: fixed`, this component owns `left`/`top`/`width` and re-measures on
  * scroll, resize and while the match list shrinks. */
-function ComposerPalette({ anchor, className, label, children }: {
+function ComposerPalette({ anchor, active, className, label, children }: {
   anchor: RefObject<HTMLDivElement | null>
+  active: boolean
   className?: string
   label: string
   children: ReactNode
@@ -2732,7 +2765,7 @@ function ComposerPalette({ anchor, className, label, children }: {
   const [box, setBox] = useState<{ left: number; top: number; width: number | null } | null>(null)
   const measure = useCallback(() => {
     const anchorElement = anchor.current
-    if (!anchorElement) return
+    if (!active || !anchorElement) return
     const rect = anchorElement.getBoundingClientRect()
     const own = palette.current?.getBoundingClientRect()
     // The palette spans the composer box. Height comes from the rendered list so
@@ -2751,16 +2784,18 @@ function ComposerPalette({ anchor, className, label, children }: {
     setBox(current => current && current.left === placed.left && current.top === placed.top && current.width === (width > 0 ? width : null)
       ? current
       : { ...placed, width: width > 0 ? width : null })
-  }, [anchor])
-  useLayoutEffect(() => { measure() })
+  }, [active, anchor])
+  useLayoutEffect(() => { if (active) measure() })
   useEffect(() => {
+    if (!active) return
     window.addEventListener('resize', measure)
     document.addEventListener('scroll', measure, true)
     return () => {
       window.removeEventListener('resize', measure)
       document.removeEventListener('scroll', measure, true)
     }
-  }, [measure])
+  }, [active, measure])
+  if (!active) return null
   return createPortal(
     <div
       ref={palette}

@@ -21,7 +21,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import type { DesktopBridge } from './desktop'
 import { DesignAgentDock } from './design-ai/DesignAgentDock'
-import { openAgentDock, resetAgentDockForTests } from './design-ai/design-agent-dock'
+import { openAgentDock, resetAgentDockForTests, setAgentDockOpen } from './design-ai/design-agent-dock'
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -168,5 +168,18 @@ test('#3090 the image preview overlay is inert-free and closes from the backdrop
   await act(async () => { image.click() })
   expect(document.querySelector('.nomi-lightbox')).not.toBeNull()
   await act(async () => { lightbox.click() })
+  expect(document.querySelector('.nomi-lightbox')).toBeNull()
+})
+
+test('#3090 hiding the assistant dock closes any portaled image lightbox and keeps it closed on reopen', async () => {
+  await mount(<DesignAgentDock editor={editor!} desktop={stubHost()} />)
+  await act(async () => { openAgentDock({ pageId: editor!.state.page, send: false }) })
+  const lightbox = await openLightbox()
+  expect(lightbox).not.toBeNull()
+
+  await act(async () => { setAgentDockOpen(false); await Promise.resolve() })
+  expect(document.querySelector('.nomi-lightbox')).toBeNull()
+
+  await act(async () => { setAgentDockOpen(true); await Promise.resolve() })
   expect(document.querySelector('.nomi-lightbox')).toBeNull()
 })
