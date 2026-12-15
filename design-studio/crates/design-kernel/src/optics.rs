@@ -453,23 +453,60 @@ impl Geometry {
         };
         let depth = glass.depth;
         let bevel = glass.bevel_size();
-        let t = ramp(-depth - bevel, -bevel, distance);
-        // t^3.5 expressed without a platform pow implementation.
-        let curve = depth * ((t * t * t) * t.sqrt()) * glass.refraction;
-        let limit = depth * 0.999;
-        let body = curve.clamp(-limit, limit);
-        let rim = glass.refraction * 0.2 * limit;
-        let transition = ramp(-bevel - 0.0001, -bevel * 0.3, distance);
-        let magnitude = body + (rim - body) * transition;
-        let displacement = bend_normal.map(|v| -v * magnitude);
-        let dot = |n: [f64; 2]| n[0] * self.light[0] + n[1] * self.light[1];
-        let alignment = dot(normal);
-        let edge = smooth(-bevel - 0.001, -bevel * 0.2, distance);
-        let broad = ramp(-depth, -bevel + 0.0001, distance);
-        let light_start = 0.35 * (1. - glass.splay.unwrap_or(0.));
-        let light = glass.light_intensity
-            * (edge * (smooth(light_start, 1., -alignment) + 0.6 * smooth(light_start, 1., alignment))
-                + (dot(bend_normal) * broad * broad) * 0.05);
+        let sketch = glass.material.is_some();
+        let (magnitude, light) = if sketch {
+            // Native Sketch custom glass: the refraction band is wider than the
+            // authored depth and the deflection peaks at the edge, then decays
+            // smoothly. Coefficients are calibrated against Sketch 2026.4.1
+            // 1x exports (104x62 rounded lens, depth 4/8/12, refraction
+            // 0.25/0.55/1.0). The rim highlight is a one-pixel uniform lift.
+            let inside = (-distance - 0.5).max(0.);
+            let width = depth * 1.5 + 1.;
+            let u = inside / width;
+            let magnitude = if u >= 1. {
+                0.
+            } else {
+                glass.refraction
+                    * 58.17
+                    * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp()
+            };
+            let light = if distance > -1. {
+                glass.light_intensity * (32. / 255.)
+            } else {
+                0.
+            };
+            (magnitude, light)
+        } else {
+            let t = ramp(-depth - bevel, -bevel, distance);
+            // t^3.5 expressed without a platform pow implementation.
+            let curve = depth * ((t * t * t) * t.sqrt()) * glass.refraction;
+            let limit = depth * 0.999;
+            let body = curve.clamp(-limit, limit);
+            let rim = glass.refraction * 0.2 * limit;
+            let transition = ramp(-bevel - 0.0001, -bevel * 0.3, distance);
+            let magnitude = body + (rim - body) * transition;
+            let dot = |n: [f64; 2]| n[0] * self.light[0] + n[1] * self.light[1];
+            let alignment = dot(normal);
+            let edge = smooth(-bevel - 0.001, -bevel * 0.2, distance);
+            let broad = ramp(-depth, -bevel + 0.0001, distance);
+            let light_start = 0.35 * (1. - glass.splay.unwrap_or(0.));
+            let light = glass.light_intensity
+                * (edge * (smooth(light_start, 1., -alignment) + 0.6 * smooth(light_start, 1., alignment))
+                    + (dot(bend_normal) * broad * broad) * 0.05);
+            (magnitude, light)
+        };
+        let displacement = if sketch {
+            // Native Sketch bends rays toward the lens centre; straight edges
+            // coincide with the boundary normal, corners stay radial.
+            let length = centered[0].hypot(centered[1]);
+            if length > 0. && magnitude != 0. {
+                [-centered[0] / length * magnitude, -centered[1] / length * magnitude]
+            } else {
+                [0.; 2]
+            }
+        } else {
+            bend_normal.map(|v| -v * magnitude)
+        };
         let m = self.matrix.0;
         [
             (m[0] * displacement[0] + m[2] * displacement[1]) as f32,
