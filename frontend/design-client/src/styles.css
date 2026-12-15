@@ -1355,7 +1355,11 @@ footer button {
   top: auto;
   left: auto;
   z-index: 21;
-  width: 220px;
+  /* Fit translated labels and shortcut hints on one line; cap long menus so
+     they still stay inside the viewport (#3321). */
+  width: max-content;
+  min-width: 220px;
+  max-width: min(340px, calc(100vw - 16px));
   background: white;
   padding: 7px;
   border-radius: 9px;
@@ -1369,7 +1373,13 @@ footer button {
   padding: 10px;
   gap: 10px;
   font-size: 11px;
+  text-align: left;
+  /* Keep CJK words and format tokens together if a narrow viewport forces a
+     wrap; only break at explicit word spaces (#3321). */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
+.file-menu button > svg { flex: none; }
 .render-quality button[aria-pressed="true"] {
   background: var(--workspace-selected, #e5f4ff);
   color: var(--workspace-accent, #0095ff);
@@ -1380,6 +1390,8 @@ footer button {
 }
 .file-menu kbd {
   margin-left: auto;
+  flex: none;
+  white-space: nowrap;
   color: #8f899c;
   font-family: inherit;
   font-size: 11px;
@@ -1932,7 +1944,7 @@ footer button {
 
 /* Native lifecycle UI keeps the same editor shell and modal treatment. */
 [data-desktop-dialog] { z-index: 1000; }
-.desktop-conflict-stack { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 90vw; pointer-events: none; }
+.desktop-conflict-stack { position: fixed; top: calc(58px + var(--editor-app-menu-row, 0px)); left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 90vw; pointer-events: none; }
 .desktop-conflict { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 14px; max-width: 100%; border: 1px solid #e5a33d; border-radius: 8px; background: #fff8e6; color: #684100; box-shadow: 0 5px 22px #0002; }
 .desktop-conflict button { white-space: nowrap; }
 
@@ -4240,6 +4252,9 @@ html[data-reduced-motion=true] .animation-modal * {
 .sketch-interaction-panel { margin: 8px; padding: 8px; background: var(--workspace-field); border: 1px solid var(--workspace-border); border-radius: 6px; }
 .sketch-interaction-panel h3 { margin: 0 0 6px; font-size: 11px; color: var(--workspace-text); }
 .sketch-interaction-panel label { display: grid; gap: 4px; }
+/* Keep the Chinese interaction hint words together and wrap at the explicit
+   clause break instead of orphaning a glyph (#3327). */
+.sketch-interaction-panel p { word-break: keep-all; overflow-wrap: anywhere; }
 
 .shortcut-reference {
   position: fixed; z-index: 46; inset-inline: 0; margin-inline: auto; bottom: 25px;
@@ -5195,4 +5210,144 @@ html[data-reduced-motion="true"] :is(
   max-width: 100%;
   margin: 4px 0;
   box-sizing: border-box;
+}
+
+/* #3399 Linux app-owned top menu bar. The native Electron/GTK menu bar is
+   hidden permanently (auto-hide off, so Alt cannot reveal it); this row is the
+   app's own top menu in both layouts. macOS and Windows do not set
+   data-app-menu, so their geometry is unchanged. */
+.editor-shell[data-app-menu] {
+  --editor-app-menu-row: 28px;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode] {
+  grid-template-rows: var(--editor-app-menu-row) auto minmax(var(--editor-chrome-row), max-content) minmax(0, 1fr) auto;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode] > nav[data-workspace-tabs] { grid-row: 2; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode] > .editor-header { grid-row: 3; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode] .sketch-components-view { grid-area: 4 / 1 / 5 / -1; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode] :is(.layers-panel, .adaptive-layers-shell, .canvas-workspace, .properties-workspace) { grid-row: 4; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode] > .animation-panel { grid-row: 5; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode] > footer { grid-row: 4; }
+/* Figma inline tabs place the header in row 1; keep it below the menu bar. */
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-inline-tabs] { grid-row: 2; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs]) {
+  grid-template-rows: var(--editor-app-menu-row) var(--editor-chrome-row) 0px minmax(0, 1fr) auto;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs]).chrome-hidden {
+  grid-template-rows: var(--editor-app-menu-row) 0 0 minmax(0, 1fr) 0;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"].chrome-hidden {
+  grid-template-rows: var(--editor-app-menu-row) 0 0 minmax(0, 1fr) 0;
+}
+/* Sketch keeps its 52px toolbar row and lets the canvas start under it. */
+.editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] {
+  grid-template-rows: var(--editor-app-menu-row) 52px 0 minmax(0, 1fr) auto;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] > .editor-header { grid-row: 2; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] .canvas-workspace { grid-row: 2 / 5; }
+.editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] .canvas-workspace:has(.source-canvas-status) { grid-row: 4; }
+
+.app-menu-bar {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-items: stretch;
+  min-width: 0;
+  height: var(--editor-app-menu-row, 28px);
+  padding: 0 6px;
+  gap: 1px;
+  background: var(--chrome-surface, var(--editor-chrome-fill, #e9ebec));
+  color: var(--chrome-text, var(--workspace-text, #1c212b));
+  border-bottom: 1px solid var(--chrome-line, var(--editor-chrome-divider, #c5cbd0));
+  font-size: 12px;
+  line-height: 1;
+  position: relative;
+  z-index: 60;
+  user-select: none;
+}
+.app-menu-item { position: relative; display: flex; align-items: stretch; }
+.app-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: default;
+}
+.app-menu-trigger:hover:not(:disabled),
+.app-menu-trigger:focus-visible,
+.app-menu-trigger[aria-expanded="true"] {
+  background: var(--chrome-raised, rgba(255, 255, 255, .16));
+  outline: none;
+}
+.app-menu-trigger:disabled { opacity: .5; }
+.app-menu-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 232px;
+  max-width: 320px;
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1c212b);
+  border: 1px solid var(--workspace-border, #dcdfe6);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
+  font-size: 12px;
+}
+.app-menu-dropdown { width: max-content; max-width: min(480px, calc(100vw - 16px)); }
+.app-menu-dropdown button > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: keep-all; }
+.app-menu-dropdown button > kbd { flex: none; margin-inline-start: auto; white-space: nowrap; font: inherit; }
+.app-menu-dropdown--end { left: auto; right: 0; }
+.app-menu-dropdown button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+}
+.app-menu-dropdown button:hover:not(:disabled),
+.app-menu-dropdown button:focus-visible {
+  background: var(--workspace-hover, #eef0f4);
+  outline: none;
+}
+.app-menu-dropdown button:disabled { opacity: .5; }
+.app-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--workspace-border, #dcdfe6);
+  flex: none;
+}
+@media (max-width: 1080px) {
+  .app-menu-trigger { padding: 0 7px; }
+}
+.editor-shell.app-shell[data-app-menu] > .local-home { top: var(--editor-app-menu-row); }
+
+@media (max-width: 900px) {
+  .editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] .editor-header .header-right .workspace-actions-menu {
+    top: calc(52px + var(--editor-app-menu-row));
+  }
+  .editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] .editor-header .sketch-window-zoom .view-menu-body {
+    top: calc(52px + var(--editor-app-menu-row));
+  }
 }

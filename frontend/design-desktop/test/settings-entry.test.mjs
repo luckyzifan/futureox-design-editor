@@ -50,17 +50,11 @@ test('native menu Settings remains clickable and leaves German Figma comma avail
         const menu = settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand(c) { sent = c } })
         menu.click()
         assert.equal(sent, 'settings')
-        if (platform === 'linux' && interfaceLocale === 'zh-CN' && accelerator) {
-          // Chromium would paint the accelerator as the English key name "Comma";
-          // the literal comma stays with the label and the renderer still routes Ctrl+,.
-          assert.equal(menu.label, '设置…  Ctrl+,')
-          assert.equal(menu.accelerator, undefined)
-          assert.equal(menu.preserveLabel, true)
-        } else {
-          assert.equal(menu.label, 'Settings… / 设置')
-          assert.equal(menu.accelerator, accelerator)
-          assert.equal(menu.registerAccelerator, false)
-        }
+        // The shortcut stays in the native accelerator column on every platform
+        // so Settings aligns with Undo/Redo instead of trailing the label (#3323).
+        assert.equal(menu.label, 'Settings… / 设置')
+        assert.equal(menu.accelerator, accelerator)
+        assert.equal(menu.registerAccelerator, false)
       }
     }
   }

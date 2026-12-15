@@ -222,9 +222,9 @@ test('#2750: legacy Sketch 2x SVG preset preserves preset record while exporting
   })
 
   // Inspector retains legacy Sketch 2x preset without mutating the document.
-  const scaleSelect = document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!
+  const scaleSelect = document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!
   const scaleInput = document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!
-  expect(scaleSelect.value).toBe('2x')
+  expect(scaleSelect.dataset.value).toBe('2x')
   expect(scaleSelect.disabled).toBe(false)
   expect(scaleInput.value).toBe('2x')
   expect(editor.state.doc.nodes[board.id].exportSettings?.[0]).toMatchObject({ format: 'svg', scale: 2 })
@@ -306,7 +306,16 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
   }
 
   await renderPanel()
-  await changeSelect('导出倍率预设 1', '2x')
+  // The scale preset is the in-app MenuSelect listbox (#3470): open the trigger and pick an option.
+  const chooseScale = async (value: string) => {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!
+    await act(async () => { trigger.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`.menu-select-menu [role="option"][data-value="${value}"]`)!.click()
+    })
+    await renderPanel()
+  }
+  await chooseScale('2x')
   expect(editor.state.doc.nodes[slice.id].exportSettings?.[0]).toMatchObject({
     format: 'png',
     scale: 2,
@@ -320,8 +329,8 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
     scale: 1,
     suffix: '',
   })
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!.value).toBe('1x')
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!.disabled).toBe(true)
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.dataset.value).toBe('1x')
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.disabled).toBe(true)
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.value).toBe('1x')
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.disabled).toBe(true)
 
@@ -345,13 +354,13 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
     scale: 1,
     suffix: '',
   })
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!.value).toBe('1x')
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!.disabled).toBe(true)
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.dataset.value).toBe('1x')
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.disabled).toBe(true)
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.disabled).toBe(true)
 
   // Switch PDF -> PNG: scale controls unlock at 1x, and custom suffixes survive PNG 2x -> SVG.
   await changeSelect('导出格式 1', 'png')
-  expect(document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!.disabled).toBe(false)
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.disabled).toBe(false)
   expect(document.querySelector<HTMLInputElement>('input[aria-label="导出倍率 1"]')!.disabled).toBe(false)
   editor.updateProperties([slice.id], n => {
     n.exportSettings![0].scale = 2

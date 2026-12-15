@@ -1,7 +1,7 @@
 import { ExportLivePreview } from './ExportLivePreview'
 import { modalKeyDown, modalTabStops, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
-import { exportPixelSize, sketchExportArtboards } from './export-pixel-size'
+import { defaultExportRegion, exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -30,6 +30,7 @@ import { desktopBridge } from './desktop'
 import { createSvgArtifact } from './svg-artifact'
 import { reportDesktopProgress } from './desktop-progress'
 import { ExportPresetsManager } from './ExportPresetsManager'
+import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
 import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
@@ -229,10 +230,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const stopPicking=useCallback(()=>{picking.current=false;setPickCanvas(null)},[])
   const [padding, setPadding] = useState('40')
   const [region, setRegion] = useState(() => {
-    const entries = scene(s.doc, s.page).filter((entry) => s.selection.includes(entry.id))
-    const b = entries.length
-      ? unionBounds(entries.map((entry) => entry.bounds))
-      : { x: 0, y: 0, width: 24, height: 24 }
+    const b = defaultExportRegion(s.doc, s.page, s.selection)
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
   const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'avif'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
@@ -1210,23 +1208,23 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
 
           <div className="dialog-card" data-testid="export-panel-presets-card">
             <div className="dialog-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <label className="dialog-field" style={{ flex: 1 }}>
+              <div className="dialog-field" style={{ flex: 1 }}>
                 <span>{tx('快速应用导出预设', 'Apply export preset')}</span>
-                <select
-                  aria-label={tx('快速应用导出预设', 'Apply export preset')}
+                <AppSelect
+                  ariaLabel={tx('快速应用导出预设', 'Apply export preset')}
                   value=""
                   disabled={busy}
-                  onChange={event => {
-                    const chosen = exportPresets.find(item => item.id === event.currentTarget.value)
+                  minMenuWidth={200}
+                  options={[
+                    { value: '', label: tx('选择预设…', 'Choose preset…') },
+                    ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
+                  ]}
+                  onChange={value => {
+                    const chosen = exportPresets.find(item => item.id === value)
                     if (chosen) applyPresetInDialog(chosen)
                   }}
-                >
-                  <option value="">{tx('选择预设…', 'Choose preset…')}</option>
-                  {exportPresets.map(preset => (
-                    <option key={preset.id} value={preset.id}>{preset.name}</option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
               <button
                 type="button"
                 className="dialog-btn"

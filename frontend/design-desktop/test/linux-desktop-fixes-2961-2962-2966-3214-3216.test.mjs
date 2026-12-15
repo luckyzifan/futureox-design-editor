@@ -326,8 +326,10 @@ test('#2961: isolated-session Blob downloads (.fig/.sketch) route through app-ow
   }
 })
 
-test('#2962: Linux main window configures autoHideMenuBar=true and hides OS native menu bar', async () => {
+test('#2962 & #3399: Linux hides the OS native menu bar without Alt auto-hide reveal while keeping application-menu accelerators', async () => {
   const source = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(source, /autoHideMenuBar:\s*process\.platform\s*!==\s*'darwin'/)
+  assert.match(source, /autoHideMenuBar:\s*process\.platform\s*===\s*'win32'/)
+  assert.match(source, /window\.setAutoHideMenuBar\?\.\(false\)/)
   assert.match(source, /window\.setMenuBarVisibility\?\.\(false\)/)
+  assert.equal(/window\.setAutoHideMenuBar\?\.\(true\)/.test(source), false)
 })

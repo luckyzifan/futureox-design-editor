@@ -55,6 +55,7 @@ import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
 import { imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
+import { pickedFilesToFiles } from './host-picked-files'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -135,6 +136,7 @@ import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
 import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
+import { AppMenuBar } from './AppMenuBar'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
@@ -336,6 +338,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [workspaceRootBusy, setWorkspaceRootBusy] = useState(false)
   const workspaceRootPending = useRef(false)
   const fileMenuTrigger = useRef<HTMLButtonElement>(null)
+  const desktopCommandRef = useRef<(name: DesktopCommand) => void>(() => {})
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
   const [sketchCategory, setSketchCategory] = useState<SketchComponentCategory>('symbols')
@@ -388,6 +391,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showAnimation, setShowAnimation] = useState(false)
   const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
   const [desktop] = useState(desktopBridge)
+  const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
   // #2696: Electron native chrome (titlebar, menus, system dialogs) follows
@@ -973,6 +977,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
   const lastPlacePickerGen = useRef(placePickerGeneration)
   const placingImageFiles = useRef(false)
+  const pickingPlaceImageDialog = useRef(false)
   async function queuePlacedImageFiles(files: File[]) {
     if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
     if (!commitPendingEdits(editor)) return
@@ -1210,8 +1215,33 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (placePickerGeneration === lastPlacePickerGen.current) return
     lastPlacePickerGen.current = placePickerGeneration
     if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
-    placeImageInput.current?.click()
-  }, [placePickerGeneration, ready, showHome, source, editor])
+    const pick = desktop?.pickImageFiles
+    if (!pick) {
+      placeImageInput.current?.click()
+      return
+    }
+    // Native menu / Insert > Image… reaches the renderer without a DOM
+    // user-activation scope (#3239), so use the host's localized picker on
+    // desktop instead of a hidden file input (#3412).
+    if (pickingPlaceImageDialog.current) return
+    pickingPlaceImageDialog.current = true
+    const pickSession = editor.sessionGeneration
+    const pickPage = editor.state.page
+    void (async () => {
+      try {
+        const picked = await pick()
+        if (editor.sessionGeneration !== pickSession || editor.state.page !== pickPage) return
+        if (picked.status === 'cancelled') return
+        if (picked.status !== 'ok') { editor.notify(picked.message); return }
+        if (!picked.files.length) return
+        await queuePlacedImageFiles(pickedFilesToFiles(picked.files, rasterMimeFromName))
+      } catch (error) {
+        editor.notify(error instanceof Error ? error.message : String(error))
+      } finally {
+        pickingPlaceImageDialog.current = false
+      }
+    })()
+  }, [placePickerGeneration, ready, showHome, source, editor, desktop])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !sourceBrowsing &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
@@ -2367,6 +2397,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (command) void dispatchEditorCommand(editor, command)
       }
     }
+    desktopCommandRef.current = command
     const layout = (e: KeyboardEvent) => {
       if (!editor.interactionActive && !editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e)
     }
@@ -3113,6 +3144,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-sketch-assets={sketchComponentsVisible ? '' : undefined}
       data-document-chooser={documentChooserActive || undefined}
+      data-app-menu={appMenuBarVisible ? 'true' : undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockDocked ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
       data-history-backend={editor.historyBackend} data-history-operation={editor.historyOperationMode} data-history-frame-bytes={editor.historyFrameBytes}
       data-desktop-ready={desktop ? String(ready) : undefined}
@@ -3182,6 +3214,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }}
     >
+      {appMenuBarVisible && <AppMenuBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={name => desktopCommandRef.current(name)} />}
       {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice ? translateProfessional(source.notice, locale) : undefined)}>
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}

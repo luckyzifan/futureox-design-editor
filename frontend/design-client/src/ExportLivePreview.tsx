@@ -135,6 +135,7 @@ export function ExportLivePreview({
         : note ? <span>{label('无法计算输出尺寸', 'Output size unavailable')}</span>
         : <span>{label('正在计算输出尺寸…', 'Calculating output size…')}</span>}
       <span>{label(`按 ${scale}x`, `at ${scale}x`)}</span>
+      {size && !src && !note && <span className="export-live-preview-status" role="status">{label('正在生成预览…', 'Rendering preview…')}</span>}
     </figcaption>
     {note && <p className="dialog-status-note">{presentExportError(note, label)}</p>}
   </figure>

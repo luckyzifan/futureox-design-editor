@@ -3,6 +3,7 @@ import { svgGradientOption } from './svg-perceptual'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import { ExportPresetsManager } from './ExportPresetsManager'
+import { MenuSelect } from './MenuSelect'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   applySketchExportPreset,
@@ -641,14 +642,21 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       })
       const presetId = matchingExportScalePreset(displaySize)
       return <div key={setting.id}>
-        <select
+        <MenuSelect
           className="node-export-scale-preset"
-          aria-label={indexed('导出倍率预设', 'Export scale preset', i)}
+          label={indexed('导出倍率预设', 'Export scale preset', i)}
           value={presetId}
           disabled={busy || scaleLocked || exportLocked}
-          onChange={event => {
+          options={[
+            ...(presetId === '' ? [{ value: '', label: en ? 'Custom' : '自定义' }] : []),
+            ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+              const id = exportScalePresetId(preset)
+              return { value: id, label: id }
+            }),
+          ]}
+          onChange={value => {
             if (scaleLocked) return
-            const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
+            const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === value)
             if (!preset || !commitPendingEdits(editor)) return
             update((settings, target, doc) => {
               const index = settings.findIndex(item => item.id === setting.id)
@@ -659,13 +667,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
             })
           }}
-        >
-          {presetId === '' && <option value="">{en ? 'Custom' : '自定义'}</option>}
-          {FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-            const id = exportScalePresetId(preset)
-            return <option key={id} value={id}>{id}</option>
-          })}
-        </select>
+        />
         <fieldset className="node-export-setting sketch-locked-fieldset" disabled={busy || exportLocked}>
         <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
           caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"

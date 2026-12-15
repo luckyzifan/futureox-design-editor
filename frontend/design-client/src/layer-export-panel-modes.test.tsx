@@ -80,9 +80,9 @@ test('Figma hides Sketch formats and shows an imported 512w preset instead of sc
   expect(figma).not.toContain('EPS（仅 Sketch 往返）')
   expect(figma).toContain('aria-label="导出预设"')
   expect(figma).not.toContain('前后缀模式')
-  expect(figma).toContain('value="512w"')
-  expect(figma).toContain('512w')
-  expect(figma).not.toContain('value="0x"')
+  expect(figma).toContain('data-value="512w"')
+  expect(figma).toContain('>512w<')
+  expect(figma).not.toContain('data-value="0x"')
 
   const sketch = renderToStaticMarkup(createElement(NodeExportPanel, {
     editor, node: editor.state.doc.nodes[shape.id], figmaMode: false,
@@ -98,11 +98,9 @@ test('choosing 2x in Figma fills @2x and 512w stores the absolute size', async (
     root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[shape.id]} figmaMode />)
   })
   const choose = async (value: string) => {
-    const preset = document.querySelector<HTMLSelectElement>('select[aria-label="导出倍率预设 1"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(preset, value)
-      preset.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const preset = document.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!
+    await act(async () => { preset.click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!.click() })
     await act(async () => {
       root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[shape.id]} figmaMode />)
     })

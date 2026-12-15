@@ -7,6 +7,9 @@ export type DesktopResult<T = Record<never, never>> =
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean }
+/** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
+export type DesktopPickedFile = { displayName: string; bytes: Uint8Array }
+export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
 export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'sketch' | 'large'; readonly?: boolean; immutable?: boolean; externalLock?: boolean; changed?: boolean }
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
  * `adaptive` is the host-owned switch; a disabled policy still reports state. */
@@ -369,6 +372,8 @@ export type DesktopPrintRequest = {
   requestId?: string
 }
 export interface DesktopBridge {
+  /** Host platform for app-owned chrome (for example the Linux top menu bar). */
+  readonly platform?: 'darwin' | 'win32' | 'linux'
   /** Presentation-only native chrome sync. The host validates the value. */
   setAppearance?(appearance: 'light' | 'dark' | 'system'): Promise<DesktopResult>
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
@@ -492,6 +497,19 @@ export interface DesktopBridge {
   readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
+  linuxMenuModel?(): Promise<DesktopResult<{
+    mode: 'figma' | 'sketch'
+    locale: 'zh-CN' | 'en'
+    groups: Array<Array<{
+      command: DesktopCommand
+      label: string
+      group: string
+      shortcut: string
+      disabled: boolean
+      checked?: boolean
+    }>>
+  }>>
+  linuxMenuPopup?(index: number): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setEditHistory?(state: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }): Promise<DesktopResult>
   setSketchViewOptions?(options: {
@@ -637,6 +655,10 @@ export interface DesktopBridge {
   openPendingImport?(): Promise<DesktopResult<({ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }) & { pendingCount?: number }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
+  /** Host-owned picker for inserting images (#3412). Bytes only; no paths. */
+  pickImageFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
+  /** Host-owned picker for importing TTF / OTF / TTC font files (#3430). Bytes only; no paths. */
+  pickFontFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
@@ -649,11 +671,14 @@ export interface DesktopBridge {
     handle?: string
     documentJson: string
     saveAs?: boolean
+    /** Current document title for the host Save As / Export copy dialog (#3410). */
+    documentName?: string
   }): Promise<DesktopResult<DesktopFile>>
   saveDocumentDeflate?(request: {
     handle?: string
     documentDeflate: Uint8Array
     saveAs?: boolean
+    documentName?: string
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {

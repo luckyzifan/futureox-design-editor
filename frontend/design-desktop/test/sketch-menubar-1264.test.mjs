@@ -606,23 +606,27 @@ test('macOS Electron nativeShortcutRoute leaves Sketch ⇧⌘A, ⇧⌘M, ⌥⌘O
   assert.deepEqual(localized.map(item => item.label), ['图形', '多边形', '合并', '拼合选中图像', '切换像素网格'])
 })
 
-test('#3252 Linux Sketch document settings shows a literal comma and keeps its command', async () => {
+test('#3322 Linux Sketch document settings keeps its shortcut in the accelerator column', async () => {
   const state = await startDesktopHost('linux')
   try {
     await state.invoke('set-interface-mode', 'sketch')
     await state.invoke('set-interface-locale', 'zh-CN')
     const file = state.menu.find(item => item.label === '文件')
-    const settings = file.submenu.find(item => item.label === '文档设置…\tCtrl+Shift+,')
+    const settings = file.submenu.find(item => item.label === '文档设置…')
     assert.ok(settings)
-    assert.equal(settings.accelerator, undefined)
+    assert.equal(settings.accelerator, 'CmdOrCtrl+Shift+,')
     assert.equal(settings.registerAccelerator, false)
+    assert.equal(file.submenu.some(item => typeof item.label === 'string' && item.label.includes('\t')), false)
     state.sent = []
     settings.click()
     assert.deepEqual(state.sent, [['design-desktop:command', 'sketch-document-settings']])
 
     await state.invoke('set-interface-locale', 'en')
     const englishFile = state.menu.find(item => item.label === 'File')
-    assert.ok(englishFile.submenu.some(item => item.label === 'Document Settings…\tCtrl+Shift+,'))
+    const englishSettings = englishFile.submenu.find(item => item.label === 'Document Settings…')
+    assert.ok(englishSettings)
+    assert.equal(englishSettings.accelerator, 'CmdOrCtrl+Shift+,')
+    assert.equal(englishSettings.registerAccelerator, false)
   } finally {
     await state.dispose()
   }

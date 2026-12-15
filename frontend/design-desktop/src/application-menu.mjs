@@ -119,11 +119,20 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Comments', submenu: [
           { label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, accelerator: 'Control+N', registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
+          // Chromium views menus right-align accelerators to one column, but the
+          // widest label+accelerator row keeps only its 8px inter-column gap.
+          // Reserve a little extra space on Linux so this shortcut separates
+          // from the label like Show Comments (#3333).
           { label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, accelerator: 'Control+Shift+N', registerAccelerator: false,
+            ...(platform === 'linux' ? { shortcutGap: true } : {}),
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
-        { label: 'Show/Hide UI', accelerator: crossPlatformAccelerator('Command+.', 'CmdOrCtrl+.', platform), registerAccelerator: false, click: () => sendCommand('toggle-ui') },
+        // Chromium paints CmdOrCtrl+. as the English key name "Period" on Linux.
+        // The renderer owns this chord, so the Chinese Linux menu shows the
+        // literal punctuation beside the label instead (#3324).
+        { label: 'Show/Hide UI', accelerator: crossPlatformAccelerator('Command+.', 'CmdOrCtrl+.', platform), registerAccelerator: false,
+          ...(platform === 'linux' ? { inlineAccelerator: 'Ctrl+.' } : {}), click: () => sendCommand('toggle-ui') },
         { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
         { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
         // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
