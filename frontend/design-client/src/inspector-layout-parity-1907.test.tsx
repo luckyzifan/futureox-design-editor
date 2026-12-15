@@ -199,7 +199,7 @@ test('selection color hex keeps its own flexible column beside the eyedropper, c
   expect(row.querySelector('.selection-color-select')).not.toBeNull()
   expect(row.querySelector('.color-input > button[aria-label^="吸取"]')).not.toBeNull()
   expect(figmaWorkspaceCss).toMatch(/\.selection-color-row \.color-input \{\s*flex: 1 1 auto;\s*min-width: 0;/)
-  expect(figmaWorkspaceCss).toMatch(/\.selection-color-row input\.color-readout \{\s*flex: 1 1 82px;\s*width: auto;\s*min-width: 82px;/)
+  expect(figmaWorkspaceCss).toMatch(/\.selection-color-row input\.color-readout \{\s*flex: 1 1 96px;\s*width: auto;\s*min-width: 96px;[^}]*font-size: 11px;\s*letter-spacing: normal;/)
   expect(figmaWorkspaceCss).toMatch(/\.selection-color-count \{\s*flex-shrink: 0;/)
   expect(figmaWorkspaceCss).toMatch(/\.selection-color-select \{\s*flex-shrink: 0;/)
 })

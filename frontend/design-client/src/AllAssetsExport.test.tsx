@@ -155,12 +155,16 @@ test('both layouts can filter, uncheck and export the issue presets without touc
     expect(document.body.textContent).toContain('4 of 4 presets selected')
     interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
     await act(async () => {})
-    const format = document.querySelector<HTMLSelectElement>('[aria-label="按格式筛选资产"]')!
-    await act(async () => { format.value = 'svg'; format.dispatchEvent(new Event('change', { bubbles: true })) })
+    const format = document.querySelector<HTMLButtonElement>('[aria-label="按格式筛选资产"]')!
+    const chooseFormat = async (value: string) => {
+      await act(async () => { format.click() })
+      await act(async () => { document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!.click() })
+    }
+    await chooseFormat('svg')
     expect(document.querySelector('[aria-label="矩形 PNG 1x @one"]')).toBeNull()
     expect(document.querySelector('[aria-label="矩形 SVG 1x @vector"]')).toBeTruthy()
     expect(document.body.textContent).toContain('已选 4 / 4 项预设')
-    await act(async () => { format.value = 'all'; format.dispatchEvent(new Event('change', { bubbles: true })) })
+    await chooseFormat('all')
     const box = document.querySelector<HTMLInputElement>('[aria-label="椭圆 PNG 1x @one"]')!
     await act(async () => { box.click() })
     expect(document.body.textContent).toContain('已选 3 / 4 项预设')
