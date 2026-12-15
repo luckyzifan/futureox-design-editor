@@ -2815,8 +2815,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
-      if (e.key === 'Escape' && pencil.current) {
-        // Figma cancels the in-flight stroke but keeps the draw tool armed.
+      if (e.key === 'Escape' && pencil.current && shortcutContext.figmaDraw) {
+        // Figma Draw cancels the in-flight stroke but keeps the draw tool armed.
         // A second Escape (with no stroke) exits to the move tool below.
         e.preventDefault()
         cancelQueuedMove()
@@ -2830,8 +2830,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        // Holding Escape cancels the stroke once; exiting the tool needs a new press.
-        if (e.repeat) return
+        // Holding Escape in Figma Draw cancels the stroke once; exiting the tool needs a new press.
+        if (shortcutContext.figmaDraw && e.repeat) return
         clearMouseCaptureRecovery()
         if (penRef.current?.network.edges.length) {
           cancelQueuedMove()
@@ -2864,8 +2864,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
+        const cancelledPencilPointerId = pencil.current?.input.pointerId
         flushView()
-        cancelPencil()
+        cancelPencil(true, ActionReason.escape)
+        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId))
+          host.current.releasePointerCapture(cancelledPencilPointerId)
         setShapePreview(null)
         if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         const cancelledDraft = drag.current

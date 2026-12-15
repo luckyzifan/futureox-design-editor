@@ -9,6 +9,7 @@ import { Editor } from './engine'
 import { blank } from './model'
 import { interfacePreference } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
+import { setFigmaDrawMode } from './figma-toolbelt'
 
 const bootstrapDom = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -57,6 +58,7 @@ beforeEach(() => {
   errors = []
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args) })
   interfacePreference.reset()
+  setFigmaDrawMode(false)
   editor = new Editor(blank())
   editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
   const mount = document.createElement('div')
@@ -67,6 +69,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   editor.dispose()
   interfacePreference.reset()
+  setFigmaDrawMode(false)
   dom.window.close()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -165,33 +168,85 @@ test('Figma brush toolbar lists measured Stretch and Scatter presets plus direct
   expect(editor.canUndo).toBe(false)
 })
 
-test('#3072 Escape during a stroke cancels only the stroke and keeps the draw tool armed', async () => {
+test('#3072 Escape during a stroke keeps the tool armed only in Figma Draw mode and returns to select in Sketch mode', async () => {
   await show()
-  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-brush') })
-  await act(async () => editor.set({ brush: { ...editor.state.brush, style: 'heist' } }))
-  const before = editor.state.doc
+
+  // Figma Draw mode: mid-stroke Escape cancels only the stroke and keeps the active Draw tool armed (brush & pencil).
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'figma' })
+    setFigmaDrawMode(true)
+  })
+  for (const [command, tool] of [['set-tool-brush', 'brush'], ['set-tool-pencil', 'pencil']] as const) {
+    await act(async () => { await dispatchEditorCommand(editor, command) })
+    if (tool === 'brush') await act(async () => editor.set({ brush: { ...editor.state.brush, style: 'heist' } }))
+    const before = editor.state.doc
+    await act(async () => pointer('pointerdown', 140, 220))
+    await act(async () => pointer('pointermove', 200, 220))
+    await flushFrames()
+    expect(editor.interactionActive).toBe(true)
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(first) })
+    expect(first.defaultPrevented).toBe(true)
+    expect(editor.state.tool).toBe(tool)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.interactionActive).toBe(false)
+
+    // A held key never exits the tool in Figma Draw; a second discrete press does.
+    const repeated = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, repeat: true })
+    await act(async () => { window.dispatchEvent(repeated) })
+    expect(editor.state.tool).toBe(tool)
+
+    await act(async () => pointer('pointerup', 200, 220))
+    const second = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(second) })
+    expect(editor.state.tool).toBe('select')
+    expect(editor.state.doc).toBe(before)
+  }
+
+  // Sketch mode: mid-stroke Escape cancels the stroke AND switches back to select (matching baseline),
+  // even if figmaDrawMode state was left enabled from a previous mode.
+  for (const staleDraw of [false, true]) {
+    await act(async () => {
+      interfacePreference.set({ uiMode: 'sketch' })
+      setFigmaDrawMode(staleDraw)
+      await dispatchEditorCommand(editor, 'set-tool-pencil')
+    })
+    const beforeSketch = editor.state.doc
+    await act(async () => pointer('pointerdown', 140, 220))
+    await act(async () => pointer('pointermove', 200, 220))
+    await flushFrames()
+    expect(editor.interactionActive).toBe(true)
+    expect(editor.state.tool).toBe('pencil')
+
+    const sketchEsc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(sketchEsc) })
+    expect(sketchEsc.defaultPrevented).toBe(true)
+    expect(editor.state.doc).toBe(beforeSketch)
+    expect(editor.interactionActive).toBe(false)
+    expect(editor.state.tool).toBe('select')
+    await act(async () => pointer('pointerup', 200, 220))
+  }
+
+  // Figma Design mode (not Draw): pencil mid-stroke Escape also cancels the stroke and returns to select.
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'figma' })
+    setFigmaDrawMode(false)
+    await dispatchEditorCommand(editor, 'set-tool-pencil')
+  })
+  const beforeDesign = editor.state.doc
   await act(async () => pointer('pointerdown', 140, 220))
   await act(async () => pointer('pointermove', 200, 220))
   await flushFrames()
   expect(editor.interactionActive).toBe(true)
 
-  const first = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
-  await act(async () => { window.dispatchEvent(first) })
-  expect(first.defaultPrevented).toBe(true)
-  expect(editor.state.tool).toBe('brush')
-  expect(editor.state.doc).toBe(before)
+  const designEsc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => { window.dispatchEvent(designEsc) })
+  expect(designEsc.defaultPrevented).toBe(true)
+  expect(editor.state.doc).toBe(beforeDesign)
   expect(editor.interactionActive).toBe(false)
-
-  // A held key never exits the tool; a second discrete press does.
-  const repeated = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, repeat: true })
-  await act(async () => { window.dispatchEvent(repeated) })
-  expect(editor.state.tool).toBe('brush')
-
-  await act(async () => pointer('pointerup', 200, 220))
-  const second = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
-  await act(async () => { window.dispatchEvent(second) })
   expect(editor.state.tool).toBe('select')
-  expect(editor.state.doc).toBe(before)
+  await act(async () => pointer('pointerup', 200, 220))
 })
 
 test('pointer strokes use the style chosen before drawing, preview stays a centerline, and sampling keeps that style', async () => {
