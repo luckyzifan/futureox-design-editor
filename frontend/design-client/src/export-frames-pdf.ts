@@ -168,8 +168,12 @@ export function collectExportablePdfFrames(
           height: current.height,
         }
         const axes = entry && rotatedFrameViewport(current, entry.matrix)
-        const width = Math.round(axes?.bounds.width ?? bounds.width)
-        const height = Math.round(axes?.bounds.height ?? bounds.height)
+        // Keep physical point dimensions unrounded for the page MediaBox.
+        // Raster fallback pixel sizes are planned separately at the requested
+        // scale (ceil in the kernel region planner), so pixel integrality
+        // must not round the vector or bitmap page's physical size.
+        const width = axes?.bounds.width ?? bounds.width
+        const height = axes?.bounds.height ?? bounds.height
         let issues: string[] = []
         let blocked: FramePdfBlock | undefined
         try {

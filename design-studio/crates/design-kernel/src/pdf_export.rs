@@ -671,12 +671,6 @@ fn visit_node(
         f.apply_to_mask(doc, node, &mut mask, metrics, false)?;
         return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &mask, node);
     }
-    if pdf.in_mask
-        && layer_opacity < 1.
-        && (!node.children.is_empty() || node.fills.len() + node.strokes.len() > 1)
-    {
-        return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
-    }
     let node_blend = node.composite_blend();
     if !pdf.in_mask && node_blend != "normal" {
         let visible_fills = node
@@ -710,6 +704,16 @@ fn visit_node(
                 node_blend,
             );
         }
+    }
+    // A plain layer's opacity applies once to its completed composite. Fading
+    // each child or paint separately darkens overlapping regions inside the
+    // node; keep the group's source-over composition in a transparency group
+    // Form XObject and apply the opacity to that Form once.
+    if (pdf.in_mask || node_blend == "normal")
+        && layer_opacity < 1.
+        && (!node.children.is_empty() || node.fills.len() + node.strokes.len() > 1)
+    {
+        return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
     }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, node.transform)?;
@@ -2402,12 +2406,20 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
         object
     };
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        // JPEG bytes pass through untouched when EXIF orientation is identity;
+        // JPEG bytes pass through untouched when EXIF orientation is identity
+        // and the stored components already have a direct PDF color space;
         // DCTDecode is PDF-native and avoids lossy re-encoding. Oriented JPEGs
         // fall through to the orientation-normalized pixel decoder below so
         // viewers that ignore EXIF inside DCTDecode match the CPU renderer.
+        // CMYK/YCCK JPEGs also decode to sRGB pixels: Adobe's inverted ink
+        // samples are normalized by that decoder, and every orientation then
+        // shares the same ICCBased sRGB strategy instead of reader-specific
+        // DeviceCMYK conversion. The old no-EXIF passthrough emitted unscaled
+        // DeviceCMYK while oriented exports decoded to sRGB.
         let info = jpeg_header_info(&bytes)?;
-        if info.orientation == image::metadata::Orientation::NoTransforms {
+        if info.orientation == image::metadata::Orientation::NoTransforms
+            && matches!(info.components, 1 | 3)
+        {
             let (width, height, components) = (info.width, info.height, info.components);
             let colorspace = match components {
                 1 => "/DeviceGray".to_string(),
@@ -2415,17 +2427,11 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
                     let profile = jpeg_icc(&bytes)?.unwrap_or(crate::export::srgb_icc_profile()?);
                     pdf.icc_color_space(&profile)?
                 }
-                4 => "/DeviceCMYK".to_string(),
                 _ => return Err("Unsupported JPEG component count".into()),
-            };
-            let decode = if components == 4 && info.adobe_app14 {
-                " /Decode [1 0 1 0 1 0 1 0]"
-            } else {
-                ""
             };
             let body = stream(
                 format!(
-                    "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colorspace} /BitsPerComponent 8{decode} /Filter /DCTDecode"
+                    "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colorspace} /BitsPerComponent 8 /Filter /DCTDecode"
                 ),
                 bytes,
             );
@@ -2633,7 +2639,6 @@ struct JpegHeaderInfo {
     height: u32,
     components: u8,
     orientation: image::metadata::Orientation,
-    adobe_app14: bool,
 }
 
 fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
@@ -2641,7 +2646,6 @@ fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
     let mut at = 2;
     let mut sof: Option<(u32, u32, u8)> = None;
     let mut orientation = Orientation::NoTransforms;
-    let mut adobe_app14 = false;
     while at + 4 <= bytes.len() {
         if bytes[at] != 0xFF {
             return Err("Malformed JPEG marker stream".into());
@@ -2669,8 +2673,6 @@ fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
             if parsed != Orientation::NoTransforms {
                 orientation = parsed;
             }
-        } else if marker == 0xEE && payload.len() >= 12 && payload.starts_with(b"Adobe") {
-            adobe_app14 = true;
         } else if sof.is_none()
             && (0xC0..=0xCF).contains(&marker)
             && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
@@ -2689,7 +2691,6 @@ fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
         height,
         components,
         orientation,
-        adobe_app14,
     })
 }
 
@@ -2840,10 +2841,69 @@ mod tests {
         );
         let pdf = encode_pdf_vector(&doc, "p", 40., 40., None).unwrap();
         let text = String::from_utf8_lossy(&pdf);
-        // 0.5 ancestor × 0.5 paint × 0.5 color alpha.
-        assert!(text.contains("/ca 0.125"), "{text}");
-        assert!(!text.contains("/ca 0.25"), "{text}");
-        assert!(!text.contains("/ca 0.5"), "{text}");
+        // The group's 0.5 ancestor opacity wraps one transparency Form XObject;
+        // inside it the child paint's 0.5 × 0.5 color alpha stays 0.25.
+        assert!(text.contains("/ca 0.5 /CA 0.5 /BM /Normal"), "{text}");
+        assert!(text.contains("/ca 0.25 /CA 0.25 /BM /Normal"), "{text}");
+        assert!(!text.contains("/ca 0.125"), "{text}");
+        assert!(text.contains("/Subtype /Form"), "{text}");
+        assert_eq!(content_stream(&pdf).matches("/Layer0 Do").count(), 1);
+    }
+
+    #[test]
+    fn plain_group_opacity_isolates_overlapping_children_once_3325() {
+        let group_doc = |opacity: f64| {
+            document(
+                json!({
+                    "bg": {"id":"bg","kind":"rectangle","width":84.,"height":80.,
+                           "fills":[{"kind":"solid","color":"#f0f0f0"}]},
+                    "g": {"id":"g","kind":"group","width":84.,"height":80.,"opacity":opacity,
+                          "children":["a","b"]},
+                    "a": {"id":"a","kind":"rectangle","width":32.,"height":29.,
+                          "transform":[1.,0.,0.,1.,10.,12.],"opacity":0.75,
+                          "fills":[{"kind":"solid","color":"#eb1f32"}]},
+                    "b": {"id":"b","kind":"rectangle","width":34.,"height":31.,
+                          "transform":[1.,0.,0.,1.,25.,23.],"opacity":0.65,
+                          "fills":[{"kind":"solid","color":"#2051e1","opacity":0.8}]}
+                }),
+                &["bg", "g"],
+            )
+        };
+        let pdf = encode_pdf_vector(&group_doc(0.5), "p", 84., 80., None).unwrap();
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        let content = content_stream(&pdf);
+        // The group is one isolated transparency Form XObject composited once
+        // at 50%; children keep their own opacities instead of receiving the
+        // group's 50% a second time in overlapping regions.
+        assert!(text.contains("/Subtype /Form"), "{text}");
+        assert!(
+            text.contains("/Group << /S /Transparency /CS [/ICCBased"),
+            "{text}"
+        );
+        assert!(text.contains("/ca 0.5 /CA 0.5 /BM /Normal"), "{text}");
+        assert!(text.contains("/ca 0.75 /CA 0.75 /BM /Normal"), "{text}");
+        assert!(text.contains("/ca 0.52 /CA 0.52 /BM /Normal"), "{text}");
+        assert!(!text.contains("/ca 0.375"), "{text}");
+        assert!(!text.contains("/ca 0.26"), "{text}");
+        assert!(content.contains(" gs /Layer0 Do"), "{content}");
+        assert_eq!(content.matches("/Layer0 Do").count(), 1);
+        assert_eq!(content.matches('q').count(), content.matches('Q').count());
+
+        // 100% opacity keeps the plain non-grouped output.
+        let opaque_pdf = encode_pdf_vector(&group_doc(1.), "p", 84., 80., None).unwrap();
+        let opaque = String::from_utf8_lossy(&opaque_pdf);
+        assert!(!opaque.contains("/Subtype /Form"), "{opaque}");
+        assert!(!opaque.contains("/ca 0.5 /CA 0.5 /BM /Normal"), "{opaque}");
+        assert!(opaque.contains("/ca 0.75 /CA 0.75 /BM /Normal"), "{opaque}");
+        assert!(opaque.contains("/ca 0.52 /CA 0.52 /BM /Normal"), "{opaque}");
+
+        // 0% group opacity paints neither child nor any transparency group.
+        let hidden_pdf = encode_pdf_vector(&group_doc(0.), "p", 84., 80., None).unwrap();
+        let hidden = String::from_utf8_lossy(&hidden_pdf);
+        assert!(!hidden.contains("0.9216 0.1216 0.1961 rg"), "{hidden}");
+        assert!(!hidden.contains("0.1255 0.3176 0.8824 rg"), "{hidden}");
+        assert!(!hidden.contains("/Subtype /Form"), "{hidden}");
     }
 
     #[test]
@@ -3713,6 +3773,98 @@ mod tests {
         assert!(encode_pdf_vector(&unsupported, "p", 40., 40., None).is_err());
     }
 
+    /// Minimal uniform Adobe APP14 CMYK JPEG (4×2) with an optional EXIF
+    /// Orientation tag. Raw samples are the inverted values Adobe stores:
+    /// `[255, 0, 0, 255]` is red ink (C=0, M=255, Y=255, K=0).
+    fn adobe_cmyk_jpeg(channels: [u8; 4], orientation: u16) -> Vec<u8> {
+        #[rustfmt::skip]
+        let exif: [u8; 32] = [
+            b'E', b'x', b'i', b'f', 0, 0, // header
+            b'I', b'I', 0x2a, 0x00, 8, 0, 0, 0, // TIFF header, IFD0 at offset 8
+            1, 0, // 1 entry
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation as u8, 0, 0, 0,
+            0, 0, 0, 0, // next IFD = 0
+        ];
+        let mut jpg = vec![0xFF, 0xD8];
+        jpg.extend_from_slice(&[0xFF, 0xE1]);
+        jpg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpg.extend_from_slice(&exif);
+        // APP14 "Adobe", transform=0 (CMYK).
+        jpg.extend_from_slice(&[
+            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 0,
+        ]);
+        jpg.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00, 8]);
+        jpg.extend(std::iter::repeat_n(1u8, 63));
+        // SOF0: 8-bit, height=2, width=4, 4 components.
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 20, 8, 0, 2, 0, 4, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
+        ]);
+        let dc_bits = [0u8, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+        let dc_vals = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        jpg.extend_from_slice(&[0xFF, 0xC4, 0x00, 31, 0x00]);
+        jpg.extend_from_slice(&dc_bits);
+        jpg.extend_from_slice(&dc_vals);
+        let ac_bits = [1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        jpg.extend_from_slice(&[0xFF, 0xC4, 0x00, 20, 0x10]);
+        jpg.extend_from_slice(&ac_bits);
+        jpg.push(0x00);
+        jpg.extend_from_slice(&[0xFF, 0xDA, 0x00, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+        const DC_CODES: [(u16, u8); 9] = [
+            (0b00, 2),
+            (0b010, 3),
+            (0b011, 3),
+            (0b100, 3),
+            (0b101, 3),
+            (0b110, 3),
+            (0b1110, 4),
+            (0b11110, 5),
+            (0b111110, 6),
+        ];
+        let mut bit_buf = 0u32;
+        let mut bit_len = 0u8;
+        for ch in channels {
+            let diff = i32::from(ch) - 128;
+            let abs = diff.unsigned_abs();
+            let cat = if abs == 0 {
+                0
+            } else {
+                (32 - abs.leading_zeros()) as usize
+            };
+            let (code, clen) = DC_CODES[cat];
+            bit_buf = (bit_buf << clen) | u32::from(code);
+            bit_len += clen;
+            if cat > 0 {
+                let bits = if diff >= 0 {
+                    diff as u16
+                } else {
+                    (((1i32 << cat) - 1) + diff) as u16
+                };
+                bit_buf = (bit_buf << cat) | u32::from(bits);
+                bit_len += cat as u8;
+            }
+            bit_buf <<= 1; // AC EOB
+            bit_len += 1;
+            while bit_len >= 8 {
+                bit_len -= 8;
+                let byte = ((bit_buf >> bit_len) & 0xFF) as u8;
+                jpg.push(byte);
+                if byte == 0xFF {
+                    jpg.push(0x00);
+                }
+            }
+        }
+        if bit_len > 0 {
+            let pad = 8 - bit_len;
+            let byte = (((bit_buf << pad) | u32::from((1u16 << pad) - 1)) & 0xFF) as u8;
+            jpg.push(byte);
+            if byte == 0xFF {
+                jpg.push(0x00);
+            }
+        }
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg
+    }
+
     #[test]
     fn oriented_jpeg_normalizes_pixels_and_adobe_cmyk_jpeg_emits_inverted_decode() {
         use base64::Engine as _;
@@ -3770,42 +3922,122 @@ mod tests {
         assert!(text.contains("/Filter /FlateDecode"), "{text}");
         assert!(!text.contains("/Filter /DCTDecode"), "{text}");
 
-        // Synthetic 4-component SOF0 + Adobe APP14 CMYK/YCCK marker check.
-        let mut cmyk_jpeg: Vec<u8> = vec![0xFF, 0xD8];
-        // APP14 "Adobe" (12 payload bytes + 2 length = 14)
-        cmyk_jpeg.extend_from_slice(&[
-            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 2,
-        ]);
-        // SOF0: 8-bit, height=2, width=3, 4 components
-        cmyk_jpeg.extend_from_slice(&[
-            0xFF, 0xC0, 0x00, 0x14, 8, 0, 2, 0, 3, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11,
-            0,
-        ]);
-        cmyk_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        // Real 4-component Adobe APP14 CMYK JPEG: inverted ink samples decode
+        // through the same pixel decoder as oriented JPEGs, so the PDF uses the
+        // ICCBased sRGB image strategy instead of reader-specific DeviceCMYK.
+        let cmyk_jpeg = adobe_cmyk_jpeg([255, 0, 0, 255], 1);
         let cmyk_info = jpeg_header_info(&cmyk_jpeg).unwrap();
         assert_eq!(
             (cmyk_info.width, cmyk_info.height, cmyk_info.components),
-            (3, 2, 4)
+            (4, 2, 4)
         );
-        assert!(cmyk_info.adobe_app14);
+        assert_eq!(
+            cmyk_info.orientation,
+            image::metadata::Orientation::NoTransforms
+        );
+        let decoded = decode_image_srgb(&cmyk_jpeg).unwrap();
+        assert_eq!(decoded.dimensions(), (4, 2));
+        assert!(
+            decoded
+                .pixels()
+                .all(|p| p.0[0] > 240 && p.0[1] < 10 && p.0[2] < 10 && p.0[3] == 255),
+            "Adobe CMYK inversion must decode red ink, got {:?}",
+            decoded.get_pixel(0, 0)
+        );
         let cmyk_uri = format!(
             "data:image/jpeg;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(&cmyk_jpeg)
         );
         let cmyk_doc = document(
             json!({
-                "img": {"id":"img","kind":"rectangle","width":30.,"height":20.,
+                "img": {"id":"img","kind":"rectangle","width":40.,"height":20.,
                         "fills":[{"kind":"image","color":"#000000","fit":"stretch","image":cmyk_uri}]}
             }),
             &["img"],
         );
         let cmyk_pdf = encode_pdf_vector(&cmyk_doc, "p", 40., 40., None).unwrap();
+        assert_xref_offsets(&cmyk_pdf);
         let cmyk_text = String::from_utf8_lossy(&cmyk_pdf);
-        assert!(cmyk_text.contains("/ColorSpace /DeviceCMYK"), "{cmyk_text}");
+        assert!(cmyk_text.contains("/ICCBased"), "{cmyk_text}");
+        assert!(cmyk_text.contains("/Filter /FlateDecode"), "{cmyk_text}");
         assert!(
-            cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"),
+            !cmyk_text.contains("/ColorSpace /DeviceCMYK"),
             "{cmyk_text}"
         );
+        assert!(
+            !cmyk_text.contains("/Decode [1 0 1 0 1 0 1 0]"),
+            "{cmyk_text}"
+        );
+        assert!(!cmyk_text.contains("/Filter /DCTDecode"), "{cmyk_text}");
+    }
+
+    #[test]
+    fn cmyk_jpeg_keeps_one_color_strategy_across_exif_orientations_3326() {
+        use base64::Engine as _;
+        let encode = |jpeg: &[u8], width: f64, height: f64| {
+            let uri = format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(jpeg)
+            );
+            let doc = document(
+                json!({
+                    "img": {"id":"img","kind":"rectangle","width":width,"height":height,
+                            "fills":[{"kind":"image","color":"#000000","fit":"stretch","image":uri}]}
+                }),
+                &["img"],
+            );
+            encode_pdf_vector(&doc, "p", 40., 40., None).unwrap()
+        };
+        let mut reference: Option<Vec<u8>> = None;
+        for orientation in 1_u16..=8 {
+            let jpeg = adobe_cmyk_jpeg([255, 0, 0, 255], orientation);
+            let info = jpeg_header_info(&jpeg).unwrap();
+            assert_eq!(info.components, 4);
+            let decoded = decode_image_srgb(&jpeg).unwrap();
+            let (width, height) = decoded.dimensions();
+            let expected = if orientation >= 5 { (2, 4) } else { (4, 2) };
+            assert_eq!((width, height), expected, "orientation {orientation}");
+            assert!(
+                decoded
+                    .pixels()
+                    .all(|p| p.0[0] > 240 && p.0[1] < 10 && p.0[2] < 10 && p.0[3] == 255),
+                "orientation {orientation} shifted the CMYK sample {:?}",
+                decoded.get_pixel(0, 0)
+            );
+            let pdf = encode(&jpeg, f64::from(width), f64::from(height));
+            assert_xref_offsets(&pdf);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(
+                text.contains("/ICCBased"),
+                "orientation {orientation}: {text}"
+            );
+            assert!(
+                text.contains("/Filter /FlateDecode"),
+                "orientation {orientation}: {text}"
+            );
+            assert!(
+                !text.contains("/ColorSpace /DeviceCMYK"),
+                "orientation {orientation}: {text}"
+            );
+            assert!(
+                !text.contains("/Filter /DCTDecode"),
+                "orientation {orientation}: {text}"
+            );
+            assert!(
+                !text.contains("/Decode [1 0 1 0 1 0 1 0]"),
+                "orientation {orientation}: {text}"
+            );
+            if orientation <= 4 {
+                // Same pixel size and uniform samples: only the EXIF direction
+                // changed, so the generated PDF must match byte for byte.
+                match &reference {
+                    Some(first) => {
+                        assert_eq!(&pdf, first, "orientation {orientation} changed PDF bytes")
+                    }
+                    None => reference = Some(pdf),
+                }
+            }
+        }
     }
 
     #[test]
