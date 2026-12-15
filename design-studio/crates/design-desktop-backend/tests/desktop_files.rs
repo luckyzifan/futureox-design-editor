@@ -62,6 +62,32 @@ fn request(backend: &Backend, id: Value, method: &str, params: Value) -> protoco
 }
 
 #[test]
+fn open_edit_save_stat_and_reopen_agree_with_sha256_and_protect_external_edits() {
+    use sha2::{Digest, Sha256};
+
+    let f = Fixture::new();
+    let path = f.path();
+    let bytes = include_bytes!("../../../../docs/branding/futureox-desgin.fd");
+    fs::write(&path, bytes).unwrap();
+    let mut opened = f.backend.open(&path).unwrap();
+    assert_eq!(opened.hash, format!("{:x}", Sha256::digest(bytes)));
+    assert_eq!(f.backend.stat(&path).unwrap().hash.as_ref(), Some(&opened.hash));
+    opened.document["name"] = json!("Renamed");
+    let saved = f.backend.save(&path, &opened.document, Some(&opened.hash)).unwrap();
+    assert_ne!(saved.hash, opened.hash);
+    assert_eq!(saved.hash, format!("{:x}", Sha256::digest(fs::read(&path).unwrap())));
+    assert_eq!(f.backend.stat(&path).unwrap().hash.as_ref(), Some(&saved.hash));
+    let reopened = f.backend.open(&path).unwrap();
+    assert_eq!(reopened.hash, saved.hash);
+    assert_eq!(reopened.document["name"], "Renamed");
+
+    fs::write(&path, bytes).unwrap();
+    let error = f.backend.save(&path, &reopened.document, Some(&saved.hash)).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 fn unicode_open_save_and_repeated_save_keep_compatible_schema_and_unknown_fields() {
     let f = Fixture::new();
     for schema in 1..=6 {

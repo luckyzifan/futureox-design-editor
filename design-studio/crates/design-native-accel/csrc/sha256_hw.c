@@ -211,17 +211,17 @@ static void sha256_blocks_shani(uint32_t state[8], const uint8_t* data, size_t n
         __m128i ms3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(blk + 48)), shuf_mask);
         __m128i msg;
 
-#define FUTUREOX_SHANI_ROUND4(ms_cur, ms_next, ms_prev2, ms_prev1, k_off, do_sched) \
+        // The align step needs W[t-7] from the unmodified previous quartet.
+        // Consume it before MSG1 advances that same register for a later round.
+#define FUTUREOX_SHANI_ROUND4(ms_cur, ms_next, ms_prev, k_off) \
     do {                                                                            \
         msg = _mm_add_epi32((ms_cur), _mm_loadu_si128((const __m128i*)(K256 + (k_off)))); \
         state1 = _mm_sha256rnds2_epu32(state1, state0, msg);                        \
         msg = _mm_shuffle_epi32(msg, 0x0E);                                         \
         state0 = _mm_sha256rnds2_epu32(state0, state1, msg);                        \
-        if (do_sched) {                                                             \
-            (ms_prev1) = _mm_sha256msg1_epu32((ms_prev1), (ms_cur));                \
-            (ms_next) = _mm_add_epi32((ms_next), _mm_alignr_epi8((ms_cur), (ms_prev2), 4)); \
-            (ms_next) = _mm_sha256msg2_epu32((ms_next), (ms_cur));                  \
-        }                                                                           \
+        (ms_next) = _mm_add_epi32((ms_next), _mm_alignr_epi8((ms_cur), (ms_prev), 4));    \
+        (ms_next) = _mm_sha256msg2_epu32((ms_next), (ms_cur));                            \
+        (ms_prev) = _mm_sha256msg1_epu32((ms_prev), (ms_cur));                            \
     } while (0)
 
         // Rounds 0..3
@@ -245,16 +245,16 @@ static void sha256_blocks_shani(uint32_t state[8], const uint8_t* data, size_t n
         ms1 = _mm_sha256msg1_epu32(ms1, ms2);
 
         // Rounds 12..51
-        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, ms2, 12, 1);
-        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, ms3, 16, 1);
-        FUTUREOX_SHANI_ROUND4(ms1, ms2, ms0, ms0, 20, 1);
-        FUTUREOX_SHANI_ROUND4(ms2, ms3, ms1, ms1, 24, 1);
-        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, ms2, 28, 1);
-        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, ms3, 32, 1);
-        FUTUREOX_SHANI_ROUND4(ms1, ms2, ms0, ms0, 36, 1);
-        FUTUREOX_SHANI_ROUND4(ms2, ms3, ms1, ms1, 40, 1);
-        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, ms2, 44, 1);
-        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, ms3, 48, 1);
+        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, 12);
+        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, 16);
+        FUTUREOX_SHANI_ROUND4(ms1, ms2, ms0, 20);
+        FUTUREOX_SHANI_ROUND4(ms2, ms3, ms1, 24);
+        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, 28);
+        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, 32);
+        FUTUREOX_SHANI_ROUND4(ms1, ms2, ms0, 36);
+        FUTUREOX_SHANI_ROUND4(ms2, ms3, ms1, 40);
+        FUTUREOX_SHANI_ROUND4(ms3, ms0, ms2, 44);
+        FUTUREOX_SHANI_ROUND4(ms0, ms1, ms3, 48);
 
         // Rounds 52..55 (msg2 for ms2, no further msg1 needed after ms3)
         msg = _mm_add_epi32(ms1, _mm_loadu_si128((const __m128i*)(K256 + 52)));
