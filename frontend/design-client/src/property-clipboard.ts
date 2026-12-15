@@ -177,6 +177,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   carrier.text = text ? 'X' : ''
   const allowed = fields(kind, text)
   for (const key of allowed) (carrier as any)[key] = cloneValue((original as any)[key])
+  if (kind === 'strokes' || kind === 'effects') carrier.fills = []
   carrier.bindings = cloneValue(original.bindings)
   carrier.styleRefs = cloneValue(original.styleRefs)
   if (original.sketchLayerStyleOverridden) carrier.sketchLayerStyleOverridden = true

@@ -62,7 +62,14 @@ export function buildApplicationMenuTemplate({
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
           { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', platform), click: () => sendCommand('sketch-open-workspace') },
-          { label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform), click: () => sendCommand('sketch-document-settings') },
+          // Linux native menus spell punctuation keys as "Comma". The renderer
+          // already owns this chord, so show the literal key in the label instead.
+          { ...(platform === 'linux' ? {
+            label: `${interfaceLocale === 'en' ? 'Document Settings…' : '文档设置…'}\tCtrl+Shift+,`,
+            preserveLabel: true, registerAccelerator: false,
+          } : {
+            label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
+          }), click: () => sendCommand('sketch-document-settings') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
         { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
@@ -189,6 +189,24 @@ function ShortcutDock() {
   const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
+  const dock = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const panel = dock.current
+    if (uiMode !== 'figma' || !panel) return
+    const toolbar = document.querySelector<HTMLElement>('.editor-shell[data-ui-mode="figma"] .figma-workspace-tools')
+    if (!toolbar) return
+    const clearToolbar = () => {
+      const box = toolbar.getBoundingClientRect()
+      if (box.height <= 0 || box.top <= 0) return
+      panel.style.bottom = `${Math.max(12, Math.ceil(window.innerHeight - box.top + 12))}px`
+    }
+    clearToolbar()
+    window.addEventListener('resize', clearToolbar)
+    return () => {
+      window.removeEventListener('resize', clearToolbar)
+      panel.style.removeProperty('bottom')
+    }
+  }, [uiMode])
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
   const tools = useMemo(() => {
     const map = new Map<string, string>()
@@ -213,7 +231,7 @@ function ShortcutDock() {
   }, [bindings, activeTab, platform])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
+  return <section ref={dock} className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
     event.preventDefault()
