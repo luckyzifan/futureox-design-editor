@@ -1,0 +1,266 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { createPortal } from 'react-dom'
+import './app-select.css'
+
+export type AppSelectOption<T extends string = string> = {
+  value: T
+  label: ReactNode
+  disabled?: boolean
+}
+
+type Placement = { left: number; top: number; width: number; maxHeight: number }
+
+function containsTarget(element: HTMLElement | null, target: EventTarget | null): boolean {
+  if (!element || !target) return false
+  return typeof Node !== 'undefined' && target instanceof Node ? element.contains(target) : false
+}
+
+/**
+ * In-app rounded select menu. The native <select> popup is OS-drawn on Linux
+ * (square, thin border, solid blue current row), so dialogs use this listbox
+ * inside their own `[role="dialog"]` root instead. Focus stays on the combobox
+ * trigger, which keeps modal focus traps, inert backgrounds and Tab order
+ * intact; the menu portals into the nearest dialog rather than document.body.
+ */
+export function AppSelect<T extends string>({
+  id,
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
+  disabled = false,
+  className,
+  menuClassName,
+  triggerTestId,
+  menuTestId,
+  minMenuWidth = 160,
+}: {
+  id?: string
+  value: T
+  options: readonly AppSelectOption<T>[]
+  onChange: (value: T) => void
+  ariaLabel?: string
+  ariaLabelledBy?: string
+  ariaDescribedBy?: string
+  disabled?: boolean
+  className?: string
+  menuClassName?: string
+  triggerTestId?: string
+  menuTestId?: string
+  minMenuWidth?: number
+}) {
+  const menuId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [portal, setPortal] = useState<HTMLElement | null>(null)
+  const [active, setActive] = useState(0)
+  const [placement, setPlacement] = useState<Placement>({ left: 8, top: 8, width: Math.max(minMenuWidth, 120), maxHeight: 240 })
+  const selectedIndex = options.findIndex(option => option.value === value)
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
+
+  const firstEnabled = useCallback(() => {
+    const index = options.findIndex(option => !option.disabled)
+    return index >= 0 ? index : 0
+  }, [options])
+
+  const lastEnabled = useCallback(() => {
+    for (let index = options.length - 1; index >= 0; index -= 1) {
+      if (!options[index].disabled) return index
+    }
+    return 0
+  }, [options])
+
+  const moveActive = useCallback((from: number, delta: 1 | -1) => {
+    const total = options.length
+    if (total === 0) return from
+    let next = from
+    for (let step = 0; step < total; step += 1) {
+      next = (next + delta + total) % total
+      if (!options[next]?.disabled) return next
+    }
+    return from
+  }, [options])
+
+  const place = useCallback(() => {
+    const button = trigger.current
+    if (!button) return
+    const rect = button.getBoundingClientRect()
+    const box = menu.current?.getBoundingClientRect()
+    const viewW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
+    const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
+    const margin = 8
+    const width = Math.min(
+      Math.max(box && box.width > 0 ? box.width : rect.width, minMenuWidth),
+      Math.max(120, viewW - margin * 2),
+    )
+    const wanted = options.length * 30 + 10
+    const belowRoom = viewH - rect.bottom - margin - 4
+    const aboveRoom = rect.top - margin - 4
+    const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), viewH - margin * 2))
+    const opensBelow = belowRoom >= Math.min(wanted, maxHeight) || belowRoom >= aboveRoom
+    const top = Math.round(Math.max(margin, opensBelow ? rect.bottom + 4 : rect.top - maxHeight - 4))
+    const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
+    const next = { left, top, width: Math.round(width), maxHeight: Math.round(maxHeight) }
+    setPlacement(previous => (
+      previous.left === next.left && previous.top === next.top
+      && previous.width === next.width && previous.maxHeight === next.maxHeight
+        ? previous
+        : next
+    ))
+  }, [minMenuWidth, options.length])
+
+  const show = useCallback(() => {
+    const button = trigger.current
+    if (!button || disabled) return
+    button.focus({ preventScroll: true })
+    const dialogRoot = button.closest<HTMLElement>('[role="dialog"]')
+    setPortal(dialogRoot ?? document.body)
+    setActive(selectedIndex >= 0 ? selectedIndex : firstEnabled())
+    setOpen(true)
+  }, [disabled, firstEnabled, selectedIndex])
+
+  const close = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) trigger.current?.focus({ preventScroll: true })
+  }, [])
+
+  const choose = useCallback((next: T) => {
+    setOpen(false)
+    trigger.current?.focus({ preventScroll: true })
+    if (next !== value) onChange(next)
+  }, [onChange, value])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    place()
+    const onResize = () => place()
+    const onScroll = (event: Event) => {
+      if (containsTarget(menu.current, event.target)) return
+      setOpen(false)
+    }
+    window.addEventListener('resize', onResize)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [open, place])
+
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
+
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: Event) => {
+      if (containsTarget(trigger.current, event.target) || containsTarget(menu.current, event.target)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    menu.current?.querySelector<HTMLElement>(`[data-option-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, active])
+
+  const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) show()
+      else setActive(index => moveActive(index, event.key === 'ArrowDown' ? 1 : -1))
+    } else if (event.key === 'Home' && open) {
+      event.preventDefault()
+      setActive(firstEnabled())
+    } else if (event.key === 'End' && open) {
+      event.preventDefault()
+      setActive(lastEnabled())
+    } else if ((event.key === 'Enter' || event.key === ' ') && open) {
+      event.preventDefault()
+      const option = options[active]
+      if (option && !option.disabled) choose(option.value)
+    } else if (event.key === 'Escape' && open) {
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    } else if (event.key === 'Tab' && open) {
+      close(false)
+    }
+  }
+
+  return (
+    <>
+      <div className={`app-select${className ? ` ${className}` : ''}`}>
+        <button
+          ref={trigger}
+          id={id}
+          type="button"
+          role="combobox"
+          className="app-select-trigger"
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy}
+          aria-describedby={ariaDescribedBy}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          aria-activedescendant={open ? `${menuId}-option-${active}` : undefined}
+          disabled={disabled}
+          data-testid={triggerTestId}
+          onClick={() => { if (open) close(true); else show() }}
+          onKeyDown={onTriggerKeyDown}
+        >
+          <span className="app-select-label">{selected?.label ?? ''}</span>
+          <span className="app-select-chevron" aria-hidden="true">▾</span>
+        </button>
+      </div>
+      {open && portal && createPortal(
+        <div
+          ref={menu}
+          id={menuId}
+          role="listbox"
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy}
+          className={`app-select-menu${menuClassName ? ` ${menuClassName}` : ''}`}
+          data-testid={menuTestId}
+          style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
+          onMouseDown={event => event.preventDefault()}
+        >
+          {options.map((option, index) => (
+            <button
+              key={option.value}
+              id={`${menuId}-option-${index}`}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              aria-disabled={option.disabled || undefined}
+              disabled={option.disabled}
+              tabIndex={-1}
+              data-option-index={index}
+              data-value={option.value}
+              className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
+              onMouseEnter={() => { if (!option.disabled) setActive(index) }}
+              onClick={() => { if (!option.disabled) choose(option.value) }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>,
+        portal,
+      )}
+    </>
+  )
+}

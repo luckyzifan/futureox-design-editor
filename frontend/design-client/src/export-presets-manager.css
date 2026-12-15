@@ -1,0 +1,4 @@
+/* Export preset descriptions wrap between items, never inside one item such as
+   "3x (前缀 xxhdpi/) PNG" or "2x (@2x) WEBP" (#3388 #3389 #3390 #3401). */
+.export-preset-description { display: block; color: var(--workspace-muted, #6b7280); line-height: 1.5; }
+.export-preset-description-item { display: inline-block; white-space: nowrap; }

@@ -427,7 +427,9 @@ export function AgentSettings({
                     >
                       <span className="agent-saved-summary">
                         {provider.active ? tr('使用中 · ') : ''}
-                        {provider.name} · {provider.kind} · {provider.model}
+                        {provider.name}
+                        {provider.id === 'local' || provider.kind === 'local' ? '' : ` · ${provider.kind}`}
+                        {' · '}{provider.model}
                         {provider.coding_plan ? ' · Coding Plan' : ''}
                         {provider.key_count && provider.key_count > 1 ? ` · ${provider.key_count} Keys` : ''}
                         {provider.has_secret ? tr(' · 已保存密钥') : ''}
@@ -567,7 +569,7 @@ export function AgentSettings({
                   <input aria-label={tr('接口地址')} placeholder={kind === 'ccswitch' ? 'http://127.0.0.1:15721/v1' : 'https://…/v1'} value={baseUrl} onChange={event => setBaseUrl(event.target.value)} />
                 </label>
                 <label className="is-wide">
-                  {kind === 'token_plan' ? 'Plan token / Coding Plan Key' : 'API key'}
+                  {tr(kind === 'token_plan' ? '套餐令牌 / Coding Plan 密钥' : 'API 密钥')}
                   <input
                     aria-label={tr('密钥')}
                     type="password"
@@ -603,17 +605,17 @@ export function AgentSettings({
               )}
 
               <details className="dialog-details" style={{ marginTop: 8 }}>
-                <summary>{en ? 'Advanced options (multi-key rotation / full URL)' : '高级选项（多 Key 自动轮询 / 完整 URL）'}</summary>
+                <summary>{tr('高级选项（多密钥自动轮询 / 完整 URL）')}</summary>
                 <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <label className="nomi-inline-check">
                     <input type="checkbox" checked={fullUrl} onChange={event => setFullUrl(event.target.checked)} />
                     <span>{en ? 'Full URL mode (send the endpoint verbatim without appending /chat/completions or /v1/messages)' : '完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）'}</span>
                   </label>
                   <label>
-                    {en ? 'Backup API key pool (one per line; silently rotates before first token on 401/402/403/429)' : '备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）'}
+                    {tr('备用 API 密钥池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）')}
                     <textarea
-                      aria-label={en ? 'Backup key pool' : '备用密钥池'}
-                      placeholder={en ? 'Optional: enter one backup key per line' : '可选：每行填一个备用 Key'}
+                      aria-label={tr('备用密钥池')}
+                      placeholder={tr('可选：每行填一个备用密钥')}
                       value={extraSecrets}
                       onChange={event => setExtraSecrets(event.target.value)}
                     />
