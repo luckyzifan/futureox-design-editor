@@ -827,7 +827,8 @@ fn resolve_with_cache(
             let stroke_operands = fig_stroke_operands(doc, node);
             // A stroked vector union paints its closed result and the open
             // centerlines of its operands with the parent's stroke. Open
-            // paths contribute no fill area to the Boolean clipper.
+            // centerlines stay separate unless Sketch explicitly assigns their
+            // implicit closure to the fill.
             let keep_open_strokes = (op == Operation::Union || op.compound_rule().is_some())
                 && node.kind == "vector"
                 && !node.strokes.is_empty()
@@ -900,7 +901,20 @@ fn resolve_with_cache(
                             fill
                         } else {
                             let (mut fill, stroke) = n.paths()?;
-                            if keep_open_strokes && stroke.commands.chunk_by(|_, next| !matches!(next, Command::Move(_)))
+                            let sketch_open = op == Operation::Union && n.kind != "line"
+                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true");
+                            // Network::paths already closes a chain whose last authored
+                            // anchor equals its first. Re-appending that same chain to
+                            // the resolved network as an open stroke also adds a second
+                            // fill, cancelling its even-odd region. The union boundary
+                            // already carries those edges, just as in a compound path.
+                            let boundary_in_fill = sketch_open && !fill.commands.is_empty()
+                                && n.network.as_ref().is_some_and(|g| {
+                                    g.vertices.first().zip(g.vertices.last())
+                                        .is_some_and(|(a,b)| a.point() == b.point())
+                                })
+                                && !stroke.commands.iter().skip(1).any(|c| matches!(c, Command::Move(_)));
+                            if keep_open_strokes && !boundary_in_fill && stroke.commands.chunk_by(|_, next| !matches!(next, Command::Move(_)))
                                 .any(|contour| !matches!(contour.last(), Some(Command::Close)))
                             {
                                 let previous = open_strokes.len();
@@ -911,9 +925,7 @@ fn resolve_with_cache(
                                     fill = Path::default();
                                 }
                             }
-                            if op == Operation::Union && fill.commands.is_empty() && n.kind != "line"
-                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
-                            {
+                            if sketch_open && fill.commands.is_empty() {
                                 append_open_fill_contours(&mut fill, &stroke);
                             }
                             fill
