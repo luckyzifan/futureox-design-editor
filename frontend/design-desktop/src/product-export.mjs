@@ -91,6 +91,52 @@ function text(bytes) {
   catch { reject('bundle') }
 }
 
+const SAFE_SVG_TAGS = new Set([
+  'svg', 'defs', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'g', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'image',
+])
+const SAFE_SVG_IMAGE_HREF = /^(?:assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpg|webp|gif|avif)|https?:\/\/[^\s"'<>]+|data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i
+
+function assertSafeDesignVectorSvg(svgBlock) {
+  // Reject nested <svg>, event handlers, or dangerous URI schemes inside SVG blocks.
+  if (/<svg\b/i.test(svgBlock.slice(4))) reject('bundle')
+  if (/\son[a-z]+\s*=/i.test(svgBlock)) reject('bundle')
+  if (/(?:javascript|vbscript)\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)/i.test(svgBlock)) reject('bundle')
+  // Only allow the fixed class="design-vector" wrapper emitted by semantic HTML export.
+  const openTagMatch = /^<svg\b([^>]*)>/i.exec(svgBlock)
+  if (!openTagMatch || !/\bclass=(?:"[^"]*\bdesign-vector\b[^"]*"|'[^']*\bdesign-vector\b[^']*')/i.test(openTagMatch[1])) {
+    reject('bundle')
+  }
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g
+  let match
+  while ((match = tagRe.exec(svgBlock)) !== null) {
+    const tag = match[1].toLowerCase()
+    const attrs = match[2] || ''
+    if (!SAFE_SVG_TAGS.has(tag)) reject('bundle')
+    if (tag === 'image' && !match[0].startsWith('</')) {
+      const hrefMatch = /\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
+      const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? '') : ''
+      if (href && !SAFE_SVG_IMAGE_HREF.test(href)) reject('bundle')
+    }
+  }
+}
+
+function assertSafeHtmlBundleMarkup(html) {
+  if (!html.toLowerCase().startsWith('<!doctype html>') || !html.includes(CODE_POLICY) || !html.includes('<main class="design-scene">')) {
+    reject('bundle')
+  }
+  // Strip validated static <svg class="design-vector">...</svg> vector geometry
+  // emitted by semantic HTML export (#3216), failing closed on any unclosed,
+  // nested, non-design-vector, or scripted SVG markup.
+  const stripped = html.replace(/<svg\b[\s\S]*?<\/svg>/gi, block => {
+    assertSafeDesignVectorSvg(block)
+    return ''
+  })
+  if (/<(?:script|iframe|object|embed|base|form|svg|math)\b/i.test(stripped) || /<\/svg>/i.test(stripped)) {
+    reject('bundle')
+  }
+}
+
 function assertBundle(files) {
   for (const name of REQUIRED) if (!files.has(name)) reject('bundle')
   const assets = []
@@ -101,7 +147,7 @@ function assertBundle(files) {
   }
   const html = text(files.get('index.html'))
   const css = text(files.get('styles.css'))
-  if (!html.toLowerCase().startsWith('<!doctype html>') || !html.includes(CODE_POLICY) || !html.includes('<main class="design-scene">') || /<(?:script|iframe|object|embed|base|form|svg|math)\b/i.test(html)) reject('bundle')
+  assertSafeHtmlBundleMarkup(html)
   if (!css.includes('.design-scene{') || /@import/i.test(css)) reject('bundle')
   let manifest
   try { manifest = JSON.parse(text(files.get('design-manifest.json'))) }

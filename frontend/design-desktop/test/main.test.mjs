@@ -2849,17 +2849,41 @@ test('#2825: Finder/windowless open-file enqueues svg/svgz/pdf/json, shifts perm
       assert.equal(res.code, expectedCode, candidate)
     }
 
-    // 2. Ancestor symlink must be rejected in readNativeImport on POSIX.
+    // 2. Host-owned open-file-dialog admits a regular file via a symlinked non-hidden
+    // user directory outside privateRoots (#3214, matching .fd parent canonicalization),
+    // while still rejecting symlinked ancestors pointing to hidden dirs or userData,
+    // and open-pending-import/renderer-picked paths still reject ancestor symlinks.
     if (process.platform !== 'win32') {
       const realDir = path.join(outside, 'real-dir')
       const linkDir = path.join(outside, 'link-dir')
+      const linkHidden = path.join(outside, 'link-hidden')
+      const linkProfile = path.join(outside, 'link-profile')
       await mkdir(realDir, { recursive: true })
       await writeFile(path.join(realDir, 'nested.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      await writeFile(path.join(realDir, 'nested.json'), '{"ok":true}')
       await symlink(realDir, linkDir)
+      await symlink(hiddenDir, linkHidden)
+      await symlink(state.root, linkProfile)
+
       state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path.join(linkDir, 'nested.svg')] })
-      const ancestorRes = await state.invoke('open-file-dialog')
-      assert.equal(ancestorRes.status, 'error')
-      assert.equal(ancestorRes.code, 'INVALID_PATH')
+      const okAncestor = await state.invoke('open-file-dialog')
+      assert.equal(okAncestor.status, 'ok')
+      assert.equal(okAncestor.displayName, 'nested.svg')
+
+      state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path.join(linkHidden, 'secret.svg')] })
+      const hiddenEscape = await state.invoke('open-file-dialog')
+      assert.equal(hiddenEscape.status, 'error')
+      assert.equal(hiddenEscape.code, 'INVALID_PATH')
+
+      state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path.join(linkProfile, 'design-agent-providers.json')] })
+      const profileEscape = await state.invoke('open-file-dialog')
+      assert.equal(profileEscape.status, 'error')
+      assert.equal(profileEscape.code, 'INVALID_PATH')
+
+      // Unsolicited / renderer-supplied paths still reject ancestor symlinks.
+      const rendererPicked = await state.invoke('large-document-open-file', { path: path.join(linkDir, 'nested.json') })
+      assert.equal(rendererPicked.status, 'error')
+      assert.equal(rendererPicked.code, 'INVALID_PATH')
     }
 
     // 3. Finder open-file accepts .svg/.svgz/.pdf/.json AND open-pending-import shifts permanent errors without head-of-line blocking!

@@ -186,6 +186,40 @@ const workspaceEnglish = {
   LOCAL_WINDOW_LIMIT: 'Close unused local windows before opening another.',
 }
 
+const englishMessages = {
+  ...workspaceEnglish,
+  WORKSPACE_JOURNAL_UNAVAILABLE: 'This location does not support the write-ahead log required by the local document library. Move the library to a local disk and reopen it.',
+  DIRECTORY_LIMIT: 'The active folder must remain available. Close its document before selecting another folder.',
+  STALE_DIRECTORY: 'This folder is no longer authorized or has changed. Select it again using the folder dialog.',
+  DIRECTORY_RESELECT: 'This folder is no longer authorized or has changed. Select it again using the folder dialog.',
+  CATALOG_INVALID: 'The local project catalog could not be read. Your design files have been preserved.',
+  CONFLICT: 'The file changed outside this window. Open it again or use Save As to keep both versions.',
+  BACKEND_UNAVAILABLE: 'The local Rust backend is unavailable. Your canvas remains open; restart the app to recover the last snapshot.',
+  BACKEND_TIMEOUT: 'The local backend did not finish in time. Verify the file before trying again.',
+  INVALID_DOCUMENT: 'The file is not a supported, valid Futureox Design document.',
+  INVALID_PATH: 'The selected file path is invalid or cannot be opened. The current canvas has been preserved.',
+  NOT_FOUND: 'The selected file could not be found. The current canvas has been preserved.',
+  ENOENT: 'The selected file could not be found. The current canvas has been preserved.',
+  EACCES: 'The selected file could not be read due to file permissions. The current canvas has been preserved.',
+  UNSUPPORTED_FORMAT: 'Unsupported file format. Choose a .fd, .sketch, .fig, .svg, .pdf, .json, or image file.',
+  IMAGE_TOO_LARGE: 'The selected image exceeds the 8 MB import limit. The current canvas has been preserved.',
+  DOCUMENT_RESOURCE_LIMIT: 'This document needs more working memory than this session can safely admit. Stored bytes and the current canvas are preserved.',
+  DOCUMENT_TOO_LARGE: 'This document exceeds the current working-memory allowance. Stored bytes and the current canvas are preserved.',
+  SKETCH_ARCHIVE_TOO_LARGE: 'Native Sketch mode supports files up to 64 MiB. Use “Open large JSON / Sketch…” in the editor’s file menu to open this file on demand.',
+  TOO_LARGE: 'The document exceeds the available working-memory allowance. Close other documents or use a machine with more memory.',
+  RECOVERY_LIMIT: 'The recovery store is full. Recover and save an earlier snapshot to free space, or save this design manually.',
+  BUSY: 'Another file operation is in progress. Please try again after it finishes.',
+  INVALID_EXTERNAL_URL: 'External links only allow valid http, https, or mailto URLs.',
+  PLUGIN_STORAGE_SESSION: 'The plugin storage session has ended.',
+  PLUGIN_STORAGE_LIMIT: 'Plugin storage is full.',
+  PLUGIN_STORAGE_BUSY: 'Plugin storage is busy.',
+  PLUGIN_STORAGE_FAILED: 'Local plugin storage is unavailable.',
+  PLUGIN_STORAGE_INVALID: 'The plugin storage request was invalid.',
+  PLUGIN_SOURCE_LIMIT: 'The plugin TypeScript entry exceeds the source limit.',
+  PLUGIN_SOURCE_UNSUPPORTED: 'This TypeScript entry needs a built JavaScript bundle.',
+  PLUGIN_NETWORK_DENIED: 'The plugin request is outside its network permissions.',
+}
+
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
 
 export function hasHostPathOrOsError(value) {
@@ -205,7 +239,7 @@ function safeLargeDocumentMessage(raw, locale) {
 
 export function resultError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
-  const messages = {
+  const zhMessages = {
     WORKSPACE_CONFLICT: '本机库中的文档已有新版本。请重新打开或保存副本，当前修改已保留。',
     WORKSPACE_MUTATION_CONFLICT: '保存请求标识与内容不一致，已拒绝覆盖本机数据。',
     WORKSPACE_STORAGE_FULL: '本机文档库空间不足，这次没有写入。当前画布已保留。请清理空间后重试，必要时重开文档库以恢复上一份已提交版本。',
@@ -221,49 +255,50 @@ export function resultError(error, locale = 'zh-CN') {
     WORKSPACE_LIMIT: '本机文档库已达到容量限制，请备份并整理文档。',
     CLIPBOARD_TOO_LARGE: '剪贴板内容超过可导入大小，未修改当前文档。',
     LOCAL_WINDOW_LIMIT: '请先关闭不再使用的本机窗口',
-
-    DIRECTORY_LIMIT: 'The active folder must remain available. Close its document before selecting another folder.',
-    STALE_DIRECTORY: 'This folder is no longer authorized or has changed. Select it again using the native folder dialog.',
-    DIRECTORY_RESELECT: 'This folder is no longer authorized or has changed. Select it again using the native folder dialog.',
-    CATALOG_INVALID: 'The local project catalog could not be read. Your design files have been preserved.',
-    CONFLICT:
-      'The file changed outside this window. Open it again or use Save As to keep both versions.',
-    BACKEND_UNAVAILABLE:
-      'The local Rust backend is unavailable. Your canvas remains open; restart the app to recover the last snapshot.',
-    BACKEND_TIMEOUT:
-      'The local backend did not finish in time. Verify the file before trying again.',
-    INVALID_DOCUMENT: 'The file is not a supported, valid Futureox Design document.',
-    INVALID_PATH: 'The selected file path is invalid or cannot be opened. The current canvas has been preserved.',
-    NOT_FOUND: 'The selected file could not be found. The current canvas has been preserved.',
-    ENOENT: 'The selected file could not be found. The current canvas has been preserved.',
-    EACCES: 'The selected file could not be read due to file permissions. The current canvas has been preserved.',
-    UNSUPPORTED_FORMAT: 'Unsupported file format. Choose a .fd, .sketch, .fig, .svg, .pdf, .json, or image file.',
-    DOCUMENT_RESOURCE_LIMIT: 'This document needs more working memory than this session can safely admit. Stored bytes and the current canvas are preserved.',
-    DOCUMENT_TOO_LARGE: 'This document exceeds the current working-memory allowance. Stored bytes and the current canvas are preserved.',
-    SKETCH_ARCHIVE_TOO_LARGE: locale === 'en'
-      ? 'Native Sketch mode supports files up to 64 MiB. Use “Open large JSON / Sketch…” in the editor’s file menu to open this file on demand.'
-      : '原生 Sketch 模式仅支持不超过 64 MiB 的文件。请在编辑器的文件菜单中选择「打开大型 JSON / Sketch…」，按需打开此文件。',
-    TOO_LARGE: 'The document exceeds the available working-memory allowance. Close other documents or use a machine with more memory.',
-    RECOVERY_LIMIT:
-      'The recovery store is full. Recover and save an earlier snapshot to free space, or save this design manually.',
-    BUSY: 'Another file operation is in progress. Please try again after it finishes.',
-    INVALID_EXTERNAL_URL: 'External links only allow valid http, https, or mailto URLs.',
-    PLUGIN_STORAGE_SESSION: 'The plugin storage session has ended.',
-    PLUGIN_STORAGE_LIMIT: 'Plugin storage is full.',
-    PLUGIN_STORAGE_BUSY: 'Plugin storage is busy.',
-    PLUGIN_STORAGE_FAILED: 'Local plugin storage is unavailable.',
-    PLUGIN_STORAGE_INVALID: 'The plugin storage request was invalid.',
-    PLUGIN_SOURCE_LIMIT: 'The plugin TypeScript entry exceeds the source limit.',
-    PLUGIN_SOURCE_UNSUPPORTED: 'This TypeScript entry needs a built JavaScript bundle.',
-    PLUGIN_NETWORK_DENIED: 'The plugin request is outside its network permissions.',
+    DIRECTORY_LIMIT: '当前活动文件夹必须保持可用。请先关闭该文件夹下的文档，再选择其他文件夹。',
+    STALE_DIRECTORY: '此文件夹的授权已失效或已变更，请通过文件夹对话框重新选择。',
+    DIRECTORY_RESELECT: '此文件夹的授权已失效或已变更，请通过文件夹对话框重新选择。',
+    CATALOG_INVALID: '本机项目目录无法读取，原设计文件已保留。',
+    CONFLICT: '文件已在此窗口之外被修改。请重新打开或使用「另存为」保留两个版本。',
+    BACKEND_UNAVAILABLE: '本机 Rust 后端不可用。当前画布保持打开状态；重启应用可恢复上一份快照。',
+    BACKEND_TIMEOUT: '本机后端未能在规定时间内完成操作。请检查文件后再试。',
+    INVALID_DOCUMENT: '该文件不是受支持的有效 Futureox Design 文档。',
+    INVALID_PATH: '所选文件路径无效或无法打开，当前画布已保留。',
+    NOT_FOUND: '找不到所选文件，当前画布已保留。',
+    ENOENT: '找不到所选文件，当前画布已保留。',
+    EACCES: '没有读取所选文件的权限，当前画布已保留。',
+    UNSUPPORTED_FORMAT: '不支持此文件格式。请选择 .fd、.sketch、.fig、.svg、.pdf、.json 或图片文件。',
+    IMAGE_TOO_LARGE: '所选图片超过 8 MB 导入限制，当前画布已保留。',
+    DOCUMENT_RESOURCE_LIMIT: '此文档所需的工作内存超出当前会话可安全承载的范围。已保存内容与当前画布均已保留。',
+    DOCUMENT_TOO_LARGE: '此文档超出当前工作内存上限。已保存内容与当前画布均已保留。',
+    SKETCH_ARCHIVE_TOO_LARGE: '原生 Sketch 模式仅支持不超过 64 MiB 的文件。请在编辑器的文件菜单中选择「打开大型 JSON / Sketch…」，按需打开此文件。',
+    TOO_LARGE: '此文档超出可用工作内存上限。请关闭其他文档，或在更大内存的设备上打开。',
+    RECOVERY_LIMIT: '恢复存储已满。请先恢复并保存早期快照以释放空间，或手动保存当前设计。',
+    BUSY: '另一项文件操作正在进行中，请等待完成后再试。',
+    INVALID_EXTERNAL_URL: '外部链接仅允许有效的 http、https 或 mailto 地址。',
+    PLUGIN_STORAGE_SESSION: '插件存储会话已结束。',
+    PLUGIN_STORAGE_LIMIT: '插件存储空间已满。',
+    PLUGIN_STORAGE_BUSY: '插件存储正忙，请稍后重试。',
+    PLUGIN_STORAGE_FAILED: '本机插件存储不可用。',
+    PLUGIN_STORAGE_INVALID: '插件存储请求无效。',
+    PLUGIN_SOURCE_LIMIT: '插件 TypeScript 入口超出源码大小限制。',
+    PLUGIN_SOURCE_UNSUPPORTED: '此 TypeScript 入口需要已构建的 JavaScript 产物。',
+    PLUGIN_NETWORK_DENIED: '插件请求超出其声明的网络权限范围。',
   }
+  const localized = locale === 'en' ? englishMessages[code] : zhMessages[code]
+  const unknownOutcomeMessage = locale === 'en'
+    ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.'
+    : '后端在确认本次更改前已停止，更改可能已生效。请先核对文件或会话状态后再试。'
+  const genericFallback = locale === 'en'
+    ? 'The local file operation failed. The current canvas has been preserved.'
+    : '本地文件操作失败，当前画布已保留。'
   return {
     status: code === 'CONFLICT' || code === 'WORKSPACE_CONFLICT' ? 'conflict' : 'error',
     code,
     message:
-      (error?.outcomeUnknown ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.' : (locale === 'en' && workspaceEnglish[code]) || messages[code]) ||
+      (error?.outcomeUnknown ? unknownOutcomeMessage : localized) ||
       (code === 'LARGE_DOCUMENT_ERROR'
         ? safeLargeDocumentMessage(error?.message, locale)
-        : 'The local file operation failed. The current canvas has been preserved.'),
+        : genericFallback),
   }
 }
