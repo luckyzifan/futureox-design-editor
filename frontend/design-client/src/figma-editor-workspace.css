@@ -1356,6 +1356,19 @@
   overflow: visible;
   text-overflow: clip;
 }
+/* Effect fields stack the scrub label above its input instead of sharing a
+   half-width row. The 64px grid-label cap still won after the rule above
+   (`.field-grid .number-field > .number-scrub` is more specific), which can
+   clip wider localized labels such as 「随机种子」 or “Texture size X” (#3395).
+   Keep the whole label on its own full-width row instead. */
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > .number-scrub {
+  flex: none;
+  min-width: max-content;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
 .figma-constraints-disclosure {
   margin-top: 5px;
 }

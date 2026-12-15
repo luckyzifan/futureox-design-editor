@@ -174,12 +174,23 @@
   justify-content: space-between;
   gap: 8px;
 }
+/* The OpenType/fallback text rows put the label and input in separate grid
+   tracks: the label takes its complete max-content width and the input only
+   the remaining space, so the input edge and caret can never sit over the
+   last glyph (#3254 #3405). */
+.text-style-panel label.text-style-text-field {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  min-width: 0;
+}
 .text-style-panel label.check-row {
   justify-content: flex-start;
   min-width: 0;
 }
 .text-style-panel .text-style-field-label { flex: 0 0 auto; white-space: nowrap; }
-.text-style-panel .text-style-text-field > input { min-width: 0; flex: 1 1 auto; }
+.text-style-panel .text-style-text-field > input { min-width: 0; flex: 1 1 auto; width: 100%; }
 .text-style-panel select {
   max-width: 150px;
 }
@@ -2956,8 +2967,12 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-popover label.adjust-row { display: grid; grid-template-columns: 78px 1fr 32px; gap: 6px; align-items: center; }
 .property-color-popover input:not([type="range"]):not(.property-color-raw), .property-color-popover select { width: 100%; min-width: 0; box-sizing: border-box; background: #f3f3f3; border: 0; border-radius: 6px; color: inherit; }
 .property-color-popover input[aria-invalid="true"] { outline: 1px solid #fb7185; }
-.property-color-kinds { display: flex; justify-content: space-between; gap: 1px; }
-.property-color-kinds button { width: 22px; height: 22px; flex: 0 0 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #333; padding: 0; transition: background-color 120ms ease, color 120ms ease; }
+/* Figma adds a 视频 button to the fill-kind toolbar. Eleven fixed 22px icons
+   exceeded the popover's 234px content width and clipped the last 去掉填充
+   button (#3407). A responsive grid fits all icons (min 20px) and wraps only
+   when the popover itself is narrower than the viewport minimum. */
+.property-color-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(20px, 1fr)); gap: 1px; }
+.property-color-kinds button { width: 100%; min-width: 0; height: 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #333; padding: 0; transition: background-color 120ms ease, color 120ms ease; }
 .property-color-kinds button:not([aria-pressed="true"]):hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
 .property-color-kinds button[aria-pressed="true"] { background: #ececec; }
 .property-color-kinds button:disabled { opacity: .35; }
@@ -5066,3 +5081,86 @@ html[data-reduced-motion="true"] :is(
 .assets-empty-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .assets-empty-actions button { min-height: 26px; padding: 0 10px; font-size: 11px; }
 .assets-empty-actions button:disabled { cursor: default; opacity: .55; }
+
+/* In-app menu select (#3411). Native `<select>` popups are OS-drawn (square,
+   full-row blue highlight); this rounded listbox stays inside the app chrome. */
+.menu-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font: inherit;
+  font-size: 11px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menu-select-trigger:hover:not(:disabled) { border-color: var(--workspace-border, #e6e6e6); }
+.menu-select-trigger:focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 1px; }
+.menu-select-trigger:disabled { opacity: 0.5; color: var(--workspace-muted, #666); cursor: not-allowed; }
+.menu-select-trigger[aria-expanded="true"] { border-color: var(--workspace-accent, #0d99ff); }
+.menu-select-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-select-chevron { flex: none; color: var(--workspace-muted, #666); }
+.menu-select-menu {
+  min-width: 120px;
+  padding: 4px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 8px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: 0 8px 24px #00000029, 0 1px 3px #00000014;
+  font-size: 11px;
+  box-sizing: border-box;
+}
+.menu-select-menu > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menu-select-menu > button:hover:not(:disabled),
+.menu-select-menu > button.is-active { background: var(--workspace-hover, #f5f5f5); }
+.menu-select-menu > button[aria-selected="true"] { color: var(--workspace-accent, #0d99ff); font-weight: 600; }
+.menu-select-menu > button:disabled { opacity: 0.45; cursor: default; }
+
+/* The embedded prototype inspector inherits the legacy `.design-tools button`
+   chrome, so the trigger restores the field shape of the select it replaces. */
+.design-tools .menu-select-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  height: 28px;
+  margin: 4px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 11px;
+  line-height: normal;
+}
+.design-tools .menu-select-trigger:hover:not(:disabled) { border-color: var(--workspace-border, #ccc); }
+.embedded-design-tools .design-tools .menu-select-trigger {
+  width: auto;
+  max-width: 100%;
+  margin: 4px 0;
+  box-sizing: border-box;
+}

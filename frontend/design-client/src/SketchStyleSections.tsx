@@ -436,7 +436,7 @@ export function SketchStyleSections({
                   </div>
                 }
               >
-                <div className="field-grid">
+                <div className="field-grid sketch-tint-fields">
                   <ColorInput
                     label={en ? 'Tint color' : '色调颜色'}
                     value={tint.color}
@@ -647,7 +647,7 @@ export function SketchStyleSections({
                       }, '切换模糊类型')
                     }}
                   >
-                    <option value="gaussian-blur">{en ? 'Gaussian Blur' : '高斯模糊'}</option>
+                    <option value="gaussian-blur">{en ? 'Layer blur' : '图层模糊'}</option>
                     <option value="motion-blur">{en ? 'Motion Blur' : '动感模糊'}</option>
                     <option value="zoom-blur">{en ? 'Zoom Blur' : '缩放模糊'}</option>
                     <option value="background-blur">{en ? 'Background Blur' : '背景模糊'}</option>

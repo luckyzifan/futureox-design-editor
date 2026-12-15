@@ -101,34 +101,44 @@ test('#1462: Fill options expose visible gradient/image type selector and locali
 
   const details = container.querySelector('details.paint-options') as HTMLDetailsElement
   expect(details).toBeTruthy()
-  const kindSelect = details.querySelector('select[aria-label="填充类型"]') as HTMLSelectElement
-  expect(kindSelect).toBeTruthy()
-  // Must not be hidden via the 1px screen-reader-only class.
-  expect(kindSelect.classList.contains('paint-kind-native')).toBe(false)
-  const kindOptions = [...kindSelect.options].map((o) => [o.value, o.textContent])
+  // #3411: the fill type control is an in-app rounded listbox, not a native <select>.
+  expect(details.querySelector('select[aria-label="填充类型"]')).toBeNull()
+  const kindTrigger = details.querySelector('button[aria-label="填充类型"]') as HTMLButtonElement
+  expect(kindTrigger).toBeTruthy()
+  expect(kindTrigger.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(kindTrigger.textContent).toContain('纯色')
+  const openKinds = () => {
+    if (!document.querySelector('[role="listbox"][aria-label="填充类型"]')) act(() => { kindTrigger.click() })
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充类型"]')!
+    expect(menu).toBeTruthy()
+    return menu
+  }
+  const chooseKind = (value: string) => {
+    const option = openKinds().querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!
+    expect(option).toBeTruthy()
+    act(() => { option.click() })
+  }
+  const kindOptions = [...openKinds().querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .map((o) => [o.dataset.value, o.textContent])
   expect(kindOptions).toContainEqual(['solid', '纯色'])
   expect(kindOptions).toContainEqual(['linear', '线性渐变'])
   expect(kindOptions).toContainEqual(['radial', '径向渐变'])
   expect(kindOptions).toContainEqual(['angular', '角度渐变'])
   expect(kindOptions).toContainEqual(['diamond', '菱形渐变'])
   expect(kindOptions).toContainEqual(['image', '图片'])
+  act(() => { kindTrigger.click() })
+  expect(document.querySelector('[role="listbox"][aria-label="填充类型"]')).toBeNull()
 
   const fillBlend = details.querySelector('select[aria-label="填充混合模式"]') as HTMLSelectElement
   expect(fillBlend).toBeTruthy()
   expect([...fillBlend.options][0].textContent).toBe('正常')
   expect([...fillBlend.options][1].textContent).toBe('正片叠底')
 
-  act(() => {
-    kindSelect.value = 'linear'
-    kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  chooseKind('linear')
   expect(editor.state.doc.nodes[ellipse.id].fills[0].kind).toBe('linear')
   expect(editor.state.doc.nodes[ellipse.id].fills[0].stops).toHaveLength(2)
 
-  act(() => {
-    kindSelect.value = 'image'
-    kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  chooseKind('image')
   expect(editor.state.doc.nodes[ellipse.id].fills[0].kind).toBe('image')
 })
 

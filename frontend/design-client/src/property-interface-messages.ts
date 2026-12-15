@@ -29,6 +29,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "顶点 Y %": "Vertex Y %",
   "顶点不透明度 %": "Vertex opacity %",
   "图片": "Image",
+  "图案": "Pattern",
   "填充变换 / 图片裁切": "Fill transform / image crop",
   "重置变换": "Reset transform",
   "填充不透明度 %": "Fill opacity %",

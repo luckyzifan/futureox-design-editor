@@ -1203,3 +1203,27 @@
   flex: 0 1 auto;
   width: auto;
 }
+
+/* The prototype and paint option controls use an in-app rounded listbox
+   (#3411). Match the 25px Sketch field row the native select used. */
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .menu-select-trigger {
+  height: var(--sketch-row, 25px);
+  min-height: var(--sketch-row, 25px);
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .paint-options .labeled-select .menu-select-trigger {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+}
+
+/* A Sketch tint row packs its color, opacity and blend controls into the shared
+   two-column field grid. At the default inspector width 「不透明度」 collapsed
+   to one glyph plus an ellipsis (#3391). Give the tint fields their own full
+   inspector row, like the layout-grid editor (#3269). */
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-tint-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
