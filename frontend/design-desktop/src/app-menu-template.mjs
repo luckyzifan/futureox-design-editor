@@ -17,6 +17,17 @@ export function settingsMenuItem({ platform, interfaceMode, interfaceLocale, fig
   }
 }
 
+/** Chromium's Linux menu right-aligns accelerators to one column, but the row
+ * with both the widest label and widest accelerator keeps only the 8px
+ * inter-column gap. "Paste Over Selection" is that row in the Figma Edit menu,
+ * so the Chinese Linux menu reserves two trailing non-breaking spaces to keep
+ * Ctrl+Shift+V separated from the label (#3379). */
+export function pasteOverSelectionMenuItem({ platform, interfaceLocale }) {
+  return platform === 'linux' && interfaceLocale === 'zh-CN'
+    ? { label: '粘贴到所选图层上方\u00a0\u00a0', preserveLabel: true }
+    : { label: 'Paste Over Selection' }
+}
+
 export function buildApplicationMenuTemplate({
   platform,
   interfaceMode,
@@ -219,7 +230,7 @@ export function buildApplicationMenuTemplate({
         ] : []),
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
         { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
-        { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
+        { ...pasteOverSelectionMenuItem({ platform, interfaceLocale }), accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
         { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
