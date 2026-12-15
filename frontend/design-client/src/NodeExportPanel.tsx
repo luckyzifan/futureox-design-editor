@@ -37,6 +37,7 @@ import {
   sliceParentContainerId,
   supportsLayerRasterRegion,
   subtreeNeedsExplicitColorEncoding,
+  type ExportTarget,
   type ExportAffixMode,
   type SketchExportPresetId,
 } from './export-metadata'
@@ -107,6 +108,23 @@ export function layerPreviewPixelSize(
     if (localWidth > 0 && localHeight > 0) { width = localWidth; height = localHeight }
   }
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
+/** The live preview caption for one export target. A plain single-layer preset
+ * (both Figma and Sketch) uses the mode-independent canvas W × H geometry; a
+ * text-ink, slice or explicitly bounded target keeps the generated viewport's
+ * own pixel dimensions. */
+export function layerPreviewCaptionSize(
+  doc: import('./model').DesignDocument,
+  node: DesignNode,
+  target: ExportTarget,
+  box: import('./model').Bounds,
+  scale: number,
+): { width: number; height: number } {
+  const plainLayer = target.kind === 'selection' && target.nodeIds.length === 1 &&
+    target.nodeIds[0] === node.id && !target.bounds && !target.boundsMode && node.kind !== 'slice'
+  if (plainLayer) return layerPreviewPixelSize(doc, node, box, scale)
+  return { width: Math.max(1, Math.round(box.width * scale)), height: Math.max(1, Math.round(box.height * scale)) }
 }
 
 export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
@@ -223,13 +241,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
         const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
         const scale = sketchExportScale(size, box)
-        // A plain layer preset without ink bounds reports the same logical size
-        // as the canvas W × H chip. Text-ink, slice and explicit-region targets
-        // keep the generated viewport's own dimensions.
-        const out = target.kind === 'selection' && target.nodeIds.length === 1 &&
-          target.nodeIds[0] === node.id && !target.bounds && !target.boundsMode && node.kind !== 'slice'
-          ? layerPreviewPixelSize(editor.state.doc, node, box, scale)
-          : { width: Math.max(1, Math.round(box.width * scale)), height: Math.max(1, Math.round(box.height * scale)) }
+        const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
         const outW = out.width, outH = out.height
         const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
         const previewFormat = setting.format === 'svg' ? 'svg' : 'png'

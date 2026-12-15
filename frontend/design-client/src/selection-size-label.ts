@@ -113,7 +113,9 @@ export function selectionSizePillTextBounds(
 
 function pillChipQuad(layout: SelectionSizePillLayout, chipWidth: number, zoom: number): Point[] {
   const width = chipWidth / zoom
-  const top = layout.offsetY - 13, bottom = layout.offsetY + 5
+  // Both renderers apply offsetY and the 13/5 chip-height paddings as CSS
+  // pixels; the quad must use the same screen-space chip at every zoom.
+  const top = (layout.offsetY - 13) / zoom, bottom = (layout.offsetY + 5) / zoom
   const [ux, uy, nx, ny] = layout.basis
   return [
     [-width / 2, top], [width / 2, top], [width / 2, bottom], [-width / 2, bottom],

@@ -47,8 +47,19 @@ test('#3219 candidate order is bottom, top, right, left, and fully crowded keeps
 test('#3219 the fixed CSS-pixel chip is measured at the current zoom', () => {
   const touchesEdge = { x: 112, y: 138, width: 24, height: 18 }
   expect(avoidSelectionSizePillText(bottom, box, { textBounds: [touchesEdge], zoom: 1, text }).placement).toBe('top')
-  // At 2× the same chip is half as wide in world units, so its right edge is at 17.4 and clears x=24.
+  // At 2× the same chip is half as wide in world units, so its right edge is at 104.9 and clears x=112.
   expect(avoidSelectionSizePillText(bottom, box, { textBounds: [touchesEdge], zoom: 2, text })).toBe(bottom)
+})
+
+test('#3219 the chip height and baseline offset are CSS pixels at zoom 0.5 and 2', () => {
+  // At 2× the bottom-anchored chip is y=134..143 (not the unscaled 138..156).
+  // Text tucked just under 138 must still push the pill to the top edge.
+  const high = { x: 80, y: 133.5, width: 20, height: 4 }
+  expect(avoidSelectionSizePillText(bottom, box, { textBounds: [high], zoom: 2, text }).placement).toBe('top')
+  // At 0.5× the chip is y=146..182; text at 160..170 lies inside the real chip
+  // but outside an unscaled 138..156 quad.
+  const low = { x: 40, y: 160, width: 80, height: 10 }
+  expect(avoidSelectionSizePillText(bottom, box, { textBounds: [low], zoom: 0.5, text }).placement).toBe('top')
 })
 
 test('#3219 rotated defaults stay untouched when the default chip is clear', () => {
