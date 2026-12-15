@@ -1,4 +1,5 @@
 import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { AppSelect } from './AppSelect'
 import { DEFAULT_LAYERS_WIDTHS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
 
 import { useSketchAppearance } from './sketch-appearance'
@@ -168,32 +169,48 @@ export function InterfaceSettings() {
   const preferences = useInterfacePreferences(), text = interfaceText[preferences.locale]
   const persisted = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
   return <div className="interface-settings settings-card"><h3>{text.interface}</h3>
-    <label>{text.language}<select value={preferences.locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
+    <label>{text.language}
+      <AppSelect
+        value={preferences.locale}
+        ariaLabel={text.language}
+        triggerTestId="interface-language"
+        menuTestId="interface-language-menu"
+        options={[
+          { value: 'zh-CN', label: '简体中文' },
+          { value: 'en', label: 'English' },
+        ]}
+        onChange={value => interfacePreference.set({ locale: value === 'en' ? 'en' : 'zh-CN' })}
+      />
+    </label>
     <p className="settings-help">{text.languageHelp}</p>
     {(['sketchAppearance', ...(preferences.uiMode === 'sketch' ? ['sketchCanvas'] as const : [])] as const).map(setting => {
       const ui = setting === 'sketchAppearance', en = preferences.locale === 'en'
       const name = ui ? (en ? 'Appearance' : '外观') : (en ? 'Canvas' : '画布')
       return <label key={setting}>{name}
-        <select data-testid={setting} aria-label={name} value={preferences[setting]}
-          onChange={event => interfacePreference.set({ [setting]: event.target.value as SketchAppearance })}>
-          <option value="system">{ui ? (en ? 'System Default' : '系统默认') : (en ? 'Sketch Default' : 'Sketch 默认')}</option>
-          <option value="light">{en ? 'Light' : '浅色'}</option>
-          <option value="dark">{en ? 'Dark' : '深色'}</option>
-        </select>
+        <AppSelect<SketchAppearance>
+          value={preferences[setting]}
+          ariaLabel={name}
+          triggerTestId={setting}
+          menuTestId={`${setting}-menu`}
+          options={[
+            { value: 'system', label: ui ? (en ? 'System Default' : '系统默认') : (en ? 'Sketch Default' : 'Sketch 默认') },
+            { value: 'light', label: en ? 'Light' : '浅色' },
+            { value: 'dark', label: en ? 'Dark' : '深色' },
+          ]}
+          onChange={value => interfacePreference.set({ [setting]: value })}
+        />
       </label>
     })}
     <label>
       {preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
-      <select
-        data-testid="interface-scale-select"
-        aria-label={preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
+      <AppSelect
         value={String(preferences.interfaceScale ?? 1)}
-        onChange={event => interfacePreference.set({ interfaceScale: Number(event.target.value) })}
-      >
-        {[0.75, 0.9, 1, 1.1, 1.25, 1.5].map(scale => (
-          <option key={scale} value={String(scale)}>{Math.round(scale * 100)}%</option>
-        ))}
-      </select>
+        ariaLabel={preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
+        triggerTestId="interface-scale-select"
+        menuTestId="interface-scale-menu"
+        options={[0.75, 0.9, 1, 1.1, 1.25, 1.5].map(scale => ({ value: String(scale), label: `${Math.round(scale * 100)}%` }))}
+        onChange={value => interfacePreference.set({ interfaceScale: Number(value) })}
+      />
     </label>
     {preferences.uiMode === 'figma' && <p className="settings-help" data-testid="interface-scale-shortcuts">
       {(() => {

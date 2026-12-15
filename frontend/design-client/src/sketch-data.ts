@@ -144,7 +144,7 @@ const BUILTIN_TEAM_RECORDS: Record<string, string>[] = [
 const BUILTIN_DATASETS: SketchDataset[] = [
   {
     id: 'builtin-names',
-    name: '姓名 / Names',
+    name: '姓名',
     kind: 'text',
     builtin: true,
     items: [
@@ -154,7 +154,7 @@ const BUILTIN_DATASETS: SketchDataset[] = [
   },
   {
     id: 'builtin-roles',
-    name: '职位 / Roles',
+    name: '职位',
     kind: 'text',
     builtin: true,
     items: [
@@ -164,14 +164,14 @@ const BUILTIN_DATASETS: SketchDataset[] = [
   },
   {
     id: 'builtin-cities',
-    name: '城市 / Cities',
+    name: '城市',
     kind: 'text',
     builtin: true,
     items: ['上海 · 徐汇', '北京 · 朝阳', '深圳 · 南山', '杭州 · 西湖', '成都 · 高新', '东京 · 涩谷', 'San Francisco', 'London'],
   },
   {
     id: 'builtin-avatars',
-    name: '本地头像 / Local Avatars',
+    name: '本地头像',
     kind: 'images',
     builtin: true,
     items: BUILTIN_AVATARS,

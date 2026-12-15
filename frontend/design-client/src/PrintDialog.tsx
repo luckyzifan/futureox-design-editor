@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { commitExportEdits } from './export-ownership'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { AppSelect, type AppSelectOption } from './AppSelect'
 import {
   buildPrintableHtmlDocument,
   collectPrintableSheets,
@@ -324,6 +325,35 @@ export function PrintDialog({
     }
   }
 
+  const paperSizeOptions: AppSelectOption<PrintPaperPreset>[] = [
+    ...(Object.keys(PAPER_SIZES_MM) as Exclude<PrintPaperPreset, 'custom'>[]).map(key => ({
+      value: key as PrintPaperPreset,
+      label: PAPER_SIZES_MM[key].label,
+    })),
+    { value: 'custom', label: tx('自定义尺寸 (mm)', 'Custom size (mm)') },
+  ]
+  const orientationOptions: AppSelectOption<PrintOrientation>[] = [
+    { value: 'portrait', label: tx('纵向', 'Portrait') },
+    { value: 'landscape', label: tx('横向', 'Landscape') },
+  ]
+  const marginOptions: AppSelectOption<PrintMarginPreset>[] = [
+    { value: 'default', label: tx('默认 (10 mm)', 'Default (10 mm)') },
+    { value: 'minimum', label: tx('窄边距 (5 mm)', 'Minimum (5 mm)') },
+    { value: 'none', label: tx('无边距 (0 mm)', 'None (0 mm)') },
+    { value: 'custom', label: tx('自定义 (mm)', 'Custom (mm)') },
+  ]
+  const scaleOptions: AppSelectOption<PrintScaleMode>[] = [
+    { value: 'fit', label: tx('适应纸张', 'Fit to page') },
+    { value: 'actual', label: tx('实际大小 (100%)', 'Actual size (100%)') },
+    { value: 'custom', label: tx('自定义比例', 'Custom scale') },
+  ]
+  const scopeOptions: AppSelectOption<PrintScope>[] = [
+    { value: 'page-frames', label: tx('当前页面全部画板（分页）', 'All artboards on current page') },
+    { value: 'all-frames', label: tx('文档全部画板（分页）', 'All artboards in document') },
+    { value: 'current-page', label: tx('当前整页', 'Current page') },
+    { value: 'selection', label: tx('当前选区', 'Current selection'), disabled: !s.selection.length },
+  ]
+
   return (
     <div
       ref={backdrop}
@@ -364,31 +394,30 @@ export function PrintDialog({
           <fieldset className="dialog-card" disabled={busy}>
             <legend>{tx('纸张与方向', 'Paper & Orientation')}</legend>
             <div className="dialog-grid-2">
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('纸张尺寸', 'Paper size')}</span>
-                <select
-                  aria-label={tx('纸张尺寸', 'Paper size')}
+                <AppSelect
                   value={setup.paperSize}
-                  onChange={event => updateSetup({ paperSize: event.target.value as PrintPaperPreset })}
-                >
-                  {(Object.keys(PAPER_SIZES_MM) as Exclude<PrintPaperPreset, 'custom'>[]).map(key => (
-                    <option key={key} value={key}>{PAPER_SIZES_MM[key].label}</option>
-                  ))}
-                  <option value="custom">{tx('自定义尺寸 (mm)', 'Custom size (mm)')}</option>
-                </select>
-              </label>
+                  options={paperSizeOptions}
+                  onChange={paperSize => updateSetup({ paperSize })}
+                  ariaLabel={tx('纸张尺寸', 'Paper size')}
+                  triggerTestId="print-paper-size"
+                  menuTestId="print-paper-size-menu"
+                  minMenuWidth={200}
+                />
+              </div>
 
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('方向', 'Orientation')}</span>
-                <select
-                  aria-label={tx('纸张方向', 'Orientation')}
+                <AppSelect
                   value={setup.orientation}
-                  onChange={event => updateSetup({ orientation: event.target.value as PrintOrientation })}
-                >
-                  <option value="portrait">{tx('纵向', 'Portrait')}</option>
-                  <option value="landscape">{tx('横向', 'Landscape')}</option>
-                </select>
-              </label>
+                  options={orientationOptions}
+                  onChange={orientation => updateSetup({ orientation })}
+                  ariaLabel={tx('纸张方向', 'Orientation')}
+                  triggerTestId="print-orientation"
+                  menuTestId="print-orientation-menu"
+                />
+              </div>
             </div>
 
             {setup.paperSize === 'custom' && (
@@ -419,32 +448,29 @@ export function PrintDialog({
             )}
 
             <div className="dialog-grid-2" style={{ marginTop: 8 }}>
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('页边距', 'Margins')}</span>
-                <select
-                  aria-label={tx('页边距', 'Margins')}
+                <AppSelect
                   value={setup.marginPreset}
-                  onChange={event => updateSetup({ marginPreset: event.target.value as PrintMarginPreset })}
-                >
-                  <option value="default">{tx('默认 (10 mm)', 'Default (10 mm)')}</option>
-                  <option value="minimum">{tx('窄边距 (5 mm)', 'Minimum (5 mm)')}</option>
-                  <option value="none">{tx('无边距 (0 mm)', 'None (0 mm)')}</option>
-                  <option value="custom">{tx('自定义 (mm)', 'Custom (mm)')}</option>
-                </select>
-              </label>
+                  options={marginOptions}
+                  onChange={marginPreset => updateSetup({ marginPreset })}
+                  ariaLabel={tx('页边距', 'Margins')}
+                  triggerTestId="print-margins"
+                  menuTestId="print-margins-menu"
+                />
+              </div>
 
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('缩放', 'Scale')}</span>
-                <select
-                  aria-label={tx('打印缩放', 'Print scale')}
+                <AppSelect
                   value={setup.scaleMode}
-                  onChange={event => updateSetup({ scaleMode: event.target.value as PrintScaleMode })}
-                >
-                  <option value="fit">{tx('适应纸张', 'Fit to page')}</option>
-                  <option value="actual">{tx('实际大小 (100%)', 'Actual size (100%)')}</option>
-                  <option value="custom">{tx('自定义比例', 'Custom scale')}</option>
-                </select>
-              </label>
+                  options={scaleOptions}
+                  onChange={scaleMode => updateSetup({ scaleMode })}
+                  ariaLabel={tx('打印缩放', 'Print scale')}
+                  triggerTestId="print-scale"
+                  menuTestId="print-scale-menu"
+                />
+              </div>
             </div>
 
             {setup.scaleMode === 'custom' && (
@@ -507,23 +533,22 @@ export function PrintDialog({
             <fieldset className="dialog-card" disabled={busy}>
               <legend>{tx('打印范围与分页预览', 'Print Scope & Preview')}</legend>
               <div className="dialog-row" style={{ gap: 8, alignItems: 'flex-end' }}>
-                <label className="dialog-field" style={{ flex: 1 }}>
+                <div className="dialog-field" style={{ flex: 1 }}>
                   <span>{tx('打印内容', 'Content')}</span>
-                  <select
-                    aria-label={tx('打印范围', 'Print scope')}
+                  <AppSelect
                     value={scope}
-                    onChange={event => {
-                      setScope(event.target.value as PrintScope)
+                    options={scopeOptions}
+                    onChange={next => {
+                      setScope(next)
                       setPreviews([])
                       setStatus('')
                     }}
-                  >
-                    <option value="page-frames">{tx('当前页面全部画板（分页）', 'All artboards on current page')}</option>
-                    <option value="all-frames">{tx('文档全部画板（分页）', 'All artboards in document')}</option>
-                    <option value="current-page">{tx('当前整页', 'Current page')}</option>
-                    <option value="selection" disabled={!s.selection.length}>{tx('当前选区', 'Current selection')}</option>
-                  </select>
-                </label>
+                    ariaLabel={tx('打印范围', 'Print scope')}
+                    triggerTestId="print-scope"
+                    menuTestId="print-scope-menu"
+                    minMenuWidth={220}
+                  />
+                </div>
                 <button
                   type="button"
                   className="dialog-btn"
@@ -592,7 +617,7 @@ export function PrintDialog({
                             </span>
                           )}
                         </div>
-                        <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={plan.title}>
+                        <div style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.35 }} title={plan.title}>
                           {index + 1}. {plan.title}
                         </div>
                       </div>

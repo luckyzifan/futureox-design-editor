@@ -40,7 +40,10 @@ pub use pixel_simd::{
 pub use platform_shm::{host_perf_core_count, os_page_size};
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
-pub use sha256_hw::{digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported};
+pub use sha256_hw::{
+    digest32_to_hex, legacy_sha256_digest, legacy_sha256_hex, sha256_digest, sha256_hex,
+    sha256_hw_supported,
+};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,

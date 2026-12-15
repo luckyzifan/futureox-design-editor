@@ -48,7 +48,9 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
     name: 'design-system-audit',
     title: '设计系统一致性审查',
+    titleEn: 'Design system consistency audit',
     description: '审查当前页面或选中图层的颜色变量、字体层级、圆角与间距规范，定位硬编码样式并给出可执行替换建议。',
+    descriptionEn: 'Audit color variables, type hierarchy, corner radii, and spacing on the current page or selection, find hard-coded styles, and suggest actionable replacements.',
     builtin: true,
     body: `# Design System Audit
 
@@ -63,7 +65,9 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
     name: 'landing-page-craft',
     title: '高保真落地页设计搭建',
-    description: '从零创建结构完整、自动布局规范的现代产品落地页（导航栏、Hero、核心卖点、数据证明、CTA 与页脚），并在完成后截图自检。',
+    titleEn: 'High-fidelity landing page build',
+    description: '从零创建结构完整、自动布局规范的现代产品落地页（导航栏、首屏主视觉、核心卖点、数据证明、行动按钮与页脚），并在完成后截图自检。',
+    descriptionEn: 'Create a complete, auto-layout modern product landing page from scratch (navigation bar, Hero, key benefits, social proof, CTA, and footer), then check it with a screenshot.',
     builtin: true,
     body: `# Landing Page Craft
 
@@ -77,7 +81,9 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
     name: 'component-spec',
     title: '组件规范与状态矩阵',
-    description: '为选中组件或交互模块生成 Default / Hover / Active / Disabled 状态变体与尺寸规格标注。',
+    titleEn: 'Component spec and state matrix',
+    description: '为选中组件或交互模块生成默认 / 悬停 / 激活 / 禁用状态变体与尺寸规格标注。',
+    descriptionEn: 'Generate Default / Hover / Active / Disabled state variants and size spec annotations for the selected component or interactive module.',
     builtin: true,
     body: `# Component Spec & Variants
 
@@ -89,7 +95,9 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
     name: 'accessibility-contrast',
     title: '无障碍对比度与可读性检查',
+    titleEn: 'Accessibility contrast and readability audit',
     description: '检查选中区域或整页的 WCAG AA/AAA 对比度、最小字号、触控点击热区尺寸，并可一键修复。',
+    descriptionEn: 'Check WCAG AA/AAA contrast, minimum font size, and touch target sizes on the selection or full page, with one-click fixes.',
     builtin: true,
     body: `# Accessibility & Contrast Audit
 
@@ -101,7 +109,9 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   {
     name: 'figma-mcp-workflow',
     title: 'MCP 多步读改验工作流',
+    titleEn: 'MCP read-edit-verify workflow',
     description: '标准读-改-截图验证闭环：先读取真实画布与变量，再用批量操作原子写入，最后截图复核质量。',
+    descriptionEn: 'A standard read-edit-screenshot verification loop: read the real canvas and variables first, write atomically with batch operations, then verify the result with a screenshot.',
     builtin: true,
     body: `# Read → Edit → Verify MCP Workflow
 
@@ -139,8 +149,24 @@ export function parseSkillMarkdown(raw, fallbackName = '') {
   return { name: name || fallbackName, title: title || name || fallbackName, description, body }
 }
 
-export function createDesignSkillsHost({ skillsDir } = {}) {
+function resolveSkillsLocale(configured, requested) {
+  const raw = typeof configured === 'function' ? configured() : configured
+  const locale = raw !== undefined && raw !== null ? raw : requested
+  return locale === 'en' ? 'en' : 'zh-CN'
+}
+
+function presentBuiltinSkill(skill, locale) {
+  if (!skill.builtin || locale !== 'en') return skill
+  return {
+    ...skill,
+    title: skill.titleEn || skill.title,
+    description: skill.descriptionEn || skill.description,
+  }
+}
+
+export function createDesignSkillsHost({ skillsDir, locale } = {}) {
   const rootDir = () => typeof skillsDir === 'function' ? skillsDir() : skillsDir
+  const currentLocale = requested => resolveSkillsLocale(locale, requested)
   const stateFilePath = () => {
     const dir = rootDir()
     return dir ? path.join(dir, STATE_FILENAME) : ''
@@ -229,19 +255,23 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
   }
 
   return {
-    async list() {
+    async list(value) {
       try {
         const disabled = await loadDisabledSet()
         const list = await allSkills()
+        const shownLocale = currentLocale(value?.locale)
         return {
           status: 'ok',
-          skills: list.map(s => ({
-            name: s.name,
-            title: s.title,
-            description: s.description,
-            builtin: s.builtin,
-            enabled: !disabled.has(s.name),
-          })),
+          skills: list.map(s => {
+            const shown = presentBuiltinSkill(s, shownLocale)
+            return {
+              name: shown.name,
+              title: shown.title,
+              description: shown.description,
+              builtin: shown.builtin,
+              enabled: !disabled.has(shown.name),
+            }
+          }),
         }
       } catch (err) {
         return fail(err)
@@ -255,15 +285,16 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
         const list = await allSkills()
         const found = list.find(s => s.name === name)
         if (!found) return fail(new Error(`未找到技能：${name}`), 'SKILL_NOT_FOUND')
+        const shown = presentBuiltinSkill(found, currentLocale(value?.locale))
         return {
           status: 'ok',
           skill: {
-            name: found.name,
-            title: found.title,
-            description: found.description,
-            builtin: found.builtin,
-            enabled: !disabled.has(found.name),
-            body: found.body,
+            name: shown.name,
+            title: shown.title,
+            description: shown.description,
+            builtin: shown.builtin,
+            enabled: !disabled.has(shown.name),
+            body: shown.body,
           },
         }
       } catch (err) {

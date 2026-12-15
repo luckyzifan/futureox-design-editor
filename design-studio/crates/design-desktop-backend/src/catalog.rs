@@ -275,11 +275,17 @@ impl Catalog {
                 "Project name must contain 1–256 bytes",
             ));
         }
-        let id = hash(path_text.as_bytes());
-        let project = format!("project-{id}");
-        let directory = format!("directory-{id}");
         let timestamp = now();
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // Preserve IDs issued by earlier builds (including pre-fix x86 SHA-NI
+        // hashes) for an already registered path instead of conflicting on the
+        // unique path with a newly derived id. New paths use the canonical id.
+        let existing: Option<(String, String)> =
+            sqlx::query_as::<_, (String, String)>("SELECT id,project_id FROM directories WHERE path=?")
+                .bind(path_text)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM directories WHERE path<>?")
             .bind(path_text)
             .fetch_one(&mut *tx)
@@ -291,6 +297,13 @@ impl Catalog {
                 "Directory registration limit reached",
             ));
         }
+        let (directory, project) = match existing {
+            Some(ids) => ids,
+            None => {
+                let id = hash(path_text.as_bytes());
+                (format!("directory-{id}"), format!("project-{id}"))
+            }
+        };
         sqlx::query("INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at").bind(&project).bind(name).bind(timestamp).execute(&mut *tx).await.map_err(db)?;
         sqlx::query("INSERT INTO directories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at").bind(&directory).bind(&project).bind(path_text).bind(timestamp).execute(&mut *tx).await.map_err(db)?;
         if lineage(path)? != pins {
@@ -413,28 +426,26 @@ impl Catalog {
         }
         files.sort_by(|a, b| a["relativePath"].as_str().cmp(&b["relativePath"].as_str()));
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let recent =
-            sqlx::query("SELECT relative_path,last_opened_at FROM files WHERE directory_id=?")
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db)?
-                .into_iter()
-                .map(|r| {
-                    (
-                        r.get::<String, _>("relative_path"),
-                        r.get::<i64, _>("last_opened_at"),
-                    )
-                })
-                .collect::<HashMap<_, _>>();
+        let mut recent = HashMap::new();
+        let mut existing_ids = HashMap::new();
+        for row in sqlx::query("SELECT id,relative_path,last_opened_at FROM files WHERE directory_id=?")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            let relative: String = row.get("relative_path");
+            recent.insert(relative.clone(), row.get::<i64, _>("last_opened_at"));
+            existing_ids.insert(relative, row.get::<String, _>("id"));
+        }
         for f in &mut files {
-            f["lastOpenedAt"] = json!(
-                f["relativePath"]
-                    .as_str()
-                    .and_then(|key| recent.get(key))
-                    .copied()
-                    .unwrap_or(0)
-            );
+            let relative = f["relativePath"].as_str().unwrap_or_default().to_owned();
+            if let Some(existing) = existing_ids.get(&relative) {
+                // Keep IDs already issued for this directory/path so an
+                // upgrade does not churn previously returned catalog IDs.
+                f["id"] = json!(existing);
+            }
+            f["lastOpenedAt"] = json!(recent.get(&relative).copied().unwrap_or(0));
         }
         sqlx::query("DELETE FROM files WHERE directory_id=?")
             .bind(id)

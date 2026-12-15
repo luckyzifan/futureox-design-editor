@@ -919,8 +919,11 @@ fieldset.dialog-card > legend + * {
   cursor: not-allowed;
 }
 
-/* Progressive disclosure for technical/engineering notes */
+/* Progressive disclosure for technical/engineering notes. flex: none keeps
+   an open details block from being crushed to a sliver inside scrolling flex
+   dialog bodies (such as the Sketch export panel at its height limit). */
 .dialog-details {
+  flex: none;
   border: 1px solid var(--workspace-border, #e3e6ee);
   border-radius: 8px;
   background: var(--workspace-field, #f8f9fb);
@@ -1052,9 +1055,11 @@ fieldset.dialog-card > legend + * {
 }
 
 /* Let a long version description keep its final clock token together; if the
-   row is too narrow, its action buttons wrap to the next line instead (#3263). */
+   row is too narrow, its action buttons wrap to the next line instead (#3263).
+   The fixed flex basis keeps the wrap decision independent of the summary
+   length, so every version row keeps the same action line (#3319). */
 .local-file-row.history-version-entry { flex-wrap: wrap; gap: 6px; }
-.history-version-entry .history-version-main { flex: 1 1 auto; min-width: 180px; }
+.history-version-entry .history-version-main { flex: 1 1 180px; min-width: 180px; }
 .history-version-entry .history-version-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .history-version-entry .history-version-line {
   min-width: 0;

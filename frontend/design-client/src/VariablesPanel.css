@@ -17,6 +17,11 @@
 .variables-panel .variables-mode-settings small { flex-basis: 100%; color: var(--variables-muted); }
 .variables-panel .variables-add-mode input { max-width: 140px; margin: 0; }
 .variables-panel .variables-add-mode select { max-width: 150px; margin: 0; }
+/* Bindings use the in-app listbox (#3433); keep triggers inside the dialog row. */
+.variables-panel .variables-bindings .app-select { min-width: 0; max-width: 100%; }
+.variables-panel .variables-binding-controls .app-select { flex: 1 1 140px; }
+.variables-panel .variables-local-modes label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.variables-panel .variables-local-modes .app-select { min-width: 140px; }
 .variables-panel .variables-search input { flex: 1; min-width: 100px; max-width: none; margin-left: 0; }
 .variables-panel .variables-search span, .variables-panel small { color: var(--variables-muted); }
 .variables-panel .variables-table-scroll { overflow: auto; border: 1px solid var(--workspace-border, #ddd); border-radius: 6px; }

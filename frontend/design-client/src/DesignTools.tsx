@@ -1,4 +1,5 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
+import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, libraryPublishedLine, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
@@ -445,15 +446,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   )}
                   {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && <label className="labeled-select">
                     {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
-                    <select aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位'} data-testid="prototype-scroll-behavior" value={readPrototypeScrollBehavior(n)} disabled={n.locked}
-                      onChange={event => {
-                        const behavior = event.target.value as PrototypeScrollBehavior
+                    <MenuSelect<PrototypeScrollBehavior>
+                      label={locale === 'en' ? 'Scroll behavior' : '滚动定位'}
+                      testId="prototype-scroll-behavior"
+                      value={readPrototypeScrollBehavior(n)}
+                      disabled={n.locked}
+                      options={[
+                        { value: 'scroll', label: locale === 'en' ? 'Scroll with parent' : '随内容滚动' },
+                        { value: 'fixed', label: locale === 'en' ? 'Fixed' : '固定位置' },
+                        { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
+                      ]}
+                      onChange={behavior => {
                         editor.updateProperties([n.id], layer => { assignPrototypeScrollBehavior(layer, behavior) }, '设置滚动定位行为')
-                      }}>
-                      <option value="scroll">{locale === 'en' ? 'Scroll with parent' : '随内容滚动'}</option>
-                      <option value="fixed">{locale === 'en' ? 'Fixed' : '固定位置'}</option>
-                      <option value="sticky">{locale === 'en' ? 'Sticky' : '吸顶'}</option>
-                    </select>
+                      }}
+                    />
                   </label>}
                   <h3>{interactionsHeading(n.name, locale)}</h3>
                   <button

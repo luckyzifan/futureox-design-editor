@@ -378,7 +378,7 @@ test('AgentSettings Coding Plan preset prefills Anthropic wire and saves without
 
   expect((document.querySelector('input[aria-label="接口地址"]') as HTMLInputElement).value).toBe('https://open.bigmodel.cn/api/anthropic')
   expect((document.querySelector('input[aria-label="模型名"]') as HTMLInputElement).value).toBe('glm-5.3')
-  expect((document.querySelector('select[aria-label="上游协议"]') as HTMLSelectElement).value).toBe('anthropic')
+  expect(document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="上游协议"]')!.textContent).toContain('Anthropic Messages (/v1/messages)')
 
   const keyInput = document.querySelector('input[aria-label="密钥"]') as HTMLInputElement
   await act(async () => {

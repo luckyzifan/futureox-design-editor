@@ -1,0 +1,158 @@
+// Regression for #3409: Sketch compatibility export refuses a document whose embedded
+// fonts share one Sketch PostScript name. This is a genuine losslessness conflict; only
+// the failure presentation is localized. jsdom + mocked codec worker boundary; no Linux
+// Electron GUI result.
+// @ts-expect-error jsdom is a test-only runtime dependency.
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import type { Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import App from './App'
+import { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
+import { shortcutPreference } from './shortcut-preference'
+import * as localStore from './local-store'
+import * as startupPreview from './startup-preview'
+import { sketchExportFailureText, sketchFontConflict } from './sketch-export-failure-text'
+
+vi.mock('./kernel/Surface', async () => {
+  const { useLayoutEffect } = await import('react')
+  return { KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
+    useLayoutEffect(() => { props.onPresentation?.({ ...props, epoch: props.presentationEpoch!, pixelRatio: 1, managed: false }) }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
+    return <div data-testid="surface-boundary" />
+  } }
+})
+
+vi.mock('./import-file-worker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./import-file-worker')>()
+  return {
+    ...actual,
+    exportSketchInWorker: vi.fn(async () => {
+      throw new Error("unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name 'Poppins-Regular'")
+    }),
+  }
+})
+
+const ZH = '无法导出 Sketch：文档内嵌的两个字体共用 PostScript 名称「Poppins-Regular」，无法无损区分。请先统一或移除重复的内嵌字体后再导出。'
+const EN = 'Cannot export Sketch: two embedded fonts share the PostScript name “Poppins-Regular” and cannot be distinguished losslessly. Unify or remove the duplicate embedded font, then export again.'
+
+test('the kernel font-conflict refusal localizes with the font name and never leaks the raw phrase', () => {
+  const raw = [
+    "Error: unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name 'Poppins-Regular'",
+    'Error: unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular`',
+    'unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name "Poppins-Regular"',
+    'unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name Poppins-Regular',
+    new Error('unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular`'),
+  ]
+  for (const error of raw) {
+    expect(sketchFontConflict(error)).toBe('Poppins-Regular')
+    const zh = sketchExportFailureText(error, 'zh-CN')!
+    expect(zh).toBe(ZH)
+    expect(zh).toContain('Poppins-Regular')
+    expect(zh).toContain('PostScript')
+    expect(zh).not.toMatch(/Error:|unsupported lossless conversion|Conflicting embedded fonts/)
+    const en = sketchExportFailureText(error, 'en')!
+    expect(en).toBe(EN)
+    expect(en).toContain('Poppins-Regular')
+    expect(en).not.toMatch(/Error:|unsupported lossless conversion|Conflicting embedded fonts/)
+  }
+})
+
+test('unrelated Sketch export failures keep their existing handling', () => {
+  for (const error of [
+    'Error: Sketch export cannot preserve assigned component slots on instance `n1`; save the native FD document',
+    'unsupported lossless conversion: Sketch export cannot preserve editable 3D effects',
+    'unsupported lossless conversion: Sketch cannot preserve non-destructive repeated transforms on layer `Frame A`',
+    'Error: Large document operation is busy',
+    '操作失败，当前画布已保留：Error: 原生文件响应缺少设计内容',
+  ]) {
+    expect(sketchFontConflict(error)).toBeUndefined()
+    expect(sketchExportFailureText(error, 'zh-CN')).toBeUndefined()
+    expect(sketchExportFailureText(error, 'en')).toBeUndefined()
+  }
+})
+
+let dom: JSDOM, root: Root, editor: Editor | undefined, errors: unknown[][]
+
+beforeEach(async () => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage', 'getComputedStyle'])
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name as 'document'])
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('devicePixelRatio', 1)
+  vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  dom.window.HTMLElement.prototype.scrollTo = () => {}
+  Object.defineProperties(dom.window.HTMLElement.prototype, { clientWidth: { configurable: true, get: () => 1000 }, clientHeight: { configurable: true, get: () => 800 } })
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON() {} })
+  vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  vi.spyOn(localStore, 'localOpen').mockResolvedValue(null)
+  vi.spyOn(localStore, 'localList').mockResolvedValue([])
+  vi.spyOn(localStore.SaveCoordinator.prototype, 'save').mockResolvedValue()
+  vi.spyOn(localStore, 'localSelect').mockResolvedValue()
+  vi.spyOn(startupPreview, 'readStartupPreview').mockResolvedValue(undefined)
+  const set = Editor.prototype.set
+  editor = undefined
+  vi.spyOn(Editor.prototype, 'set').mockImplementation(function (this: Editor, patch) { editor ??= this; return set.call(this, patch) })
+  errors = []
+  vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args) })
+  interfacePreference.reset()
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+  shortcutPreference.set('figma-like')
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  const mount = document.createElement('div')
+  document.body.append(mount)
+  root = (await import('react-dom/client')).createRoot(mount)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  editor?.dispose()
+  interfacePreference.reset()
+  shortcutPreference.set('figma-like')
+  dom.window.close()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  expect(errors).toEqual([])
+})
+
+const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.includes(text))!
+
+async function render() {
+  await act(async () => { root.render(<App />); for (let i = 0; i < 40; i++) await Promise.resolve() })
+  expect(document.querySelector('[aria-label="本机设计首页"]')).not.toBeNull()
+  const resume = button('继续编辑')
+  expect(resume.disabled).toBe(false)
+  await act(async () => resume.click())
+  expect(document.querySelector('[aria-label="本机设计首页"]')).toBeNull()
+  expect(document.querySelector('[data-testid="canvas"]')).not.toBeNull()
+}
+
+async function exportSketchFromMenu(label: string, entry: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+  expect(trigger).not.toBeNull()
+  await act(async () => trigger!.click())
+  const item = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(value => value.textContent?.includes(entry))
+  expect(item).toBeTruthy()
+  expect(item!.disabled).toBe(false)
+  await act(async () => item!.click())
+}
+
+const footerText = () => document.querySelector('footer [role="status"]')?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+test('File menu Sketch export shows the localized font conflict and switches with the interface locale', async () => {
+  await render()
+  await exportSketchFromMenu('文件菜单', '导出 Sketch（兼容格式）')
+  await vi.waitFor(() => expect(footerText()).toContain('无法导出 Sketch'))
+  expect(footerText()).toBe(ZH)
+  expect(footerText()).not.toMatch(/Error:|unsupported lossless conversion|Conflicting embedded fonts/)
+
+  await act(async () => { interfacePreference.set({ locale: 'en' }) })
+  await exportSketchFromMenu('File menu', 'Export Sketch (compatibility)')
+  await vi.waitFor(() => expect(footerText()).toContain('Cannot export Sketch'))
+  expect(footerText()).toBe(EN)
+  expect(footerText()).not.toMatch(/Error:|unsupported lossless conversion|Conflicting embedded fonts/)
+})

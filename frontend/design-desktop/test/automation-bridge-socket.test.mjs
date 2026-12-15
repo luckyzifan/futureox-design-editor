@@ -252,3 +252,47 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
   assert.equal(recovered.structuredContent.result.pages[0].name, '画板')
   assert.deepEqual(forwarded, ['document.get', 'page.list'])
 })
+
+test('#2888 a host that blocks AF_UNIX rejects enabling local automation without creating a socket directory', { skip: process.platform === 'win32' }, async t => {
+  let directories = 0
+  const { bridge, dispatched } = await fixture(t, {
+    temporaryRoot: path.join(tmpdir(), 'blocked-af-unix-root-does-not-exist'),
+    probeUnixSockets: async () => { directories++; return { available: false, code: 'EPERM' } },
+  })
+  await assert.rejects(bridge.enable('read'), error => {
+    assert.equal(error.code, 'UNIX_SOCKET_UNAVAILABLE')
+    assert.match(error.message, /blocks Unix domain sockets \(AF_UNIX\)/)
+    return true
+  })
+  assert.equal(directories, 1)
+  assert.equal(bridge.active, null)
+  assert.equal(dispatched.length, 0)
+})
+
+test('narrowing write access revokes it immediately even when the next socket probe fails', { skip: process.platform === 'win32' }, async t => {
+  let available = true
+  const { bridge } = await fixture(t, { probeUnixSockets: async () => ({ available }) })
+  await bridge.enable('write')
+  assert.equal(bridge.active.scope, 'write')
+  available = false
+  const pending = bridge.enable('read')
+  const activeDuringProbe = bridge.active?.scope
+  await assert.rejects(pending, { code: 'UNIX_SOCKET_UNAVAILABLE' })
+  assert.equal(activeDuringProbe, undefined)
+  assert.equal(bridge.active, null)
+})
+
+test('closing while the socket probe is pending cannot reopen automation', { skip: process.platform === 'win32' }, async t => {
+  const entered = Promise.withResolvers()
+  const response = Promise.withResolvers()
+  const { bridge } = await fixture(t, { probeUnixSockets: () => {
+    entered.resolve()
+    return response.promise
+  } })
+  const pending = bridge.enable('write')
+  await entered.promise
+  await bridge.close()
+  response.resolve({ available: true })
+  await assert.rejects(pending, { code: 'STALE_SESSION' })
+  assert.equal(bridge.active, null)
+})

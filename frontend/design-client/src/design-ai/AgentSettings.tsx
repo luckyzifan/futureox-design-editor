@@ -43,7 +43,10 @@ import {
 } from './SettingsSections'
 import { DesignImageAssistant } from './DesignImageAssistant'
 import './design-agent.css'
+import { AppSelect } from '../AppSelect'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+import { platformModifierText } from '../interface-messages'
+import { shortcutPlatform } from '../shortcut-profiles'
 
 export type AgentSettingsSectionId =
   | 'models'
@@ -427,7 +430,9 @@ export function AgentSettings({
                     >
                       <span className="agent-saved-summary">
                         {provider.active ? tr('使用中 · ') : ''}
-                        {provider.name} · {provider.kind} · {provider.model}
+                        {provider.name}
+                        {provider.id === 'local' || provider.kind === 'local' ? '' : ` · ${provider.kind}`}
+                        {' · '}{provider.model}
                         {provider.coding_plan ? ' · Coding Plan' : ''}
                         {provider.key_count && provider.key_count > 1 ? ` · ${provider.key_count} Keys` : ''}
                         {provider.has_secret ? tr(' · 已保存密钥') : ''}
@@ -540,11 +545,19 @@ export function AgentSettings({
 
               <div className="agent-settings-grid">
                 <label>{tr('类型')}
-                  <select aria-label={tr('连接类型')} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-                    <option value="api">API</option>
-                    <option value="token_plan">Token plan / Coding Plan</option>
-                    <option value="ccswitch">CC Switch</option>
-                  </select>
+                  <AppSelect<'api' | 'token_plan' | 'ccswitch'>
+                    value={kind}
+                    ariaLabel={tr('连接类型')}
+                    triggerTestId="agent-kind"
+                    menuTestId="agent-kind-menu"
+                    minMenuWidth={200}
+                    options={[
+                      { value: 'api', label: 'API' },
+                      { value: 'token_plan', label: 'Token plan / Coding Plan' },
+                      { value: 'ccswitch', label: 'CC Switch' },
+                    ]}
+                    onChange={next => setKind(next)}
+                  />
                 </label>
                 <label>{tr('名称')}
                   <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
@@ -554,11 +567,15 @@ export function AgentSettings({
                     lists three ids. Both clipped mid-glyph when they owned
                     half of the ~120px column (#3029). */}
                 <label className="is-wide">{tr('上游协议')}
-                  <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
-                    {PROTOCOL_OPTIONS.map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                  <AppSelect<ProviderWire>
+                    value={wire}
+                    ariaLabel={tr('上游协议')}
+                    triggerTestId="agent-wire"
+                    menuTestId="agent-wire-menu"
+                    minMenuWidth={340}
+                    options={PROTOCOL_OPTIONS.map(opt => ({ value: opt.value, label: opt.label }))}
+                    onChange={next => setWire(next)}
+                  />
                 </label>
                 <label className="is-wide">{tr('模型')}
                   <input aria-label={tr('模型名')} placeholder={en ? 'e.g. glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5' : '如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5'} value={model} onChange={event => setModel(event.target.value)} />
@@ -567,7 +584,7 @@ export function AgentSettings({
                   <input aria-label={tr('接口地址')} placeholder={kind === 'ccswitch' ? 'http://127.0.0.1:15721/v1' : 'https://…/v1'} value={baseUrl} onChange={event => setBaseUrl(event.target.value)} />
                 </label>
                 <label className="is-wide">
-                  {kind === 'token_plan' ? 'Plan token / Coding Plan Key' : 'API key'}
+                  {tr(kind === 'token_plan' ? '套餐令牌 / Coding Plan 密钥' : 'API 密钥')}
                   <input
                     aria-label={tr('密钥')}
                     type="password"
@@ -603,17 +620,17 @@ export function AgentSettings({
               )}
 
               <details className="dialog-details" style={{ marginTop: 8 }}>
-                <summary>{en ? 'Advanced options (multi-key rotation / full URL)' : '高级选项（多 Key 自动轮询 / 完整 URL）'}</summary>
+                <summary>{tr('高级选项（多密钥自动轮询 / 完整 URL）')}</summary>
                 <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <label className="nomi-inline-check">
                     <input type="checkbox" checked={fullUrl} onChange={event => setFullUrl(event.target.checked)} />
                     <span>{en ? 'Full URL mode (send the endpoint verbatim without appending /chat/completions or /v1/messages)' : '完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）'}</span>
                   </label>
                   <label>
-                    {en ? 'Backup API key pool (one per line; silently rotates before first token on 401/402/403/429)' : '备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）'}
+                    {tr('备用 API 密钥池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）')}
                     <textarea
-                      aria-label={en ? 'Backup key pool' : '备用密钥池'}
-                      placeholder={en ? 'Optional: enter one backup key per line' : '可选：每行填一个备用 Key'}
+                      aria-label={tr('备用密钥池')}
+                      placeholder={tr('可选：每行填一个备用密钥')}
                       value={extraSecrets}
                       onChange={event => setExtraSecrets(event.target.value)}
                     />
@@ -633,7 +650,7 @@ export function AgentSettings({
               </div>
 
               {probeDetail && <p role="status" className="settings-help">{probeDetail}</p>}
-              <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。')}</p>
+              <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多密钥自动故障转移。')}</p>
             </div>
 
             {ccswitch && (
@@ -682,7 +699,7 @@ export function AgentSettings({
               ) : (
                 <p role="status" className="settings-help">{en ? 'Open these settings in the desktop app to connect the image service to the active canvas.' : '请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。'}</p>
               )}
-              <p className="settings-help">{en ? 'API keys remain only in desktop host settings and are never saved into documents; generated layers commit atomically with ⌘Z undo.' : '密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。'}</p>
+              <p className="settings-help">{platformModifierText(en ? 'API keys remain only in desktop host settings and are never saved into documents; generated layers commit atomically with ⌘Z undo.' : '密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。', shortcutPlatform())}</p>
             </div>
           </div>
         )}

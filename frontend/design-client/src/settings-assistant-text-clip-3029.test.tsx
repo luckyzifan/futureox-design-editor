@@ -175,11 +175,13 @@ test('#3029 the settings column gives every clipped control its full text width'
     .toBeLessThanOrEqual(geometry.cardWidth - 2 * 8 - 2 * 1)
 
   // The upstream protocol keeps the full option text, but it needs the whole
-  // card row so the native arrow cannot eat the last glyph.
-  const protocol = content.querySelector<HTMLSelectElement>('select[aria-label="上游协议"]')!
+  // card row so the in-app listbox trigger (and its chevron) cannot eat the
+  // last glyph (#3029, #3455).
+  const protocol = content.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="上游协议"]')!
+  expect(protocol).not.toBeNull()
   const protocolLabel = protocol.closest('label')!
   expect(protocolLabel.classList.contains('is-wide')).toBe(true)
-  const protocolValue = protocol.selectedOptions[0].textContent!
+  const protocolValue = protocol.querySelector('.app-select-label')!.textContent!
   expect(protocolValue).toBe('OpenAI Chat Completions (/chat/completions)')
   expect(textWidth(protocolValue, 12), 'protocol value')
     .toBeLessThanOrEqual(controlTextWidth(protocolLabel, geometry, 16))

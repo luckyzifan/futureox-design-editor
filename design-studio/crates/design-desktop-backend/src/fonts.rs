@@ -821,7 +821,9 @@ impl FontCatalog {
             MAX_FONT_BYTES
         };
         let bytes = storage::read_bounded(&grant.path, limit).map_err(|_| stale())?;
-        if hash(&bytes) != grant.digest {
+        // Cached grants written by pre-fix x86 SHA-NI builds carry the legacy
+        // digest; canonical matches are unchanged and tampered bytes fail both.
+        if !crate::hash_matches_or_legacy(&bytes, &grant.digest) {
             return Err(stale());
         }
         let bytes = if grant.collection {
@@ -1406,6 +1408,41 @@ mod tests {
         fs::write(&path, b"changed").unwrap();
         assert_eq!(
             catalog.read(&result.fonts[0].id).unwrap_err().code,
+            "FONT_CHANGED"
+        );
+    }
+    #[test]
+    fn legacy_x86_shani_cached_font_digest_reads_unchanged_bytes_and_rejects_changes() {
+        let f = Fixture::new();
+        let path = f.font();
+        let bytes = fs::read(&path).unwrap();
+        let legacy = crate::legacy_hash(&bytes);
+        assert_ne!(legacy, hash(&bytes));
+        let cache_path = f.0.join("font-catalog.json");
+        {
+            let catalog =
+                FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache_path.clone());
+            assert_eq!(catalog.list().unwrap().fonts.len(), 1);
+        }
+        let mut cache: FontCacheFile =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        assert_eq!(cache.entries.len(), 1);
+        cache.entries[0].1.digest = legacy;
+        fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+
+        let upgraded = FontCatalog::for_directories_with_cache(vec![f.0.clone()], cache_path);
+        let listed = upgraded.list().unwrap();
+        assert_eq!(listed.fonts.len(), 1);
+        let read = upgraded.read(&listed.fonts[0].id).unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(read.data)
+                .unwrap(),
+            bytes
+        );
+        fs::write(&path, b"changed").unwrap();
+        assert_eq!(
+            upgraded.read(&listed.fonts[0].id).unwrap_err().code,
             "FONT_CHANGED"
         );
     }

@@ -8,6 +8,7 @@ import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { importStep, type ImportOwner, type ImportRequest } from './import-ownership'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { bindLibraryActions, librarySource, registerLibrarySource, type LinkedAsset } from './sketch-library-links'
@@ -92,7 +93,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
     try {
       await run(request)
     } catch (cause) {
-      if (request.isLatest()) editor.notify(String(cause))
+      if (request.isLatest()) editor.notify(sketchExportFailureText(cause, locale) ?? String(cause))
     } finally {
       request.finish()
       lock.current = false
