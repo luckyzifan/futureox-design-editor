@@ -152,6 +152,20 @@ fn append_contours(g: &mut Network, paths: Vec<SimpleBezierPath>, closed: bool) 
         }
     }
 }
+
+fn append_open_fill_contours(fill: &mut Path, outline: &Path) {
+    // Sketch closes open operand contours for fill, but not for stroke.
+    for contour in outline
+        .commands
+        .chunk_by(|_, next| !matches!(next, Command::Move(_)))
+    {
+        if !matches!(contour.last(), Some(Command::Close)) {
+            fill.commands.extend_from_slice(contour);
+            fill.commands.push(Command::Close);
+        }
+    }
+}
+
 // Routing must use the same source-segment unit as `combine`, not serialized
 // commands: Move/Close are not edges, while arcs and smooth corners expand.
 // Avoid building a second full curve graph just to select the representation.
@@ -843,7 +857,7 @@ fn resolve_with_cache(
                     Ok((
                         if op.compound_rule().is_some() && n.boolean_operation.is_none() {
                             let mut closed_from_repeated = false;
-                            let fill = if let Some(network)=&n.network {
+                            let mut fill = if let Some(network)=&n.network {
                                 // Native contour traversal carries winding direction.
                                 // Planar face reconstruction can reverse the inner loop.
                                 let path = crate::vector_geometry::VectorGeometry::ordered_network(network, true)
@@ -876,6 +890,13 @@ fn resolve_with_cache(
                                     if open_edges > 8192 { return Err("Boolean open stroke segment budget exceeded".into()); }
                                 }
                             }
+                            // A repeated endpoint may already have supplied an explicit
+                            // fill above. Appending its stroke again cancels even-odd fill.
+                            if fill.commands.is_empty() && n.kind != "line"
+                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
+                            {
+                                append_open_fill_contours(&mut fill, &n.paths()?.1);
+                            }
                             fill
                         } else {
                             let (mut fill, stroke) = n.paths()?;
@@ -889,6 +910,11 @@ fn resolve_with_cache(
                                 if n.kind == "line" {
                                     fill = Path::default();
                                 }
+                            }
+                            if op == Operation::Union && fill.commands.is_empty() && n.kind != "line"
+                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
+                            {
+                                append_open_fill_contours(&mut fill, &stroke);
                             }
                             fill
                         },

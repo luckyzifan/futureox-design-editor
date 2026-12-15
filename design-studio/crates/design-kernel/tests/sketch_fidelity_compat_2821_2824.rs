@@ -1556,3 +1556,103 @@ fn issue_2824_modern_json_line_height_multiple_unsorted_runs_encoded_attrs_and_s
     assert_eq!(rt_ts.value["textCase"], json!("upper"));
     assert_eq!(rt_ts.value["verticalAlign"], json!("center"));
 }
+
+fn open_union_document(with_stroke: bool, operation: i64) -> Document {
+    open_union_fixture(with_stroke, operation, false, 1)
+}
+
+fn open_union_fixture(with_stroke: bool, operation: i64, repeated: bool, rule: i64) -> Document {
+    let open_triangle = |id: &str, x: f64| {
+        json!({
+            "_class": "shapePath", "do_objectID": id, "name": id, "isVisible": true,
+            "booleanOperation": operation,
+            "frame": {"_class": "rect", "x": x, "y": 0, "width": 50, "height": 100},
+            "isClosed": false,
+            "points": [
+                {"_class": "curvePoint", "point": "{0, 0}", "curveMode": 1},
+                {"_class": "curvePoint", "point": "{1, 0}", "curveMode": 1},
+                {"_class": "curvePoint", "point": "{0, 1}", "curveMode": 1}
+            ],
+            "style": {"fills": []}
+        })
+    };
+    let borders = if with_stroke {
+        json!([{
+            "_class": "border", "isEnabled": true, "thickness": 1, "position": 0,
+            "color": {"_class": "color", "red": 0, "green": 0, "blue": 0, "alpha": 1}
+        }])
+    } else {
+        json!([])
+    };
+    let mut group = json!({
+        "_class": "shapeGroup", "do_objectID": "union", "name": "open-union", "isVisible": true,
+        "booleanOperation": -1,
+        "frame": {"_class": "rect", "x": 0, "y": 0, "width": 100, "height": 100},
+        "layers": [open_triangle("left", 0.0), open_triangle("right", 50.0)],
+        "style": { "windingRule": rule,
+            "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0,
+                "color": {"_class": "color", "red": 0, "green": 0.2, "blue": 1, "alpha": 1}}],
+            "borders": borders
+        }
+    });
+    if repeated {
+        for child in group["layers"].as_array_mut().unwrap() {
+            let points = child["points"].as_array_mut().unwrap();
+            points.push(points[0].clone());
+        }
+    }
+    let board = json!({
+        "_class": "artboard", "do_objectID": "board", "name": "open-union", "isVisible": true,
+        "frame": {"_class": "rect", "x": 0, "y": 0, "width": 100, "height": 100},
+        "layers": [group],
+        "style": {"fills": [{"_class": "fill", "isEnabled": true, "fillType": 0,
+            "color": {"_class": "color", "red": 36.0 / 255.0, "green": 86.0 / 255.0, "blue": 230.0 / 255.0, "alpha": 1}}]}
+    });
+    import_sketch_report(&sketch_archive(default_doc(1), vec![board], &[]))
+        .unwrap()
+        .document
+}
+
+#[test]
+fn issue_2430_union_closes_open_shape_paths_for_fill() {
+    for operation in [-1, 0] {
+        let actual = render_rgba(&open_union_document(false, operation), 100, 100);
+        for (x, y) in [(25, 10), (75, 10)] {
+            assert_eq!(rgba_at(&actual, 100, x, y), [0, 51, 255, 255], "native open-union fill at ({x},{y})");
+        }
+        for (x, y) in [(25, 90), (75, 90)] {
+            assert_eq!(rgba_at(&actual, 100, x, y), [36, 86, 230, 255], "uncovered board at ({x},{y})");
+        }
+    }
+}
+
+#[test]
+fn union_open_strokes_remain_open_when_parent_has_stroke() {
+    for operation in [-1, 0] {
+        let mut doc = open_union_document(true, operation);
+        futureox_design_kernel::curve_boolean::resolve(&mut doc).unwrap();
+        let (fill, stroke) = doc.nodes["union"].paths().unwrap();
+        assert!(!fill.commands.is_empty(), "open operands must contribute fill");
+        assert!(stroke.commands.chunk_by(|_, next| !matches!(next, futureox_design_kernel::path::Command::Move(_)))
+            .any(|contour| !matches!(contour.last(), Some(futureox_design_kernel::path::Command::Close))));
+    }
+}
+
+#[test]
+fn open_union_fill_is_contributed_once_even_with_a_repeated_anchor() {
+    for operation in [-1, 0] {
+        for rule in [0, 1] {
+            for border in [false, true] {
+                for repeated in [false, true] {
+                    let d = open_union_fixture(border, operation, repeated, rule);
+                    let pixels = render_rgba(&d, 100, 100);
+                    for x in [25, 75] {
+                        assert_eq!(rgba_at(&pixels, 100, x, 10), [0, 51, 255, 255],
+                            "op={operation} rule={rule} stroke={border} repeated={repeated}");
+                        assert_eq!(rgba_at(&pixels, 100, x, 90), [36, 86, 230, 255]);
+                    }
+                }
+            }
+        }
+    }
+}
