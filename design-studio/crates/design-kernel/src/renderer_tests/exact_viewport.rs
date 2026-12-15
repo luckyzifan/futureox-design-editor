@@ -417,3 +417,315 @@ fn integer_pan_across_a_background_blur_matches_the_unretained_frame() {
         assert_eq!(assembled.rgba, expected, "tiled camera {x}");
     }
 }
+
+fn off_bucket(x: f64, y: f64, zoom: f64, width: u32, height: u32) -> RenderOptions {
+    RenderOptions {
+        view: View { x, y, zoom },
+        ..analytic(0., width, height)
+    }
+}
+
+#[test]
+fn stationary_off_bucket_camera_settles_into_the_exact_viewport_cache() {
+    use crate::tiled_renderer::UpdateStatus;
+
+    let mut engine = viewport_engine();
+    let mut oracle = viewport_engine();
+    let options = off_bucket(-4., -3., 1.25, 160, 112);
+    assert!(!engine.integer_bucket_residency(&options));
+    assert!(engine.off_bucket_analytic_exact_display(&options));
+    let expected = oracle.render_unretained(&options).unwrap();
+
+    let first = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(first.exact_viewport);
+    assert!(!first.exact_viewport_reused);
+    assert_eq!(first.status, UpdateStatus::Completed);
+    assert_eq!(first.rgba, expected);
+    assert_eq!(engine.exact_viewport_bytes(), 0, "the first miss must not copy a frame");
+    assert!(engine.exact_viewports.is_empty());
+
+    let second = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(!second.exact_viewport_reused, "the second miss is the admission render");
+    assert_eq!(second.status, UpdateStatus::Completed);
+    assert_eq!(second.rgba, expected);
+    assert_eq!(engine.exact_viewports.len(), 1);
+    assert_eq!(engine.exact_viewport_bytes(), expected.len());
+
+    for _ in 0..3 {
+        let cached = engine.render_tiled_frame(&options, None).unwrap();
+        assert!(cached.exact_viewport);
+        assert!(cached.exact_viewport_reused);
+        assert_eq!(cached.status, UpdateStatus::NoChange);
+        assert_eq!(cached.rgba, expected);
+        assert_eq!(engine.exact_viewport_bytes(), expected.len());
+        assert_eq!(engine.stats().allocated_layer_pixels, 0);
+    }
+}
+
+#[test]
+fn off_bucket_exact_viewport_key_tracks_camera_flags_and_edits() {
+    let mut engine = viewport_engine();
+    let mut oracle = viewport_engine();
+    let options = off_bucket(-4., -3., 1.25, 128, 96);
+    let expected = oracle.render_unretained(&options).unwrap();
+    for _ in 0..2 {
+        let _ = engine.render_tiled_frame(&options, None).unwrap();
+    }
+    assert!(engine.recall_exact_viewport(&options).is_some());
+
+    let mut nudged = options.clone();
+    nudged.view.zoom = f64::from_bits(options.view.zoom.to_bits() + 1);
+    let nudged_expected = oracle.render_unretained(&nudged).unwrap();
+    let frame = engine.render_tiled_frame(&nudged, None).unwrap();
+    assert!(!frame.exact_viewport_reused, "one ULP of zoom is a different camera");
+    assert_eq!(frame.rgba, nudged_expected);
+
+    let mut transparent = options.clone();
+    transparent.transparent = true;
+    let mut grid = options.clone();
+    grid.grid = true;
+    let mut figma = options.clone();
+    figma.raster_profile = crate::fidelity::RasterProfile::FigmaSubpixel;
+    for (label, alternate) in [
+        ("transparent", transparent),
+        ("grid", grid),
+        ("profile", figma),
+    ] {
+        let expected_alternate = oracle.render_unretained(&alternate).unwrap();
+        let frame = engine.render_tiled_frame(&alternate, None).unwrap();
+        assert!(!frame.exact_viewport_reused, "{label} must not reuse another key");
+        assert_eq!(frame.rgba, expected_alternate, "{label}");
+    }
+
+    let cached = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(cached.exact_viewport_reused, "the settled 1.25x camera is still cached");
+    assert_eq!(cached.rgba, expected);
+
+    let original = (*engine.source_doc.as_ref().unwrap().0).clone();
+    let mut edited = original.clone();
+    edited.nodes.get_mut("r").unwrap().fills[0].color = "#cc4422".into();
+    let patch = crate::editing::DocumentPatch::between(&original, &edited).unwrap();
+    engine.apply_document_patch(&patch).unwrap();
+    assert!(
+        engine.recall_exact_viewport(&options).is_none(),
+        "an edit invalidates the revision key"
+    );
+    let expected_edited = engine.render_unretained(&options).unwrap();
+    assert_ne!(expected_edited, expected);
+    for _ in 0..2 {
+        let after_edit = engine.render_tiled_frame(&options, None).unwrap();
+        assert!(!after_edit.exact_viewport_reused, "an edited document must re-rasterise");
+        assert_eq!(after_edit.rgba, expected_edited);
+    }
+    let after_edit = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(after_edit.exact_viewport_reused);
+    assert_eq!(after_edit.rgba, expected_edited);
+}
+
+#[test]
+fn continuous_off_bucket_camera_changes_never_write_exact_viewport_frames() {
+    use crate::tiled_renderer::UpdateStatus;
+
+    let mut engine = viewport_engine();
+    let mut oracle = viewport_engine();
+    for index in 0..12 {
+        let options = off_bucket(
+            -4. - index as f64 * 0.75,
+            -3. + index as f64 * 0.5,
+            1.25 + index as f64 * 0.011,
+            128,
+            96,
+        );
+        let expected = oracle.render_unretained(&options).unwrap();
+        let frame = engine.render_tiled_frame(&options, None).unwrap();
+        assert!(frame.exact_viewport);
+        assert!(!frame.exact_viewport_reused, "zoom camera {index}");
+        assert_eq!(frame.rgba, expected, "zoom camera {index}");
+        assert!(engine.exact_viewports.is_empty(), "zoom camera {index} stored a frame");
+        assert_eq!(engine.exact_viewport_bytes(), 0, "zoom camera {index} wrote frame bytes");
+        assert!(engine.pan_tiles.is_empty());
+        assert!(engine.settled_off_bucket_exact.is_some());
+    }
+
+    let base = off_bucket(-4., -3., 1.25, 128, 96);
+    for _ in 0..2 {
+        let _ = engine.render_tiled_frame(&base, None).unwrap();
+    }
+    let cached = engine.render_tiled_frame(&base, None).unwrap();
+    assert!(cached.exact_viewport_reused);
+    let cached_bytes = base.width as usize * base.height as usize * 4;
+    assert_eq!(engine.exact_viewport_bytes(), cached_bytes);
+
+    for step in 1..=6 {
+        let mut pan = base.clone();
+        pan.view.x = base.view.x + step as f64 * 3.;
+        let expected = oracle.render_unretained(&pan).unwrap();
+        let frame = engine.render_tiled_frame(&pan, None).unwrap();
+        assert!(!frame.exact_viewport_reused, "pan {step}");
+        assert_eq!(frame.rgba, expected, "pan {step}");
+        assert_eq!(engine.exact_viewport_bytes(), cached_bytes, "pan {step} copied a frame");
+        assert_eq!(engine.exact_viewports.len(), 1);
+        assert!(engine.pan_tiles.is_empty());
+    }
+
+    let mut last = base.clone();
+    last.view.x = base.view.x + 18.;
+    let admitted = engine.render_tiled_frame(&last, None).unwrap();
+    assert!(!admitted.exact_viewport_reused, "the second miss settles the camera");
+    assert_eq!(admitted.rgba, oracle.render_unretained(&last).unwrap());
+    let reused = engine.render_tiled_frame(&last, None).unwrap();
+    assert!(reused.exact_viewport_reused);
+    assert_eq!(reused.status, UpdateStatus::NoChange);
+}
+
+#[test]
+fn off_bucket_admission_keeps_the_existing_residency_gates() {
+    let mut engine = viewport_engine();
+    let options = off_bucket(-4., -3., 1.25, 128, 96);
+    assert!(engine.exact_viewport_residency(&options));
+    assert!(engine.off_bucket_analytic_exact_display(&options));
+
+    let mut wide = options.clone();
+    wide.width = 8193;
+    wide.height = 1;
+    assert!(!engine.exact_viewport_residency(&wide));
+    assert!(!engine.off_bucket_analytic_exact_display(&wide));
+
+    let mut many = options.clone();
+    many.width = 4096;
+    many.height = 2049;
+    assert_eq!(4096usize * 2049, 8_392_704);
+    assert!(!engine.exact_viewport_residency(&many));
+
+    let mut zero = options.clone();
+    zero.view.zoom = 0.;
+    let mut negative = options.clone();
+    negative.view.zoom = -1.25;
+    let mut nan = options.clone();
+    nan.view.x = f64::NAN;
+    let mut infinite = options.clone();
+    infinite.view.y = f64::INFINITY;
+    for (label, bad) in [
+        ("zero", zero),
+        ("negative", negative),
+        ("nan", nan),
+        ("infinite", infinite),
+    ] {
+        assert!(!engine.exact_viewport_residency(&bad), "{label} camera");
+    }
+
+    let mut checker = options.clone();
+    checker.checkerboard = true;
+    let mut preview = options.clone();
+    preview.pixel_preview = Some(1);
+    let mut effects = options.clone();
+    effects.interactive_effects = true;
+    let mut figma = options.clone();
+    figma.raster_profile = crate::fidelity::RasterProfile::FigmaSubpixel;
+    for (label, rejected) in [
+        ("checkerboard", checker),
+        ("pixel preview", preview),
+        ("interactive effects", effects),
+    ] {
+        assert!(!engine.exact_viewport_residency(&rejected), "{label}");
+    }
+    assert!(engine.exact_viewport_residency(&figma));
+    assert!(
+        !engine.off_bucket_analytic_exact_display(&figma),
+        "Figma subpixel stays on the byte path"
+    );
+
+    // A frame at the exact pixel ceiling is eligible without being rendered;
+    // an uncacheable repeated camera stays on the render-only exact path.
+    let mut ceiling = options.clone();
+    ceiling.width = 8192;
+    ceiling.height = 1024;
+    assert!(engine.off_bucket_analytic_exact_display(&ceiling));
+    let mut checkerboard = options.clone();
+    checkerboard.checkerboard = true;
+    let mut oracle = viewport_engine();
+    let expected = oracle.render_unretained(&checkerboard).unwrap();
+    for _ in 0..3 {
+        let frame = engine.render_tiled_frame(&checkerboard, None).unwrap();
+        assert!(frame.exact_viewport);
+        assert!(!frame.exact_viewport_reused);
+        assert_eq!(frame.rgba, expected);
+    }
+    assert!(engine.exact_viewports.is_empty());
+}
+
+#[test]
+fn off_bucket_admission_respects_the_exact_viewport_byte_budget() {
+    use crate::render_cancellation::with_probe;
+
+    let mut engine = viewport_engine();
+    let mut oracle = viewport_engine();
+    let large_camera = analytic(0., 8192, 1024);
+    engine
+        .remember_exact_viewport(&large_camera, &vec![42u8; EXACT_VIEWPORT_BYTES])
+        .unwrap();
+    assert_eq!(engine.exact_viewport_bytes(), EXACT_VIEWPORT_BYTES);
+
+    let options = off_bucket(-4., -3., 1.25, 64, 48);
+    let expected = oracle.render_unretained(&options).unwrap();
+    let first = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(!first.exact_viewport_reused);
+    assert_eq!(first.rgba, expected);
+    assert_eq!(engine.exact_viewport_bytes(), EXACT_VIEWPORT_BYTES);
+
+    // Under a cancellable probe, staging the new frame beside the live 32 MiB
+    // viewport must refuse to exceed the budget without changing quality.
+    let second = with_probe(|| false, || engine.render_tiled_frame(&options, None)).unwrap();
+    assert!(!second.exact_viewport_reused);
+    assert_eq!(second.rgba, expected);
+    assert_eq!(engine.exact_viewport_bytes(), EXACT_VIEWPORT_BYTES);
+    assert_eq!(engine.exact_viewports.len(), 1);
+    assert!(engine.recall_exact_viewport(&options).is_none());
+
+    // Two fresh misses are required again after the refused admission. The
+    // following non-cancellable admission evicts within the same budget.
+    let third = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(!third.exact_viewport_reused);
+    assert_eq!(engine.exact_viewport_bytes(), EXACT_VIEWPORT_BYTES);
+    let admitted = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(!admitted.exact_viewport_reused);
+    assert_eq!(admitted.rgba, expected);
+    assert_eq!(engine.exact_viewports.len(), 1);
+    assert_eq!(engine.exact_viewport_bytes(), expected.len());
+    assert!(engine.exact_viewport_bytes() <= EXACT_VIEWPORT_BYTES);
+
+    let reused = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(reused.exact_viewport_reused);
+    assert_eq!(reused.rgba, expected);
+}
+
+#[test]
+fn toggling_image_mips_clears_exact_and_pan_viewport_caches() {
+    let mut engine = viewport_engine();
+    let options = off_bucket(-4., -3., 1.25, 64, 48);
+    for _ in 0..2 {
+        let _ = engine.render_tiled_frame(&options, None).unwrap();
+    }
+    assert_eq!(engine.exact_viewports.len(), 1);
+    let pixels = vec![9u8; options.width as usize * options.height as usize * 4];
+    engine.remember_pan_tile(&options, &pixels, "exact");
+    assert_eq!(engine.pan_tiles.len(), 1);
+
+    engine.set_image_mips(true);
+    assert!(engine.exact_viewports.is_empty());
+    assert!(engine.pan_tiles.is_empty());
+    assert!(engine.settled_off_bucket_exact.is_none());
+    let after = engine.render_tiled_frame(&options, None).unwrap();
+    assert!(after.exact_viewport);
+    assert!(!after.exact_viewport_reused);
+    assert_eq!(engine.exact_viewport_bytes(), 0);
+
+    for _ in 0..2 {
+        let _ = engine.render_tiled_frame(&options, None).unwrap();
+    }
+    assert_eq!(engine.exact_viewports.len(), 1);
+    engine.set_image_mips(false);
+    assert!(engine.exact_viewports.is_empty());
+    assert!(engine.pan_tiles.is_empty());
+    assert!(engine.settled_off_bucket_exact.is_none());
+}
