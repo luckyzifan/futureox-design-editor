@@ -19,6 +19,22 @@ export type AppSelectOption<T extends string = string> = {
 
 type Placement = { left: number; top: number; width: number; maxHeight: number }
 
+/**
+ * Visible rect of the nearest scrolling ancestor (settings content, modal body,
+ * dialog body). The menu stays inside it and flips above near the lower edge,
+ * so it never overlays a dialog footer such as the 完成 button (#3459, #3460).
+ */
+function scrollBounds(start: HTMLElement): { top: number; bottom: number } | null {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null
+  for (let node = start.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const overflowY = window.getComputedStyle(node).overflowY
+    if (overflowY !== 'auto' && overflowY !== 'scroll') continue
+    const rect = node.getBoundingClientRect()
+    if (rect.height > 0) return { top: rect.top, bottom: rect.bottom }
+  }
+  return null
+}
+
 function containsTarget(element: HTMLElement | null, target: EventTarget | null): boolean {
   if (!element || !target) return false
   return typeof Node !== 'undefined' && target instanceof Node ? element.contains(target) : false
@@ -105,12 +121,16 @@ export function AppSelect<T extends string>({
       Math.max(box && box.width > 0 ? box.width : rect.width, minMenuWidth),
       Math.max(120, viewW - margin * 2),
     )
+    const bounds = scrollBounds(button)
+    const boundTop = Math.max(margin, bounds ? bounds.top : 0)
+    const boundBottom = Math.min(viewH - margin, bounds ? bounds.bottom : viewH)
     const wanted = options.length * 30 + 10
-    const belowRoom = viewH - rect.bottom - margin - 4
-    const aboveRoom = rect.top - margin - 4
-    const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), viewH - margin * 2))
+    const belowRoom = boundBottom - rect.bottom - 4
+    const aboveRoom = rect.top - boundTop - 4
+    const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
     const opensBelow = belowRoom >= Math.min(wanted, maxHeight) || belowRoom >= aboveRoom
-    const top = Math.round(Math.max(margin, opensBelow ? rect.bottom + 4 : rect.top - maxHeight - 4))
+    const wantedTop = opensBelow ? rect.bottom + 4 : rect.top - maxHeight - 4
+    const top = Math.round(Math.min(Math.max(wantedTop, boundTop), Math.max(boundTop, boundBottom - maxHeight)))
     const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
     const next = { left, top, width: Math.round(width), maxHeight: Math.round(maxHeight) }
     setPlacement(previous => (

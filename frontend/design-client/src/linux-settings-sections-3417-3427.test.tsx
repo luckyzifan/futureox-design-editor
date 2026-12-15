@@ -90,8 +90,13 @@ test('#3417 zh routing and privacy names have no English Auto Fallback or Mask s
   expect(text).not.toContain('(Mask)')
   expect(text).not.toContain('(Warn)')
   expect(text).not.toContain('(Block)')
-  const actionSelect = [...mount!.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === 'mask'))!
-  expect([...actionSelect.options].map(option => option.textContent)).toEqual(['脱敏替换', '仅记录告警', '阻止外发'])
+  const actionTrigger = mount!.querySelector<HTMLButtonElement>('button[aria-label="API 密钥处理方式"]')!
+  expect(actionTrigger.textContent).toContain('脱敏替换')
+  await act(async () => { actionTrigger.click() })
+  const actionListbox = document.querySelector<HTMLElement>('[role="listbox"][aria-label="API 密钥处理方式"]')!
+  expect([...actionListbox.querySelectorAll('[role="option"]')].map(option => option.textContent?.trim())).toEqual(['脱敏替换', '仅记录告警', '阻止外发'])
+  await act(async () => { actionTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('[role="listbox"]')).toBeNull()
   expect(translateAgent('自动故障转移', 'en')).toBe('Automatic failover')
   expect(translateAgent('脱敏替换', 'en')).toBe('Mask')
   expect(translateAgent('仅记录告警', 'en')).toBe('Warn only')

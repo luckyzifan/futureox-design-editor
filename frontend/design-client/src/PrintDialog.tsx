@@ -617,7 +617,7 @@ export function PrintDialog({
                             </span>
                           )}
                         </div>
-                        <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={plan.title}>
+                        <div style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.35 }} title={plan.title}>
                           {index + 1}. {plan.title}
                         </div>
                       </div>
