@@ -1,7 +1,7 @@
 import './fixtures/pinned-document-allowance.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, documentChildEnvironment, macosAvailableMemoryBytes, sampleMacosAvailableMemory } from '../src/document-capacity.mjs'
+import { useFileBackedSource, selectDocumentMemoryBytes, DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, documentChildEnvironment, macosAvailableMemoryBytes, sampleMacosAvailableMemory } from '../src/document-capacity.mjs'
 import { documentFromString } from '../src/security.mjs'
 import { documentFrames, documentWrites, DocumentFrameAssembler, DOCUMENT_CHUNK_BYTES } from '../src/document-transport.mjs'
 const MIB=1024*1024
@@ -122,4 +122,15 @@ test('jsonStringBytes handles 4096*k high surrogate pairs without 32-bit shift w
   const request = { id: 1, lane: 'canvas', method: 'load_document', args: [largeDoc] }
   const expectedWire = Buffer.byteLength(JSON.stringify(request), 'utf8')
   assert.equal(assertDocumentSerialization(request, expectedWire + 1024), expectedWire)
+})
+
+test('Sketch routes increasing input sizes to disk instead of refusing the file (#2900, #2904)', () => {
+  const mib = 1024 ** 2
+  assert.equal(useFileBackedSource('.sketch', 5 * mib, 512 * mib), false)
+  for (const bytes of [118272240, 119392711, 239179555, 9 * 1024 ** 3, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(useFileBackedSource('.sketch', bytes, 512 * mib), true)
+  }
+  assert.equal(useFileBackedSource('.json', 512 * mib, 512 * mib), false)
+  assert.equal(useFileBackedSource('.json', 513 * mib, 512 * mib), true)
+  assert.equal(useFileBackedSource('.fd', 513 * mib, 512 * mib), false)
 })

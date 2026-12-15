@@ -61,7 +61,7 @@ import {
 } from './security.mjs'
 import { Sidecar } from './sidecar.mjs'
 import { createWorkspaceSqliteCodec, SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
-import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization, windowsDocumentChildEnvironment } from './document-capacity.mjs'
+import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization, windowsDocumentChildEnvironment, useFileBackedSource } from './document-capacity.mjs'
 import {
   FD_EXPORT_BYTE_LIMIT,
   exportDialogName,
@@ -548,7 +548,6 @@ const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
 const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
 const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
-const LARGE_DOCUMENT_BYTES = DOCUMENT_BYTE_LIMIT
 const PERMANENT_PENDING_ERROR_CODES = new Set([
   'NOT_FOUND',
   'INVALID_PATH',
@@ -1914,7 +1913,7 @@ async function readNativeImport(selected) {
   if (info.isSymbolicLink() || !info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
   }
-  if ((extension === '.json' || extension === '.sketch') && info.size > LARGE_DOCUMENT_BYTES) {
+  if (useFileBackedSource(extension, info.size)) {
     const opened = await largeDocuments.open(undefined, verified)
     if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened }
     return opened

@@ -86,6 +86,17 @@ export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocument
 // Matches kernel REPRESENTATION_RESERVE and document-capacity.ts.
 export const DOCUMENT_REPRESENTATION_RESERVE = 8
 export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / DOCUMENT_REPRESENTATION_RESERVE)
+
+// Decide how to open, never whether to open. The normal import worker needs
+// both sides of the byte transfer and can retain base64 media in the mapped
+// document and the editing snapshot. Use the disk-backed source route before
+// a single JS string becomes the bottleneck. No document can raise the budget.
+export function useFileBackedSource(extension, size, allowance = DOCUMENT_BYTE_LIMIT) {
+  if (extension === '.json') return size > allowance
+  if (extension !== '.sketch') return false
+  return size * 2 + Math.ceil(size / 3) * 8 > allowance
+}
+
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
 // Strip dynamic-loader, Node runtime injection, and Electron host variables
 // before spawning native child processes.
