@@ -63,3 +63,36 @@ test('native session bridge fences ownership and confirms discard after a lost r
   assert.equal(calls.filter(c => c.method.endsWith('rename')).length, 1, 'never replay ambiguous writes')
   await assert.rejects(host.rename({ owner: opened.owner, expectedRevision: 1, layerId: 'P', name: 'Late' }))
 })
+
+test('#3305 rename admits exactly 200 UTF-16 units and rejects 201 or controls before native I/O', async () => {
+  const window = { isDestroyed: () => false }, calls = []
+  const native = {
+    owner: { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: 'd', session_epoch: 1 },
+    active: true, revision: 0, savedRevision: 0, saveUncertain: false, undoCount: 0, redoCount: 0,
+    layers: [{ id: 'P', name: 'Page', pageId: 'P', depth: 0 }], layersTruncated: false,
+    dirty: false, persistence: 'memory-only-unsaved',
+  }
+  let revision = 0, currentOwner
+  const host = new SketchSessionHost(async (method, p) => {
+    calls.push(method)
+    if (method === 'sketch.session.open') {
+      currentOwner = { ...native.owner, document_id: p.documentId, session_epoch: p.sessionEpoch }
+      return { ...native, owner: currentOwner }
+    }
+    if (method === 'sketch.session.rename') return { ...native, owner: currentOwner, revision: ++revision, dirty: true, undoCount: revision }
+    assert.fail(method)
+  }, { showOpenDialog: async () => ({ canceled: false, filePaths: ['/tmp/native.sketch'] }) }, () => window)
+  const opened = await host.open()
+  for (const [index, name] of ['A'.repeat(200), '😀'.repeat(100)].entries()) {
+    const result = await host.rename({ owner: opened.owner, expectedRevision: index, layerId: 'P', name })
+    assert.equal(result.status, 'ok')
+    assert.equal(result.layers[0].name, 'Page')
+  }
+  for (const name of ['A'.repeat(201), '😀'.repeat(100) + 'Z', 'bad\nname']) {
+    await assert.rejects(
+      host.rename({ owner: opened.owner, expectedRevision: 2, layerId: 'P', name }),
+      /200 UTF-16 code units and no control characters/,
+    )
+  }
+  assert.equal(calls.filter(method => method === 'sketch.session.rename').length, 2)
+})

@@ -122,8 +122,9 @@ export class SketchSessionHost {
   }) }
   async rename(value) { return this.#exclusive(async () => {
     const active = this.#check(value, ['owner', 'expectedRevision', 'layerId', 'name'])
-    if (typeof value.layerId !== 'string' || !value.layerId || value.layerId.length > 128 || typeof value.name !== 'string' || new TextEncoder().encode(value.name).length > 4096)
-      throw new Error('Invalid Sketch rename')
+    if (typeof value.layerId !== 'string' || !value.layerId || value.layerId.length > 128 ||
+        typeof value.name !== 'string' || value.name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(value.name))
+      throw new Error('Invalid Sketch rename: use at most 200 UTF-16 code units and no control characters')
     const result = await this.request('sketch.session.rename', { ...value, requestId: randomUUID() })
     active.status = admit(result, active.status.owner)
     return { status: 'ok', ...active.status }

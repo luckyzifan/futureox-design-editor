@@ -1,5 +1,6 @@
 // @ts-expect-error jsdom is a test-only dependency
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -131,6 +132,17 @@ test('exportDesignCode emits modern Flexbox and CSS Grid Auto Layout semantics w
   const preview = sandboxedCodePreview(out)
   expect(preview).toContain('<style>')
   expect(preview).toContain("default-src 'none'")
+})
+
+test('#3302 #3303 HTML handoff notices keep CJK words on one line when possible', () => {
+  const figmaCss = readFileSync(new URL('./figma-editor-workspace.css', import.meta.url), 'utf8')
+  const modalCss = readFileSync(new URL('./modal-system.css', import.meta.url), 'utf8')
+  expect(figmaCss).toMatch(/\.editor-shell\[data-ui-mode="figma"\] \.node-export-status\s*\{[^}]*word-break:\s*keep-all;[^}]*overflow-wrap:\s*anywhere;/)
+  expect(modalCss).toMatch(/\.html-preview-note\s*\{[^}]*word-break:\s*keep-all;[^}]*overflow-wrap:\s*anywhere;/)
+  const nodePanel = readFileSync(new URL('./NodeExportPanel.tsx', import.meta.url), 'utf8')
+  expect(nodePanel).toContain('<p role="status" className="node-export-status">')
+  const exportPanel = readFileSync(new URL('./ExportPanel.tsx', import.meta.url), 'utf8')
+  expect(exportPanel).toContain('className="dialog-status-note html-preview-note"')
 })
 
 test('DevInspector exposes HTML/SCSS/CSS tabs, HTML copy, and sandboxed live preview', async () => {

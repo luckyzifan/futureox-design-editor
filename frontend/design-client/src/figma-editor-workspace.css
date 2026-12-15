@@ -2068,6 +2068,10 @@
   flex: 1;
   min-height: 0;
 }
+.editor-shell[data-ui-mode="figma"] .node-export-status {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
 
 /* Figma UI3 Dark Mode Appearance (#2117) */
 :root[data-figma-appearance="dark"] {

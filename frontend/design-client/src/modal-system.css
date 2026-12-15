@@ -1073,6 +1073,10 @@ fieldset.dialog-card > legend + * {
   line-height: 1.45;
 }
 
+.html-preview-note {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
 .dialog-status-note {
   margin: 0;
   font-size: 11px;

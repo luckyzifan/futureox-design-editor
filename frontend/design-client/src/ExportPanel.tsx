@@ -1449,7 +1449,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 {htmlPreview ? tx('收起 HTML 预览', 'Hide HTML preview') : tx('预览 HTML', 'Preview HTML')}
               </button>
             </div>
-            <p className="dialog-status-note" style={{ marginTop: 6 }}>
+            <p className="dialog-status-note html-preview-note" style={{ marginTop: 6 }}>
               {locale === 'en' ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
             </p>
             {htmlPreview && (
