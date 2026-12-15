@@ -1,8 +1,14 @@
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeShortcutRoute, sketchPixelPreviewShortcut } from '../src/keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, nativeSettingsAccelerator, nativeShortcutRoute, sketchPixelPreviewShortcut } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
+test('only the mapped Figma keyboard layouts cross the desktop IPC boundary', () => {
+  for (const id of ['us-qwerty', 'de-qwertz', 'uk-qwerty']) assert.equal(isMappedFigmaKeyboardLayout(id), true)
+  for (const id of ['fr-azerty', 'ko-korean', 'es-spanish', 'uk', '', undefined, null]) assert.equal(isMappedFigmaKeyboardLayout(id), false)
+  assert.equal(nativeSettingsAccelerator('figma', 'uk-qwerty'), 'CmdOrCtrl+,')
+  assert.equal(nativeSettingsAccelerator('figma', 'de-qwertz'), undefined)
+})
 test('macOS selection chords stay with the current renderer even when the native menu is stale', () => {
   const chords = [
     input('A', { code: 'KeyA', shift: true, meta: true }),

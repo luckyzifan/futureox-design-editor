@@ -392,6 +392,22 @@ test('German Figma chrome uses period or circumflex and leaves the hash pixel-gr
   expect(editor!.canUndo).toBe(false)
 })
 
+test('U.K. Figma chrome names and honors the section sign from the layout table', async () => {
+  await render()
+  await act(async () => { interfacePreference.set({ figmaKeyboardLayout: 'uk-qwerty' }); canvas().focus() })
+  const before = editor!.authoredDocument
+  const hidden = () => shell().classList.contains('chrome-hidden')
+  const collapse = () => document.querySelector<HTMLButtonElement>('.ui-collapse-toggle')!
+  expect(collapse().title).toContain('§')
+  expect(collapse().title).not.toContain('⌘\\')
+  await press(canvas(), '§', { code: 'Backquote' })
+  expect(hidden()).toBe(true)
+  await press(canvas(), '§', { code: 'Backquote' })
+  expect(hidden()).toBe(false)
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
+})
+
 test('Design B selects the code tool, Draw B keeps the brush, and text fields keep the key', async () => {
   replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
   await render()
@@ -507,4 +523,23 @@ test('Sketch workspace toggles Components view on Ctrl+2 and returns to Canvas o
   expect(toggle().getAttribute('title')).toBe('Show canvas · Ctrl+1')
   await press(document.activeElement ?? document.body, '1', { code: 'Digit1', ctrlKey: true })
   expect(toggle().getAttribute('aria-pressed')).toBe('false')
+})
+
+test('Sketch workspace with explicit Figma shortcut profile keeps Ctrl+Cmd+X pixel snapping on macOS (#3054)', async () => {
+  await render()
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch', figmaKeyboardLayout: 'us-qwerty' })
+    shortcutPreference.set('figma-like')
+    editor!.set({ snapPixels: true })
+    canvas().focus()
+  })
+  const before = editor!.authoredDocument
+  const toggledOff = await press(canvas(), 'x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(toggledOff.defaultPrevented).toBe(true)
+  expect(editor!.state.snapPixels).toBe(false)
+  const toggledOn = await press(canvas(), 'x', { code: 'KeyX', ctrlKey: true, metaKey: true })
+  expect(toggledOn.defaultPrevented).toBe(true)
+  expect(editor!.state.snapPixels).toBe(true)
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
 })

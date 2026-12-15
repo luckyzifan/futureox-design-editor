@@ -2993,6 +2993,14 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
 
   await act(async () => tab('布局').click())
   const select = dock()!.querySelector<HTMLSelectElement>('.shortcut-reference-content select')!
+  const options = [...select.querySelectorAll<HTMLOptionElement>('option')]
+  expect(options).toHaveLength(15)
+  expect(options.filter(option => !option.disabled).map(option => option.value))
+    .toEqual(['de-qwertz', 'uk-qwerty', 'us-qwerty'])
+  expect(options.find(option => option.value === 'fr-azerty')?.textContent).toContain('暂不支持')
+  expect(dock()!.querySelector('.shortcut-reference-layout-note')?.textContent).toContain('尚未映射')
+  await act(async () => { select.value = 'fr-azerty'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
   await act(async () => { select.value = 'de-qwertz'; select.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
   await act(async () => tab('编辑与选区').click())
