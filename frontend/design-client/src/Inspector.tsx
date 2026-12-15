@@ -7,7 +7,7 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal } from 'lucide-react'
+import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { SketchStyleSections } from './SketchStyleSections'
@@ -147,7 +147,7 @@ function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot)
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -158,6 +158,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenDocumentColors?: () => void
   onOpenDocumentFonts?: () => void
   onPreviewSketchStart?: (id: string) => void
+  onOpenPageVariables?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
@@ -235,6 +236,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const PageColorRow = sketchColor ? 'div' : 'label'
     const page = s.doc.pages.find(p => p.id === s.page)!
     const canvasColor = sketchColor ? sketchPageColor(s.doc, page) : undefined
+    // Figma UI3 shows one Variables block on the page inspector that carries the
+    // page-level mode pickers; Sketch keeps its existing read-only mode list.
+    const collections = Object.entries(s.doc.designSystem?.collections || {})
+    const variableModeFields = collections.map(([collectionId, collection]) => {
+      const currentMode = page.variableModes?.[collectionId]
+      return (
+        <label key={collectionId} className="labeled-select">
+          <span>{collection.name}</span>
+          <select
+            aria-label={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
+            value={currentMode ? `mode:${currentMode}` : 'inherit'}
+            onChange={event => {
+              const mode = event.currentTarget.value === 'inherit' ? undefined : event.currentTarget.value.slice(5)
+              editor.change('设置页面变量模式', draft => setPageVariableMode(draft, s.page, collectionId, mode))
+            }}
+          >
+            <option value="inherit">{locale === 'en' ? 'Auto' : '自动（跟随文档）'}</option>
+            {collection.modes.map(mode => (
+              <option key={mode} value={`mode:${mode}`}>{mode}</option>
+            ))}
+          </select>
+        </label>
+      )
+    })
     const viewOptions = <>
       <label className="check-row">
         <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
@@ -295,30 +320,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </button>
           </h3>
         </section>}
-        {Object.keys(s.doc.designSystem?.collections || {}).length > 0 && (
+        {(sketchStyles || !onOpenPageVariables) && collections.length > 0 && (
           <section data-property-section="page-variable-modes" className="page-variable-modes">
             <h3>{locale === 'en' ? 'Variable modes' : '页面变量模式'}</h3>
-            {Object.entries(s.doc.designSystem!.collections).map(([collectionId, collection]) => {
-              const currentMode = page.variableModes?.[collectionId]
-              return (
-                <label key={collectionId} className="labeled-select">
-                  <span>{collection.name}</span>
-                  <select
-                    aria-label={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
-                    value={currentMode ? `mode:${currentMode}` : 'inherit'}
-                    onChange={event => {
-                      const mode = event.currentTarget.value === 'inherit' ? undefined : event.currentTarget.value.slice(5)
-                      editor.change('设置页面变量模式', draft => setPageVariableMode(draft, s.page, collectionId, mode))
-                    }}
-                  >
-                    <option value="inherit">{locale === 'en' ? 'Auto' : '自动（跟随文档）'}</option>
-                    {collection.modes.map(mode => (
-                      <option key={mode} value={`mode:${mode}`}>{mode}</option>
-                    ))}
-                  </select>
-                </label>
-              )
-            })}
+            {variableModeFields}
+          </section>
+        )}
+        {!sketchStyles && onOpenPageVariables && (
+          <section data-property-section="variables" className="page-variables"
+            data-variable-collections={collections.length}>
+            <h3>{locale === 'en' ? 'Local variables' : '本地变量'}
+              <button type="button" aria-label={locale === 'en' ? 'Open local variables' : '打开本地变量'}
+                aria-haspopup="dialog"
+                title={locale === 'en' ? 'Open local variables' : '打开本地变量'}
+                disabled={s.busy || editor.interactionActive} onClick={onOpenPageVariables}>
+                <Variable size={15} aria-hidden="true" />
+              </button>
+            </h3>
+            {collections.length > 0
+              ? <div className="page-variable-fields">{variableModeFields}</div>
+              : <p className="page-variables-empty">{locale === 'en' ? 'No variables yet' : '暂无本地变量'}</p>}
           </section>
         )}
         {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}

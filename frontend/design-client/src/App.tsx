@@ -1026,6 +1026,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setVariableWorkspace(null)
     variablesTrigger.current?.focus({ preventScroll: true })
   }, [])
+  // Shared by the Figma rail icon and the page inspector Local variables
+  // button so both entry points open the one VariablesWorkspace surface.
+  const openVariablesWorkspace = useCallback(() => {
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    setShowCommands(false)
+    setShowToolPanel(false)
+    setVariableWorkspace('floating')
+  }, [editor])
   useEffect(() => {
     if (!variablesExpanded) return
     // Undo can disable its focused button. Escape still belongs to the
@@ -2856,6 +2864,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
               onOpenDocumentFonts={sketchDocumentInspector ? handleOpenDocumentFonts : undefined}
+              onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? openVariablesWorkspace : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
               onRelaunchPlugin={handleRelaunchPlugin} />
@@ -3626,11 +3635,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             variablesOpen={variablesVisible} variablesTrigger={variablesTrigger} onVariables={() => {
               if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
               if (variablesVisible) returnFromVariables()
-              else {
-                setShowCommands(false)
-                setShowToolPanel(false)
-                setVariableWorkspace('floating')
-              }
+              else openVariablesWorkspace()
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
           resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)}
