@@ -1707,7 +1707,13 @@ export class Editor {
     // State subscribers may synchronously load another session. Preserve the
     // committed edit's identity without changing notification/audit ordering.
     const editIdentity = { documentId: finalDocument.id, session: owner.session, revision: finalRevision }
-    const notificationFailure = this.publishCommittedState({ doc: finalDocument, version: finalRevision, message: owner.history.label })
+    // Closing the picker without an edit still settles the lease, but must not
+    // announce a fill/stroke change that never happened (#3408).
+    const notificationFailure = this.publishCommittedState({
+      doc: finalDocument,
+      version: finalRevision,
+      ...(changed ? { message: owner.history.label } : {}),
+    })
     if (operation !== null) this.operationDiagnostics.finish(operation, changed ? 'committed' : 'unchanged',
       owner.session, owner.revision + Number(changed), finalDocument, owner.history.page)
     if (changed) this.publishEdit('edit', owner.history.label, 'user', editIdentity)

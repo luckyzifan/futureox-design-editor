@@ -1740,9 +1740,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           }, '修改噪点模式')
                         }}
                       >
-                        <option value="monotone">{locale === 'en' ? 'Mono' : '单色 (Mono)'}</option>
-                        <option value="duotone">{locale === 'en' ? 'Duo' : '双色 (Duo)'}</option>
-                        <option value="multitone">{locale === 'en' ? 'Multi' : '多色 (Multi)'}</option>
+                        <option value="monotone">{locale === 'en' ? 'Mono' : '单色'}</option>
+                        <option value="duotone">{locale === 'en' ? 'Duo' : '双色'}</option>
+                        <option value="multitone">{locale === 'en' ? 'Multi' : '多色'}</option>
                       </select>
                     </label>
                     <div className="field-grid effect-fields">
@@ -1884,7 +1884,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </button>}
               {fx.texture && (
                 <>
-                  <label>{tr("纹理样式")}<select aria-label={tr("纹理样式")} value={fx.texture.noise ?? 'figma'} onChange={event => {
+                  <label className="labeled-select">
+                    <span>{tr("纹理样式")}</span>
+                    <select aria-label={tr("纹理样式")} value={fx.texture.noise ?? 'figma'} onChange={event => {
                       const noise = event.target.value as 'figma' | 'gabor' | 'perlin'
                       update(n => { const t = n.effects[i]?.texture; if (t) t.noise = noise })
                     }}>
@@ -1893,7 +1895,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       <option value="perlin">Perlin</option>
                     </select>
                   </label>
-                  <div className="field-grid">
+                  <div className="field-grid effect-fields">
                     {([0, 1] as const).map((axis) => (
                       <UnitNumberField historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'} unit="length" diagnosticFamily={2} unitScale={axis === 0 ? units.x : units.y}
                         key={axis}
@@ -1911,7 +1913,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       />
                     ))}
                   </div>
-                  <label>
+                  <label className="check-row">
                     <input
                       type="checkbox"
                       checked={fx.texture.clipToShape}
@@ -1922,7 +1924,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           if (t) t.clipToShape = checked
                         })
                       }}
-                    />{tr("裁剪到形状")}</label>
+                    />{tr("裁剪到形状")}
+                  </label>
                 </>
               )}
               {['shadow', 'inner-shadow'].includes(fx.kind) && (

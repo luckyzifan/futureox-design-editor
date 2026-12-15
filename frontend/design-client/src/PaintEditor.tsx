@@ -28,6 +28,7 @@ import {
   updateImageAdjustField,
 } from './image-editing'
 import { NumberField } from './fields'
+import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
 import { setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
@@ -242,12 +243,24 @@ export function PaintEditor({
       }
     }
   }
+  const paintKindOptions: MenuSelectOption[] = [
+    { value: 'solid', label: tr("纯色") },
+    { value: 'linear', label: tr("线性渐变") },
+    { value: 'radial', label: tr("径向渐变") },
+    { value: 'angular', label: tr("角度渐变") },
+    { value: 'diamond', label: tr("菱形渐变") },
+    { value: 'mesh', label: tr("网格渐变") },
+    { value: 'image', label: tr("图片") },
+    { value: 'pattern', label: tr("图案") },
+    ...(chooseVideo || p.video ? [{ value: 'video', label: tr('视频'), disabled: !chooseVideo }] : []),
+    { value: 'noise-image', label: tr("噪声图片预设") },
+  ]
   const paintOptions = <div className="field-grid">
-        <label className="labeled-select">{tr("填充类型")}<select
-          aria-label={tr("填充类型")}
+        <label className="labeled-select">{tr("填充类型")}<MenuSelect
+          label={tr("填充类型")}
           value={p.video ? 'video' : p.kind}
-          onChange={event => {
-            const kind = event.target.value
+          options={paintKindOptions}
+          onChange={kind => {
             if (kind === 'video') chooseVideo?.()
             else if (kind === 'noise-image') {
               onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
@@ -255,18 +268,7 @@ export function PaintEditor({
               onChange(preparePaintForKind(p, kind as Paint['kind']))
             }
           }}
-        >
-          <option value="solid">{tr("纯色")}</option>
-          <option value="linear">{tr("线性渐变")}</option>
-          <option value="radial">{tr("径向渐变")}</option>
-          <option value="angular">{tr("角度渐变")}</option>
-          <option value="diamond">{tr("菱形渐变")}</option>
-          <option value="mesh">{tr("网格渐变")}</option>
-          <option value="image">{tr("图片")}</option>
-          <option value="pattern">{tr("图案")}</option>
-          {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
-          <option value="noise-image">{tr("噪声图片预设")}</option>
-        </select></label>
+        /></label>
         {target ? null : <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent"
           label={tr("不透明度 %")}
           value={p.opacity * 100}

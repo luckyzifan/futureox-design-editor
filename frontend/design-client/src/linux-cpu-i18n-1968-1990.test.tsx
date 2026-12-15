@@ -229,9 +229,12 @@ test('#1990 English fill type menu and mesh gradient editor have no Chinese ç½‘æ
       </PendingEditContext.Provider>,
     )
   })
-  const fillTypeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Fill type"]')
-  expect(fillTypeSelect).not.toBeNull()
-  const fillOptions = [...fillTypeSelect!.options].map(option => option.textContent ?? '')
+  const fillTypeTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"]')
+  expect(fillTypeTrigger).not.toBeNull()
+  await act(async () => { fillTypeTrigger!.click() })
+  const fillMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Fill type"]')
+  expect(fillMenu).not.toBeNull()
+  const fillOptions = [...fillMenu!.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent ?? '')
   expect(fillOptions).toContain('Mesh gradient')
   for (const optionText of fillOptions) expect(optionText).not.toMatch(han)
 
