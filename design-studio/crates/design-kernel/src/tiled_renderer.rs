@@ -390,10 +390,10 @@ fn blit_snapped(spans: &[SnappedSpan<'_>], width: i64, height: i64) -> Vec<u8> {
 fn fill_snapped(spans: &[SnappedSpan<'_>], width: i64, height: i64) -> Vec<u8> {
     let row_bytes = (width * 4) as usize;
     let side = TILE_SIZE as usize;
+    let mut output = vec![0u8; row_bytes * height as usize];
     if spans.is_empty() {
-        return vec![0u8; row_bytes * height as usize];
+        return output;
     }
-    let mut output: Vec<u8> = Vec::with_capacity(row_bytes * height as usize);
     // Rows covered by the same set of spans share one ordered layout, so the
     // sort runs once per band instead of once per row.
     let mut cuts: Vec<i64> = Vec::with_capacity(spans.len() * 2 + 2);
@@ -420,24 +420,17 @@ fn fill_snapped(spans: &[SnappedSpan<'_>], width: i64, height: i64) -> Vec<u8> {
                 .map(|(index, _)| index),
         );
         if band.is_empty() {
-            output.resize(output.len() + row_bytes * (end - start) as usize, 0);
             continue;
         }
         band.sort_unstable_by_key(|index| spans[*index].x0);
         for row in start..end {
-            let mut cursor = 0i64;
+            let row_offset = row as usize * row_bytes;
             for &index in &band {
                 let span = &spans[index];
-                if span.x0 > cursor {
-                    output.resize(output.len() + ((span.x0 - cursor) * 4) as usize, 0);
-                }
                 let src = ((row - span.dy) as usize * side + (span.x0 - span.dx) as usize) * 4;
                 let len = ((span.x1 - span.x0) * 4) as usize;
-                output.extend_from_slice(&span.bytes[src..src + len]);
-                cursor = span.x1;
-            }
-            if cursor < width {
-                output.resize(output.len() + ((width - cursor) * 4) as usize, 0);
+                let dst = row_offset + (span.x0 * 4) as usize;
+                output[dst..dst + len].copy_from_slice(&span.bytes[src..src + len]);
             }
         }
     }
