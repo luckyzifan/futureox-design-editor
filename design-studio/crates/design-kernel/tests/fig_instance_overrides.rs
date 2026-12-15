@@ -1019,9 +1019,10 @@ fn fig_percent_opacity_is_normalized_only_during_import() {
     assert!((resolved.nodes["fig-1-8"].width - 50.).abs() < 1e-9);
     assert!((resolved.nodes["fig-1-8"].opacity - 0.5).abs() < 1e-9);
     assert!((resolved.nodes["fig-1-13"].opacity - 0.5).abs() < 1e-9);
-    // Native FIG opacity bindings use percentages, including values below 1.
-    assert_eq!(system.variables["fig-9-6"].values["Light"], json!(0.0025));
-    assert!((resolved.nodes["fig-1-9"].opacity - 0.0025).abs() < 1e-9);
+    // A FIG opacity variable above 1 is a percentage, but a 0–1 value is
+    // already an opacity and stays as authored (0.25 is 25% opacity).
+    assert_eq!(system.variables["fig-9-6"].values["Light"], json!(0.25));
+    assert!((resolved.nodes["fig-1-9"].opacity - 0.25).abs() < 1e-9);
     assert!((resolved.nodes["fig-1-10"].opacity - 0.5).abs() < 1e-9);
     assert!(
         (resolved.nodes["fig-1-11"]

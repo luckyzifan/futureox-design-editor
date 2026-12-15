@@ -235,6 +235,37 @@ fn arc_ring_renders_and_ellipse_corner_radius_fails_closed() {
 }
 
 #[test]
+fn fig_ellipse_corner_radius_keeps_imported_arc_rings_valid() {
+    // A FIG ELLIPSE carries a scalar cornerRadius beside arcData. Both
+    // importers route that scalar into `radii` for every kind and assign
+    // `corner_radius` only for STAR/REGULAR_POLYGON, so rejecting the
+    // authored ellipse fillet field does not reject imported arc rings.
+    let tree = json!({"nodeChanges": [
+        {"guid": {"sessionID": 1, "localID": 1}, "type": "DOCUMENT", "name": "Import"},
+        {"guid": {"sessionID": 1, "localID": 2}, "type": "CANVAS", "name": "Page",
+            "parentIndex": {"guid": {"sessionID": 1, "localID": 1}, "position": "a"}},
+        {"guid": {"sessionID": 1, "localID": 3}, "type": "ELLIPSE", "name": "Imported ring",
+            "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "a"},
+            "size": {"x": 80, "y": 64}, "cornerRadius": 6,
+            "arcData": {"startingAngle": 0, "endingAngle": PI, "innerRadius": 0.5}}
+    ]});
+    let doc = futureox_design_kernel::fig::document_from_canvas(&tree, Default::default(), vec![])
+        .unwrap();
+    doc.validate().unwrap();
+    let node = doc.nodes.values().find(|n| n.name == "Imported ring").unwrap();
+    assert_eq!(node.arc.unwrap().sweep_angle, PI);
+    assert_eq!(node.corner_radius, 0.);
+    assert_eq!(node.radii, [6.; 4]);
+    // FIG export keeps the arc and the rejected fillet field stays absent.
+    let bytes = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let reopened = futureox_design_kernel::fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let node = reopened.nodes.values().find(|n| n.name == "Imported ring").unwrap();
+    assert!(node.arc.is_some());
+    assert_eq!(node.corner_radius, 0.);
+}
+
+#[test]
 fn animation_preserves_arc_parameters_at_endpoints_and_interpolates_without_frame_drift() {
     use futureox_design_kernel::animation::{
         self, Clip, Easing, Keyframe, Pose, Repeat, Sample, Track,
