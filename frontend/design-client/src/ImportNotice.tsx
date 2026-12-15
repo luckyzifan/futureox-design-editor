@@ -72,6 +72,7 @@ const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'PDF 中部分可见批注未完整转换': 'Some visible PDF annotations were not converted completely.',
   'SVG textPath 引用包含多段路径，已仅沿首段连续路径排布文字': 'SVG textPath target contains multiple subpaths; text was placed along the first continuous subpath.',
   'SVG pattern 平铺数量超出上限，已跳过该图案填充': 'SVG pattern tile count exceeded the limit; the pattern fill was skipped.',
+  'SVG 图片 preserveAspectRatio 锚点超出可编辑精度范围，已按居中导入': 'SVG image preserveAspectRatio alignment exceeded editable precision and was imported centered.',
 }
 
 const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpExecArray) => string }> = [
