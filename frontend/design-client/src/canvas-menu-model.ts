@@ -323,6 +323,8 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'send-backward': ['向后移动', 'Move Backward'],
   'copy-properties': ['拷贝属性', 'Copy Properties'],
   'copy-as-svg': ['拷贝 SVG 代码', 'Copy SVG Code'],
+  'copy-as-html': ['拷贝为 HTML', 'Copy as HTML'],
+  'copy-as-png': ['拷贝为 PNG', 'Copy as PNG'],
   'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'paste-properties-with-corners': ['粘贴样式及圆角', 'Paste Style with Corners'],
