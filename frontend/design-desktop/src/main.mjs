@@ -2331,8 +2331,8 @@ register('export-drag-start', async value => {
   let staged
   let icon
   try {
-    staged = await stageDragExportFiles(app.getPath('temp'), params.files)
     icon = buildDragExportIcon(params.iconPng, nativeImage)
+    staged = await stageDragExportFiles(app.getPath('temp'), params.files)
   } catch (error) {
     if (error?.code === 'EXPORT_SAVE_REJECTED') {
       return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }

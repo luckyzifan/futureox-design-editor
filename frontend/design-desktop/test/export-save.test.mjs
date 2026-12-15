@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
   buildDragExportIcon,
   commitFolderExport,
+  DEFAULT_MAX_DRAG_EXPORT_BATCHES,
+  DRAG_EXPORT_BATCH_PREFIX,
+  DRAG_EXPORT_DIR_NAME,
   inspectFolderExportTargets,
+  isManagedDragExportBatchName,
   normalizeSingleExportChoice,
   publishSingleExportFile,
   sanitizeDefaultExportName,
@@ -143,6 +147,173 @@ test('#3145 drag-out export validates filenames, stages PNG/PDF atomically, call
     assert.equal(dragPayload.file, staged.paths[0])
     assert.deepEqual(dragPayload.files, staged.paths)
     assert.equal(dragPayload.icon, icon)
+    assert.equal(path.basename(staged.batchDir).startsWith(DRAG_EXPORT_BATCH_PREFIX), true)
+    assert.equal(isManagedDragExportBatchName(path.basename(staged.batchDir)), true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#3145 stageDragExportFiles only prunes managed batch directories and preserves unrelated siblings after 8+ consecutive batches', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-drag-prune-')))
+  const dragRoot = path.join(dir, DRAG_EXPORT_DIR_NAME)
+  const outsideTarget = path.join(dir, 'outside-target')
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
+  try {
+    await mkdir(dragRoot, { recursive: true })
+    await mkdir(outsideTarget, { recursive: true })
+    await writeFile(path.join(outsideTarget, 'secret.txt'), 'do-not-touch')
+
+    // Unrelated directories/files/symlinks inside the staging root, including names
+    // that sort lexicographically before managed batch directories or share the prefix.
+    const unrelatedDir = path.join(dragRoot, '000000000000000-unrelated-dir')
+    const userDir = path.join(dragRoot, 'keep-user-dir')
+    const customPrefixDir = path.join(dragRoot, `${DRAG_EXPORT_BATCH_PREFIX}custom`)
+    const siblingFile = path.join(dragRoot, '000-sibling-file.txt')
+    const managedNameFile = path.join(
+      dragRoot,
+      `${DRAG_EXPORT_BATCH_PREFIX}000000000000001-00000000-00000000-0000-0000-0000-000000000000`,
+    )
+    const managedNameSymlink = path.join(
+      dragRoot,
+      `${DRAG_EXPORT_BATCH_PREFIX}000000000000002-00000000-00000000-0000-0000-0000-000000000000`,
+    )
+    await mkdir(unrelatedDir)
+    await writeFile(path.join(unrelatedDir, 'keep.txt'), 'unrelated-ok')
+    await mkdir(userDir)
+    await writeFile(path.join(userDir, 'notes.txt'), 'user-ok')
+    await mkdir(customPrefixDir)
+    await writeFile(path.join(customPrefixDir, 'custom.txt'), 'custom-ok')
+    await writeFile(siblingFile, 'file-ok')
+    await writeFile(managedNameFile, 'not-a-directory')
+    await symlink(outsideTarget, managedNameSymlink)
+
+    const batches = []
+    for (let i = 0; i < DEFAULT_MAX_DRAG_EXPORT_BATCHES; i += 1) {
+      const payload = Buffer.concat([pngBytes, Buffer.from([i])])
+      batches.push(await stageDragExportFiles(dir, [{ filename: `batch-${i}.png`, bytes: payload }]))
+    }
+
+    const afterEightEntries = await readdir(dragRoot, { withFileTypes: true })
+    const afterEightManaged = afterEightEntries
+      .filter(entry => entry.isDirectory() && isManagedDragExportBatchName(entry.name))
+      .map(entry => entry.name)
+      .sort()
+    assert.equal(afterEightManaged.length, DEFAULT_MAX_DRAG_EXPORT_BATCHES)
+    assert.deepEqual(afterEightManaged, batches.map(batch => path.basename(batch.batchDir)))
+    assert.equal(await readFile(path.join(unrelatedDir, 'keep.txt'), 'utf8'), 'unrelated-ok')
+    assert.equal(await readFile(path.join(userDir, 'notes.txt'), 'utf8'), 'user-ok')
+    assert.equal(await readFile(path.join(customPrefixDir, 'custom.txt'), 'utf8'), 'custom-ok')
+    assert.equal(await readFile(siblingFile, 'utf8'), 'file-ok')
+    assert.equal(await readFile(managedNameFile, 'utf8'), 'not-a-directory')
+    assert.equal((await lstat(managedNameSymlink)).isSymbolicLink(), true)
+    assert.equal(await readFile(path.join(outsideTarget, 'secret.txt'), 'utf8'), 'do-not-touch')
+
+    // Stage 2 more batches so retention pruning actively evicts only the oldest 2 managed batches.
+    for (let i = DEFAULT_MAX_DRAG_EXPORT_BATCHES; i < DEFAULT_MAX_DRAG_EXPORT_BATCHES + 2; i += 1) {
+      const payload = Buffer.concat([pngBytes, Buffer.from([i])])
+      batches.push(await stageDragExportFiles(dir, [{ filename: `batch-${i}.png`, bytes: payload }]))
+    }
+
+    const afterTenEntries = await readdir(dragRoot, { withFileTypes: true })
+    const afterTenManaged = afterTenEntries
+      .filter(entry => entry.isDirectory() && isManagedDragExportBatchName(entry.name))
+      .map(entry => entry.name)
+      .sort()
+    assert.equal(afterTenManaged.length, DEFAULT_MAX_DRAG_EXPORT_BATCHES)
+    assert.deepEqual(
+      afterTenManaged,
+      batches.slice(2).map(batch => path.basename(batch.batchDir)),
+    )
+    assert.equal(await readFile(path.join(unrelatedDir, 'keep.txt'), 'utf8'), 'unrelated-ok')
+    assert.equal(await readFile(path.join(userDir, 'notes.txt'), 'utf8'), 'user-ok')
+    assert.equal(await readFile(path.join(customPrefixDir, 'custom.txt'), 'utf8'), 'custom-ok')
+    assert.equal(await readFile(siblingFile, 'utf8'), 'file-ok')
+    assert.equal(await readFile(managedNameFile, 'utf8'), 'not-a-directory')
+    assert.equal((await lstat(managedNameSymlink)).isSymbolicLink(), true)
+    assert.equal(await readFile(path.join(outsideTarget, 'secret.txt'), 'utf8'), 'do-not-touch')
+
+    for (const invalidLimit of [0, -1, Number.NaN, 1.5]) {
+      await assert.rejects(
+        () => stageDragExportFiles(dir, [{ filename: 'bad.png', bytes: pngBytes }], invalidLimit),
+        error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'limit',
+      )
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#3145 stageDragExportFiles serializes 12 concurrent staging requests within the 8-batch retention cap', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-drag-concurrent-')))
+  const dragRoot = path.join(dir, DRAG_EXPORT_DIR_NAME)
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
+  try {
+    await mkdir(dragRoot, { recursive: true })
+    const unrelatedDir = path.join(dragRoot, '000-keep-concurrent')
+    const siblingFile = path.join(dragRoot, 'sibling.txt')
+    await mkdir(unrelatedDir)
+    await writeFile(path.join(unrelatedDir, 'sentinel.txt'), 'intact')
+    await writeFile(siblingFile, 'sibling-intact')
+
+    const totalRequests = 12
+    const payloads = Array.from({ length: totalRequests }, (_, i) => ({
+      filename: `concurrent-${i}.png`,
+      bytes: Buffer.concat([pngBytes, Buffer.from([i, 0xaa, 0xbb])]),
+    }))
+
+    const results = await Promise.all(
+      payloads.map(item => stageDragExportFiles(dir, [item])),
+    )
+
+    assert.equal(results.length, totalRequests)
+    const uniqueBatchDirs = new Set(results.map(item => item.batchDir))
+    assert.equal(uniqueBatchDirs.size, totalRequests)
+
+    const entries = await readdir(dragRoot, { withFileTypes: true })
+    const remainingManaged = entries
+      .filter(entry => entry.isDirectory() && isManagedDragExportBatchName(entry.name))
+      .map(entry => entry.name)
+      .sort()
+    assert.equal(remainingManaged.length, DEFAULT_MAX_DRAG_EXPORT_BATCHES)
+
+    const ordered = results
+      .map((staged, index) => ({ staged, payload: payloads[index], batchName: path.basename(staged.batchDir) }))
+      .sort((a, b) => (a.batchName < b.batchName ? -1 : a.batchName > b.batchName ? 1 : 0))
+
+    const expectedPruned = ordered.slice(0, totalRequests - DEFAULT_MAX_DRAG_EXPORT_BATCHES)
+    const expectedRetained = ordered.slice(totalRequests - DEFAULT_MAX_DRAG_EXPORT_BATCHES)
+
+    assert.deepEqual(remainingManaged, expectedRetained.map(item => item.batchName))
+    for (const item of expectedPruned) {
+      await assert.rejects(() => lstat(item.staged.batchDir), error => error?.code === 'ENOENT')
+    }
+    for (const item of expectedRetained) {
+      assert.deepEqual(Buffer.from(await readFile(item.staged.paths[0])), item.payload.bytes)
+    }
+
+    assert.equal(await readFile(path.join(unrelatedDir, 'sentinel.txt'), 'utf8'), 'intact')
+    assert.equal(await readFile(siblingFile, 'utf8'), 'sibling-intact')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#3145 stageDragExportFiles refuses symlinked drag root without touching target directory', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-drag-symlink-')))
+  const targetDir = path.join(dir, 'target')
+  const dragRoot = path.join(dir, DRAG_EXPORT_DIR_NAME)
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
+  try {
+    await mkdir(targetDir)
+    await writeFile(path.join(targetDir, 'keep.txt'), 'untouched')
+    await symlink(targetDir, dragRoot)
+
+    await assert.rejects(
+      () => stageDragExportFiles(dir, [{ filename: 'card.png', bytes: pngBytes }]),
+      error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'symlink',
+    )
+    assert.equal(await readFile(path.join(targetDir, 'keep.txt'), 'utf8'), 'untouched')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

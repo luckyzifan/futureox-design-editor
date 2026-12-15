@@ -259,7 +259,9 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
       const ev = new MouseEvent('dragstart', { bubbles: true, cancelable: true })
       Object.defineProperty(ev, 'dataTransfer', { value: dt1 })
       dragHandle.dispatchEvent(ev)
-      await new Promise(r => setTimeout(r, 150))
+      await vi.waitFor(() => {
+        expect(startExportDrag).toHaveBeenCalledTimes(1)
+      }, { timeout: 5000 })
     })
     expect(editor.state.message).toBe('就绪')
     expect(startExportDrag).toHaveBeenCalledTimes(1)
@@ -272,7 +274,9 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
       const ev = new MouseEvent('dragstart', { bubbles: true, cancelable: true, altKey: true })
       Object.defineProperty(ev, 'dataTransfer', { value: dt2 })
       row.dispatchEvent(ev)
-      await new Promise(r => setTimeout(r, 150))
+      await vi.waitFor(() => {
+        expect(startExportDrag).toHaveBeenCalledTimes(1)
+      }, { timeout: 5000 })
     })
     expect(editor.state.message).toBe('就绪')
     expect(startExportDrag).toHaveBeenCalledTimes(1)

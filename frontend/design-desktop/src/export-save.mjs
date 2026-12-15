@@ -15,6 +15,8 @@ export const MAX_DRAG_EXPORT_FILES = 16
 export const MAX_DRAG_EXPORT_TOTAL_BYTES = 64 * 1024 * 1024
 export const MAX_DRAG_ICON_BYTES = 2 * 1024 * 1024
 export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
+export const DRAG_EXPORT_BATCH_PREFIX = 'drag-export-batch-'
+export const DEFAULT_MAX_DRAG_EXPORT_BATCHES = 8
 export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
   'png', 'jpg', 'jpeg', 'webp', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip',
 ])
@@ -262,45 +264,131 @@ export function buildDragExportIcon(iconPng, nativeImage) {
   return nativeImage.createFromBuffer(FALLBACK_DRAG_ICON_PNG)
 }
 
+const DRAG_EXPORT_BATCH_DIR_RE = /^drag-export-batch-\d{15}-\d{8}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const dragExportRootQueues = new Map()
+let lastDragBatchTimestamp = 0
+let dragBatchSequence = 0
+
+export function isManagedDragExportBatchName(name) {
+  return typeof name === 'string' && DRAG_EXPORT_BATCH_DIR_RE.test(name)
+}
+
+function nextDragExportBatchName() {
+  const now = Date.now()
+  if (now > lastDragBatchTimestamp) {
+    lastDragBatchTimestamp = now
+    dragBatchSequence = 0
+  } else {
+    dragBatchSequence += 1
+    if (dragBatchSequence > 99_999_999) {
+      lastDragBatchTimestamp += 1
+      dragBatchSequence = 0
+    }
+  }
+  const timestampPart = String(lastDragBatchTimestamp).padStart(15, '0')
+  const sequencePart = String(dragBatchSequence).padStart(8, '0')
+  return `${DRAG_EXPORT_BATCH_PREFIX}${timestampPart}-${sequencePart}-${randomUUID()}`
+}
+
+function runSerializedDragExportTask(dragRoot, task) {
+  const previous = dragExportRootQueues.get(dragRoot) ?? Promise.resolve()
+  const result = previous.then(task, task)
+  const cleanup = () => {
+    if (dragExportRootQueues.get(dragRoot) === settled) {
+      dragExportRootQueues.delete(dragRoot)
+    }
+  }
+  const settled = result.then(cleanup, cleanup)
+  dragExportRootQueues.set(dragRoot, settled)
+  return result
+}
+
+async function ensureDragExportRoot(dragRoot) {
+  let rootInfo = null
+  try {
+    rootInfo = await lstat(dragRoot)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (!rootInfo) {
+    try {
+      await mkdir(dragRoot, { mode: 0o700 })
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+    rootInfo = await lstat(dragRoot)
+  }
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) reject('symlink')
+}
+
+async function pruneManagedDragExportBatches(dragRoot, maxRetainedBatches, protectedBatchName) {
+  const entries = await readdir(dragRoot, { withFileTypes: true })
+  const managedDirs = entries
+    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && isManagedDragExportBatchName(entry.name))
+    .map(entry => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const excess = managedDirs.length - maxRetainedBatches
+  if (excess <= 0) return
+  let removed = 0
+  for (const name of managedDirs) {
+    if (removed >= excess) break
+    if (name === protectedBatchName) continue
+    const candidate = path.resolve(dragRoot, name)
+    if (path.relative(dragRoot, candidate) !== name) continue
+    try {
+      const info = await lstat(candidate)
+      if (info.isSymbolicLink() || !info.isDirectory()) continue
+      await rm(candidate, { recursive: true, force: true })
+      removed += 1
+    } catch {
+      // Best-effort bounded pruning; continue scanning older managed batches.
+    }
+  }
+}
+
 /** Stage validated export files in an isolated host-owned temp directory for
  * Electron `webContents.startDrag`. Never exposes host paths to the renderer. */
-export async function stageDragExportFiles(baseTempDir, files, maxRetainedBatches = 8) {
+export async function stageDragExportFiles(
+  baseTempDir,
+  files,
+  maxRetainedBatches = DEFAULT_MAX_DRAG_EXPORT_BATCHES,
+) {
   const validated = validateDragExportFiles(files)
-  if (typeof baseTempDir !== 'string' || !baseTempDir || !path.isAbsolute(baseTempDir)) {
+  if (!Number.isSafeInteger(maxRetainedBatches) || maxRetainedBatches < 1) {
+    reject('limit')
+  }
+  if (typeof baseTempDir !== 'string' || !baseTempDir || baseTempDir.includes('\0') || !path.isAbsolute(baseTempDir)) {
     reject('path')
   }
   const rootParent = await realpath(baseTempDir)
+  const rootParentInfo = await lstat(rootParent)
+  if (!rootParentInfo.isDirectory()) reject('path')
   const dragRoot = path.join(rootParent, DRAG_EXPORT_DIR_NAME)
-  await mkdir(dragRoot, { recursive: true, mode: 0o700 })
-  const rootInfo = await lstat(dragRoot)
-  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) reject('symlink')
-  // Prune oldest staging batches beyond the bounded retention window.
-  try {
-    const entries = await readdir(dragRoot, { withFileTypes: true })
-    const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort()
-    while (dirs.length >= maxRetainedBatches) {
-      const oldest = dirs.shift()
-      if (oldest) await rm(path.join(dragRoot, oldest), { recursive: true, force: true }).catch(() => {})
+
+  return runSerializedDragExportTask(dragRoot, async () => {
+    await ensureDragExportRoot(dragRoot)
+    const batchName = nextDragExportBatchName()
+    const batchDir = path.join(dragRoot, batchName)
+    await mkdir(batchDir, { mode: 0o700 })
+    const stagedPaths = []
+    const names = []
+    try {
+      for (const item of validated) {
+        const target = path.resolve(batchDir, item.name)
+        if (path.relative(batchDir, target) !== item.name) reject('path')
+        await writeAtomicExportFile(target, item.bytes)
+        stagedPaths.push(target)
+        names.push(item.name)
+      }
+    } catch (error) {
+      await rm(batchDir, { recursive: true, force: true }).catch(() => {})
+      throw error
     }
-  } catch { /* best-effort bounded pruning */ }
-  const batchName = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}`
-  const batchDir = path.join(dragRoot, batchName)
-  await mkdir(batchDir, { mode: 0o700 })
-  const stagedPaths = []
-  const names = []
-  try {
-    for (const item of validated) {
-      const target = path.resolve(batchDir, item.name)
-      if (path.relative(batchDir, target) !== item.name) reject('path')
-      await writeAtomicExportFile(target, item.bytes)
-      stagedPaths.push(target)
-      names.push(item.name)
-    }
-  } catch (error) {
-    await rm(batchDir, { recursive: true, force: true }).catch(() => {})
-    throw error
-  }
-  return { batchDir, paths: stagedPaths, names }
+    try {
+      await pruneManagedDragExportBatches(dragRoot, maxRetainedBatches, batchName)
+    } catch { /* best-effort bounded pruning */ }
+    return { batchDir, paths: stagedPaths, names }
+  })
 }
 
 export function startValidatedExportDrag(webContents, staged, icon) {
