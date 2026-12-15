@@ -1180,3 +1180,23 @@
 .editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-metrics > * {
   min-width: 0;
 }
+
+/* The Sketch layout-grid editor shares the two-column field grid. At the
+   241px inspector its localized labels (数量（0 为自动）, 区块尺寸, 不透明度)
+   were ellipsized to one glyph plus an ellipsis (#3269). Give every layout-grid
+   field the full inspector row. */
+.editor-shell[data-ui-mode="sketch"] .inspector .layout-grid-editor .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The Sketch layer-export header carries the preset, manage, slice and add
+   controls. At the default inspector width the preset select was squeezed
+   below the width of 预设 and clipped it mid-glyph; let the action row wrap
+   and size the select from its own preset text instead (#3284). */
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions {
+  flex-wrap: wrap;
+}
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions select {
+  flex: 0 1 auto;
+  width: auto;
+}

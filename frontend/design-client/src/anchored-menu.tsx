@@ -107,7 +107,14 @@ export function AnchoredMenu({
         setRowBound(old => old === null ? old : null)
         return
       }
-      const next = Math.min(room, wholeRowsHeight(rows, room - borderTop - borderBottom) + borderTop + borderBottom)
+      const contentRoom = room - borderTop - borderBottom
+      // The 160px minimum does not fit any whole number of 28px effect rows:
+      // a short viewport stopped the scroll box on half of 噪声 (#3286). Use
+      // the last whole row whenever one fits, and keep the old floor only when
+      // not even a single row fits.
+      const wholeRoom = wholeRowsHeight(rows, contentRoom, 0)
+      const bounded = wholeRoom > 0 ? wholeRoom : wholeRowsHeight(rows, contentRoom)
+      const next = Math.min(room, bounded + borderTop + borderBottom)
       setRowBound(old => old === next ? old : next)
     }
     measure()

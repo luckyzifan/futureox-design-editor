@@ -144,3 +144,27 @@ test('#2984 a short window ends the menu scroll on the bottom edge of a whole ro
   expect(rows.at(10)!.top).toBe(contentBottom)
   expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
 })
+
+test('#3286 a short viewport still ends the effects menu on the last whole row', async () => {
+  await mount()
+  layout(760)
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
+  expect(menu).not.toBeNull()
+  // The trigger ends at y=786. Only 138px of below-room remains, so the
+  // previous 160px minimum floor started cutting the sixth row (噪声). The
+  // bounded box must stop at the bottom edge of the fifth complete row:
+  // 5px top padding + 5 * 28px rows + 2px borders = 147px.
+  expect(menu.style.maxHeight).toBe('147px')
+  const maxHeight = Number.parseFloat(menu.style.maxHeight)
+  const contentBottom = maxHeight - BORDER
+  const rows = [...menu.children].map(row => ({
+    top: (row as HTMLElement).offsetTop + BORDER,
+    end: (row as HTMLElement).offsetTop + BORDER + (row as HTMLElement).offsetHeight,
+  }))
+  expect(rows.some(row => row.top < contentBottom && row.end > contentBottom)).toBe(false)
+  expect(rows.at(4)!.end).toBe(contentBottom)
+  expect(rows.at(5)!.top).toBe(contentBottom)
+  expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
+})

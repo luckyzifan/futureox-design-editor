@@ -1049,6 +1049,18 @@ fieldset.dialog-card > legend + * {
   background: var(--workspace-hover, #f5f5f5);
 }
 
+/* Let a long version description keep its final clock token together; if the
+   row is too narrow, its action buttons wrap to the next line instead (#3263). */
+.local-file-row.history-version-entry { flex-wrap: wrap; gap: 6px; }
+.history-version-entry .history-version-main { flex: 1 1 auto; min-width: 180px; }
+.history-version-entry .history-version-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.history-version-entry .history-version-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Compact alert & status banners */
 :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog) [role="alert"] {
   margin: 0;
@@ -1359,9 +1371,11 @@ fieldset.dialog-card > legend + * {
 }
 
 .export-artboard-grid small {
+  flex: none;
   margin-left: auto;
   color: var(--workspace-muted, #666);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .export-assets-grid {
