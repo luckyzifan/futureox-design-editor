@@ -1989,6 +1989,8 @@ fieldset.dialog-card > legend + * {
   font-size: 10.5px;
   color: var(--workspace-muted, #666666);
   line-height: 1.35;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .sketch-font-quick-bar {

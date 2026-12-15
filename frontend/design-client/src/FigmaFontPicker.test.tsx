@@ -515,3 +515,8 @@ test('font popover sits left of a right-edge inspector and each row previews its
   document.body.append(sketch)
   expect(dom.window.getComputedStyle(sketch.querySelector('label')!).justifyContent).toBe('flex-start')
 })
+
+test('#3291 font status wraps at CJK word boundaries instead of orphaning a glyph', () => {
+  const css = readFileSync(new URL('./modal-system.css', import.meta.url), 'utf8')
+  expect(css).toMatch(/\.figma-font-status\s*\{[^}]*word-break:\s*keep-all;[^}]*overflow-wrap:\s*anywhere;/)
+})

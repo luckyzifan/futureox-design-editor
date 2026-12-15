@@ -304,6 +304,43 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
     expect(host.textContent).toContain('P')
   })
 
+  test('#3295 #3296 settings shortcut descriptions follow the current platform', async () => {
+    const ed = new Editor(blank('Platform shortcut descriptions'))
+    editor = ed
+    const host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    const keyboardHelp = () => document.querySelector('.keyboard-profile-settings > small[id]')!.textContent!
+    const wheelHelp = () => document.querySelector('[id$="-wheel-help"]')!.textContent!
+    const duplicateHelp = () => document.querySelector('[data-testid="sketch-duplicate-rename"]')!.closest('label')!.nextElementSibling!.textContent!
+    try {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+      await act(async () => {
+        interfacePreference.set({ uiMode: 'figma' })
+        root!.render(<SettingsDialog editor={ed} onClose={() => {}} />)
+      })
+      expect(keyboardHelp()).toContain('桌面 Figma 方案用 Ctrl F 打开左侧查找')
+      expect(wheelHelp()).toContain('Ctrl＋滚轮')
+      expect(keyboardHelp()).not.toContain('Ctrl / ⌘')
+      expect(wheelHelp()).not.toContain('Ctrl / ⌘')
+      await act(async () => {
+        interfacePreference.set({ uiMode: 'sketch' })
+        root!.render(<SettingsDialog editor={ed} onClose={() => {}} />)
+      })
+      expect(duplicateHelp()).toContain('作用于 Ctrl+D 等复制命令')
+
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+      await act(async () => { root!.render(<SettingsDialog editor={ed} onClose={() => {}} />) })
+      expect(keyboardHelp()).toContain('桌面 Figma 方案用 ⌘ F 打开左侧查找')
+      expect(wheelHelp()).toContain('⌘＋滚轮')
+      expect(duplicateHelp()).toContain('作用于 ⌘D 等复制命令')
+    } finally {
+      if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform)
+      else Reflect.deleteProperty(navigator, 'platform')
+    }
+  })
+
   test('ShortcutReference has zero leaked English slugs in zh-CN, deduplicates Sketch macOS badges, categorizes view commands, tracks Sketch usage, and hides Figma layout tab in Sketch mode', async () => {
     // 1. Scan EVERY command across all profiles/modes/platforms/layouts in zh-CN -> 0 leaked slugs!
     const tools = new Map<string, string>()
