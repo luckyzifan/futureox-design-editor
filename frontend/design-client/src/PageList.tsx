@@ -52,6 +52,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const { locale, uiMode } = useInterfacePreferences()
   const devLock = useFigmaDevMode() && uiMode === 'figma'
   const listId = useId()
+  const pageMenuId = useId()
   const state = usePanelSnapshot(editor)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 104 }))
@@ -90,6 +91,21 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const openMenu = (target: HTMLElement, value: { id: string; x: number; y: number }) => {
     menuReturnFocus.current = target
     setMenu({ id: value.id, session: editor.sessionGeneration, document: editor.state.doc.id, x: value.x, y: value.y })
+  }
+  const openRowContextMenu = (
+    pageId: string,
+    row: HTMLElement,
+    focusSelector: string,
+    point?: { x: number; y: number },
+  ) => {
+    if (!commitPendingEdits(editor)) return
+    selectForMenu(pageId)
+    const box = row.getBoundingClientRect()
+    // Synthetic keyboard contextmenu events (Shift+F10 / ContextMenu key) arrive
+    // at (0, 0); anchor them to the focused row instead of the top-left corner (#3098).
+    const origin = point && (point.x !== 0 || point.y !== 0) ? point : { x: box.left, y: box.bottom }
+    const next = clampContextMenu(origin, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
+    openMenu(row.querySelector<HTMLButtonElement>(focusSelector) ?? row, { id: pageId, ...next })
   }
   const dragging = useRef<{ id: string; session: number; document: string } | null>(null)
   const valid = (value: { session: number; document: string }) => value.session === editor.sessionGeneration && value.document === editor.state.doc.id
@@ -250,10 +266,14 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
-            if (!commitPendingEdits(editor)) return
-            selectForMenu(page.id)
-            const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
-            openMenu(event.currentTarget.querySelector<HTMLButtonElement>('button.page-divider') ?? event.currentTarget, { id: page.id, ...next })
+            openRowContextMenu(page.id, event.currentTarget, 'button.page-divider', { x: event.clientX, y: event.clientY })
+          }}
+          onKeyDown={event => {
+            if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+            event.preventDefault()
+            event.stopPropagation()
+            openRowContextMenu(page.id, event.currentTarget, 'button.page-divider')
           }}>
           <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
             title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { if (!devLock) onRename(page.id) }} />
@@ -267,10 +287,14 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
-            if (!commitPendingEdits(editor)) return
-            selectForMenu(page.id)
-            const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
-            openMenu(event.currentTarget.querySelector<HTMLButtonElement>('button.page') ?? event.currentTarget, { id: page.id, ...next })
+            openRowContextMenu(page.id, event.currentTarget, 'button.page', { x: event.clientX, y: event.clientY })
+          }}
+          onKeyDown={event => {
+            if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+            event.preventDefault()
+            event.stopPropagation()
+            openRowContextMenu(page.id, event.currentTarget, 'button.page')
           }}
           onDragStart={event => {
             if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
@@ -305,7 +329,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             editor.switchPage(page.id)
             requestAgentTarget({ pageId: page.id, previousPageId, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
           }}>AI</button>
-          <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`} onClick={event => {
+          <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`}
+            aria-haspopup="menu" aria-expanded={menu?.id === page.id} aria-controls={menu?.id === page.id ? pageMenuId : undefined}
+            onClick={event => {
             if (!commitPendingEdits(editor)) return
             selectForMenu(page.id)
             const box = event.currentTarget.getBoundingClientRect()
@@ -338,7 +364,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const height = list.current?.parentElement?.clientHeight || paneHeight[uiMode]
         resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
-    {menu && createPortal(<div ref={menuRef} className="page-menu" data-ui-mode={uiMode} role="menu" aria-label={text.pageActions} tabIndex={-1}
+    {menu && createPortal(<div ref={menuRef} id={pageMenuId} className="page-menu" data-ui-mode={uiMode} role="menu" aria-label={text.pageActions} tabIndex={-1}
       style={{ position: 'fixed', left: Math.max(8, Math.min(menu.x, (typeof window === 'undefined' ? menu.x : window.innerWidth) - 180)), top: Math.max(8, Math.min(menu.y, (typeof window === 'undefined' ? menu.y : window.innerHeight) - 44)), maxHeight: pageMenuMaxHeight, overflowY: 'auto' }} onKeyDown={event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]

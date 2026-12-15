@@ -54,11 +54,15 @@ export function AnchoredMenu({
   }, [role, children])
   useLayoutEffect(() => {
     const place = () => {
+      const element = menu.current
       const box = anchor?.getBoundingClientRect()
-      const size = menu.current?.getBoundingClientRect()
-      if (!box || (box.width === 0 && box.height === 0) || !size || size.width === 0) return
-      const next = clampAnchoredMenu(box, size, { prefer })
-      setPosition(old => old?.left === next.left && old?.top === next.top ? old : next)
+      const size = element?.getBoundingClientRect()
+      if (!element || !box || (box.width === 0 && box.height === 0) || !size || size.width === 0) return
+      const naturalHeight = element.clientHeight > 0
+        ? Math.max(size.height, element.scrollHeight + Math.max(0, size.height - element.clientHeight))
+        : size.height
+      const next = clampAnchoredMenu(box, { width: size.width, height: naturalHeight }, { prefer })
+      setPosition(old => old?.left === next.left && old?.top === next.top && old?.maxHeight === next.maxHeight ? old : next)
     }
     place()
     window.addEventListener('resize', place)
