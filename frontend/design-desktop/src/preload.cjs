@@ -491,6 +491,7 @@ contextBridge.exposeInMainWorld(
     openCatalogFile: (value) => invoke('catalog-open', value),
     openDocument: () => invoke('open'),
     openFileDialog: () => invoke('open-file-dialog'),
+    pickImageFiles: () => invoke('open-file-dialog', 'images'),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {

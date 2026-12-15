@@ -11,6 +11,8 @@ export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'ske
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
  * `adaptive` is the host-owned switch; a disabled policy still reports state. */
 export type DesktopPowerSnapshot = Readonly<{ version: 1; state: 'ac' | 'battery' | 'unknown'; adaptive: boolean }>
+export type DesktopPickedImage = { displayName: string; bytes: Uint8Array }
+export type DesktopPickImageResult = { files: DesktopPickedImage[] }
 export type DesktopOpenDialogResult =
   | ({ kind: 'fd' } & DesktopFile)
   | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
@@ -637,6 +639,7 @@ export interface DesktopBridge {
   openPendingImport?(): Promise<DesktopResult<({ kind: 'import'; displayName: string; bytes: Uint8Array } | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }) & { pendingCount?: number }>>
   openDocument(): Promise<DesktopResult<DesktopFile>>
   openFileDialog?(): Promise<DesktopResult<DesktopOpenDialogResult>>
+  pickImageFiles?(): Promise<DesktopResult<DesktopPickImageResult>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>

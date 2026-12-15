@@ -949,6 +949,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
   const lastPlacePickerGen = useRef(placePickerGeneration)
   const placingImageFiles = useRef(false)
+  const pickingPlaceImageDialog = useRef(false)
   async function queuePlacedImageFiles(files: File[]) {
     if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
     if (!commitPendingEdits(editor)) return
@@ -1178,8 +1179,34 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (placePickerGeneration === lastPlacePickerGen.current) return
     lastPlacePickerGen.current = placePickerGeneration
     if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
-    placeImageInput.current?.click()
-  }, [placePickerGeneration, ready, showHome, source, editor])
+    const pickImages = desktop?.pickImageFiles
+    if (!pickImages) {
+      placeImageInput.current?.click()
+      return
+    }
+    if (pickingPlaceImageDialog.current) return
+    pickingPlaceImageDialog.current = true
+    void (async () => {
+      try {
+        const picked = await pickImages()
+        if (picked.status === 'cancelled') return
+        if (picked.status !== 'ok') { editor.notify(picked.message); return }
+        if (!picked.files.length) return
+        const files = picked.files.map(item => {
+          const sourceBytes = item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes)
+          const bytes = new Uint8Array(sourceBytes.byteLength)
+          bytes.set(sourceBytes)
+          const mime = rasterMimeFromName(item.displayName)
+          return new File([bytes], item.displayName, mime ? { type: mime } : undefined)
+        })
+        await queuePlacedImageFiles(files)
+      } catch (error) {
+        editor.notify(error instanceof Error ? error.message : String(error))
+      } finally {
+        pickingPlaceImageDialog.current = false
+      }
+    })()
+  }, [placePickerGeneration, ready, showHome, source, editor, desktop])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !sourceBrowsing &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined

@@ -1,7 +1,7 @@
 import { ExportLivePreview } from './ExportLivePreview'
 import { modalKeyDown, modalTabStops, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
-import { exportPixelSize, sketchExportArtboards } from './export-pixel-size'
+import { defaultExportRegion, exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -165,10 +165,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const stopPicking=useCallback(()=>{picking.current=false;setPickCanvas(null)},[])
   const [padding, setPadding] = useState('40')
   const [region, setRegion] = useState(() => {
-    const entries = scene(s.doc, s.page).filter((entry) => s.selection.includes(entry.id))
-    const b = entries.length
-      ? unionBounds(entries.map((entry) => entry.bounds))
-      : { x: 0, y: 0, width: 24, height: 24 }
+    const b = defaultExportRegion(s.doc, s.page, s.selection)
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
   const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'avif'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')

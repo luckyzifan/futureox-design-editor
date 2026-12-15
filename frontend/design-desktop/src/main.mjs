@@ -1903,13 +1903,46 @@ register('open', async (value) => {
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
   return readPortableDesign(selection.filePaths[0])
 })
+const PLACE_IMAGE_MAX_FILES = 32
 register('open-file-dialog', async (value) => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await fileDialog.showOpenDialog(window, {
+  const imagesOnly = value === 'images'
+  if (value !== undefined && !imagesOnly) throw new Error('Unexpected arguments')
+  // A single host dialog call site keeps Place Image (#3229) on the same
+  // dialog policy as Open: the Linux app-owned dialog replaces it with the
+  // other host dialogs, and native hosts get the localized title, button and
+  // image filters instead of Chromium's hidden file-input chooser.
+  const selection = await fileDialog.showOpenDialog(window, imagesOnly ? {
+    title: desktopText[interfaceLocale].placeImageTitle,
+    buttonLabel: desktopText[interfaceLocale].placeImageAction,
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) }],
+  } : {
     title: desktopText[interfaceLocale].openDesign,
     properties: ['openFile'],
     filters: openFileFilters(),
   })
+  if (imagesOnly) {
+    if (selection.canceled || !selection.filePaths.length) return cancelled()
+    if (selection.filePaths.length > PLACE_IMAGE_MAX_FILES) {
+      throw Object.assign(new Error('Too many images selected'), { code: 'IMAGE_COUNT_LIMIT' })
+    }
+    const files = []
+    for (const selected of selection.filePaths) {
+      if (typeof selected !== 'string' || selected.length === 0 || selected.length > 32 * 1024 ||
+          selected.includes('\0') || !path.isAbsolute(selected)) {
+        throw Object.assign(new Error('Invalid native image path'), { code: 'INVALID_PATH' })
+      }
+      if (!IMPORT_IMAGE_EXTENSIONS.has(path.extname(selected).toLowerCase())) {
+        throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+      }
+      const opened = await readNativeImport(selected)
+      if (opened?.status !== 'ok' || opened.kind !== 'image') {
+        throw Object.assign(new Error('Selected image could not be read'), { code: 'INVALID_PATH' })
+      }
+      files.push({ displayName: opened.displayName, bytes: opened.bytes })
+    }
+    return { status: 'ok', files }
+  }
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
   const selected = selection.filePaths[0]
   if (typeof selected !== 'string' || selected.length > 32 * 1024 || selected.includes('\0') || !path.isAbsolute(selected)) {

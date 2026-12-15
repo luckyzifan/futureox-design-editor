@@ -2690,6 +2690,57 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
   }
 })
 
+test('pick-image-files (#3229) uses the localized host dialog with image-only filters, multi-selection, and bounded image admission', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-place-outside-')))
+  try {
+    const pngPath = path.join(outside, 'photo.png')
+    const jpgPath = path.join(outside, 'cover.jpg')
+    const documentPath = path.join(outside, 'design.fd')
+    await writeFile(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(jpgPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    await writeFile(documentPath, Buffer.from('fd'))
+
+    const dialogCalls = []
+    let nextPaths = [pngPath, jpgPath]
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return { canceled: false, filePaths: nextPaths }
+    }
+    const picked = await state.invoke('open-file-dialog', 'images')
+    assert.equal(picked.status, 'ok')
+    assert.equal(picked.files.length, 2)
+    assert.deepEqual(picked.files.map(file => file.displayName), ['photo.png', 'cover.jpg'])
+    assert.ok(picked.files.every(file => file.bytes instanceof Uint8Array && file.bytes.byteLength > 0))
+    assert.ok(!('path' in picked.files[0]))
+    assert.equal(dialogCalls.at(-1).title, '置入图片')
+    assert.equal(dialogCalls.at(-1).buttonLabel, '置入')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+    assert.deepEqual(dialogCalls.at(-1).filters, [{
+      name: '图片文件',
+      extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif'],
+    }])
+
+    const picker = state.electron.dialog.showOpenDialog
+    state.electron.dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })
+    assert.equal((await state.invoke('open-file-dialog', 'images')).status, 'cancelled')
+    state.electron.dialog.showOpenDialog = picker
+
+    nextPaths = [documentPath]
+    const rejected = await state.invoke('open-file-dialog', 'images')
+    assert.equal(rejected.status, 'error')
+    assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
+
+    nextPaths = Array.from({ length: 33 }, () => pngPath)
+    const tooMany = await state.invoke('open-file-dialog', 'images')
+    assert.equal(tooMany.status, 'error')
+    assert.equal(tooMany.code, 'IMAGE_COUNT_LIMIT')
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
 test('renderer console-message never forwards raw GPU/imageLevel logs when CORE_RENDER_DIAGNOSTICS is off (#2635)', async () => {
   const previous = process.env.CORE_RENDER_DIAGNOSTICS
   delete process.env.CORE_RENDER_DIAGNOSTICS
