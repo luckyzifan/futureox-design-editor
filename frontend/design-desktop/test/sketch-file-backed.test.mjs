@@ -97,10 +97,23 @@ async function fileDigest(path) {
 
 test('native Sketch repository fixtures open, rename, undo, save and cold-open with the originals untouched', {
   skip: !process.env.FUTUREOX_BACKEND_TEST_BINARY || !existsSync(join(FIXTURE_DIR, 'manifest.json')), timeout: 300_000,
-}, async () => {
+}, async t => {
   const manifest = JSON.parse(await readFile(join(FIXTURE_DIR, 'manifest.json'), 'utf8'))
   const fixtures = manifest.files.filter(entry => entry.format === 'sketch')
   assert.ok(fixtures.length >= 4, 'the fixture manifest lists the Sketch acceptance sizes')
+  // Unmaterialized Git LFS pointers are skipped instead of treated as archives.
+  const materialized = []
+  for (const entry of fixtures) {
+    const source = join(FIXTURE_DIR, entry.file)
+    if (!existsSync(source)) continue
+    const size = (await stat(source)).size
+    if (size !== entry.bytes) {
+      const head = Buffer.from((await readFile(source)).subarray(0, 40)).toString('latin1')
+      if (head.startsWith('version https://git-lfs.github.com/spec/')) continue
+    }
+    materialized.push({ ...entry, source })
+  }
+  if (!materialized.length) return t.skip('repository Sketch fixtures are not materialized')
   const root = await mkdtemp(join(tmpdir(), 'sketch-fixtures-'))
   const recovery = join(root, 'recovery')
   const side = new Sidecar(process.env.FUTUREOX_BACKEND_TEST_BINARY, recovery, { timeoutMs: 240_000 })
@@ -108,9 +121,8 @@ test('native Sketch repository fixtures open, rename, undo, save and cold-open w
   const call = (method, params) => side.request('sketch.session.' + method, params)
   let epoch = 0
   try {
-    for (const entry of fixtures) {
-      const source = join(FIXTURE_DIR, entry.file)
-      if (!existsSync(source)) continue
+    for (const entry of materialized) {
+      const source = entry.source
       assert.equal((await stat(source)).size, entry.bytes, `${entry.file} matches the manifest size`)
       const before = await fileDigest(source)
       assert.equal(before, entry.sha256, `${entry.file} matches the manifest SHA-256`)
