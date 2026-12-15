@@ -60,7 +60,7 @@ export function sandboxedCodePreview(result: DesignCodeResult): string {
 
 /** Extract a self-contained HTML + <style> snippet suitable for clipboard handoff or code inspection. */
 export function formatHtmlCssSnippet(result: DesignCodeResult): string {
-  const match = /<main class="design-scene">([\s\S]*?)<\/main>/i.exec(result.html)
+  const match = /<main class="design-scene"[^>]*>([\s\S]*?)<\/main>/i.exec(result.html)
   const sceneBody = match ? match[1] : result.html
   const safeCss = result.css.trimEnd().replace(/<\/style/gi, '<\\/style')
   return [

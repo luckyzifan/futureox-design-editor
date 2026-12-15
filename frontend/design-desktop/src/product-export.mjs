@@ -91,6 +91,77 @@ function text(bytes) {
   catch { reject('bundle') }
 }
 
+// Only the static geometry emitted by the local HTML handoff belongs in a
+// bundle. Parse its small, case-sensitive grammar instead of allowing SVG in
+// general. Numeric paths and fragment references cannot introduce new markup.
+const VECTOR_CHILDREN = {
+  svg: ['defs', 'path', 'image'],
+  defs: ['linearGradient', 'radialGradient', 'clipPath', 'mask'],
+  linearGradient: ['stop'], radialGradient: ['stop'],
+  clipPath: ['path'], mask: ['rect', 'path'],
+}
+const VECTOR_NUMBERS = new Set([
+  'x', 'y', 'x1', 'x2', 'y1', 'y2', 'width', 'height', 'offset', 'viewBox',
+  'opacity', 'fill-opacity', 'stroke-opacity', 'stroke-width', 'stroke-miterlimit',
+  'stroke-dashoffset', 'stroke-dasharray',
+])
+function vectorAttribute(tag, name, value, files) {
+  if (VECTOR_NUMBERS.has(name)) return /^[\dE+e., -]+$/.test(value)
+  if (name === 'd') return tag === 'path' && /^[MmLlHhVvCcSsQqTtAaZz\dE+e., -]+$/.test(value)
+  if (name === 'href') return tag === 'image' && ASSET_NAME.test(value) && files.has(value)
+  if (name === 'class' || name === 'id') return /^[a-zA-Z0-9_-]+$/.test(value)
+  if (name === 'gradientTransform') return /^matrix\([\dE+e., -]+\)$/.test(value)
+  if (name === 'mask' || name === 'clip-path') return /^url\(#[a-zA-Z0-9_-]+\)$/.test(value)
+  if (name === 'fill' || name === 'stroke' || name === 'stop-color') {
+    return /^(?:none|#[\da-fA-F]{3,8}|url\(#[a-zA-Z0-9_-]+\)|rgba?\([\dE+e.,% /-]+\)|color\((?:srgb|display-p3) [\dE+e.,% /-]+\))$/.test(value)
+  }
+  if (name === 'fill-rule' || name === 'clip-rule') return value === 'nonzero' || value === 'evenodd'
+  if (name === 'stroke-linecap') return ['butt', 'round', 'square'].includes(value)
+  if (name === 'stroke-linejoin') return ['miter', 'round', 'bevel'].includes(value)
+  if (name === 'color-interpolation') return value === 'sRGB'
+  if (name === 'clipPathUnits' || name === 'maskUnits') return value === 'userSpaceOnUse'
+  if (name === 'preserveAspectRatio') return ['none', 'xMidYMid meet', 'xMidYMid slice'].includes(value)
+  return (name === 'aria-hidden' && value === 'true') || (name === 'focusable' && value === 'false')
+}
+
+function assertBundleVectors(html, files) {
+  const opening = /<\/?svg\b/ig
+  const token = /<(\/?)([a-zA-Z]+)((?: [a-zA-Z0-9-]+="[^"<>&]*")*)\s*(\/?)>/y
+  for (let start; (start = opening.exec(html));) {
+    const stack = []
+    token.lastIndex = start.index
+    do {
+      const match = token.exec(html)
+      if (!match) reject('bundle')
+      const [, close, tag, attrs, empty] = match
+      if (close) {
+        if (attrs || empty || stack.pop() !== tag) reject('bundle')
+        continue
+      }
+      if (!stack.length) {
+        if (tag !== 'svg' || !attrs.startsWith(' class="design-vector"')) reject('bundle')
+      } else if (!VECTOR_CHILDREN[stack.at(-1)]?.includes(tag)) reject('bundle')
+      const seen = new Set()
+      for (const [, name, value] of attrs.matchAll(/ ([a-zA-Z0-9-]+)="([^"]*)"/g)) {
+        if (seen.has(name) || !vectorAttribute(tag, name, value, files)) reject('bundle')
+        seen.add(name)
+      }
+      if (tag === 'svg' && !['viewBox', 'width', 'height', 'preserveAspectRatio', 'aria-hidden', 'focusable']
+          .every(name => seen.has(name))) reject('bundle')
+      if (tag === 'path' && !seen.has('d')) reject('bundle')
+      if (tag === 'image' && !seen.has('href')) reject('bundle')
+      if (empty) {
+        if (Object.hasOwn(VECTOR_CHILDREN, tag)) reject('bundle')
+      } else {
+        if (!Object.hasOwn(VECTOR_CHILDREN, tag)) reject('bundle')
+        stack.push(tag)
+      }
+    } while (stack.length)
+    opening.lastIndex = token.lastIndex
+  }
+}
+
+
 function assertBundle(files) {
   for (const name of REQUIRED) if (!files.has(name)) reject('bundle')
   const assets = []
@@ -101,7 +172,8 @@ function assertBundle(files) {
   }
   const html = text(files.get('index.html'))
   const css = text(files.get('styles.css'))
-  if (!html.toLowerCase().startsWith('<!doctype html>') || !html.includes(CODE_POLICY) || !html.includes('<main class="design-scene">') || /<(?:script|iframe|object|embed|base|form|svg|math)\b/i.test(html)) reject('bundle')
+  if (!html.toLowerCase().startsWith('<!doctype html>') || !html.includes(CODE_POLICY) || !/<main class="design-scene"(?: data-export-slice="[^"<>]+")?>/.test(html) || /<(?:script|iframe|object|embed|base|form|math)\b/i.test(html)) reject('bundle')
+  assertBundleVectors(html, files)
   if (!css.includes('.design-scene{') || /@import/i.test(css)) reject('bundle')
   let manifest
   try { manifest = JSON.parse(text(files.get('design-manifest.json'))) }

@@ -240,3 +240,29 @@ test('publish writes the admitted bytes and refuses symlink or silent appended r
     await rm(root, { recursive: true, force: true })
   }
 })
+
+
+test('HTML ZIP admits fixed local vector paths and rejects unknown SVG content (#3216)', () => {
+  const template = productEntries().find(([name]) => name === 'index.html')[1].toString()
+  const wrap = markup => productZip({ html: template.replace('</main>', markup + '</main>') })
+  const start = '<svg class="design-vector" viewBox="0 0 180 130" width="180" height="130" preserveAspectRatio="none" aria-hidden="true" focusable="false">'
+  const path = '<path d="M0 0 L180 0 L180 130 Z" fill-rule="nonzero" fill="color(srgb 0 0.5 1)"/>'
+  const vector = start + path + '</svg>'
+  const gradient = start + '<defs><linearGradient id="shape-fill" color-interpolation="sRGB"><stop offset="0" stop-color="#111"/></linearGradient></defs>' +
+    '<path d="M0 0 L20 0 Z" fill="url(#shape-fill)"/></svg>'
+  for (const markup of [vector, gradient, start + '<image href="assets/image-1.png" x="0" y="0"/></svg>']) {
+    const zip = wrap(markup)
+    assert.deepEqual(validateProductExport('html-zip', zip), zip)
+  }
+  for (const markup of [
+    vector.replace('design-vector', 'another-class'),
+    vector.replace('focusable="false"', 'onload="invalid"'),
+    vector.replace('<path', '<path style="invalid"'),
+    vector.replace('fill-rule', 'fill'),
+    start + '<foreignObject/></svg>',
+    start + '<image href="https://example.invalid/picture.png"/></svg>',
+    start + '<image href="assets/missing.png"/></svg>',
+    start + '<path d="M0 0" fill="url(https://example.invalid)"/></svg>',
+    start + vector + '</svg>', start + path, vector + '</svg>',
+  ]) assert.equal(reason(() => validateProductExport('html-zip', wrap(markup))), 'bundle')
+})
