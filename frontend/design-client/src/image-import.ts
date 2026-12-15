@@ -246,6 +246,89 @@ async function browserSize(data: string): Promise<{ width: number; height: numbe
   return { width: image.naturalWidth, height: image.naturalHeight }
 }
 
+export type TiffPageInfo = { index: number; width: number; height: number }
+export type ExtractedTiffPage = { index: number; width: number; height: number; data: string }
+
+const MAX_MULTIPAGE_TIFF_FILE_BYTES = 24 * 1024 * 1024
+const MAX_MULTIPAGE_TIFF_DATA_CHARS = 32 * 1024 * 1024
+
+async function tiffFileToDataUrl(fileOrData: File | string): Promise<string> {
+  if (typeof fileOrData === 'string') return fileOrData
+  if (declaredMime(fileOrData) !== 'image/tiff') {
+    throw new Error('请选择 TIFF 图片文件')
+  }
+  if (fileOrData.size > MAX_MULTIPAGE_TIFF_FILE_BYTES) {
+    throw new Error('多页 TIFF 文件超过 24 MB 上限')
+  }
+  const raw = await readDataUrl(fileOrData)
+  const data = canonicalDataUrl(raw, 'image/tiff')
+  if (data.length > MAX_MULTIPAGE_TIFF_DATA_CHARS) {
+    throw new Error('多页 TIFF 数据超过 32 MB 上限')
+  }
+  return data
+}
+
+/** Inspect all pages of a classic (single- or multi-page) TIFF without decoding pixels (#3150). */
+export async function inspectTiffPages(fileOrData: File | string): Promise<TiffPageInfo[]> {
+  const data = await tiffFileToDataUrl(fileOrData)
+  const { inspect_tiff_pages_json } = await import('./generated/design-kernel/design_kernel.js')
+  try {
+    const parsed = JSON.parse(inspect_tiff_pages_json(data)) as unknown
+    if (!Array.isArray(parsed) || !parsed.length) throw new Error('TIFF 不包含可读页面')
+    return parsed as TiffPageInfo[]
+  } catch (error) {
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error)
+    throw new Error(message || 'TIFF 页面解析失败')
+  }
+}
+
+/** Check whether a File is a multi-page classic TIFF (> 1 page). Returns null for non-TIFF or single-page TIFFs. */
+export async function inspectMultiPageTiffFile(
+  file: File,
+): Promise<{ data: string; pages: TiffPageInfo[] } | null> {
+  if (declaredMime(file) !== 'image/tiff') return null
+  const data = await tiffFileToDataUrl(file)
+  const pages = await inspectTiffPages(data)
+  return pages.length > 1 ? { data, pages } : null
+}
+
+/** Extract selected pages from a classic TIFF into lossless standalone PNG data URIs (#3150). */
+export async function extractTiffPages(
+  fileOrData: File | string,
+  pageIndices: readonly number[],
+  maxPixels = 16_777_216,
+  colorManagement?: RasterAdmissionColorSettings | null,
+): Promise<ExtractedTiffPage[]> {
+  if (!Number.isSafeInteger(maxPixels) || maxPixels < 1 || maxPixels > 16_777_216) {
+    throw new Error('无效的图片像素预算')
+  }
+  const unique = [...new Set(pageIndices)].filter(idx => Number.isInteger(idx) && idx >= 0)
+  if (!unique.length) throw new Error('请至少选择一个 TIFF 页面')
+  const data = await tiffFileToDataUrl(fileOrData)
+  const { extract_tiff_page_json } = await import('./generated/design-kernel/design_kernel.js')
+  const cmJson = colorManagement ? JSON.stringify(colorManagement) : undefined
+  const extracted: ExtractedTiffPage[] = []
+  for (const pageIndex of unique) {
+    try {
+      const page = JSON.parse(extract_tiff_page_json(data, pageIndex, cmJson)) as ExtractedTiffPage
+      if (!Number.isSafeInteger(page.width) || !Number.isSafeInteger(page.height) || page.width < 1 || page.height < 1) {
+        throw new Error('TIFF 页面尺寸无效')
+      }
+      if (page.width * page.height > maxPixels) {
+        throw new Error('图片超过像素预算；为保持原图精度，未自动缩小或重新编码')
+      }
+      extracted.push(page)
+    } catch (error) {
+      const message = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error)
+      if (message.includes('Decoded image budget exceeded') || message.includes('without loss')) {
+        throw new Error('图片超过像素预算；为保持原图精度，未自动缩小或重新编码')
+      }
+      throw new Error(message || `TIFF 第 ${pageIndex + 1} 页解码失败`)
+    }
+  }
+  return extracted
+}
+
 export async function trustedRasterSize(
   data: string,
   colorManagement?: RasterAdmissionColorSettings | null,

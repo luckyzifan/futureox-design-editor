@@ -54,7 +54,7 @@ import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImage
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
-import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
+import { imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -143,6 +143,7 @@ import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
 import { ImportNotice, actionableImportWarnings } from './ImportNotice'
+import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPagePickerDialog'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
@@ -591,6 +592,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
   const [showFramesPdf, setShowFramesPdf] = useState(false)
+  const [pendingTiffImport, setPendingTiffImport] = useState<MultiPageTiffImportRequest | null>(null)
   const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
@@ -845,7 +847,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
-      const result = await appendImageFiles(editor, files, anchor, async file => {
+      const regularFiles: File[] = []
+      for (const file of files) {
+        const multiTiff = await inspectMultiPageTiffFile(file)
+        if (multiTiff) {
+          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor, colorManagement })
+        } else {
+          regularFiles.push(file)
+        }
+      }
+      if (!regularFiles.length) { trace.result(ActionOutcome.observed); return }
+      const result = await appendImageFiles(editor, regularFiles, anchor, async file => {
         const image = await imageData(file, maxPixels, colorManagement)
         return { uri: image.data, width: image.width, height: image.height }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
@@ -872,7 +884,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setImporting(true)
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
-      const result = await appendDroppedFiles(editor, files, point, async file => {
+      const regularFiles: File[] = []
+      for (const file of files) {
+        const multiTiff = await inspectMultiPageTiffFile(file)
+        if (multiTiff) {
+          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: point, colorManagement })
+        } else {
+          regularFiles.push(file)
+        }
+      }
+      if (!regularFiles.length) { trace.result(ActionOutcome.observed); return }
+      const result = await appendDroppedFiles(editor, regularFiles, point, async file => {
         const image = await imageData(file, maxPixels, colorManagement)
         return { uri: image.data, width: image.width, height: image.height }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic }, skippedCount)
@@ -936,10 +958,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const decoded: PlaceImageItem[] = []
       for (const file of files) {
         assertImportInputBytes(file.size)
+        const multiTiff = await inspectMultiPageTiffFile(file)
+        if (multiTiff) {
+          const canvas = document.querySelector<HTMLElement>('[data-testid=canvas]')
+          const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 800, height: canvas?.clientHeight ?? 600 })
+          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor, colorManagement })
+          continue
+        }
         const image = await imageData(file, maxPixels, colorManagement)
         if (editor.sessionGeneration !== session || editor.state.doc.id !== docId || editor.state.page !== pageId) return
         decoded.push({ uri: image.data, width: image.width, height: image.height, name: file.name })
       }
+      if (!decoded.length) return
       if (enqueuePlaceImages(editor, decoded)) {
         editor.set({ tool: 'select' })
         editor.notify(decoded.length > 1
@@ -3534,6 +3564,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
+      {pendingTiffImport && (
+        <TiffPagePickerDialog
+          editor={editor}
+          request={pendingTiffImport}
+          locale={locale}
+          onClose={() => setPendingTiffImport(null)}
+        />
+      )}
       {printDialogMode && <PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}

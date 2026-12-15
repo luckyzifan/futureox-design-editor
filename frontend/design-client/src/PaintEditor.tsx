@@ -46,6 +46,12 @@ import { kernelNoiseFillPreset } from './kernel/picking'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { ImageAiQuickActions } from './design-ai/image-ai-actions'
+import {
+  cancelPatternSourcePick,
+  patternSourcePickSession,
+  requestPatternSourcePick,
+  subscribePatternSourcePick,
+} from './pattern-source-picker'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 
 export const PAINT_BLENDS: Blend[] = [
@@ -101,13 +107,20 @@ function stillPaint(paint: Paint): Paint {
  * fields are never rejected by kernel document validation. */
 export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   const out: Paint = { ...stillPaint(paint), kind: next }
-  if (next !== 'image') {
+  if (next !== 'image' && next !== 'pattern') {
     delete out.tile
+  }
+  if (next !== 'image') {
     delete out.adjust
     delete out.image
-    if (paint.kind === 'image' || next === 'solid' || next === 'mesh') {
+    if (paint.kind === 'image' || next === 'solid' || next === 'mesh' || next === 'pattern') {
       delete out.transform
     }
+  }
+  if (next === 'pattern') {
+    out.tile = out.tile && out.tile.mode !== 'none' ? out.tile : defaultPatternTile()
+  } else {
+    delete out.sourceNodeId
   }
   if (next === 'mesh') {
     out.mesh = out.mesh ?? defaultMeshGradient()
@@ -250,6 +263,7 @@ export function PaintEditor({
           <option value="diamond">{tr("菱形渐变")}</option>
           <option value="mesh">{tr("网格渐变")}</option>
           <option value="image">{tr("图片")}</option>
+          <option value="pattern">{tr("图案")}</option>
           {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
           <option value="noise-image">{tr("噪声图片预设")}</option>
         </select></label>
@@ -845,7 +859,190 @@ export function PaintEditor({
           </section>}
         </>
       )}
+      {p.kind === 'pattern' && (
+        <PatternFillControls paint={p} onChange={onChange} editor={editor} nodeId={nodeId} />
+      )}
     </div>
+  )
+}
+
+function PatternFillControls({
+  paint: p,
+  onChange,
+  editor,
+  nodeId,
+}: {
+  paint: Paint
+  onChange: (next: Paint) => void
+  editor?: Editor | null
+  nodeId?: string
+}) {
+  const { locale, tr } = usePropertyText()
+  const en = locale === 'en'
+  const pickSession = useSyncExternalStore(subscribePatternSourcePick, patternSourcePickSession)
+  const isPicking = !!pickSession && pickSession.paintId === p.id
+  useEffect(() => {
+    if (!isPicking) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelPatternSourcePick()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [isPicking])
+  const tile: PatternTile = {
+    ...defaultPatternTile(),
+    ...(p.tile ?? {}),
+    alignment: p.tile?.alignment ?? ['start', 'start'],
+    spacing: p.tile?.spacing ?? [0, 0],
+    scale: p.tile?.scale ?? 1,
+    rotation: p.tile?.rotation ?? 0,
+  }
+  const patchTile = (patch: Partial<PatternTile>) => {
+    onChange({ ...p, tile: { ...tile, ...patch, mode: (patch.mode ?? tile.mode) === 'none' ? 'grid' : (patch.mode ?? tile.mode) } })
+  }
+  const candidates = editor
+    ? Object.values(editor.state.doc.nodes).filter(
+        n => n.id !== nodeId && !n.instanceOrigin && n.width > 0 && n.height > 0,
+      )
+    : []
+  const sourceNode = p.sourceNodeId && editor ? editor.state.doc.nodes[p.sourceNodeId] : undefined
+  return (
+    <section className="pattern-paint-controls" data-testid="pattern-paint-editor">
+      <div className="pattern-source-row" style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+        <button
+          type="button"
+          className="wide-button"
+          data-testid="pattern-select-source"
+          aria-pressed={isPicking}
+          disabled={!editor}
+          onClick={() => {
+            if (!editor) return
+            if (isPicking) {
+              cancelPatternSourcePick()
+              return
+            }
+            requestPatternSourcePick({
+              editor,
+              ownerNodeId: nodeId,
+              paintId: p.id,
+              onPick: sourceId => onChange({ ...p, sourceNodeId: sourceId, tile }),
+            })
+          }}
+        >
+          {isPicking
+            ? (en ? 'Click a layer on canvas… (Esc)' : '点击画布上的源对象… (Esc)')
+            : sourceNode
+              ? (en ? `Source: ${sourceNode.name}` : `源对象：${sourceNode.name}`)
+              : (en ? 'Select source' : '选择源对象')}
+        </button>
+      </div>
+      {candidates.length > 0 && (
+        <label className="labeled-select" style={{ marginBottom: 6 }}>
+          <span>{en ? 'Pattern source' : '图案源图层'}</span>
+          <select
+            aria-label={en ? 'Pattern source' : '图案源图层'}
+            value={p.sourceNodeId ?? ''}
+            onChange={e => {
+              const nextId = e.currentTarget.value
+              if (!nextId) {
+                const copy = { ...p }
+                delete copy.sourceNodeId
+                onChange(copy)
+              } else {
+                onChange({ ...p, sourceNodeId: nextId, tile })
+              }
+            }}
+          >
+            <option value="">{en ? 'None (select source)' : '未选择源对象'}</option>
+            {candidates.map(c => (
+              <option key={c.id} value={c.id}>{c.name || c.id}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      <div className="field-grid">
+        <label className="labeled-select">
+          <span>{en ? 'Tile type' : '平铺类型'}</span>
+          <select
+            aria-label={en ? 'Tile type' : '平铺类型'}
+            value={tile.mode === 'none' ? 'grid' : tile.mode}
+            onChange={e => patchTile({ mode: e.currentTarget.value as PatternTile['mode'] })}
+          >
+            <option value="grid">{en ? 'Grid' : '网格 (Grid)'}</option>
+            <option value="stagger_horizontal">{en ? 'Hexagonal (Horizontal)' : '水平六边形'}</option>
+            <option value="stagger_vertical">{en ? 'Hexagonal (Vertical)' : '垂直六边形'}</option>
+          </select>
+        </label>
+        <NumberField
+          historyLabel="图案缩放 %"
+          diagnosticFamily={11}
+          unit="percent"
+          label={en ? 'Scale %' : '缩放 %'}
+          value={Number(((tile.scale ?? 1) * 100).toFixed(2))}
+          min={1}
+          max={1000}
+          onChange={v => patchTile({ scale: Math.max(0.01, Math.min(100, v / 100)) })}
+        />
+        <NumberField
+          historyLabel="图案间距 X"
+          diagnosticFamily={11}
+          unit="length"
+          label={en ? 'Spacing X' : '水平间距'}
+          value={tile.spacing?.[0] ?? 0}
+          min={0}
+          max={10000}
+          onChange={v => patchTile({ spacing: [Math.max(0, v), tile.spacing?.[1] ?? 0] })}
+        />
+        <NumberField
+          historyLabel="图案间距 Y"
+          diagnosticFamily={11}
+          unit="length"
+          label={en ? 'Spacing Y' : '垂直间距'}
+          value={tile.spacing?.[1] ?? 0}
+          min={0}
+          max={10000}
+          onChange={v => patchTile({ spacing: [tile.spacing?.[0] ?? 0, Math.max(0, v)] })}
+        />
+        <label className="labeled-select">
+          <span>{en ? 'Horizontal align' : '水平对齐'}</span>
+          <select
+            aria-label={en ? 'Horizontal alignment' : '图案水平对齐'}
+            value={tile.alignment?.[0] ?? 'start'}
+            onChange={e => patchTile({ alignment: [e.currentTarget.value as 'start' | 'center' | 'end', tile.alignment?.[1] ?? 'start'] })}
+          >
+            <option value="start">{en ? 'Start' : '起点'}</option>
+            <option value="center">{en ? 'Center' : '居中'}</option>
+            <option value="end">{en ? 'End' : '终点'}</option>
+          </select>
+        </label>
+        <label className="labeled-select">
+          <span>{en ? 'Vertical align' : '垂直对齐'}</span>
+          <select
+            aria-label={en ? 'Vertical alignment' : '图案垂直对齐'}
+            value={tile.alignment?.[1] ?? 'start'}
+            onChange={e => patchTile({ alignment: [tile.alignment?.[0] ?? 'start', e.currentTarget.value as 'start' | 'center' | 'end'] })}
+          >
+            <option value="start">{en ? 'Start' : '起点'}</option>
+            <option value="center">{en ? 'Center' : '居中'}</option>
+            <option value="end">{en ? 'End' : '终点'}</option>
+          </select>
+        </label>
+        <NumberField
+          historyLabel="图案旋转 °"
+          diagnosticFamily={11}
+          unit="angle"
+          label={en ? 'Rotation °' : '旋转 °'}
+          value={tile.rotation ?? 0}
+          min={-360}
+          max={360}
+          onChange={v => patchTile({ rotation: v })}
+        />
+      </div>
+    </section>
   )
 }
 

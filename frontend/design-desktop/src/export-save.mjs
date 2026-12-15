@@ -4,13 +4,17 @@
 // touching disk. Never exposes arbitrary paths back to the renderer.
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { syncExportDirectory } from './product-export.mjs'
 
 export const MAX_EXPORT_FILE_BYTES = 64 * 1024 * 1024
 export const MAX_EXPORT_FOLDER_FILES = 256
 export const MAX_EXPORT_FOLDER_TOTAL_BYTES = 128 * 1024 * 1024
+export const MAX_DRAG_EXPORT_FILES = 16
+export const MAX_DRAG_EXPORT_TOTAL_BYTES = 64 * 1024 * 1024
+export const MAX_DRAG_ICON_BYTES = 2 * 1024 * 1024
+export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
 export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
   'png', 'jpg', 'jpeg', 'webp', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip',
 ])
@@ -210,4 +214,99 @@ export async function commitFolderExport(inspection) {
     writtenNames,
     targets,
   }
+}
+
+// 1x1 transparent PNG fallback so Electron `webContents.startDrag` always
+// receives a valid nativeImage icon even when dragging PDFs or SVGs.
+const FALLBACK_DRAG_ICON_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+export function validateDragExportFiles(files) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_DRAG_EXPORT_FILES) {
+    reject('files')
+  }
+  const seen = new Set()
+  const validated = []
+  let totalBytes = 0
+  for (const entry of files) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) reject('files')
+    const rawName = entry.filename ?? entry.relativeName
+    const { name, ext } = validateExportFilename(rawName)
+    const folded = name.normalize('NFC').toLowerCase()
+    if (seen.has(folded)) reject('duplicate', { name })
+    seen.add(folded)
+    const bytes = validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES)
+    totalBytes += bytes.byteLength
+    if (totalBytes > MAX_DRAG_EXPORT_TOTAL_BYTES) reject('size')
+    validated.push({ name, ext, bytes })
+  }
+  return validated
+}
+
+export function buildDragExportIcon(iconPng, nativeImage) {
+  if (iconPng !== undefined) {
+    const bytes = validateExportBytes(iconPng, MAX_DRAG_ICON_BYTES)
+    if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      const candidate = nativeImage.createFromBuffer(bytes)
+      if (!candidate.isEmpty()) {
+        const { width, height } = candidate.getSize()
+        if (width > 128 || height > 128) {
+          return candidate.resize(width >= height ? { width: 128 } : { height: 128 })
+        }
+        return candidate
+      }
+    }
+  }
+  return nativeImage.createFromBuffer(FALLBACK_DRAG_ICON_PNG)
+}
+
+/** Stage validated export files in an isolated host-owned temp directory for
+ * Electron `webContents.startDrag`. Never exposes host paths to the renderer. */
+export async function stageDragExportFiles(baseTempDir, files, maxRetainedBatches = 8) {
+  const validated = validateDragExportFiles(files)
+  if (typeof baseTempDir !== 'string' || !baseTempDir || !path.isAbsolute(baseTempDir)) {
+    reject('path')
+  }
+  const rootParent = await realpath(baseTempDir)
+  const dragRoot = path.join(rootParent, DRAG_EXPORT_DIR_NAME)
+  await mkdir(dragRoot, { recursive: true, mode: 0o700 })
+  const rootInfo = await lstat(dragRoot)
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) reject('symlink')
+  // Prune oldest staging batches beyond the bounded retention window.
+  try {
+    const entries = await readdir(dragRoot, { withFileTypes: true })
+    const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort()
+    while (dirs.length >= maxRetainedBatches) {
+      const oldest = dirs.shift()
+      if (oldest) await rm(path.join(dragRoot, oldest), { recursive: true, force: true }).catch(() => {})
+    }
+  } catch { /* best-effort bounded pruning */ }
+  const batchName = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}`
+  const batchDir = path.join(dragRoot, batchName)
+  await mkdir(batchDir, { mode: 0o700 })
+  const stagedPaths = []
+  const names = []
+  try {
+    for (const item of validated) {
+      const target = path.resolve(batchDir, item.name)
+      if (path.relative(batchDir, target) !== item.name) reject('path')
+      await writeAtomicExportFile(target, item.bytes)
+      stagedPaths.push(target)
+      names.push(item.name)
+    }
+  } catch (error) {
+    await rm(batchDir, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  return { batchDir, paths: stagedPaths, names }
+}
+
+export function startValidatedExportDrag(webContents, staged, icon) {
+  const payload = staged.paths.length === 1
+    ? { file: staged.paths[0], icon }
+    : { file: staged.paths[0], files: staged.paths, icon }
+  webContents.startDrag(payload)
+  return { fileCount: staged.paths.length, names: staged.names }
 }

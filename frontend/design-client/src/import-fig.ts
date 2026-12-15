@@ -1431,53 +1431,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         list.push(p)
         figPreserveRaw(receipts, nodeIdForRetain, 'figRetainedPaints', list)
       }
-      if (p.type === 'PATTERN' && p.sourceNodeId) {
-        const sourceKey = guid(p.sourceNodeId)
-        const sourceRecord = records.get(sourceKey)
-        const sourceImage = Array.isArray(sourceRecord?.fillPaints)
-          ? sourceRecord.fillPaints.find((item: any) => item?.type === 'IMAGE' && item?.visible !== false)
-          : undefined
-        if (sourceImage) {
-          try {
-            const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100
-              ? p.scale
-              : (typeof p.tileScale === 'number' && Number.isFinite(p.tileScale) && p.tileScale >= 0.01 && p.tileScale <= 100 ? p.tileScale : 1)
-            // Build the tiled paint using the PATTERN paint's OWN tile geometry (rotation,
-            // patternTileType, patternSpacing, horizontalAlignment, verticalAlignment) so the
-            // source image's own rotation/alignment never overwrites the pattern parameters (#2820).
-            const patternImagePaint = {
-              type: 'IMAGE',
-              image: sourceImage.image,
-              animatedImage: sourceImage.animatedImage,
-              paintFilter: sourceImage.paintFilter,
-              filterColorAdjust: sourceImage.filterColorAdjust,
-              imageScaleMode: 'TILE',
-              scale: tileScale,
-              rotation: p.rotation ?? 0,
-              patternTileType: p.patternTileType ?? 'RECTANGULAR',
-              ...(p.patternSpacing !== undefined ? { patternSpacing: p.patternSpacing } : {}),
-              ...(p.spacing !== undefined ? { spacing: p.spacing } : {}),
-              ...(p.horizontalAlignment !== undefined ? { horizontalAlignment: p.horizontalAlignment } : {}),
-              ...(p.verticalAlignment !== undefined ? { verticalAlignment: p.verticalAlignment } : {}),
-              opacity: (p.opacity ?? 1) * (sourceImage.opacity ?? 1),
-              visible: p.visible !== false,
-              blendMode: p.blendMode ?? sourceImage.blendMode,
-            }
-            const tiled = toPaint(patternImagePaint, note, undefined, nodeSize)
-            if (tiled) return tiled
-          } catch { /* fall through to representative fill / metadata retention */ }
-        }
-        // Vector/frame pattern source fallback: preserve representative fill with warning (#2820).
-        const rep = patternRepresentativeFill(sourceKey)
-        if (rep) {
-          try {
-            const fallback = toPaint({ ...rep, opacity: (p.opacity ?? 1) * (rep.opacity ?? 1), visible: p.visible !== false, blendMode: p.blendMode ?? rep.blendMode }, note, undefined, nodeSize)
-            if (fallback) {
-              note?.('paintType=PATTERN(vector source approximated with representative fill)')
-              warnings.add('FIG 矢量图案填充已按源图层代表填充近似导入，原始元数据已保留')
-              return fallback
-            }
-          } catch { /* fall through */ }
+      if (p.type === 'PATTERN' && (p.sourceNodeId || p.sourceNodeID)) {
+        const sourceKey = guid(p.sourceNodeId ?? p.sourceNodeID)
+        const mappedSourceId = ids.get(sourceKey)
+        if (mappedSourceId) {
+          const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100
+            ? p.scale
+            : (typeof p.tileScale === 'number' && Number.isFinite(p.tileScale) && p.tileScale >= 0.01 && p.tileScale <= 100 ? p.tileScale : 1)
+          const tile = figImageTile({
+            imageScaleMode: 'TILE',
+            scale: tileScale,
+            rotation: p.rotation ?? 0,
+            patternTileType: p.patternTileType ?? 'RECTANGULAR',
+            ...(p.patternSpacing !== undefined ? { patternSpacing: p.patternSpacing } : {}),
+            ...(p.spacing !== undefined ? { spacing: p.spacing } : {}),
+            ...(p.horizontalAlignment !== undefined ? { horizontalAlignment: p.horizontalAlignment } : {}),
+            ...(p.verticalAlignment !== undefined ? { verticalAlignment: p.verticalAlignment } : {}),
+          })
+          const mappedPatternBlend = figBlendMode(p.blendMode)
+          return {
+            ...paint('#ffffff', 'pattern'),
+            sourceNodeId: mappedSourceId,
+            tile,
+            opacity: typeof p.opacity === 'number' && Number.isFinite(p.opacity) ? Math.max(0, Math.min(1, p.opacity)) : 1,
+            visible: p.visible !== false,
+            blend: (mappedPatternBlend && mappedPatternBlend !== 'pass-through' ? mappedPatternBlend : 'normal') as Paint['blend'],
+          }
         }
       }
       note?.(`paintType=${p.type}`)

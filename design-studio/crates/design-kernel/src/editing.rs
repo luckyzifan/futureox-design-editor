@@ -125,6 +125,7 @@ impl DocumentPatch {
                     && old.children == n.children
                     && old.component == n.component
                     && old.component_set == n.component_set
+                    && old.component_set_properties == n.component_set_properties
                     && old.component_key == n.component_key
                     && old.instance == n.instance
                     && old.instance_origin == n.instance_origin

@@ -4,11 +4,15 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  buildDragExportIcon,
   commitFolderExport,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
   sanitizeDefaultExportName,
+  stageDragExportFiles,
+  startValidatedExportDrag,
+  validateDragExportFiles,
   validateExportBytes,
   validateExportFilename,
   validateExportFilters,
@@ -94,6 +98,51 @@ test('publishSingleExportFile and commitFolderExport write atomically and refuse
     const committed = await commitFolderExport(plan)
     assert.deepEqual(committed.writtenNames, ['a.png', 'b.svg'])
     assert.equal(await readFile(path.join(dir, 'b.svg'), 'utf8'), '<svg/>')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#3145 drag-out export validates filenames, stages PNG/PDF atomically, calls startDrag, and rejects unsafe input', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-drag-export-')))
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%%EOF\n')
+  try {
+    assert.throws(
+      () => validateDragExportFiles([{ filename: '../escape.png', bytes: pngBytes }]),
+      error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'name',
+    )
+    assert.throws(
+      () => validateDragExportFiles([{ filename: 'malware.exe', bytes: pngBytes }]),
+      error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'extension',
+    )
+    const staged = await stageDragExportFiles(dir, [
+      { filename: 'Hero@2x.png', bytes: pngBytes },
+      { filename: 'Hero.pdf', bytes: pdfBytes },
+    ])
+    assert.deepEqual(staged.names, ['Hero@2x.png', 'Hero.pdf'])
+    assert.equal(staged.paths.length, 2)
+    assert.deepEqual(Buffer.from(await readFile(staged.paths[0])), pngBytes)
+    assert.deepEqual(new Uint8Array(await readFile(staged.paths[1])), pdfBytes)
+
+    const nativeImage = {
+      createFromBuffer: buf => ({
+        isEmpty: () => buf.length === 0,
+        getSize: () => ({ width: 1, height: 1 }),
+        resize: () => ({ resized: true }),
+      }),
+    }
+    const icon = buildDragExportIcon(pngBytes, nativeImage)
+    let dragPayload = null
+    const started = startValidatedExportDrag(
+      { startDrag: payload => { dragPayload = payload } },
+      staged,
+      icon,
+    )
+    assert.deepEqual(started, { fileCount: 2, names: ['Hero@2x.png', 'Hero.pdf'] })
+    assert.equal(dragPayload.file, staged.paths[0])
+    assert.deepEqual(dragPayload.files, staged.paths)
+    assert.equal(dragPayload.icon, icon)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -50,6 +50,8 @@ export type DesignSystem = {
     strokes?: import('./model').Stroke[]
     effects?: import('./model').Effect[]
     sketchCorners?: import('./sketch-shared-corners').SharedCorners
+    /** Style-level variable bindings (path -> variableId), resolved in each consumer's active mode. */
+    bindings?: Record<string, string>
   }>
   libraries: Record<
     string,
@@ -167,7 +169,28 @@ export function importDesignDependencies(
         pending.push(value.alias)
       }
   }
-  for (const id of styles) if (!incoming.styles[id]) throw new Error('剪贴板缺少共享样式')
+  for (const id of styles) {
+    const style = incoming.styles[id]
+    if (!style) throw new Error('剪贴板缺少共享样式')
+    for (const varId of Object.values(style.bindings || {})) {
+      if (!variables.has(varId)) {
+        variables.add(varId)
+        pending.push(varId)
+      }
+    }
+  }
+  while (pending.length) {
+    const id = pending.pop()!,
+      variable = incoming.variables[id]
+    if (!variable || !incoming.collections[variable.collection])
+      throw new Error('剪贴板缺少变量或集合')
+    collections.add(variable.collection)
+    for (const value of Object.values(variable.values))
+      if (typeof value === 'object' && value !== null && !variables.has(value.alias)) {
+        variables.add(value.alias)
+        pending.push(value.alias)
+      }
+  }
   const system = (target.designSystem ??= emptySystem()),
     sameDocument = target.id === source.id,
     collectionIds = result.collections
@@ -203,7 +226,13 @@ export function importDesignDependencies(
   }
   for (const [id, local] of result.styles) {
     if (local === id && sameDocument && system.styles[local]) continue
-    system.styles[local] = cloneValue(incoming.styles[id])
+    const cloned = cloneValue(incoming.styles[id])
+    if (cloned.bindings) {
+      for (const [path, varId] of Object.entries(cloned.bindings)) {
+        cloned.bindings[path] = result.variables.get(varId) || varId
+      }
+    }
+    system.styles[local] = cloned
   }
   // Authored (not yet resolved) text styles may be the only font reference.
   const styledNodes = [...styles].flatMap((id) => {
@@ -251,6 +280,156 @@ export function variableValue(
     id = value.alias
   }
 }
+export type StyleBindableSlot = {
+  path: string
+  kind: 'color' | 'number' | 'string'
+  labelZh: string
+  labelEn: string
+}
+
+const TEXT_STYLE_BINDING_KEYS = new Set([
+  'fontSize',
+  'textStyle.fontId',
+  'textStyle.weight',
+  'textStyle.lineHeight',
+  'textStyle.letterSpacing',
+  'textStyle.paragraphSpacing',
+  'textStyle.paragraphIndent',
+])
+
+/** Extract the subset of a node's variable bindings owned by one shared style field. */
+export function captureNodeStyleBindings(
+  field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids',
+  node: DesignNode,
+  includeFullPaintParts = false,
+): Record<string, string> | undefined {
+  if (!node.bindings) return undefined
+  const out: Record<string, string> = {}
+  for (const [path, varId] of Object.entries(node.bindings)) {
+    const match = field === 'fills'
+      ? path.startsWith('fills.') ||
+        (includeFullPaintParts && (path.startsWith('strokes.') || path.startsWith('effects.')))
+      : field === 'strokes'
+        ? path.startsWith('strokes.')
+        : field === 'effects'
+          ? path.startsWith('effects.')
+          : field === 'textStyle'
+            ? TEXT_STYLE_BINDING_KEYS.has(path)
+            : false
+    if (match) out[path] = varId
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Enumerate every variable-bindable property inside a shared color/text/effect style. */
+export function styleBindableSlots(style: DesignSystem['styles'][string]): StyleBindableSlot[] {
+  const slots: StyleBindableSlot[] = []
+  if (style.kind === 'paint') {
+    const fills = Array.isArray(style.value) ? (style.value as import('./model').Paint[]) : []
+    fills.forEach((p, i) => {
+      if (p.kind === 'solid') {
+        slots.push({ path: `fills.${i}.color`, kind: 'color', labelZh: `填充 ${i + 1} 颜色`, labelEn: `Fill ${i + 1} color` })
+      } else if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && Array.isArray(p.stops)) {
+        p.stops.forEach((_, j) => {
+          slots.push({
+            path: `fills.${i}.stops.${j}.color`,
+            kind: 'color',
+            labelZh: `渐变 ${i + 1} 色标 ${j + 1}`,
+            labelEn: `Gradient ${i + 1} stop ${j + 1}`,
+          })
+        })
+      }
+    })
+    ;(style.strokes ?? []).forEach((s, i) => {
+      if (s.paint.kind === 'solid') {
+        slots.push({ path: `strokes.${i}.paint.color`, kind: 'color', labelZh: `描边 ${i + 1} 颜色`, labelEn: `Stroke ${i + 1} color` })
+      } else if (['linear', 'radial', 'angular', 'diamond'].includes(s.paint.kind) && Array.isArray(s.paint.stops)) {
+        s.paint.stops.forEach((_, j) => {
+          slots.push({
+            path: `strokes.${i}.paint.stops.${j}.color`,
+            kind: 'color',
+            labelZh: `描边渐变 ${i + 1} 色标 ${j + 1}`,
+            labelEn: `Stroke ${i + 1} stop ${j + 1}`,
+          })
+        })
+      }
+    })
+  } else if (style.kind === 'effect') {
+    const effects = Array.isArray(style.value) ? (style.value as import('./model').Effect[]) : []
+    effects.forEach((e, i) => {
+      if (e.kind === 'shadow' || e.kind === 'inner-shadow') {
+        slots.push(
+          { path: `effects.${i}.color`, kind: 'color', labelZh: `阴影 ${i + 1} 颜色`, labelEn: `Shadow ${i + 1} color` },
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `阴影 ${i + 1} 模糊`, labelEn: `Shadow ${i + 1} blur` },
+          { path: `effects.${i}.spread`, kind: 'number', labelZh: `阴影 ${i + 1} 扩展`, labelEn: `Shadow ${i + 1} spread` },
+          { path: `effects.${i}.x`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 X`, labelEn: `Shadow ${i + 1} X` },
+          { path: `effects.${i}.y`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 Y`, labelEn: `Shadow ${i + 1} Y` },
+        )
+      } else if (e.kind === 'blur' || e.kind === 'background-blur' || e.kind === 'gaussian-blur') {
+        slots.push({ path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` })
+      }
+    })
+  } else if (style.kind === 'text') {
+    slots.push(
+      { path: 'fontSize', kind: 'number', labelZh: '字号', labelEn: 'Font size' },
+      { path: 'textStyle.weight', kind: 'number', labelZh: '字重', labelEn: 'Font weight' },
+      { path: 'textStyle.lineHeight', kind: 'number', labelZh: '行高', labelEn: 'Line height' },
+      { path: 'textStyle.letterSpacing', kind: 'number', labelZh: '字距', labelEn: 'Letter spacing' },
+      { path: 'textStyle.paragraphSpacing', kind: 'number', labelZh: '段间距', labelEn: 'Paragraph spacing' },
+      { path: 'textStyle.paragraphIndent', kind: 'number', labelZh: '首行缩进', labelEn: 'Paragraph indent' },
+      { path: 'textStyle.fontId', kind: 'string', labelZh: '字体', labelEn: 'Font family' },
+    )
+  }
+  return slots
+}
+
+export function resolveStylePreviewColor(
+  system: DesignSystem | undefined,
+  style: DesignSystem['styles'][string],
+  field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids',
+): string | undefined {
+  const resolveVar = (path: string): string | undefined => {
+    const varId = style.bindings?.[path]
+    if (!varId || !system) return undefined
+    try {
+      const value = variableValue(system, varId)
+      return typeof value === 'string' ? value : undefined
+    } catch {
+      return undefined
+    }
+  }
+  if (field === 'fills') {
+    const bound = resolveVar('fills.0.color') ?? resolveVar('fills.0.stops.0.color')
+    if (bound) return bound
+    if (Array.isArray(style.value)) {
+      const first = style.value[0] as { color?: string; stops?: Array<{ color?: string }> } | undefined
+      return typeof first?.color === 'string' ? first.color : first?.stops?.[0]?.color ?? '#0d99ff'
+    }
+  }
+  if (field === 'strokes') {
+    const bound = resolveVar('strokes.0.paint.color') ?? resolveVar('fills.0.color')
+    if (bound) return bound
+    if (style.strokes?.length) return style.strokes[0].paint.color || '#0d99ff'
+    if (Array.isArray(style.value)) {
+      const first = style.value[0] as { color?: string } | undefined
+      return typeof first?.color === 'string' ? first.color : '#0d99ff'
+    }
+  }
+  if (field === 'effects') {
+    const bound = resolveVar('effects.0.color')
+    if (bound) return bound
+    if (Array.isArray(style.value)) {
+      const first = style.value[0] as { color?: string } | undefined
+      if (typeof first?.color === 'string') return first.color
+    }
+  }
+  if (field === 'layoutGrids' && Array.isArray(style.value)) {
+    const first = style.value[0] as { color?: string } | undefined
+    return typeof first?.color === 'string' ? first.color : '#ff3366'
+  }
+  return undefined
+}
+
 export function setVariableMode(doc: DesignDocument, collection: string, mode: string) {
   const s = doc.designSystem
   if (!s?.collections[collection]?.modes.includes(mode)) throw new Error('变量模式不存在')

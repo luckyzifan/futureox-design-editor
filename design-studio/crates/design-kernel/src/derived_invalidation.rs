@@ -110,6 +110,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         constraints,
         component,
         component_set,
+        component_set_properties,
         component_key,
         instance,
         instance_origin,
@@ -182,6 +183,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *constraints == next.constraints
         && *component == next.component
         && *component_set == next.component_set
+        && *component_set_properties == next.component_set_properties
         && *component_key == next.component_key
         && *instance == next.instance
         && *instance_origin == next.instance_origin

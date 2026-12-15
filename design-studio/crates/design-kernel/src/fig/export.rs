@@ -1108,11 +1108,37 @@ impl<'a> FigExporter<'a> {
                 exp.var_guids.insert(var_id.clone(), v_gid);
             }
         }
+        for cid in &sorted_ids {
+            if doc.nodes[*cid].component_set {
+                for prop_id in doc.nodes[*cid].component_set_properties.keys() {
+                    let gid = exp.alloc_guid(7);
+                    exp.prop_guids
+                        .insert(((*cid).clone(), prop_id.clone()), gid);
+                }
+            }
+        }
         for cid in sorted_ids {
             if let Some(comp) = &doc.nodes[cid].component {
+                let set_id = crate::components::component_set_of(doc, cid).map(|s| s.id.as_str());
                 for prop_id in comp.properties.keys() {
-                    let gid = exp.alloc_guid(7);
+                    let gid = set_id
+                        .and_then(|sid| {
+                            exp.prop_guids
+                                .get(&(sid.to_string(), prop_id.clone()))
+                                .copied()
+                        })
+                        .unwrap_or_else(|| exp.alloc_guid(7));
                     exp.prop_guids.insert((cid.clone(), prop_id.clone()), gid);
+                }
+                if let Some(sid) = set_id {
+                    for prop_id in doc.nodes[sid].component_set_properties.keys() {
+                        if let Some(&gid) = exp.prop_guids.get(&(sid.to_string(), prop_id.clone()))
+                        {
+                            exp.prop_guids
+                                .entry((cid.clone(), prop_id.clone()))
+                                .or_insert(gid);
+                        }
+                    }
                 }
                 for slot_id in comp.slots.keys() {
                     let gid = exp.alloc_guid(7);
@@ -1350,6 +1376,39 @@ impl<'a> FigExporter<'a> {
                     }
                     m.insert("paintFilter".into(), filter);
                 }
+            }
+            "pattern" => {
+                m.insert("type".into(), json!("PATTERN"));
+                if let Some(src_id) = p.source_node_id.as_deref()
+                    && let Some(&src_gid) = self.node_guids.get(src_id)
+                {
+                    m.insert("sourceNodeId".into(), guid_json(src_gid));
+                }
+                let tile = p
+                    .tile
+                    .clone()
+                    .unwrap_or_else(crate::pattern_fill::PatternTile::native);
+                use crate::pattern_fill::{STAGGER_HORIZONTAL, STAGGER_VERTICAL};
+                let mode = match tile.mode.as_str() {
+                    STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
+                    STAGGER_VERTICAL => "VERTICAL_HEXAGONAL",
+                    _ => "RECTANGULAR",
+                };
+                m.insert("patternTileType".into(), json!(mode));
+                m.insert("scale".into(), json!(tile.scale));
+                m.insert("rotation".into(), json!(tile.rotation));
+                m.insert(
+                    "patternSpacing".into(),
+                    json!({ "x": tile.spacing[0], "y": tile.spacing[1] }),
+                );
+                m.insert(
+                    "horizontalAlignment".into(),
+                    json!(tile.alignment[0].to_ascii_uppercase()),
+                );
+                m.insert(
+                    "verticalAlignment".into(),
+                    json!(tile.alignment[1].to_ascii_uppercase()),
+                );
             }
             _ => {
                 return Err(Error::Unsupported(format!(
@@ -1914,8 +1973,55 @@ impl<'a> FigExporter<'a> {
                     "FILL",
                 );
                 let mut paints = Vec::new();
-                for fill in &fills {
-                    paints.push(self.encode_paint(fill, None)?);
+                for (i, fill) in fills.iter().enumerate() {
+                    let bound = style.bindings.get(&format!("fills.{i}.color")).map(String::as_str);
+                    let mut encoded = self.encode_paint(fill, bound)?;
+                    if let Some(obj) = encoded.as_object_mut() {
+                        if let Some(op_var) = style.bindings.get(&format!("fills.{i}.opacity"))
+                            && let Some(&vgid) = self.var_guids.get(op_var)
+                        {
+                            obj.insert(
+                                "opacityVar".into(),
+                                json!({
+                                    "dataType": "ALIAS",
+                                    "resolvedDataType": "FLOAT",
+                                    "value": { "alias": { "guid": guid_json(vgid) } }
+                                }),
+                            );
+                        }
+                        if !fill.stops.is_empty() {
+                            let has_stop_var = (0..fill.stops.len()).any(|j| {
+                                style
+                                    .bindings
+                                    .contains_key(&format!("fills.{i}.stops.{j}.color"))
+                            });
+                            if has_stop_var {
+                                let mut stops_var = Vec::with_capacity(fill.stops.len());
+                                for (j, stop) in fill.stops.iter().enumerate() {
+                                    let mut entry = json!({
+                                        "position": stop.offset.clamp(0., 1.),
+                                        "color": color_json(parse_color_rgba(self.doc, &stop.color)?),
+                                    });
+                                    if let Some(sv) =
+                                        style.bindings.get(&format!("fills.{i}.stops.{j}.color"))
+                                        && let Some(&vgid) = self.var_guids.get(sv)
+                                    {
+                                        entry.as_object_mut().unwrap().insert(
+                                            "colorVar".into(),
+                                            json!({
+                                                "dataType": "ALIAS",
+                                                "resolvedDataType": "COLOR",
+                                                "value": { "alias": { "guid": guid_json(vgid) } }
+                                            }),
+                                        );
+                                    }
+                                    stops_var.push(entry);
+                                }
+                                obj.insert("stopsVar".into(), Value::Array(stops_var));
+                            }
+                        }
+                    }
+                    paints.push(encoded);
                 }
                 node.insert("fillPaints".into(), Value::Array(paints));
                 let blob_idx = ensure_rect_blob(&mut self.blobs);
@@ -1936,6 +2042,37 @@ impl<'a> FigExporter<'a> {
                     "STROKE",
                 );
                 self.write_style_strokes(&style.strokes, &style.name, &mut node)?;
+                if let Some(paints) = node.get_mut("strokePaints").and_then(Value::as_array_mut) {
+                    for (i, encoded) in paints.iter_mut().enumerate() {
+                        if let Some(obj) = encoded.as_object_mut() {
+                            if let Some(cv) = style.bindings.get(&format!("strokes.{i}.paint.color"))
+                                && let Some(&vgid) = self.var_guids.get(cv)
+                            {
+                                obj.insert(
+                                    "colorVar".into(),
+                                    json!({
+                                        "dataType": "ALIAS",
+                                        "resolvedDataType": "COLOR",
+                                        "value": { "alias": { "guid": guid_json(vgid) } }
+                                    }),
+                                );
+                            }
+                            if let Some(ov) =
+                                style.bindings.get(&format!("strokes.{i}.paint.opacity"))
+                                && let Some(&vgid) = self.var_guids.get(ov)
+                            {
+                                obj.insert(
+                                    "opacityVar".into(),
+                                    json!({
+                                        "dataType": "ALIAS",
+                                        "resolvedDataType": "FLOAT",
+                                        "value": { "alias": { "guid": guid_json(vgid) } }
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
                 out.push(Value::Object(node));
             }
             if let Some(gid) = parts.effect {
@@ -1959,10 +2096,44 @@ impl<'a> FigExporter<'a> {
                     &style.name,
                     "EFFECT",
                 );
-                let encoded = effects
-                    .iter()
-                    .map(|effect| self.encode_effect(effect, None))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut encoded = Vec::with_capacity(effects.len());
+                for (i, effect) in effects.iter().enumerate() {
+                    let mut eff_val = self.encode_effect(effect, None)?;
+                    if let Some(obj) = eff_val.as_object_mut() {
+                        if let Some(cv) = style.bindings.get(&format!("effects.{i}.color"))
+                            && let Some(&vgid) = self.var_guids.get(cv)
+                        {
+                            obj.insert(
+                                "colorVar".into(),
+                                json!({
+                                    "dataType": "ALIAS",
+                                    "resolvedDataType": "COLOR",
+                                    "value": { "alias": { "guid": guid_json(vgid) } }
+                                }),
+                            );
+                        }
+                        for (field, fig_key) in [
+                            ("radius", "radiusVar"),
+                            ("spread", "spreadVar"),
+                            ("x", "xVar"),
+                            ("y", "yVar"),
+                        ] {
+                            if let Some(v) = style.bindings.get(&format!("effects.{i}.{field}"))
+                                && let Some(&vgid) = self.var_guids.get(v)
+                            {
+                                obj.insert(
+                                    fig_key.into(),
+                                    json!({
+                                        "dataType": "ALIAS",
+                                        "resolvedDataType": "FLOAT",
+                                        "value": { "alias": { "guid": guid_json(vgid) } }
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    encoded.push(eff_val);
+                }
                 node.insert("effects".into(), Value::Array(encoded));
                 let blob_idx = ensure_rect_blob(&mut self.blobs);
                 node.insert(
@@ -1997,6 +2168,9 @@ impl<'a> FigExporter<'a> {
                     .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
                 {
                     node.insert("fontSize".into(), json!(size));
+                }
+                if !style.bindings.is_empty() {
+                    self.encode_binding_map(&style.bindings, &mut node);
                 }
                 out.push(Value::Object(node));
             }
@@ -2966,11 +3140,60 @@ impl<'a> FigExporter<'a> {
         } else {
             enclosing_component
         };
+        if n.component_set && !n.component_set_properties.is_empty() {
+            let mut defs = Vec::new();
+            for (prop_id, prop) in &n.component_set_properties {
+                if let Some(&p_gid) = self.prop_guids.get(&(node_id.to_string(), prop_id.clone())) {
+                    let (ptype, init) = match prop.kind {
+                        PropertyKind::Boolean => (
+                            "BOOL",
+                            json!({ "boolValue": prop.default_value.as_bool().unwrap_or(true) }),
+                        ),
+                        PropertyKind::Text => (
+                            "TEXT",
+                            json!({ "textValue": { "characters": prop.default_value.as_str().unwrap_or("") } }),
+                        ),
+                        PropertyKind::InstanceSwap => {
+                            let target_gid = prop
+                                .default_value
+                                .as_str()
+                                .and_then(|tid| self.node_guids.get(tid).copied())
+                                .unwrap_or((u32::MAX, u32::MAX));
+                            (
+                                "INSTANCE_SWAP",
+                                json!({ "guidValue": guid_json(target_gid) }),
+                            )
+                        }
+                    };
+                    defs.push(json!({
+                        "id": guid_json(p_gid),
+                        "name": prop.name,
+                        "type": ptype,
+                        "initialValue": init,
+                    }));
+                }
+            }
+            if !defs.is_empty() {
+                m.insert("componentPropDefs".into(), Value::Array(defs));
+            }
+        }
         if let Some(comp) = &n.component
             && (!comp.properties.is_empty() || !comp.slots.is_empty())
         {
+            let set_owned: BTreeSet<&str> = parent_node
+                .filter(|p| p.component_set)
+                .map(|p| {
+                    p.component_set_properties
+                        .keys()
+                        .map(String::as_str)
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut defs = Vec::new();
             for (prop_id, prop) in &comp.properties {
+                if set_owned.contains(prop_id.as_str()) {
+                    continue;
+                }
                 let p_gid = self.prop_guids[&(node_id.to_string(), prop_id.clone())];
                 let (ptype, init) = match prop.kind {
                     PropertyKind::Boolean => (
@@ -3008,7 +3231,9 @@ impl<'a> FigExporter<'a> {
                     "type": "SLOT",
                 }));
             }
-            m.insert("componentPropDefs".into(), Value::Array(defs));
+            if !defs.is_empty() {
+                m.insert("componentPropDefs".into(), Value::Array(defs));
+            }
         }
         if let Some(comp_root_id) = enclosing_component
             && let Some(comp_root) = self.doc.nodes.get(comp_root_id)
@@ -3016,7 +3241,9 @@ impl<'a> FigExporter<'a> {
         {
             let target_key = n.component_key.as_deref().unwrap_or(node_id);
             let mut refs = Vec::new();
-            for (prop_id, prop) in &comp.properties {
+            let effective = crate::components::effective_properties(self.doc, comp_root_id)
+                .unwrap_or_else(|_| comp.properties.clone());
+            for (prop_id, prop) in &effective {
                 let matches_target = !prop.unbound
                     && (prop.target_key == target_key
                         || prop.target_key == node_id
@@ -3093,10 +3320,12 @@ impl<'a> FigExporter<'a> {
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
+                let effective = crate::components::effective_properties(self.doc, &inst.component_id)
+                    .unwrap_or_else(|_| comp.properties.clone());
                 let mut assigns = Vec::new();
                 for (prop_id, val) in &inst.property_values {
                     if let (Some(prop), Some(&p_gid)) = (
-                        comp.properties.get(prop_id),
+                        effective.get(prop_id),
                         self.prop_guids
                             .get(&(inst.component_id.clone(), prop_id.clone())),
                     ) {
@@ -3786,11 +4015,15 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_variable_bindings(&self, n: &Node, m: &mut Map<String, Value>) {
-        if n.bindings.is_empty() {
+        self.encode_binding_map(&n.bindings, m);
+    }
+
+    fn encode_binding_map(&self, bindings: &BTreeMap<String, String>, m: &mut Map<String, Value>) {
+        if bindings.is_empty() {
             return;
         }
         let mut entries = Vec::new();
-        for (prop, var_id) in &n.bindings {
+        for (prop, var_id) in bindings {
             let Some(&vgid) = self.var_guids.get(var_id) else {
                 continue;
             };
@@ -3801,6 +4034,7 @@ impl<'a> FigExporter<'a> {
                 "visible" => "VISIBLE",
                 "text" => "TEXT_DATA",
                 "fontSize" => "FONT_SIZE",
+                "textStyle.fontId" => "FONT_FAMILY",
                 "textStyle.lineHeight" | "textStyle.lineHeightPixels" => "LINE_HEIGHT",
                 "textStyle.letterSpacing" => "LETTER_SPACING",
                 "textStyle.paragraphSpacing" => "PARAGRAPH_SPACING",

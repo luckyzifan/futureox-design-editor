@@ -76,10 +76,12 @@ import { revealSavedExport, saveMultipleExports, saveSingleExport } from './expo
 import {
   DEFAULT_JPEG_MATTE,
   needsCustomJpegTranscode,
+  needsCustomPngTranscode,
   needsLossyWebpTranscode,
   normalizeMatteHex,
   transcodePngBlob,
 } from './export-transcode'
+import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
 import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
@@ -341,10 +343,19 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         }
         const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
         const effectiveJpegQuality = jpegQuality < 100 ? jpegQuality : rowOpts.jpegQuality
-        const rasterOpts = { jpegQuality: effectiveJpegQuality, jpegMatteColor, webpLossless, webpQuality }
+        const rasterOpts = {
+          jpegQuality: effectiveJpegQuality,
+          jpegMatteColor,
+          webpLossless,
+          webpQuality,
+          saveForWeb: rowOpts.saveForWeb,
+          interlacePng: rowOpts.interlacePng,
+          progressiveJpeg: rowOpts.progressiveJpeg,
+        }
+        const customPng = format === 'png' && needsCustomPngTranscode(rasterOpts)
         const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
         const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
-        const needsTranscode = customJpeg || customWebp
+        const needsTranscode = customPng || customJpeg || customWebp
         const runOptions = {
           jpegQuality: format === 'jpeg' ? effectiveJpegQuality : undefined,
           svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
@@ -352,9 +363,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         }
         const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
-          : await exportImage(document, request.page, needsTranscode ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
+          : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
-        if (needsTranscode && (format === 'jpeg' || format === 'webp')) {
+        if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
           const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, rasterOpts)
           blob = transcoded.blob
           if (transcoded.usedLosslessFallback) webpFallback = true
@@ -667,7 +678,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             }
           })
         }}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
-        {figmaMode && <button
+        {(figmaMode || ['png', 'jpeg', 'jpg', 'webp'].includes(setting.format)) && <button
           type="button"
           className="node-export-options-trigger"
           aria-label={indexed('导出选项', 'Export options', i)}
@@ -686,6 +697,70 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           })
         }}>−</button>
         </fieldset>
+        {!figmaMode && openOptionsId === setting.id && ['png', 'jpeg', 'jpg', 'webp'].includes(setting.format) && (() => {
+          const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
+          const patchRow = (patch: Parameters<typeof setLayerExportOptions>[3]) => {
+            if (!commitPendingEdits(editor)) return
+            update((settings, target, doc) => {
+              const idx = settings.findIndex(item => item.id === setting.id)
+              if (idx >= 0) setLayerExportOptions(doc, target, idx, patch)
+            })
+          }
+          const isPng = setting.format === 'png'
+          const isJpeg = setting.format === 'jpeg' || setting.format === 'jpg'
+          return <div className="node-export-options-popover sketch-export-format-options" data-testid={`sketch-export-options-${i}`} role="group" aria-label={indexed('格式导出选项', 'Format export options', i)}>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                aria-label={en ? 'Save for the web' : '存储为 Web 所用格式'}
+                checked={rowOptions.saveForWeb}
+                disabled={busy || exportLocked}
+                onChange={e => patchRow({ saveForWeb: e.currentTarget.checked })}
+              />
+              {en ? 'Save for the web' : '存储为 Web 所用格式'}
+            </label>
+            {isPng && (
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  aria-label={en ? 'Interlace PNG' : '交错 PNG'}
+                  checked={rowOptions.interlacePng}
+                  disabled={busy || exportLocked}
+                  onChange={e => patchRow({ interlacePng: e.currentTarget.checked })}
+                />
+                {en ? 'Interlace PNG' : '交错 PNG'}
+              </label>
+            )}
+            {isJpeg && (
+              <>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    aria-label={en ? 'Progressive JPG' : '渐进式 JPG'}
+                    checked={rowOptions.progressiveJpeg}
+                    disabled={busy || exportLocked}
+                    onChange={e => patchRow({ progressiveJpeg: e.currentTarget.checked })}
+                  />
+                  {en ? 'Progressive JPG' : '渐进式 JPG'}
+                </label>
+                <label className="node-export-quality-row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
+                  <span>{en ? 'Quality' : '质量'}</span>
+                  <input
+                    type="range"
+                    aria-label={indexed('预设 JPG 质量', 'Preset JPG quality', i)}
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={rowOptions.jpegQuality}
+                    disabled={busy || exportLocked}
+                    onChange={e => patchRow({ jpegQuality: Number(e.currentTarget.value) })}
+                  />
+                  <span>{rowOptions.jpegQuality}%</span>
+                </label>
+              </>
+            )}
+          </div>
+        })()}
         {figmaMode && openOptionsId === setting.id && (() => {
           const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
           const patchRow = (patch: Parameters<typeof setLayerExportOptions>[3]) => {
@@ -891,7 +966,20 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             {livePreview ? (
               <>
                 <div className="export-checkerboard-thumb">
-                  <img src={livePreview.url} alt={en ? `Preview of ${node.name}` : `${node.name} 导出预览`} />
+                  <img
+                    src={livePreview.url}
+                    alt={en ? `Preview of ${node.name}` : `${node.name} 导出预览`}
+                    draggable
+                    data-testid="node-export-live-preview-img"
+                    title={en ? 'Drag to desktop or another app to export' : '拖到桌面或其他应用以快速导出'}
+                    onDragStart={event => {
+                      event.preventDefault()
+                      const pdf = event.altKey
+                      void buildLayerDragExportFiles(editor.state.doc, editor.state.page, [node.id], { pdf, figmaMode })
+                        .then(({ files, iconPng }) => deliverExportDrag(files, { iconPng, dataTransfer: event.dataTransfer }))
+                        .catch(error => { if (mounted.current) setMessage(String(error)) })
+                    }}
+                  />
                 </div>
                 {livePreview.label && <span className="muted">{livePreview.label}</span>}
               </>
@@ -911,7 +999,17 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     {message&&<p role="status">{present(message)}{busy&&elapsed>0?(en?` · waiting ${elapsed}s`:` · 已等待 ${elapsed} 秒`):''}</p>}
     {node.exportSettings?.some(s=>s.format==='tiff')&&<p className="muted">{locale === 'en' ? 'TIFF exports uncompressed 8-bit RGBA with transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'TIFF 导出未压缩的 8 位 RGBA，保留透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
     {node.exportSettings?.some(s=>s.format==='heic')&&<p className="muted">{locale === 'en' ? 'HEIC is lossless HEVC (I_PCM, 4:4:4) with straight transparency and the sRGB or Display P3 profile. 16-bit samples are quantized to 8-bit.' : 'HEIC 是无损 HEVC（I_PCM，4:4:4），保留直线透明度以及 sRGB 或 Display P3 配置。16 位样本会量化为 8 位。'}</p>}
-    {previews.map((p,i)=><div key={p.url} className="node-export-preview">{p.pdf?<span>{p.pdfVector?tr('PDF · 矢量'):tr('PDF · 精确位图')}</span>:p.tiff?<span>{locale === 'en' ? 'TIFF · 8-bit uncompressed' : 'TIFF · 8 位未压缩'}</span>:p.heic?<span>{locale === 'en' ? 'HEIC · lossless 4:4:4' : 'HEIC · 无损 4:4:4'}</span>:<div className="export-preview-checkerboard" data-checkerboard="true"><img src={p.url} alt={indexed('图层导出预览', 'Layer export preview', i)}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(p.name,p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
+    {previews.map((p,i)=><div key={p.url} className="node-export-preview">{p.pdf?<span>{p.pdfVector?tr('PDF · 矢量'):tr('PDF · 精确位图')}</span>:p.tiff?<span>{locale === 'en' ? 'TIFF · 8-bit uncompressed' : 'TIFF · 8 位未压缩'}</span>:p.heic?<span>{locale === 'en' ? 'HEIC · lossless 4:4:4' : 'HEIC · 无损 4:4:4'}</span>:<div className="export-preview-checkerboard" data-checkerboard="true"><img src={p.url} alt={indexed('图层导出预览', 'Layer export preview', i)} draggable data-testid={`node-export-preview-img-${i}`} onDragStart={event => {
+      event.preventDefault()
+      void (async () => {
+        const bytes = new Uint8Array(await p.blob.arrayBuffer())
+        const mime = p.blob.type || 'image/png'
+        await deliverExportDrag([{ filename: p.name, bytes, mime }], {
+          iconPng: mime === 'image/png' ? bytes : undefined,
+          dataTransfer: event.dataTransfer,
+        })
+      })().catch(error => { if (mounted.current) setMessage(String(error)) })
+    }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(p.name,p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
     <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <button
         type="button"

@@ -2383,6 +2383,7 @@ mod conversion_tests {
                     "direction": style.direction }),
                 strokes: Vec::new(),
                 effects: Vec::new(),
+                bindings: Default::default(),
             },
         );
         let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
@@ -2413,6 +2414,7 @@ mod conversion_tests {
                     "visible": true, "blend": "normal" }]),
                 strokes: Vec::new(),
                 effects: Vec::new(),
+                bindings: Default::default(),
             },
         );
         doc.nodes

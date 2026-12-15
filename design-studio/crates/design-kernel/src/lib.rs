@@ -4921,6 +4921,40 @@ mod portable_wasm {
         )
         .map_err(|e| JsValue::from_str(&e))
     }
+    #[wasm_bindgen]
+    pub fn transcode_export_png_full(
+        png: &[u8],
+        format: &str,
+        scale: f64,
+        options_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let options: export_formats::TranscodeExtraOptions =
+            serde_json::from_str(options_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        export_formats::transcode_with_full_options(png, format, scale, options)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn inspect_tiff_pages_json(data: &str) -> Result<String, JsValue> {
+        let pages = paint::inspect_tiff_data_uri(data).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&pages).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn extract_tiff_page_json(
+        data: &str,
+        page_index: u32,
+        color_management_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        let settings = match color_management_json {
+            Some(raw) if !raw.trim().is_empty() => Some(
+                serde_json::from_str::<color::ColorSettings>(&raw)
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?,
+            ),
+            _ => None,
+        };
+        let extracted = paint::extract_tiff_page_data_uri(data, page_index as usize, settings)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&extracted).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
     /// Portable Forma files retain authored JSON, including extension fields.
     #[wasm_bindgen]
     pub fn forma_encode_json(json: &str) -> Result<Vec<u8>, JsValue> {

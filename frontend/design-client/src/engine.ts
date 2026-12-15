@@ -3022,7 +3022,7 @@ export class Editor {
     this.change('修改组件属性', (d) => {
       const instance = d.nodes[id]?.instance
       const source = instance && d.nodes[instance.componentId]
-      const property = source?.component?.properties[key]
+      const property = source ? Components.effectiveComponentProperties(d, source.id)[key] : undefined
       if (source && property && interfacePreference.getSnapshot().uiMode === 'sketch' &&
           !sketchSourcePropertyFilter(d, source)(property)) {
         throw new Error(interfacePreference.getSnapshot().locale === 'en'
@@ -3034,6 +3034,22 @@ export class Editor {
   }
   exposeComponentProperty(target: string, kind: ComponentProperty['kind'], name: string) {
     this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
+  }
+  defineComponentSetProperty(
+    setId: string,
+    kind: ComponentProperty['kind'],
+    name: string,
+    defaultValue: string | boolean,
+  ) {
+    this.change('添加组件集属性', (d) =>
+      Components.defineComponentSetProperty(d, setId, kind, name, defaultValue),
+    )
+  }
+  setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
+    this.change(
+      !options?.explicitBlank && value === '' ? '重置实例文字覆写' : '覆盖实例文字',
+      (d) => Components.applySketchTextOverride(d, childId, value, options),
+    )
   }
   addVariant(id = this.state.selection[0]) {
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'

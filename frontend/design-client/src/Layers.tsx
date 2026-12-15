@@ -1,4 +1,5 @@
 import { dispatchEditorCommand } from './editor-commands'
+import { startLayerDragOut } from './export-drag'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
@@ -542,6 +543,26 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const wasMoved = active.moved
     if (!wasMoved) editor.select(payload.pageSelection ?? payload.ids)
     active.moved = true
+    // Sketch external drag-out: dragging an exportable layer (or holding ⌥ for PDF)
+    // outside the window hands off to Electron's native `startDrag` instead of
+    // keeping an internal layer reorder active (#3145).
+    if (
+      uiMode === 'sketch' &&
+      !active.range &&
+      desktopBridge()?.startExportDrag &&
+      (clientX <= 0 || clientY <= 0 || clientX >= window.innerWidth || clientY >= window.innerHeight)
+    ) {
+      const pdfDrag = Boolean(optionActive || (rawEvent && 'altKey' in rawEvent && (rawEvent as PointerEvent).altKey))
+      const exportIds = payload.ids
+      const hasExportable = exportIds.some(nodeId => !!editor.state.doc.nodes[nodeId]?.exportSettings?.length)
+      if (pdfDrag || hasExportable) {
+        cancelPointerDrag()
+        void startLayerDragOut(editor, exportIds, { pdf: pdfDrag, figmaMode: false }).catch(error => {
+          editor.notify(error instanceof Error ? error.message : String(error))
+        })
+        return
+      }
+    }
     setDragRow(active.id)
     const pageRow = underPointer?.closest<HTMLElement>('[data-layer-drop-page]')
     active.targetPage = undefined
@@ -1390,9 +1411,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
                 data-layer-id={id}
-                draggable={false}
+                draggable={uiMode === 'sketch' && !devMode && !renaming && (optionActive || !!n.exportSettings?.length)}
                 onPointerDown={event => {
-                  if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
+                  if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select,[data-layer-drag-export]') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
+                  if (uiMode === 'sketch' && event.altKey) return
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
@@ -1407,7 +1429,28 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
-                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)) }
+                  const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
+                  // Sketch external drag-out (#3145): ⌥ drag exports PDF; dragging an
+                  // exportable layer with native desktop drag support exports presets as PNG.
+                  if (uiMode === 'sketch' && (e.altKey || optionActive)) {
+                    e.preventDefault()
+                    dragged.current = null
+                    setDragRow(null)
+                    void startLayerDragOut(editor, rootIds, { pdf: true, figmaMode: false, dataTransfer: e.dataTransfer }).catch(error => {
+                      editor.notify(error instanceof Error ? error.message : String(error))
+                    })
+                    return
+                  }
+                  if (uiMode === 'sketch' && !!n.exportSettings?.length && desktopBridge()?.startExportDrag && !e.shiftKey) {
+                    e.preventDefault()
+                    dragged.current = null
+                    setDragRow(null)
+                    void startLayerDragOut(editor, rootIds, { pdf: false, figmaMode: false, dataTransfer: e.dataTransfer }).catch(error => {
+                      editor.notify(error instanceof Error ? error.message : String(error))
+                    })
+                    return
+                  }
+                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: rootIds }
                   setDragRow(id)
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
@@ -1508,6 +1551,37 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 >
                   <ArrowRight size={12} />
                 </button>}
+                {uiMode === 'sketch' && !!n.exportSettings?.length && !devMode && !renaming && (
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    draggable
+                    data-layer-drag-export=""
+                    className="layer-drag-export-handle"
+                    title={locale === 'en' ? 'Drag to export (hold ⌥ for PDF)' : '拖出导出文件（按住 ⌥ 拖出 PDF）'}
+                    aria-label={locale === 'en' ? `Drag ${n.name} to export` : `拖出导出 ${n.name}`}
+                    onPointerDown={event => event.stopPropagation()}
+                    onClick={event => event.stopPropagation()}
+                    onDragStart={event => {
+                      event.stopPropagation()
+                      event.preventDefault()
+                      if (!commitPendingEdits(editor)) return
+                      if (!editor.state.selection.includes(id)) editor.select([id])
+                      const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
+                      void startLayerDragOut(editor, rootIds, {
+                        pdf: event.altKey || optionActive,
+                        figmaMode: false,
+                        dataTransfer: event.dataTransfer,
+                      }).catch(error => {
+                        editor.notify(error instanceof Error ? error.message : String(error))
+                      })
+                    }}
+                  >
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                      <path d="M8 2v8M5 5l3-3 3 3M3 11v2.5h10V11" />
+                    </svg>
+                  </span>
+                )}
                 <button
                   type="button"
                   data-layer-toggle="lock"

@@ -49,6 +49,7 @@ fn main() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     });
     let mut text = futureox_design_kernel::facet::sample_node("caption", "text");

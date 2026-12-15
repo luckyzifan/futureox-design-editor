@@ -201,7 +201,8 @@ fn path_data(path: &Path) -> String {
     out.trim_end().to_string()
 }
 
-struct Writer {
+struct Writer<'a> {
+    doc: &'a Document,
     color_settings: Option<crate::color::ColorSettings>,
     body: String,
     defs: String,
@@ -211,7 +212,7 @@ struct Writer {
     markers_written: bool,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn gradient_id(&mut self) -> String {
         let id = format!("gradient{}", self.gradient_counter);
         self.gradient_counter += 1;
@@ -312,6 +313,38 @@ impl Writer {
             let _ = writeln!(
                 self.defs,
                 "    <image href=\"{uri}\" width=\"1\" height=\"1\" preserveAspectRatio=\"none\"/>"
+            );
+            let _ = writeln!(self.defs, "  </pattern>");
+            return Ok(Some((format!("url(#{id})"), paint.opacity)));
+        }
+        if paint.kind == "pattern" {
+            let Some(resolved) = crate::renderer::resolve_pattern_paint(self.doc, paint)? else {
+                return Ok(None);
+            };
+            let Some(uri) = resolved.image.as_deref() else {
+                return Ok(None);
+            };
+            let tile = resolved
+                .tile
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(crate::pattern_fill::PatternTile::native);
+            let cell_w = (tile.size[0].max(1.0) + tile.spacing[0].max(0.0)).max(1.0);
+            let cell_h = (tile.size[1].max(1.0) + tile.spacing[1].max(0.0)).max(1.0);
+            let img_w = tile.size[0].max(1.0);
+            let img_h = tile.size[1].max(1.0);
+            let id = self.gradient_id();
+            let _ = writeln!(
+                self.defs,
+                "  <pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\">",
+                g6(cell_w),
+                g6(cell_h),
+            );
+            let _ = writeln!(
+                self.defs,
+                "    <image href=\"{uri}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"/>",
+                g6(img_w),
+                g6(img_h),
             );
             let _ = writeln!(self.defs, "  </pattern>");
             return Ok(Some((format!("url(#{id})"), paint.opacity)));
@@ -747,6 +780,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
     let width = max.0 - min.0;
     let height = max.1 - min.1;
     let mut writer = Writer {
+        doc,
         color_settings: doc.color_management,
         body: String::new(),
         defs: String::new(),

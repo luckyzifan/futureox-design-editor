@@ -38,6 +38,9 @@ mod figma_glass_appearance;
 #[path = "figma_gradient.rs"]
 mod figma_gradient;
 
+#[path = "issues_3147_3150_3159_3161_3164.rs"]
+mod issues_3147_3150_3159_3161_3164;
+
 #[path = "figma_group_gradient_opacity.rs"]
 mod figma_group_gradient_opacity;
 

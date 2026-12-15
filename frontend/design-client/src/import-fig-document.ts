@@ -831,6 +831,87 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         }
       }
     }
+    // Extract style-level variable bindings on shared color/text/effect styles (#3159).
+    for (const [recordKey, styleRec] of records) {
+      const styleId = ids.get(recordKey)
+      const style = styleId ? systemDoc.styles[styleId] : undefined
+      if (!style) continue
+      const bindStyle = (path: string, varId: string) => {
+        style.bindings = { ...style.bindings, [path]: varId }
+      }
+      if (style.kind === 'paint') {
+        const fills = Array.isArray(style.value) ? (style.value as Array<{ stops?: unknown[] }>) : []
+        if (Array.isArray(styleRec.fillPaints)) {
+          for (let i = 0; i < Math.min(styleRec.fillPaints.length, fills.length, 16); i++) {
+            const p = styleRec.fillPaints[i] as FigRecord
+            const cData = p?.colorVar || p?.boundVariables?.color
+            const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
+            if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') bindStyle(`fills.${i}.color`, cTarget)
+            const oData = p?.opacityVar || p?.boundVariables?.opacity
+            const oTarget = aliasTarget(oData?.value || oData, keyToId, known)
+            if (oTarget && systemDoc.variables[oTarget]?.kind === 'number') bindStyle(`fills.${i}.opacity`, oTarget)
+            if (Array.isArray(p?.stopsVar)) {
+              for (let j = 0; j < Math.min(p.stopsVar.length, fills[i]?.stops?.length ?? 0, 64); j++) {
+                const sVar = p.stopsVar[j]?.colorVar
+                const sTarget = aliasTarget(sVar?.value || sVar, keyToId, known)
+                if (sTarget && systemDoc.variables[sTarget]?.kind === 'color') bindStyle(`fills.${i}.stops.${j}.color`, sTarget)
+              }
+            }
+          }
+        }
+        if (Array.isArray(styleRec.strokePaints) && style.strokes?.length) {
+          for (let i = 0; i < Math.min(styleRec.strokePaints.length, style.strokes.length, 16); i++) {
+            const p = styleRec.strokePaints[i] as FigRecord
+            const cData = p?.colorVar || p?.boundVariables?.color
+            const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
+            if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') bindStyle(`strokes.${i}.paint.color`, cTarget)
+            const oData = p?.opacityVar || p?.boundVariables?.opacity
+            const oTarget = aliasTarget(oData?.value || oData, keyToId, known)
+            if (oTarget && systemDoc.variables[oTarget]?.kind === 'number') bindStyle(`strokes.${i}.paint.opacity`, oTarget)
+          }
+        }
+      } else if (style.kind === 'effect' && Array.isArray(styleRec.effects) && Array.isArray(style.value)) {
+        for (let i = 0; i < Math.min(styleRec.effects.length, style.value.length, 16); i++) {
+          const eff = styleRec.effects[i] as FigRecord
+          const cData = eff?.colorVar || eff?.boundVariables?.color
+          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
+          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') bindStyle(`effects.${i}.color`, cTarget)
+          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+            const vData = eff?.[figK] || eff?.boundVariables?.[bvK]
+            const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
+            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') bindStyle(`effects.${i}.${field}`, vTarget)
+          }
+        }
+      } else if (style.kind === 'text') {
+        for (const entries of [styleRec.variableConsumptionMap?.entries, styleRec.parameterConsumptionMap?.entries]) {
+          if (!Array.isArray(entries)) continue
+          for (const entry of entries) {
+            const fieldName = figConsumptionFieldName(entry)
+            const path = ({
+              FONT_SIZE: 'fontSize',
+              FONT_FAMILY: 'textStyle.fontId',
+              FONT_WEIGHT: 'textStyle.weight',
+              LINE_HEIGHT: 'textStyle.lineHeight',
+              LETTER_SPACING: 'textStyle.letterSpacing',
+              PARAGRAPH_SPACING: 'textStyle.paragraphSpacing',
+              PARAGRAPH_INDENT: 'textStyle.paragraphIndent',
+            } as Record<string, string>)[fieldName]
+            if (!path) continue
+            const data = unwrapFigConsumptionData(entry?.variableData, false)
+            const target = aliasTarget(data?.value || data, keyToId, known)
+            const targetVar = target ? systemDoc.variables[target] : undefined
+            const varKind = targetVar?.kind
+            const fontValuesOk = path !== 'textStyle.fontId' || (
+              !!targetVar?.values && Object.keys(targetVar.values).length > 0 &&
+              Object.values(targetVar.values).every(val => typeof val === 'string' && !!(doc.fonts && doc.fonts[val]))
+            )
+            if (target && varKind && fontValuesOk && figBindingAccepts(path, varKind)) {
+              bindStyle(path, target)
+            }
+          }
+        }
+      }
+    }
   }
   if (unsupportedField) {
     const receipt = (systemDoc.sketchContainers?.figDocument ?? { source: 'figma' }) as FigRecord

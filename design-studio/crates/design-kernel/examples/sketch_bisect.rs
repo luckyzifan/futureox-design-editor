@@ -73,6 +73,7 @@ fn main() {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            source_node_id: None,
             mesh: None,
         });
     }

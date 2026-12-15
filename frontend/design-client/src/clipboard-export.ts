@@ -112,11 +112,66 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
   } finally {owner.dispose();if(active.get(editor)===owner)active.delete(editor)}
 }
+async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer())
+  }
+  if (typeof FileReader === 'function') {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
+      reader.readAsArrayBuffer(blob)
+    })
+  }
+  return new Uint8Array(await new Response(blob).arrayBuffer())
+}
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return await blob.text()
+  const bytes = await readBlobBytes(blob)
+  return new TextDecoder().decode(bytes)
+}
 async function dataUrl(blob: Blob) {
   if(blob.size>24*1024*1024) throw new Error('剪贴板图像超过大小限制，请使用 PNG 导出')
-  const bytes=new Uint8Array(await blob.arrayBuffer());let binary=''
+  const bytes = await readBlobBytes(blob); let binary=''
   for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768))
   return 'data:image/png;base64,'+btoa(binary)
+}
+
+/** Generate Sketch external clipboard representations (vector SVG + 2× PNG)
+ * for normal ⌘C/⌘X so pasting into Keynote/Slack/Figma yields crisp vector
+ * or 2× bitmap art while keeping internal `forma` lossless (#3146). */
+export async function renderSketchClipboardRepresentations(
+  doc: DesignDocument,
+  pageId: string,
+  selection: readonly string[],
+): Promise<{ svg?: string; image?: string }> {
+  if (!selection.length) return {}
+  const target = selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice'
+    ? sliceExportTarget(doc, selection[0])
+    : { kind: 'selection' as const, nodeIds: [...selection] }
+  let svg: string | undefined
+  let image: string | undefined
+  try {
+    const { exportImage, exportRasterBatch } = await import('./export')
+    try {
+      const svgAsset = await exportImage(doc, pageId, 'svg', 1, undefined, undefined, target)
+      const svgText = await readBlobText(svgAsset.blob)
+      if (svgText && svgText.length <= 8 * 1024 * 1024) svg = svgText
+    } catch { /* SVG is best-effort alongside internal forma */ }
+    if (allowsSdrClipboard(doc, selection)) {
+      try {
+        const managedPng = !!doc.colorManagement
+        const pngAsset = managedPng
+          ? (await exportRasterBatch(doc, pageId, [2], target, { space: 'srgb', toneMap: 'clip' }, undefined, 'clipboard-png'))[0]
+          : await exportImage(doc, pageId, 'png', 2, undefined, undefined, target)
+        if (pngAsset?.blob && pngAsset.blob.size > 0 && pngAsset.blob.size <= 16 * 1024 * 1024) {
+          image = await dataUrl(pngAsset.blob)
+        }
+      } catch { /* 2× PNG is best-effort alongside internal forma */ }
+    }
+  } catch { /* ignore if export module unavailable */ }
+  return { ...(svg ? { svg } : {}), ...(image ? { image } : {}) }
 }
 
 /** Keep the generator's fidelity notices visible without copying warnings

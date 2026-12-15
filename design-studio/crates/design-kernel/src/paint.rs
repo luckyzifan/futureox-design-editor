@@ -501,6 +501,146 @@ fn decode_bytes(
     Ok((surface, size))
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TiffPageSummary {
+    pub index: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedTiffPage {
+    pub index: usize,
+    pub width: u32,
+    pub height: u32,
+    pub data: String,
+}
+
+const MAX_MULTIPAGE_TIFF_URI_BYTES: usize = 32 * 1024 * 1024;
+
+fn decode_tiff_data_uri_bytes(data: &str) -> Result<Vec<u8>, String> {
+    if data.len() > MAX_MULTIPAGE_TIFF_URI_BYTES {
+        return Err("Multi-page TIFF exceeds 32 MB encoded limit".into());
+    }
+    let b64 = data
+        .strip_prefix("data:image/tiff;base64,")
+        .or_else(|| data.strip_prefix("data:image/x-tiff;base64,"))
+        .ok_or("Expected a TIFF data URI")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "Invalid TIFF base64 data".into())
+}
+
+/// Inspect classic TIFF page dimensions without decoding pixels.
+pub fn inspect_tiff_data_uri(data: &str) -> Result<Vec<TiffPageSummary>, String> {
+    let bytes = decode_tiff_data_uri_bytes(data)?;
+    let pages = crate::raster_import::tiff_pages(&bytes)?;
+    Ok(pages
+        .into_iter()
+        .map(|page| TiffPageSummary {
+            index: page.index,
+            width: page.width,
+            height: page.height,
+        })
+        .collect())
+}
+
+/// Decode one selected page from a classic (single- or multi-page) TIFF and
+/// encode it losslessly as a self-contained PNG data URI preserving orientation,
+/// channel depth, and ICC color profile.
+pub fn extract_tiff_page_data_uri(
+    data: &str,
+    page_index: usize,
+    settings: Option<crate::color::ColorSettings>,
+) -> Result<ExtractedTiffPage, String> {
+    let bytes = decode_tiff_data_uri_bytes(data)?;
+    let (single_page, header) =
+        crate::raster_import::extract_tiff_single_page_bytes(&bytes, page_index)?;
+    let mut reader = image::ImageReader::with_format(
+        std::io::Cursor::new(single_page),
+        image::ImageFormat::Tiff,
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(320 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("TIFF decode failed: {e}"))?;
+    let (raw_w, raw_h) = decoder.dimensions();
+    admit_image_pixels(raw_w, raw_h, settings, 0)?;
+    let high_precision = matches!(
+        decoder.color_type(),
+        image::ColorType::L16
+            | image::ColorType::La16
+            | image::ColorType::Rgb16
+            | image::ColorType::Rgba16
+            | image::ColorType::Rgb32F
+            | image::ColorType::Rgba32F
+    );
+    if settings.is_none() && high_precision {
+        return Err(
+            "High-precision bitmap requires a color-managed document; source bytes retained".into(),
+        );
+    }
+    let profile = crate::image_color::icc(&mut decoder)?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("TIFF decode failed: {e}"))?;
+    decoded.apply_orientation(header.orientation);
+    let width = decoded.width();
+    let height = decoded.height();
+    let mut png_bytes = Vec::new();
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgba;
+    if high_precision {
+        info.bit_depth = png::BitDepth::Sixteen;
+    } else {
+        info.bit_depth = png::BitDepth::Eight;
+    }
+    if let Some(icc) = profile {
+        info.icc_profile = Some(std::borrow::Cow::Owned(icc));
+    } else if !high_precision {
+        info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+    }
+    let encoder =
+        png::Encoder::with_info(&mut png_bytes, info).map_err(|e| format!("PNG encode failed: {e}"))?;
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
+    if high_precision {
+        let rgba16 = decoded.into_rgba16();
+        let mut raw = Vec::with_capacity(rgba16.as_raw().len() * 2);
+        for sample in rgba16.as_raw() {
+            raw.extend_from_slice(&sample.to_be_bytes());
+        }
+        writer
+            .write_image_data(&raw)
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+    } else {
+        let rgba8 = decoded.into_rgba8();
+        writer
+            .write_image_data(rgba8.as_raw())
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+    }
+    drop(writer);
+    let encoded_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    if encoded_uri.len() > crate::scene::embedded_image_uri_limit(&encoded_uri) {
+        return Err("Extracted TIFF page exceeds 12 MB encoded limit".into());
+    }
+    Ok(ExtractedTiffPage {
+        index: page_index,
+        width,
+        height,
+        data: encoded_uri,
+    })
+}
+
 fn admit_image_pixels(
     width: u32,
     height: u32,

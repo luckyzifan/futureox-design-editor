@@ -138,17 +138,34 @@ async function readTextOnly(clipboard: Pick<Clipboard, 'readText'> | undefined):
 
 /** Keep interoperable text packets on browsers without custom-format support.
  * A permission denial never causes a second clipboard API attempt. */
-export async function writeWebGraphClipboard(forma: string) {
+export async function writeWebGraphClipboard(
+  forma: string,
+  extra?: { text?: string; svg?: string; image?: string },
+) {
   assertClipboardSize(forma)
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
   const text = CLIPBOARD_TEXT_PREFIX + forma
   assertClipboardSize(text)
   if (clipboard?.write && typeof ClipboardItem !== 'undefined' && ClipboardItem.supports?.(CLIPBOARD_FORMA_TYPE)) {
+    const items: Record<string, Blob> = {
+      [CLIPBOARD_FORMA_TYPE]: new Blob([forma], { type: 'application/x-forma-nodes-v1' }),
+      'text/plain': new Blob([extra?.text !== undefined ? extra.text : text], { type: 'text/plain' }),
+    }
+    if (extra?.svg) {
+      if (ClipboardItem.supports?.('image/svg+xml')) {
+        items['image/svg+xml'] = new Blob([extra.svg], { type: 'image/svg+xml' })
+      }
+      items['text/html'] = new Blob([extra.svg], { type: 'text/html' })
+    }
+    if (extra?.image && /^data:image\/png;base64,/.test(extra.image)) {
+      const b64 = extra.image.slice('data:image/png;base64,'.length)
+      const binary = atob(b64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      items['image/png'] = new Blob([bytes], { type: 'image/png' })
+    }
     try {
-      await clipboard.write([new ClipboardItem({
-        [CLIPBOARD_FORMA_TYPE]: new Blob([forma], { type: 'application/x-forma-nodes-v1' }),
-        'text/plain': new Blob([text], { type: 'text/plain' }),
-      })])
+      await clipboard.write([new ClipboardItem(items)])
       return
     } catch (error) { if (!unsupported(error)) throw error }
   }
