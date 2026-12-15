@@ -962,6 +962,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   if (refFrame && target.constraints) {
                     target.constraints.referenceWidth = refFrame.width
                     target.constraints.referenceHeight = refFrame.height
+                    target.constraints.frameScoped = true
                   }
                 }, '修改约束')
               } else {

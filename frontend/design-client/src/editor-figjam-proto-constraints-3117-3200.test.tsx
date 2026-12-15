@@ -38,6 +38,7 @@ import { SettingsDialog, subscribeSettingsSection } from './SettingsDialog'
 import { ViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
+import { accessibilitySelectionSummary } from './accessibility-summary'
 
 describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping & A11y (#3117–#3200)', () => {
   let dom: any
@@ -515,6 +516,8 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
       // Constraints are written onto individual members with enclosing frame reference size
       expect(editor.state.doc.nodes[leftRect.id].constraints).toMatchObject({ horizontal: 'scale', referenceWidth: 300 })
       expect(editor.state.doc.nodes[rightRect.id].constraints).toMatchObject({ horizontal: 'scale', referenceWidth: 300 })
+      expect(editor.state.doc.nodes[leftRect.id].constraints?.frameScoped).toBe(true)
+      expect(editor.state.doc.nodes[rightRect.id].constraints?.frameScoped).toBe(true)
 
       // Resize parent frame from 300 -> 600: both group members scale 2x cleanly!
       editor.update([frame.id], { width: 600 }, 'resize frame')
@@ -565,6 +568,28 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
     }
   })
 
+  test('#3169 legacy group-local member constraints are not reinterpreted against the enclosing frame', () => {
+    const doc = blank('LegacyGroupConstraints')
+    doc.schemaVersion = 20
+    const frame = node('frame', 0, 0, 400, 200)
+    const group = node('group', 20, 20, 100, 100)
+    const child = node('rectangle', 60, 20, 40, 30)
+    child.constraints = { horizontal: 'end', vertical: 'start', referenceWidth: 100, referenceHeight: 100 }
+    group.children = [child.id]
+    frame.children = [group.id]
+    doc.nodes = { [frame.id]: frame, [group.id]: group, [child.id]: child }
+    doc.pages[0].children = [frame.id]
+    const editor = new Editor(doc)
+    try {
+      // Documents authored before frame-scoped group constraints keep the
+      // group-relative geometry they were saved with.
+      expect(editor.state.doc.nodes[child.id].transform[4]).toBe(60)
+      expect(editor.state.doc.nodes[child.id].width).toBe(40)
+    } finally {
+      editor.dispose()
+    }
+  })
+
   test('#3176 Accessibility settings exist in SettingsDialog, persist preferences, and are reachable from Command-K', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const editor = new Editor(blank('A11ySettings'))
@@ -599,6 +624,13 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
         await act(async () => { input.click() })
         expect(interfacePreference.getSnapshot()[prefKey]).toBe(true)
       }
+
+      const summaryDoc = blank('ScreenReaderSummary')
+      const hero = node('rectangle', 0, 0, 40, 40)
+      hero.name = 'Hero'
+      summaryDoc.nodes[hero.id] = hero
+      expect(accessibilitySelectionSummary(summaryDoc, [hero.id], summaryDoc.pages[0].id, 'en'))
+        .toContain('1 selected layer: Hero')
     } finally {
       editor.dispose()
     }

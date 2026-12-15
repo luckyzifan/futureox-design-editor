@@ -215,6 +215,11 @@ pub struct Constraints {
     pub vertical: Anchor,
     pub reference_width: Option<f64>,
     pub reference_height: Option<f64>,
+    /// Figma group constraint edits are applied to member layers against the
+    /// enclosing frame (#3169). Documents authored before that distinction
+    /// keep their group-local constraint behaviour (#3210 review).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_scoped: Option<bool>,
 }
 impl Node {
     pub fn sizing_value(&self) -> Sizing {
@@ -2179,8 +2184,14 @@ fn is_transparent_constraint_group(doc: &Document, node: &Node) -> bool {
     (a - 1.).abs() < 1e-6 && b.abs() < 1e-6 && c.abs() < 1e-6 && (d - 1.).abs() < 1e-6
 }
 
-/// Apply enclosing frame constraints to descendants inside transparent Figma/Sketch
-/// groups (#3169). Returns `true` if the group or any descendant participated.
+fn is_frame_scoped_constraint(constraint: &Constraints) -> bool {
+    constraint.frame_scoped == Some(true)
+}
+
+/// Apply enclosing frame constraints to frame-scoped descendants inside
+/// transparent Figma/Sketch groups (#3169). Legacy member constraints without
+/// the marker stay group-local and are solved by the group's own constrain
+/// pass (#3210 review). Returns `true` if any frame-scoped member was solved.
 #[allow(clippy::too_many_arguments)]
 fn constrain_transparent_group_members(
     doc: &mut Document,
@@ -2190,16 +2201,13 @@ fn constrain_transparent_group_members(
     frame_w: f64,
     frame_h: f64,
     use_master_source: bool,
-    inherited: Option<&Constraints>,
-    frame_constrained_groups: &mut std::collections::HashSet<String>,
 ) -> bool {
     let Some(group_snapshot) = doc.nodes.get(group_id).cloned() else {
         return false;
     };
-    let effective_group_constraint = group_snapshot.constraints.as_ref().or(inherited);
     let next_ox = offset_x + group_snapshot.transform.0[4];
     let next_oy = offset_y + group_snapshot.transform.0[5];
-    let mut handled_any = effective_group_constraint.is_some();
+    let mut handled_any = false;
 
     for child_id in &group_snapshot.children {
         let Some(child_ref) = doc.nodes.get(child_id) else {
@@ -2214,18 +2222,17 @@ fn constrain_transparent_group_members(
                 frame_w,
                 frame_h,
                 use_master_source,
-                effective_group_constraint,
-                frame_constrained_groups,
             ) {
                 handled_any = true;
             }
             continue;
         }
-        let own_constraint = child_ref.constraints.clone();
-        let active = own_constraint.as_ref().or(effective_group_constraint);
-        let Some(c) = active.cloned() else {
+        let Some(c) = child_ref.constraints.clone() else {
             continue;
         };
+        if !is_frame_scoped_constraint(&c) {
+            continue;
+        }
         handled_any = true;
         let [legacy_x, legacy_y] =
             crate::interop::sketch_resize_axes(doc, child_ref, use_master_source);
@@ -2255,34 +2262,15 @@ fn constrain_transparent_group_members(
         n.transform.0[4] = fx - next_ox;
         n.transform.0[5] = fy - next_oy;
         resize(n, nw, nh);
-        if own_constraint.is_some() {
-            let mut updated = c;
-            updated.reference_width = Some(frame_w);
-            updated.reference_height = Some(frame_h);
-            n.constraints = Some(updated);
-        }
-    }
-
-    if handled_any {
-        frame_constrained_groups.insert(group_id.to_owned());
-        if let Some(group_mut) = doc.nodes.get_mut(group_id)
-            && let Some(c) = group_mut.constraints.as_mut()
-        {
-            c.reference_width = Some(frame_w);
-            c.reference_height = Some(frame_h);
-        }
+        let mut updated = c;
+        updated.reference_width = Some(frame_w);
+        updated.reference_height = Some(frame_h);
+        n.constraints = Some(updated);
     }
     handled_any
 }
 
-fn constrain(
-    doc: &mut Document,
-    parent: &str,
-    frame_constrained_groups: &mut std::collections::HashSet<String>,
-) {
-    if frame_constrained_groups.contains(parent) {
-        return;
-    }
+fn constrain(doc: &mut Document, parent: &str) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
         return;
@@ -2340,13 +2328,21 @@ fn constrain(
                 w,
                 h,
                 use_master_source,
-                None,
-                frame_constrained_groups,
             )
         {
             continue;
         }
         let child_ref = &doc.nodes[&id];
+        if !parent_is_frame
+            && child_ref
+                .constraints
+                .as_ref()
+                .is_some_and(is_frame_scoped_constraint)
+        {
+            // Frame-scoped group members were already solved by their
+            // enclosing frame pass. Never reapply them against a group box.
+            continue;
+        }
         let relative_in_frame = parent_is_frame && !in_flow;
         if child_ref.constraints.is_none()
             && !(relative_in_frame
@@ -2831,9 +2827,8 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         state(doc)
     };
     for _ in 0..68 {
-        let mut frame_constrained_groups = std::collections::HashSet::new();
         for id in ordered.iter().rev() {
-            constrain(doc, id, &mut frame_constrained_groups)
+            constrain(doc, id)
         }
         for id in &ordered {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {

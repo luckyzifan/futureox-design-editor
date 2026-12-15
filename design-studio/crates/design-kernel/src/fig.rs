@@ -3986,6 +3986,7 @@ impl FigImporter {
                 vertical,
                 reference_width: None,
                 reference_height: None,
+                frame_scoped: None,
             };
             if let Some((w, h)) = reference {
                 if w.is_finite() && w > 0. {

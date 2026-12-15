@@ -1161,6 +1161,7 @@ impl Builder<'_> {
                     vertical: layout::Anchor::Scale,
                     reference_width: None,
                     reference_height: None,
+                    frame_scoped: None,
                 });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);

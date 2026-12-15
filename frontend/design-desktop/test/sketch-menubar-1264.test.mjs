@@ -652,7 +652,7 @@ test('Sketch 2026 text, canvas display grid and rename entries (#2203, #2204, #2
     }
     assert.equal(click(align, 'Align Left'), 'text-align-left')
     assert.equal(click(align, 'Align Middle'), 'text-align-middle')
-    assert.equal(click(text, 'Text on Path'), 'set-tool-text-path')
+    assert.equal(click(text, 'Text on Path'), 'sketch-text-on-path')
 
     // View > Canvas Display carries the Sketch grid, layout, ruler and minimap rows.
     const canvasDisplay = leaf(top('View'), 'Canvas Display')

@@ -78,6 +78,7 @@ import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } fro
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
+import { accessibilitySelectionSummary } from './accessibility-summary'
 import { SettingsDialog, subscribeSettingsSection, type SettingsSection } from './SettingsDialog'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
@@ -2948,6 +2949,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
+  const screenReaderSummary = figmaScreenReader
+    ? accessibilitySelectionSummary(s.doc, s.selection, s.page, locale)
+    : ''
   const workspaceStatus = <>
     <span
       className={`save-status ${saveStatusDetail ? 'error' : ''}`}
@@ -3881,6 +3885,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
           {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
         </span>
+        {figmaScreenReader && <span className="sr-only" data-testid="screen-reader-announcement"
+          role="status" aria-live="polite" aria-atomic="true">{screenReaderSummary}</span>}
         {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
           title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
           onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}

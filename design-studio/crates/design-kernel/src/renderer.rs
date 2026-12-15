@@ -4182,6 +4182,7 @@ impl Engine {
                 })
                 && !crate::repeat::has_repeats(doc)
                 && !crate::vector_brush::has_layered_brushes(doc)
+                && !crate::connectors::has_connector_labels(doc)
                 && !crate::components::has_components(doc)
                 && !crate::spatial::has_spatial(doc)
                 && doc.design_system.is_none()

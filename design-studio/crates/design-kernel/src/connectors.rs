@@ -658,4 +658,38 @@ mod tests {
         let txt_center_x = txt.transform.0[4] + txt.width * 0.5;
         assert!((txt_center_x - 100.0).abs() < 1.0, "expected midpoint x≈100, got {txt_center_x}");
     }
+
+    #[test]
+    fn connector_labels_resolve_through_the_renderer_layout_path() {
+        use serde_json::json;
+        let json = json!({
+            "schemaVersion": 10,
+            "id": "d",
+            "name": "labeled-connector-render",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["link"]}],
+            "nodes": {
+                "link": {
+                    "id": "link",
+                    "kind": "vector",
+                    "name": "Connector",
+                    "text": "Yes",
+                    "width": 1.0,
+                    "height": 1.0,
+                    "strokes": [{"paint": {"kind": "solid", "color": "#333333"}, "width": 2.0}],
+                    "connector": {
+                        "from": {"point": {"x": 0.0, "y": 50.0}},
+                        "to": {"point": {"x": 200.0, "y": 50.0}},
+                        "style": "straight"
+                    }
+                }
+            }
+        });
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&json.to_string()).unwrap();
+        engine.resolve_layout().unwrap();
+        let doc = engine.doc.as_ref().unwrap();
+        let link = &doc.nodes["link"];
+        assert_eq!(link.children.len(), 2, "renderer layout must materialize connector label children");
+        assert_eq!(doc.nodes[&link.children[1]].text, "Yes");
+    }
 }

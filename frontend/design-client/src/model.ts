@@ -445,6 +445,8 @@ export type Constraints = {
   vertical: ConstraintAnchor
   referenceWidth?: number | null
   referenceHeight?: number | null
+  /** Figma group constraint edits are solved against the enclosing frame. */
+  frameScoped?: boolean
 }
 /** A missing alignment keeps the original stretched grid. Count 0 means Auto. */
 export const MAX_LAYOUT_GRIDS = 16
