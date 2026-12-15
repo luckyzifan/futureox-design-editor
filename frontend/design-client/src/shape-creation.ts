@@ -29,10 +29,13 @@ export const CLICK_DEFAULT_SIZE = 100
 
 /** Repeatable creation tools stay armed after a successful drag, matching the
  * shape/frame/sticky tools in Figma. One-shot tools (select handoff, pen
- * completion, text edit) still return to selection at their own call sites. */
+ * completion, text edit) still return to selection at their own call sites.
+ * Tables and code blocks are composite text containers, not stamps: they
+ * commit once and hand the pointer back to selection so clicking a cell edits
+ * it instead of stacking another board on top. */
 const armedCreationTools = new Set([
   'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
-  'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'table', 'code-block', 'sites-responsive-set',
+  'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'sites-responsive-set',
   'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle',
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
