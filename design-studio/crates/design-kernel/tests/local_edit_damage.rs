@@ -39,6 +39,46 @@ fn verify(before: &Document, after: &Document, expect_local: bool) -> PatchDamag
 }
 
 #[test]
+fn appended_vector_and_undo_repaint_only_ink_and_reject_unrelated_changes() {
+    let before = fixture();
+    let mut after = before.clone();
+    after.nodes.insert("ink".into(), serde_json::from_value(json!({
+        "id":"ink","kind":"vector","width":30,"height":26,
+        "transform":[1,0,0,1,300,42],
+        "network":{"vertices":[{"id":"u","x":0,"y":0},{"id":"v","x":36,"y":12},
+            {"id":"w","x":22,"y":26}],
+            "edges":[{"id":"uv","from":"u","to":"v"},{"id":"vw","from":"v","to":"w"},
+                {"id":"wu","from":"w","to":"u"}]},
+        "fills":[{"kind":"solid","color":"#f43d21"}]
+    })).unwrap());
+    after.pages[0].children.push("ink".into());
+    for (a, b) in [(&before, &after), (&after, &before)] {
+        let damage = verify(a, b, true);
+        let [x, _, width, _] = damage.bounds.unwrap();
+        assert!(x > 250. && x + width < 400.);
+    }
+    let full = |a: &Document, b: &Document| {
+        let patch = DocumentPatch::between(a, b).unwrap();
+        assert!(futureox_design_kernel::dirty_region::patch_damage(a, b, &patch).full);
+    };
+    let mut changed = after.clone();
+    changed.pages[0].background = "#eeeeee".into();
+    full(&before, &changed);
+    let mut changed = after.clone();
+    changed.pages[0].children.swap(0, 1);
+    full(&before, &changed);
+    let mut changed = after.clone();
+    changed.nodes.get_mut("far").unwrap().opacity = 0.5;
+    full(&before, &changed);
+    let mut masked = before.clone();
+    let mut changed = after.clone();
+    for doc in [&mut masked, &mut changed] {
+        doc.nodes.get_mut("far").unwrap().mask = true;
+    }
+    full(&masked, &changed);
+}
+
+#[test]
 fn resolved_material_edits_do_not_invalidate_layout_siblings() {
     for opacity in [false,true] {
         let before=fixture();let mut after=before.clone();
