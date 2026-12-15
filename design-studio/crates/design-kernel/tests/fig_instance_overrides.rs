@@ -1339,6 +1339,11 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
         {"type": "SOLID", "color": {"r": 0., "g": 0., "b": 0., "a": 1.}, "opacity": 1., "visible": true}
     ]);
     literal["strokeWeight"] = json!(1.);
+    let mut ellipse_arc = placed("ELLIPSE", 1, 19, (1, 2), "k");
+    ellipse_arc["arcData"] = json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
+    ellipse_arc["cornerRadius"] = json!(1.);
+    let mut ellipse_literal = placed("ELLIPSE", 1, 20, (1, 2), "l");
+    ellipse_literal["arcData"] = json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
     let mut instance = placed("INSTANCE", 1, 5, (0, 1), "j");
     instance["size"] = json!({"x": 240., "y": 220.});
     let consume = |field: &str, local: u64| {
@@ -1406,6 +1411,14 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
                 "variableConsumptionMap": {"entries": [consume("STROKE_WEIGHT", 3)]}
             },
             {
+                "guidPath": {"guids": [g(1, 19)]},
+                "variableConsumptionMap": {"entries": [consume("CORNER_RADIUS", 3)]}
+            },
+            {
+                "guidPath": {"guids": [g(1, 20)]},
+                "cornerRadius": 7.
+            },
+            {
                 "guidPath": {"guids": [g(44, 1)]},
                 "variableConsumptionMap": {"entries": [consume("STACK_PADDING_LEFT", 3)]}
             }
@@ -1431,7 +1444,7 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
             {"guid": g(9, 1), "type": "VARIABLE_SET", "name": "Tokens", "key": "tokens", "variableSetModes": [{"id": g(9, 2), "name": "Light"}]},
             variable(3, "Gap", "gap", 5.),
             variable(4, "Corner", "corner", 9.),
-            symbol, stroked, bare, text, star, polygon, corners, sized, literal, instance
+            symbol, stroked, bare, text, star, polygon, corners, sized, literal, ellipse_arc, ellipse_literal, instance
         ]}),
         BTreeMap::new(),
         Vec::new(),
@@ -1463,6 +1476,11 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     assert_eq!(spec.overrides["fig-1-17"]["bindings"]["sizing.minWidth"], "fig-9-3");
     assert_eq!(spec.overrides["fig-1-18"]["strokes"][0]["width"], json!(6.));
     assert_eq!(spec.overrides["fig-1-18"]["bindings"]["strokes.0.width"], "fig-9-3");
+    let ellipse_arc_bindings = &spec.overrides["fig-1-19"]["bindings"];
+    assert_eq!(ellipse_arc_bindings["cornerRadius"], "fig-9-3");
+    assert!(ellipse_arc_bindings.get("radii.0").is_none());
+    assert_eq!(spec.overrides["fig-1-20"]["cornerRadius"], json!(7.));
+    assert!(spec.overrides["fig-1-20"].get("radii").is_none());
     let retained = doc
         .design_system
         .as_ref()

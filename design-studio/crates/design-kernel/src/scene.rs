@@ -2213,6 +2213,21 @@ impl Node {
             .is_some_and(|g| !g.fill.is_empty() && g.stroke.is_some())
     }
 
+    /// Cut-end corner radius for a partial ellipse. Authored and imported arcs
+    /// keep the scalar in `corner_radius`; older imports stored the same scalar
+    /// in the uniform rectangle `radii`, which stays honored for those files.
+    pub(crate) fn ellipse_corner_radius(&self) -> f64 {
+        if self.corner_radius > 0. && self.corner_radius.is_finite() {
+            return self.corner_radius;
+        }
+        let [first, rest @ ..] = self.radii;
+        if first > 0. && first.is_finite() && rest.iter().all(|radius| *radius == first) {
+            first
+        } else {
+            0.
+        }
+    }
+
     pub fn paths(&self) -> Result<(Path, Path), String> {
         if let Some(brush) = &self.vector_brush {
             let guide = self
@@ -2325,7 +2340,14 @@ impl Node {
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
                 || Path::ellipse(self.width, self.height),
-                |arc| crate::authoring_shapes::rounded_ellipse_arc(self.width, self.height, arc, self.corner_radius),
+                |arc| {
+                    crate::authoring_shapes::rounded_ellipse_arc(
+                        self.width,
+                        self.height,
+                        arc,
+                        self.ellipse_corner_radius(),
+                    )
+                },
             ),
             "line" => Path::polygon(
                 &[Point::default(), Point::new(self.width, self.height)],
