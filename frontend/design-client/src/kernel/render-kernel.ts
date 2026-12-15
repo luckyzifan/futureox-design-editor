@@ -59,6 +59,7 @@ export class RenderKernel {
   private documentLoadForked = false
   get lastDocumentLoadWasForked() { return this.documentLoadForked }
   private settings = 'null'
+  private encodedSrgb = false
   private assetLease = { users: 1, platformFontsInstalled: false }
   private imageMips = false
   imageDecodeRecoveries = 0
@@ -111,7 +112,8 @@ export class RenderKernel {
    * never mutates the other lane's colour configuration. */
   shareImageDecoder(source: RenderKernel): boolean {
     if (!this.preparation || this.preparation !== source.preparation || this === source ||
-        this.settings !== source.settings || this.imageMips !== source.imageMips) return false
+        this.settings !== source.settings || this.encodedSrgb !== source.encodedSrgb ||
+        this.imageMips !== source.imageMips) return false
     if (this.assets === source.assets) return true
     if (--this.assetLease.users === 0) this.assets.free()
     this.assets = source.assets
@@ -119,15 +121,26 @@ export class RenderKernel {
     this.assetLease.users++
     return true
   }
+  /** The image-only decoder carries the document's explicit encoded-sRGB
+   * declaration so preparation lanes admit the same 16-bit sources as the
+   * authoring engine. The receipt belongs to colour semantics, not authored
+   * content; all other image admission stays on the blank document's defaults. */
+  private imageDecoderDocument() {
+    const colorManagement = JSON.parse(this.settings) || undefined
+    const encodedSrgb = this.encodedSrgb && !colorManagement
+    const document: Record<string, unknown> = { ...blank(),
+      schemaVersion: colorManagement ? 3 : encodedSrgb ? 4 : 2,
+      rasterProfile: colorManagement ? 'figma' : 'analytic', colorManagement }
+    if (encodedSrgb) document.designSystem = { sketchContainers: { sketchDocumentColorSpace: 1 } }
+    return JSON.stringify(document)
+  }
   private detachImageDecoder() {
     if (this.assetLease.users === 1) return
     this.assetLease.users--
     this.assetLease = { users: 1, platformFontsInstalled: false }
     this.assets = new VectorEngine()
     this.assets.set_image_mips(this.imageMips)
-    const colorManagement=JSON.parse(this.settings)||undefined
-    this.assets.load_document(JSON.stringify({...blank(),schemaVersion:colorManagement?3:2,
-      rasterProfile:colorManagement?'figma':'analytic',colorManagement}))
+    this.assets.load_document(this.imageDecoderDocument())
   }
   private decodeImage<T>(uri:string,decode:(assets:VectorEngine)=>T):T {
     try{return decode(this.assets)}catch(error){
@@ -137,9 +150,7 @@ export class RenderKernel {
       const next=new VectorEngine()
       try{
         next.set_image_mips(this.imageMips)
-        const colorManagement=JSON.parse(this.settings)||undefined
-        next.load_document(JSON.stringify({...blank(),schemaVersion:colorManagement?3:2,
-          rasterProfile:colorManagement?'figma':'analytic',colorManagement}))
+        next.load_document(this.imageDecoderDocument())
       }catch(failure){next.free();throw failure}
       const previous=this.assets,lease=this.assetLease
       this.assets=next;this.assetLease={users:1,platformFontsInstalled:false}
@@ -163,12 +174,13 @@ export class RenderKernel {
       if(reply.compileStats)this.compileStats=reply.compileStats
       if (reply.documentFork) this.documentForks++
       if (method === 'load_document') this.documentLoadForked = reply.documentFork === true && !!reply.stateReceipt
-      if (reply.settings !== undefined && reply.settings !== this.settings) {
-        const colorManagement = JSON.parse(reply.settings) || undefined
-        this.detachImageDecoder()
-        this.assets.load_document(JSON.stringify({ ...blank(), schemaVersion: colorManagement ? 3 : 2,
-          rasterProfile: colorManagement ? 'figma' : 'analytic', colorManagement }))
+      const encodedSrgb = reply.encodedSrgb === true
+      if (reply.settings !== undefined &&
+          (reply.settings !== this.settings || encodedSrgb !== this.encodedSrgb)) {
         this.settings = reply.settings
+        this.encodedSrgb = encodedSrgb
+        this.detachImageDecoder()
+        this.assets.load_document(this.imageDecoderDocument())
       }
       const { unpackedPoseBytes: size, packedPoseSplit: split } = reply
       if (size !== undefined || split !== undefined) {

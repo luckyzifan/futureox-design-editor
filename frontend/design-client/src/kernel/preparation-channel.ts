@@ -4,7 +4,7 @@ import { preparationProtocol, type PreparationMethod } from '../../../design-des
 export type { PreparationMethod }
 export type PreparationProgress = { backendCode: 1 | 2; boundaryCode: number; boundaryDurationMs?: number; bridgeBoundaryAt?: number }
 export type PreparationFontPayloadReport = { faces?: unknown; dropped?: unknown; bytes?: unknown }
-export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
+export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; encodedSrgb?: boolean; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
 
 const methods: PreparationMethod[] = preparationProtocol.methods.map(method => method.name)
 type Diagnostics = { enabled: () => boolean; owner: () => number; record: (event: string, fields: Record<string, number | boolean>) => void }

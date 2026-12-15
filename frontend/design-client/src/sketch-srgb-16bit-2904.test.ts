@@ -1,6 +1,8 @@
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
+import { PreparationChannel } from './kernel/preparation-channel'
+import { RenderKernel } from './kernel/render-kernel'
 
 // 2×1 RGBA16 PNG. The adjacent red samples differ only below the 8-bit
 // boundary, so truncation would collapse them.
@@ -59,4 +61,25 @@ test('#2904 admits a 16-bit PNG in an explicitly sRGB Sketch archive', () => {
 
 test('#2904 still rejects the same bytes without an sRGB declaration', () => {
   expect(() => import_sketch_json(archive(0))).toThrow(/High-precision bitmap requires a color-managed document/)
+})
+
+test('#2904 preparation image decoder carries the sRGB declaration', async () => {
+  const report = JSON.parse(import_sketch_json(archive(1)))
+  const uri = embeddedUri(report.document)
+  const remote = new VectorEngine(), assets = new VectorEngine(), ports = new MessageChannel()
+  const channel = new PreparationChannel(ports.port1), kernel = new RenderKernel(assets, 'canvas', channel)
+  ports.port2.onmessage = event => {
+    const { id, method, args } = event.data
+    try {
+      if (method === 'load_document') remote.load_document(args[0])
+      ports.port2.postMessage({ id, settings: remote.color_settings(),
+        encodedSrgb: remote.encoded_srgb_declaration() })
+    } catch (error) { ports.port2.postMessage({ id, error: String(error) }) }
+  }
+  try {
+    await kernel.load_document(JSON.stringify(report.document))
+    const linear = kernel.image_linear(uri)
+    expect(linear[0]).not.toBe(linear[4])
+    expect(kernel.image_rgba8(uri).length).toBe(8)
+  } finally { channel.close(); ports.port2.close(); assets.free(); remote.free() }
 })

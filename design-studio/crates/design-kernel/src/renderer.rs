@@ -1269,6 +1269,11 @@ impl Engine {
     pub fn color_settings(&self) -> Option<crate::color::ColorSettings> {
         self.doc.as_ref().and_then(|d| d.color_management)
     }
+    /// Whether the loaded document (or the lazy-source cold shell carrying its
+    /// receipt) admits the encoded-sRGB integer 16-bit PNG exception.
+    pub fn encoded_srgb_declaration(&self) -> bool {
+        self.images.encoded_srgb()
+    }
     pub(crate) fn static_scene_revision(&self) -> Option<(u64, bool, bool)> {
         let source = self.source_doc.as_ref()?;
         (!self.layout_dirty && source.animations.is_empty() && self.animation_sample.is_none())
