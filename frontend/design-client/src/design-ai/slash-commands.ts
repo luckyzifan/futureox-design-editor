@@ -23,13 +23,13 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
   },
   {
     name: 'context',
-    description: '查看当前画布、选区、MCP 工具数与本会话 Token 用量',
+    description: '查看当前画布、选区、MCP 工具数与本会话用量',
     descriptionEn: 'Show canvas target, selection, active MCP tools, and token usage',
   },
   {
     name: 'page',
     aliases: ['summary', 'summarize'],
-    description: '本地汇总当前页的画板、图层、文字、组件与变量（不消耗模型 Token）',
+    description: '本地汇总当前页的画板、图层、文字、组件与变量（不消耗模型用量）',
     descriptionEn: 'Summarize the active page locally: frames, layers, text, components and variables',
   },
   {
@@ -74,13 +74,13 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
   {
     name: 'usage',
     aliases: ['cost'],
-    description: '查看本地 Token 用量、缓存命中率、估算费用、Coding Plan 与脱敏统计',
+    description: '查看本地用量、缓存命中率、估算费用、Coding Plan 与脱敏统计',
     descriptionEn: 'Inspect local token usage, cache hit rate, cost, and privacy redactions',
   },
   {
     name: 'lint',
     aliases: ['audit'],
-    description: '离线执行 WCAG 对比度、字号、点击热区、4px 栅格与反 AI 模板化静态设计审查（零 Token）',
+    description: '离线执行 WCAG 对比度、字号、点击热区、4px 栅格与反 AI 模板化静态设计审查（零用量）',
     descriptionEn: 'Run deterministic offline Craft & WCAG accessibility linter (zero tokens)',
   },
   {
@@ -97,7 +97,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
   },
   {
     name: 'compact',
-    description: '立即压缩当前对话历史上下文，释放 Token 窗口',
+    description: '立即压缩当前对话历史上下文，释放上下文窗口',
     descriptionEn: 'Compact conversation history immediately to save context window',
   },
   {

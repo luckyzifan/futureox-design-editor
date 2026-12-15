@@ -21,6 +21,7 @@ import {
   Shield,
   Sparkles,
   Square,
+  SquarePen,
   Terminal,
   X,
 } from 'lucide-react'
@@ -763,7 +764,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
     if (cmd.name === 'help') {
       pushSystemCard({
-        title: '斜杠命令（本地执行，不消耗模型 Token）',
+        title: '斜杠命令（本地执行，不消耗模型用量）',
         items: SLASH_COMMANDS.map(c => ({
           label: `/${c.name}${c.argHint ? ` ${c.argHint}` : ''}`,
           detail: locale === 'en' ? c.descriptionEn : c.description,
@@ -787,7 +788,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         ],
         items: [
           sketchMode
-            ? { label: 'futureox-sketch-mcp', badge: locale === 'en' ? 'Built-in Sketch 2026 MCP' : '内置 Sketch 2026 工具', detail: 'Frame · Graphic · Section · Stack · Component · Color Variable · layer:<ID>' }
+            ? { label: 'futureox-sketch-mcp', badge: locale === 'en' ? 'Built-in Sketch 2026 MCP' : '内置 Sketch 2026 工具', detail: locale === 'en' ? 'Frame · Graphic · Section · Stack · Component · Color Variable · layer:<ID>' : '画框 · 图形 · 分区 · 层叠 · 组件 · 颜色变量 · layer:<ID>' }
             : { label: 'futureox-figma-mcp', badge: '内置只读/截图/审计', detail: 'get_selection · get_metadata · get_screenshot · design_parallel_audit · design_task_plan' },
           { label: 'futureox-design', badge: `${bridge.getDesignApiCount()} Ops`, detail: 'design_batch_apply · design_tool_search 按需解锁全部 Design API' },
           { label: 'futureox-local-knowledge', badge: '记忆与知识库', detail: 'design_memory_save · design_memory_search · design_knowledge_search' },
@@ -809,7 +810,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           { label: '文档 / 目标页', value: `${snapshot.doc.name} · ${page?.name || '未知'}` },
           { label: '当前选区', value: `${snapshot.selection.length} 个图层` },
           { label: '激活 MCP 工具', value: `${activeTools.length} / ${bridge.allTools().length}` },
-          { label: '会话累计 Token', value: `${formatTokenCount(sessionUsage.totalTokens)}（压缩阈值 ${formatTokenCount(autoCompactTokens)}）` },
+          { label: '会话累计用量', value: `${formatTokenCount(sessionUsage.totalTokens)}（压缩阈值 ${formatTokenCount(autoCompactTokens)}）` },
         ],
       })
       return true
@@ -830,7 +831,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         : ''
       pushSystemCard({
         title: `静态设计质量审查：${report.score.toFixed(1)} / 10`,
-        subtitle: `离线扫描 ${report.scannedNodes} 个可见图层（零 Token） · P0: ${report.counts.p0} · P1: ${report.counts.p1} · P2: ${report.counts.p2}${truncationText}`,
+        subtitle: `离线扫描 ${report.scannedNodes} 个可见图层（零用量） · P0: ${report.counts.p0} · P1: ${report.counts.p1} · P2: ${report.counts.p2}${truncationText}`,
         metrics: [
           { label: '综合评分', value: `${report.score.toFixed(1)} / 10` },
           { label: '无障碍', value: `${report.byAxis.accessibility.toFixed(1)}` },
@@ -1157,7 +1158,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         title: '本地用量与费用账本',
         subtitle: '打开右上角「设置 → 用量统计」查看供应商/模型分布图与最近调用日志。',
         metrics: [
-          { label: '累计 Token', value: formatTokenCount(u.totalTokens) },
+          { label: '累计用量', value: formatTokenCount(u.totalTokens) },
           { label: '缓存命中率', value: `${Math.round((u.cacheHitRate || 0) * 100)}%` },
           { label: '调用次数', value: `${u.okCalls}/${u.totalCalls} 成功` },
           { label: '估算费用 / 脱敏', value: `$${u.estimatedCostUsd.toFixed(4)} · 脱敏 ${u.redactedTotal}` },
@@ -2027,7 +2028,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         >
           <AppWindow size={13} />
         </button>}
-        <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
+        <button
+          type="button"
+          className="nomi-header-icon-btn"
+          aria-label={tr('新对话')}
+          title={tr('新对话')}
+          onClick={freshConversation}
+        >
+          <SquarePen size={13} aria-hidden="true" />
+          <span className="nomi-sr-only">{tr('新对话')}</span>
+        </button>
         <button
           type="button"
           className="nomi-header-icon-btn"
@@ -2115,9 +2125,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           {rows.length === 0 && (
             <div className="design-agent-empty">
               <p>{sketchMode
-                ? (locale === 'en'
-                  ? 'Reference a Frame, Graphic, Section, Stack, or Component with @ or the selection chip, or hover a page row AI button.'
-                  : '用 @ 或「引用选区」插入 Frame / Graphic / Section / Stack / Component 图层胶囊，或悬停页面列表里的 AI 做定向修改。')
+                ? tr('用 @ 或「引用选区」插入 画框 / 图形 / 分区 / 层叠 / 组件 图层胶囊，或悬停页面列表里的 AI 做定向修改。')
                 : tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
               <div className="nomi-task-groups" data-testid="agent-task-groups">
                 {AGENT_TASK_GROUPS.map((group: AgentTaskGroup) => {

@@ -452,6 +452,7 @@ const phrases: Record<string, string> = {
   "默认改": "Edits",
   "将修改": "Will edit",
   "用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。": "Generate a whole page, or hover AI in the page list for a targeted edit.",
+  "用 @ 或「引用选区」插入 画框 / 图形 / 分区 / 层叠 / 组件 图层胶囊，或悬停页面列表里的 AI 做定向修改。": "Reference a Frame, Graphic, Section, Stack, or Component with @ or the selection chip, or hover a page row AI button.",
   "你": "You",
   "计划": "Plan",
   "操作": "Action",
