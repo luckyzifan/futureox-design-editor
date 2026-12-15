@@ -845,12 +845,22 @@
 .paint-inline-alpha input { text-align: right; }
 .paint-inline-alpha > span { color: var(--workspace-muted); padding-inline: 2px; }
 .editor-shell[data-ui-mode="figma"] .selection-color-row {
-  gap: 4px;
+  gap: 2px;
 }
 .editor-shell[data-ui-mode="figma"] .selection-color-row .color-input {
   flex: 1 1 auto;
   min-width: 0;
-  gap: 4px;
+  gap: 2px;
+}
+/* The wide-gamut sRGB badge and the eyedropper leave the readout less room
+   than the 82px minimum. Compact the fixed controls without shrinking the
+   swatch or the readout, so 1 0.541 0.282 stays complete (#3287). */
+.editor-shell[data-ui-mode="figma"] .selection-color-row .color-input > button {
+  flex: none;
+  width: 21px;
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-row .color-gamut-badge {
+  padding-inline: 2px;
 }
 .editor-shell[data-ui-mode="figma"] .selection-color-count {
   flex-shrink: 0;
@@ -864,7 +874,7 @@
   flex: 1 1 82px;
   width: auto;
   min-width: 82px;
-  padding-inline: 5px;
+  padding-inline: 4px;
   font-variant-numeric: tabular-nums;
 }
 .property-color-blend {
@@ -1520,6 +1530,45 @@
 .editor-shell[data-ui-mode="figma"] .figma-paint-item .paint-editor[data-non-solid="true"] > .paint-color-row {
   padding: 0 5px;
   gap: 4px;
+}
+/* The inline solid paint row used to share row 1 with a 50px action column:
+   46px remained for a wide-gamut sRGB readout and 22px for 53.08%. Give the
+   editable row the full inspector width and move only its action icons to
+   the next line. Compact the inline fields enough to show the full sRGB
+   triple and two-decimal opacity (#3283). */
+.figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid] {
+  grid-column: 1 / -1;
+  grid-row: auto;
+}
+.figma-paint-item:has(.paint-color-row[data-inline-solid]) > .figma-paint-row-actions {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  justify-self: end;
+  order: 1;
+}
+.figma-paint-item:has(.paint-color-row[data-inline-solid]) > .paint-editor > .paint-options {
+  order: 2;
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
+  grid-template-columns: auto minmax(0, 1fr) 52px;
+  gap: 2px;
+  padding-inline: 3px;
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] input {
+  padding-inline: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] .paint-inline-alpha {
+  max-width: none;
+  padding-inline-start: 1px;
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] .paint-inline-alpha > span {
+  padding-inline: 0;
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] .color-input {
+  gap: 2px;
 }
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {

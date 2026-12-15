@@ -393,15 +393,15 @@ export function DocumentHistoryDialog({
               const isMilestone = Boolean(entry.isMilestone || entry.milestoneTitle)
               const editingThis = editingRevision === entry.revision
               return (
-                <div className="local-file-row" key={entry.revision} style={{ flexWrap: 'wrap', gap: 6 }}>
-                  <div style={{ flex: 1, minWidth: 180 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <div className="local-file-row history-version-entry" key={entry.revision}>
+                  <div className="history-version-main">
+                    <div className="history-version-heading">
                       {isMilestone && (
                         <span className="dialog-badge" data-milestone-badge="true">
                           {tx('里程碑', 'Milestone')}
                         </span>
                       )}
-                      <span style={{ fontWeight: entry.revision === headRevision || isMilestone ? 600 : 400 }}>
+                      <span className="history-version-line" style={{ fontWeight: entry.revision === headRevision || isMilestone ? 600 : 400 }}>
                         {historyVersionLine(
                           entry.revision,
                           entry.milestoneTitle || entry.summary,

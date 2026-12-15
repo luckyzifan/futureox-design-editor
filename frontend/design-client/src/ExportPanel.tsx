@@ -891,7 +891,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   disabled={!s.selection.length}
                   onChange={() => setKind('selection')}
                 />
-                {tx('选中图层 / Frame', 'Selection')}
+                {tx('选中图层 / 画框', 'Selection')}
               </label>
               <label>
                 <input
