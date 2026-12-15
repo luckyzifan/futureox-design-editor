@@ -140,13 +140,13 @@ export function buildApplicationMenuTemplate({
       { type: 'separator' },
       { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
       ...(sketchMenu ? [
-        { label: 'Copy', submenu: [
-          { id: 'editor-copy', label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-          { id: 'editor-copy-properties', label: 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
+        { label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝' : 'Copy', preserveLabel: platform === 'linux', submenu: [
+          { id: 'editor-copy', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝' : 'Copy', preserveLabel: platform === 'linux', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
+          { id: 'editor-copy-properties', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝属性' : 'Copy Properties', preserveLabel: platform === 'linux', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
           { type: 'separator' },
           { id: 'sketch-copy-css', label: 'Copy CSS Code', click: () => sendCommand('sketch-copy-css') },
           { id: 'editor-copy-as-svg', label: 'Copy SVG Code', click: () => sendCommand('copy-as-svg') },
-          { id: 'editor-copy-as-png', label: 'Copy as PNG', registerAccelerator: false, click: () => sendCommand('copy-as-png') },
+          { id: 'editor-copy-as-png', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝为 PNG' : 'Copy as PNG', preserveLabel: platform === 'linux', registerAccelerator: false, click: () => sendCommand('copy-as-png') },
         ] },
         { label: 'Paste', submenu: [
           { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },

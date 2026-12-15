@@ -13,12 +13,12 @@ const sketchView = {
   commandBar: 'Mod+K', renameFormat: false,
 }
 
-function layerMenu(interfaceLocale, platform = 'linux', sent = []) {
+function applicationMenu(interfaceLocale, platform = 'linux', sent = []) {
   const viewMenu = buildViewMenu({
     platform, guiTest: false, captureGuiScreenshot: () => {}, figmaMenu: false,
     sketchMenu: true, sketchView, figmaPropertyLabels: false, sendCommand: () => {},
   })
-  const template = buildApplicationMenuTemplate({
+  return buildApplicationMenuTemplate({
     platform, interfaceMode: 'sketch', interfaceLocale, figmaKeyboardLayout: 'us-qwerty',
     sketchMenu: true, figmaMenu: false, sketchView, pendingFiles: [],
     editHistory: { canUndo: false, canRedo: false },
@@ -29,6 +29,10 @@ function layerMenu(interfaceLocale, platform = 'linux', sent = []) {
     sendCommand: command => sent.push(command), openFromFileMenu: async () => {},
     reportWindowError: () => {}, onCloseWindow: () => {},
   })
+}
+
+function layerMenu(interfaceLocale, platform = 'linux', sent = []) {
+  const template = applicationMenu(interfaceLocale, platform, sent)
   const layer = template.find(entry => entry.label === (interfaceLocale === 'en' ? 'Layer' : '图层'))
   assert.ok(layer, `${interfaceLocale} Layer menu should exist`)
   return layer.submenu
@@ -66,4 +70,29 @@ test('localized Data and Clip Content rows keep sending the same commands', () =
     clip.click()
     assert.deepEqual(sent, ['sketch-refresh-data', 'sketch-data-populate', 'sketch-clip-content'], interfaceLocale)
   }
+})
+
+test('#3274 Linux Sketch Copy submenu uses consistent terminology without changing command IDs', () => {
+  const template = applicationMenu('zh-CN')
+  const copy = template.find(row => row.label === '编辑').submenu.find(row => row.label === '拷贝')
+  assert.ok(copy)
+  assert.deepEqual(copy.submenu.filter(row => row.label).map(row => row.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
+  assert.equal(copy.submenu[0].id, 'editor-copy')
+  assert.equal(copy.submenu[1].id, 'editor-copy-properties')
+  const english = applicationMenu('en').find(row => row.label === 'Edit').submenu.find(row => row.label === 'Copy')
+  assert.deepEqual(english.submenu.filter(row => row.label).map(row => row.label), ['Copy', 'Copy Properties', 'Copy CSS Code', 'Copy SVG Code', 'Copy as PNG'])
+})
+
+test('#3275 Chinese Sketch sizing, style and pin submenus have no English labels', () => {
+  const rows = layerMenu('zh-CN')
+  for (const name of ['宽度', '高度']) {
+    const sizing = rows.find(row => row.label === name)
+    assert.deepEqual(sizing.submenu.map(row => row.label), ['固定', '适应', '填充', '相对'])
+  }
+  const style = rows.find(row => row.label === '样式').submenu
+  for (const label of ['将填充移到色调', '将填充复制到色调', '设为默认样式']) assert.ok(style.some(row => row.label === label), label)
+  const pin = rows.find(row => row.label === '钉扎').submenu
+  assert.deepEqual(pin.filter(row => row.label).map(row => row.label), [
+    '自动钉扎', '自动钉扎内容', '钉到左侧', '钉到右侧', '钉到顶部', '钉到底部', '钉到全部', '不钉扎', '将钉扎恢复为默认值',
+  ])
 })

@@ -1,5 +1,6 @@
 import { useInterfaceText } from './interface-preference'
-import type { InterfaceMessageKey } from './interface-messages'
+import { platformModifierText, type InterfaceMessageKey } from './interface-messages'
+import { shortcutPlatform } from './shortcut-profiles'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
@@ -46,6 +47,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   busy?: boolean
 }) {
   const text = useInterfaceText()
+  const platform = shortcutPlatform()
   const { uiMode, locale, sketchFrameOrder, marqueeContainMode } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
@@ -200,7 +202,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{text.canvasNavigation}</h3>
               <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}
                 onChange={event => { setMessage(''); setWheel(event.target.checked) }} /><span>{text.wheelZoom}</span></label>
-              <p className="settings-help" id={`${id}-wheel-help`}>{text.wheelHelp}</p>
+              <p className="settings-help" id={`${id}-wheel-help`}>{platformModifierText(text.wheelHelp, platform)}</p>
             </div>
           </section>
           {uiMode==='sketch' && <section role="tabpanel" id={`${id}-panel-layers`} aria-labelledby={`${id}-tab-layers`} hidden={section !== 'layers'}>
@@ -265,8 +267,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 onChange={event => sketchLayerPreference.set({ renameDuplicates: event.currentTarget.checked })} />
                 <span>{locale==='en' ? 'Rename duplicated layers' : '重命名复制图层'}</span></label>
               <p className="settings-help">{locale==='en'
-                ? 'Applies to Command+D and other duplicate commands. Offset uses the native 10pt step.'
-                : '作用于 ⌘D 等复制命令；偏移采用原生的 10pt 步长。'}</p>
+                ? `Applies to ${platform === 'mac' ? 'Command+D' : 'Ctrl+D'} and other duplicate commands. Offset uses the native 10pt step.`
+                : `作用于 ${platform === 'mac' ? '⌘D' : 'Ctrl+D'} 等复制命令；偏移采用原生的 10pt 步长。`}</p>
             </div>
             {(!interfacePersistence || sketchPersistence === 'session-only') && <p role="status">{text.temporary}</p>}
           </section>}

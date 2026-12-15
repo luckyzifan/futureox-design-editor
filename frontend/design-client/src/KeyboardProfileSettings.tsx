@@ -1,4 +1,5 @@
 import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useRef, useState } from 'react'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutLabel, shortcutPlatform, toolShortcutLabel } from './shortcut-profiles'
@@ -29,7 +30,7 @@ export function KeyboardProfileSettings() {
         ? `Independent shortcuts active: ${layoutName} layout with ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} shortcuts.`
         : `已独立启用：${layoutName} 布局 + ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} 快捷键。`}
     </small>}
-    <small id={`${id}-help`}>{text.shortcutHelp}</small>
+    <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, context.platform)}</small>
     <small>{text.pen} {toolShortcutLabel('pen', context)} · {text.pencil} {toolShortcutLabel('pencil', context)} · {text.slice} {toolShortcutLabel('slice', context)} · {text.fitAll} {shortcutLabel('zoom-fit', context)} · {text.rename} {shortcutLabel('rename', context)}</small>
     {profile === 'sketch-like' && context.platform === 'mac' && <div className="sketch-command-pref">
       <label htmlFor={id + '-bar'}>{en ? 'Command Bar' : '命令栏'}</label>

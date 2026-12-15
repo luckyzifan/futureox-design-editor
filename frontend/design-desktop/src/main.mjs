@@ -154,7 +154,7 @@ let editorMenuItems = []
 let installedSketchPathAction = 'none'
 
 function sketchPathActionForMenu(focused) {
-  return focused && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
+  return (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
 
 function refreshEditorMenu(focused = window?.isFocused?.() === true) {
@@ -164,7 +164,7 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true) {
     rebuildApplicationMenu(focused)
     return
   }
-  const enabled = focused && rendererReady && editorMenuState?.mode === interfaceMode
+  const enabled = (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === interfaceMode
     ? editorMenuState.enabled : undefined
   for (const { item, command } of editorMenuItems) {
     const available = enabled?.[command] === true

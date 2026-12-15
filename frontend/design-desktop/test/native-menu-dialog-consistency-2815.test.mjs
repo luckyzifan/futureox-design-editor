@@ -336,12 +336,16 @@ test('#2815.1: Windows & Linux update disabled state for all indexed selection m
       assert.equal(findItem('group').enabled, false)
       assert.equal(findItem('copy').enabled, true)
 
-      // Window blur disables all selection items; focus restores them
+      // #3280: Linux native menu navigation must not disable items or rebuild
+      // the open menu. Other platforms keep their existing blur policy.
+      const focusedMenu = state.menu
+      const availabilityBeforeBlur = new Map(expectedFigmaCommands.map(cmd => [cmd, findItem(cmd).enabled]))
       state.window.focused = false
       state.window.emit('blur')
       for (const cmd of expectedFigmaCommands) {
-        assert.equal(findItem(cmd).enabled, false, `${platform} ${cmd} must disable on blur`)
+        assert.equal(findItem(cmd).enabled, platform === 'linux' ? availabilityBeforeBlur.get(cmd) : false, `${platform} ${cmd} blur availability`)
       }
+      if (platform === 'linux') assert.equal(state.menu, focusedMenu)
       state.window.focused = true
       state.window.emit('focus')
       assert.equal(findItem('copy').enabled, true)
@@ -354,6 +358,16 @@ test('#2815.1: Windows & Linux update disabled state for all indexed selection m
       assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled: allEnabled }), { status: 'ok' })
       assert.equal(findItem('group').enabled, true, `${platform} sketch group enables`)
       assert.equal(findItem('ungroup').enabled, true, `${platform} sketch ungroup enables`)
+      if (platform === 'linux') {
+        await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled: allEnabled, sketchPathAction: 'close' })
+        const focusedSketchMenu = state.menu
+        state.window.focused = false
+        state.window.emit('blur')
+        assert.equal(state.menu, focusedSketchMenu)
+        assert.equal(findItem('group').enabled, true)
+        state.window.focused = true
+        state.window.emit('focus')
+      }
     } finally {
       await state.dispose()
     }

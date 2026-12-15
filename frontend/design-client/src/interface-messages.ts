@@ -537,3 +537,6 @@ const en: Record<InterfaceMessageKey, string> = {
   "homeTemplateIcons": "Icon grid"
 }
 export const interfaceText = { 'zh-CN': zhCN, en } as const
+export function platformModifierText(source: string, platform: 'mac' | 'windows' | 'linux') {
+  return source.replaceAll('Ctrl / ⌘', platform === 'mac' ? '⌘' : 'Ctrl')
+}
