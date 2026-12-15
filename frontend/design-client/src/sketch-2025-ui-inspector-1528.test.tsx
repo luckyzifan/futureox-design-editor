@@ -24,6 +24,7 @@ import {
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { blank, defaultTextStyle, effect, node, paint, stroke, uid, validateDocument, type DesignDocument } from './model'
+import { isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { PendingEditContext } from './pending-edit-context'
 import { shortcutPreference } from './shortcut-preference'
 
@@ -124,7 +125,7 @@ afterEach(async () => {
 })
 
 describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View & Inspector Parity', () => {
-  test('Toolbar swaps core insert tools for selection actions, includes Ghent Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
+  test('Toolbar swaps core insert tools for selection actions, includes Ghent Section, and arms Rounded Rectangle (U) & Triangle', async () => {
     const doc = blank('Toolbar 1528')
     const box = node('rectangle', 40, 40, 120, 80)
     doc.nodes = { [box.id]: box }
@@ -172,40 +173,30 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(items).toContain('圆角矩形')
     expect(items).toContain('三角形')
 
-    // Click Triangle in + Insert menu -> inserts 3-sided polygon undoably.
+    // Click Triangle in + Insert menu -> arms the polygon drag tool with a
+    // three-point preset instead of placing a default-size layer.
     const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => btn.textContent === '三角形')!
     await act(async () => triBtn.click())
-    expect(editor.state.doc.pages[0].children).toHaveLength(2)
-    const triNode = editor.state.doc.nodes[editor.state.selection[0]]
-    expect(triNode.kind).toBe('polygon')
-    expect(triNode.points).toBe(3)
-    expect(triNode.name).toBe('三角形')
+    expect(editor.state.doc.pages[0].children).toHaveLength(1)
+    expect(editor.state.tool).toBe('polygon')
+    expect(isSketchTriangleMode(editor)).toBe(true)
 
-    // Press plain U on canvas -> inserts Rounded Rectangle with corner radii [12,12,12,12]; input focus does not hijack U.
+    // Press plain U on canvas -> arms the Rounded Rectangle drag tool.
     canvas.focus()
     await act(async () => { press(canvas, 'u', { code: 'KeyU' }) })
-    expect(editor.state.doc.pages[0].children).toHaveLength(3)
-    const roundedNode = editor.state.doc.nodes[editor.state.selection[0]]
-    expect(roundedNode.kind).toBe('rectangle')
-    expect(roundedNode.radii).toEqual([12, 12, 12, 12])
-    expect(roundedNode.name).toBe('圆角矩形')
+    expect(editor.state.doc.pages[0].children).toHaveLength(1)
+    expect(editor.state.tool).toBe('rectangle')
+    expect(isSketchRoundedRectangleMode(editor)).toBe(true)
 
+    // Input focus does not hijack U.
+    await act(async () => editor.set({ tool: 'select' }))
     const textInput = document.createElement('input')
     document.body.append(textInput)
     textInput.focus()
     await act(async () => { press(textInput, 'u', { code: 'KeyU' }) })
-    expect(editor.state.doc.pages[0].children).toHaveLength(3)
+    expect(editor.state.tool).toBe('select')
+    expect(editor.state.doc.pages[0].children).toHaveLength(1)
     textInput.remove()
-
-    const reopened = roundtripFd(editor.state.doc)
-    expect(reopened.nodes[triNode.id].points).toBe(3)
-    expect(reopened.nodes[roundedNode.id].radii).toEqual([12, 12, 12, 12])
-
-    await act(async () => {
-      editor.undo()
-      editor.undo()
-    })
-    expect(editor.state.doc.pages[0].children).toEqual([box.id])
   })
 
   test('Sketch Layers omits duplicate Assets tab, toggles Pages collapse, and filters by all 7 layer-type pills + search', async () => {

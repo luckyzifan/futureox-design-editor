@@ -96,7 +96,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
-import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
+import { clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 
@@ -118,8 +118,8 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
-import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName } from './model'
-import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance } from './geometry'
+import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
+import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
@@ -145,7 +145,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -263,7 +263,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (state.frameCrop && uiMode !== 'sketch') editor.set({ frameCrop: null })
   }, [editor, state.frameCrop, uiMode])
   useEffect(() => { editor.applyPencilLayout(uiMode) }, [editor, uiMode])
-  useEffect(() => { if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor) }, [editor, state.tool])
+  useEffect(() => {
+    if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor)
+    if (state.tool !== 'polygon') clearSketchTriangleMode(editor)
+  }, [editor, state.tool])
   const chromeCopy = canvasText[locale]
   const blurEditActive = useRef(false)
   const exitBlurEditor = useRef(onExitBlurEdit)
@@ -1120,6 +1123,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       seed.radii = [8, 8, 8, 8]
       seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
     }
+    // The Sketch Triangle preset rides on the polygon tool; the shape itself
+    // still comes from the same drag gesture as every other shape tool.
+    if (kind === 'polygon' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchTriangleMode(editor)) {
+      seed.points = 3
+      seed.name = locale === 'en' ? 'Triangle' : '三角形'
+    }
     if (kind === 'text' && interfacePreference.getSnapshot().uiMode === 'figma') {
       seed.fontSize = 12
       seed.fills[0].color = '#000000'
@@ -1782,6 +1791,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         ellipseHandleHit(node.width, node.height, node.arc, ellipseArcClosed(node.arc), local, radius, 14 / displayViewRef.current.zoom)) return id
     return null
   }
+  // Pointer moves used to hit-test only the contour, so walking toward a
+  // handle that sits on or just outside it cleared hover and unmounted the
+  // handle mid-approach. Keep the selected layer hovered through the same
+  // buffer for plain moves, not just camera refreshes.
+  const retainSmartHandleHover = (hit: string | null, world: Point): string | null => {
+    const buffer = smartHandleHoverBuffer(world)
+    return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
+  }
   refreshHover.current = () => {
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
@@ -1818,8 +1835,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
           const handle = selectedHandleHover(world)
           if (handle) return handle
-          const buffer = smartHandleHoverBuffer(world)
-          return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
+          return retainSmartHandleHover(hit, world)
         })() : null, 'canvas', true)
   }
   // Navigation changes the content below a stationary pointer. Suppress hover
@@ -4648,7 +4664,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? selectedHandleHover(p) ?? displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')) : null, 'canvas')
+        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')), p) : null, 'canvas')
       return
     }
     d.lastInput = e
@@ -4719,7 +4735,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
       }
       if (d.parameter === 'cornerRadius') {
-        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterScreenDrag(d.node.cornerRadius ?? 0, pointerScreen.y - d.screen.y, d.view.zoom) } }); return
+        const inverseMatrix = inverse(d.matrices[d.node.id])
+        const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
+        const limit = regularShapeCornerRadiusLimit(d.node.width, d.node.height, d.node.points,
+          d.node.kind === 'star' ? 'star' : 'polygon', d.node.innerRadius, d.node.smoothing)
+        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y, limit) } }); return
       }
       if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
           d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {
@@ -4820,7 +4840,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
       if (d.parameter === 'points') {
-        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((d.screen.y - pointerScreen.y) / 12)) } })
+        const inverseMatrix = inverse(d.matrices[d.node.id])
+        const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
+        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((origin.y - local.y) * d.view.zoom / 12)) } })
       } else {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const dx = (local.x - d.node.width / 2) / (d.node.width / 2)
@@ -5394,7 +5416,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
       const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey }, true)!
       if (d.creationTool === 'graphic') n.name = locale === 'en' ? 'Graphic' : '图形'
-      else n.name = defaultNodeName(n.kind, locale)
+      // A preset tool may name its layer before the drag (Triangle, Rounded
+      // Rectangle); only replace the generated kind name with the locale form.
+      else if (isDefaultNodeName(n.kind, n.name)) n.name = defaultNodeName(n.kind, locale)
       if (d.creationTool === 'text') {
         // The text tool opens an empty editing surface. A placeholder would
         // commit as a visible ghost when Escape cancels the edit.

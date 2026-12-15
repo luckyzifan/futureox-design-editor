@@ -847,6 +847,12 @@ const defaultNodeNamesEn: Readonly<Record<Kind, string>> = {
 export function defaultNodeName(kind: Kind, locale: 'zh-CN' | 'en') {
   return locale === 'en' ? defaultNodeNamesEn[kind] : defaultNodeNames[kind]
 }
+/** True while a layer still carries a generated name in either interface
+ * language. Preset creation tools that name their layer (Triangle, Rounded
+ * Rectangle) keep that name through the commit. */
+export function isDefaultNodeName(kind: Kind, name: string): boolean {
+  return name === defaultNodeNames[kind] || name === defaultNodeNamesEn[kind]
+}
 export function node(kind: Kind, x = 0, y = 0, width = 160, height = 120): DesignNode {
   return {
     id: uid(),

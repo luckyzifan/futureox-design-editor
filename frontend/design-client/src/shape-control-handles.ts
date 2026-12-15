@@ -83,11 +83,14 @@ export function ellipseHandleHit(
     .some(handle => Math.hypot(local.x - handle.point.x, local.y - handle.point.y) <= radius)
 }
 
-/** Polygon/star corner handle: the point moves down as the radius grows, so a
- * downward screen drag must increase it. */
-export function cornerRadiusAfterScreenDrag(radius: number, screenDeltaY: number, zoom: number): number {
-  if (!Number.isFinite(radius) || !Number.isFinite(screenDeltaY) || !Number.isFinite(zoom) || zoom <= 0) return radius
-  return Math.max(0, Math.min(1e7, radius + screenDeltaY / zoom))
+/** Polygon/star corner handle: the handle moves along the node's local +Y as
+ * the radius grows, so a local downward drag must increase it. The caller
+ * converts the pointer delta through the node matrix first, which keeps a
+ * rotate or flip from reversing the gesture, and passes the geometric limit
+ * so an authored value can never overshoot the drawable range. */
+export function cornerRadiusAfterDrag(radius: number, localDeltaY: number, limit: number): number {
+  if (!Number.isFinite(radius) || !Number.isFinite(localDeltaY) || !Number.isFinite(limit) || limit < 0) return radius
+  return Math.max(0, Math.min(limit, radius + localDeltaY))
 }
 
 function ellipsePointerAngle(width: number, height: number, point: Point): number {

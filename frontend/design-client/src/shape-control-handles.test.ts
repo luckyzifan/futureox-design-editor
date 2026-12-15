@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   beginArcDrag,
-  cornerRadiusAfterScreenDrag,
+  cornerRadiusAfterDrag,
   dragEllipseArc,
   ellipseArcClosed,
   ellipseHandleHit,
@@ -81,9 +81,9 @@ function onEllipse(width: number, height: number, degrees: number) {
 }
 
 test('#2619 a downward polygon-corner drag grows the radius instead of sticking at zero', () => {
-  expect(cornerRadiusAfterScreenDrag(8, 10, 2)).toBe(13)
-  expect(cornerRadiusAfterScreenDrag(8, -20, 2)).toBe(0)
-  expect(cornerRadiusAfterScreenDrag(8, -20, 0)).toBe(8)
+  expect(cornerRadiusAfterDrag(8, 10, 100)).toBe(18)
+  expect(cornerRadiusAfterDrag(8, -20, 100)).toBe(0)
+  expect(cornerRadiusAfterDrag(8, Number.NaN, 100)).toBe(8)
 })
 
 test('#2619 closed ellipse sweep opens clockwise and crosses 180° without folding back', () => {

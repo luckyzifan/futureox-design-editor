@@ -2,6 +2,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import type {Editor,Tool} from './engine'
 import type {DesignDocument} from './model'
+import { clearSketchShapePreset } from './sketch-shape-tool-presets'
 import {desktopBridge} from './desktop'
 import {commitPendingEdits} from './pending-edits'
 let codeFont: {id:string;resource:NonNullable<DesignDocument['fonts']>[string]}|undefined
@@ -34,6 +35,9 @@ export async function activateTool(editor:Editor,tool:Tool){
  try {
  if(owners.has(editor))cancelToolActivation(editor)
  if(!editor.settleOwnedPropertyPreview('tool')||editor.interactionActive||editor.state.busy||!commitPendingEdits(editor)){action.result(ActionOutcome.blocked,editor.state.busy?ActionReason.busy:ActionReason.wrongOwner);return}
+ // Any tool activation retires an armed shape-menu preset; arming sets it
+ // again after this activation succeeds.
+ clearSketchShapePreset(editor)
  if(tool==='code-block'){
   const generation=editor.sessionGeneration,owner={generation};owners.set(editor,owner)
   editor.set({tool,busy:true,message:'正在载入本机等宽字体…'})
