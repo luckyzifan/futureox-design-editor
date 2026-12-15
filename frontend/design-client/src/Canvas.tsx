@@ -11,7 +11,7 @@ import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
-import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
+import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, selectionSizePillTextBounds } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade } from './sketch-fade-geometry'
 
@@ -2202,8 +2202,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
+    sceneEntries: entries,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
     measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+  const sizePillTextBounds = useMemo(() => showSelectionChrome
+    ? selectionSizePillTextBounds(state.doc, entries, selected.map(entry => entry.id))
+    : [], [showSelectionChrome, state.doc, entries, selected])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -6965,16 +6969,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 onStartParameter={(e, handle, nodeId) => start(e, 'parameter', handle, nodeId)}
               />
               {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && (() => {
-                const pill = uiMode === 'figma'
+                const sizeText = selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeOutlineBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)
+                const base = uiMode === 'figma'
                   ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeOutlineBox)
                   : { anchor: { x: chromeOutlineBox.x + chromeOutlineBox.width / 2, y: chromeOutlineBox.y + chromeOutlineBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+                const pill = activeGesture ? base : avoidSelectionSizePillText(base, chromeOutlineBox, { zoom, text: sizeText, textBounds: sizePillTextBounds })
                 return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered
                   tone={chromeComponentSelection ? 'component' : 'accent'} chipFill={selectionAccent}
                   x={pill.anchor.x}
                   y={pill.anchor.y + pill.offsetY / zoom}
                   rotateOrigin={pill.angle !== 0 ? pill.anchor : undefined}
                   rotateDeg={pill.angle !== 0 ? pill.angle : undefined}
-                  text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeOutlineBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
+                  text={sizeText}
                   size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />
               })()}
               {(() => {

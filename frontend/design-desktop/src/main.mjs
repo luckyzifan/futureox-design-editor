@@ -1264,7 +1264,23 @@ function sendCommand(command) {
     if ((!window || window.isDestroyed()) && hostReady) void createWindow().catch(reportWindowError)
     return
   }
-  window.webContents.send('design-desktop:command', command)
+  const target = window
+  const deliver = () => {
+    if (closePending || quitRequested || shutdownComplete || target.isDestroyed() || target !== window) return
+    target.webContents.send('design-desktop:command', command)
+  }
+  if (command === 'place-image' && typeof target.webContents.executeJavaScript === 'function') {
+    // A native menu item selects outside the renderer's user-activation scope.
+    // Chromium refuses a file input click() without transient activation
+    // ("File chooser dialog can only be shown with a user activation"), so
+    // prime the frame for this command before the renderer's place-image flow
+    // asks its hidden input to open the picker (#3239).
+    try {
+      void target.webContents.executeJavaScript('1', true).then(deliver, deliver)
+      return
+    } catch {}
+  }
+  deliver()
 }
 const diagnosticFiles = diagnosticFileAdapter(path.join(app.getPath('userData'), 'diagnostics'))
 let diagnosticWritePending = false
