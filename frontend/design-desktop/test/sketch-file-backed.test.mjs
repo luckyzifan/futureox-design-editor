@@ -83,4 +83,3 @@ test('the Sketch bridge rejects inconsistent layer windows', () => {
     assert.throws(() => admitSketchSession({ ...status, ...input }, owner))
   }
 })
-
