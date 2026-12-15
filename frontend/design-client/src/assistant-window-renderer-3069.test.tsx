@@ -149,3 +149,24 @@ test('3069 the snapshot projection keeps tools and plans but drops unbounded pay
   })).toEqual({ title: 'Plan', steps: [{ id: 's1', title: 'Step', status: 'in_progress', note: 'note' }] })
   expect(assistantWindowPlan(null)).toBeNull()
 })
+
+test('3069 the snapshot projection stays within the host byte bounds for CJK and emoji payloads', () => {
+  const tool: AgentToolRecord = {
+    id: 't1', name: 'design_batch_apply', server: 'futureox-design',
+    readOnly: false, arguments: {}, status: 'completed', startedAt: 0,
+    output: '中'.repeat(3_000), error: '错'.repeat(2_000),
+  }
+  const [message] = assistantWindowMessages([{
+    id: 'row-1', role: 'agent', text: '回复'.repeat(10_000),
+    reasoning: '😀'.repeat(9_000), tools: [tool],
+  }])
+  const bytes = (value: string) => new TextEncoder().encode(value).length
+  // The desktop snapshot validator bounds these fields in UTF-8 bytes. A
+  // character-count slice would reject long Chinese tool output or reasoning
+  // and the detached window would silently stop updating.
+  expect(bytes(message.reasoning!)).toBeLessThanOrEqual(20_000)
+  expect(bytes(message.tools![0].output!)).toBeLessThanOrEqual(4_000)
+  expect(bytes(message.tools![0].error!)).toBeLessThanOrEqual(1_000)
+  // Clipping by code point must not leave half of a surrogate pair behind.
+  expect(message.reasoning).toBe('😀'.repeat(5_000))
+})
