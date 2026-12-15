@@ -745,6 +745,15 @@ pub struct Effect {
         skip_serializing_if = "crate::components::is_false"
     )]
     pub shadow_knockout: bool,
+    /// Native Sketch outer shadow geometry: the authored offset rotates with
+    /// the layer. Set only for shadows imported from Sketch; ordinary `.fd`
+    /// effects keep the canvas-space light direction.
+    #[serde(
+        default,
+        rename = "sketchShadowOffset",
+        skip_serializing_if = "crate::components::is_false"
+    )]
+    pub sketch_shadow_offset: bool,
     /// Sketch background blur uses a Gaussian over the captured backdrop.
     #[serde(
         default,
@@ -974,7 +983,7 @@ impl Effect {
         if !crate::blend::valid_mode(self.effective_blend()) {
             return Err("Invalid effect blend mode".into());
         }
-        if (self.shadow_knockout && self.kind != "shadow")
+        if ((self.shadow_knockout || self.sketch_shadow_offset) && self.kind != "shadow")
             || (self.sketch_backdrop
                 && (!matches!(self.kind.as_str(), "background-blur" | "glass")
                     || self
@@ -1458,11 +1467,11 @@ impl Node {
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
-    /// Device offset for an effect's paint. Native Sketch rotates an outer
-    /// shadow's authored offset with the layer; the other formats keep a
-    /// canvas-space light direction.
+    /// Device offset for an effect's paint. Native Sketch outer shadows rotate
+    /// their authored offset with the layer (`sketchShadowOffset`); all other
+    /// effects keep the canvas-space light direction.
     pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
-        if effect.shadow_knockout {
+        if effect.sketch_shadow_offset {
             matrix.point(Point::new(effect.x, effect.y)) - matrix.point(Point::default())
         } else {
             matrix.shadow_offset(effect.x, effect.y)

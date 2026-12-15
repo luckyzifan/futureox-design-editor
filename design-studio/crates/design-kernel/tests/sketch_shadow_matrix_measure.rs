@@ -936,6 +936,58 @@ fn diagnose_rotated_shadow_against_area_coverage() {
 }
 
 #[test]
+fn sketch_import_marks_only_outer_shadows_as_layer_space() {
+    let outer = import_cell(
+        &cells()
+            .into_iter()
+            .find(|cell| cell.name == "drop-rotated37")
+            .unwrap(),
+    );
+    let effect = &shape(&outer).effects[0];
+    assert_eq!(effect.kind, "shadow");
+    assert!(effect.sketch_shadow_offset, "Sketch outer shadows follow their layer");
+    let inner = import_cell(
+        &cells()
+            .into_iter()
+            .find(|cell| cell.name == "inner-hard")
+            .unwrap(),
+    );
+    let effect = &shape(&inner).effects[0];
+    assert_eq!(effect.kind, "inner-shadow");
+    assert!(
+        !effect.sketch_shadow_offset,
+        "inner shadows keep the canvas-space light direction"
+    );
+}
+
+#[test]
+fn local_fd_knockout_shadow_keeps_the_canvas_space_light_direction() {
+    let document: Document = serde_json::from_value(json!({
+        "schemaVersion":19,"id":"local-shadow","name":"local shadow",
+        "pages":[{"id":"p","name":"p","children":["n"],"background":"#ffffff"}],
+        "nodes":{"n":{"id":"n","kind":"rectangle","name":"Shape","width":24,"height":16,
+            "transform":[0,1,-1,0,120,40],
+            "fills":[{"kind":"solid","color":"#3366b3"}],
+            "effects":[{"kind":"shadow","visible":true,"x":8,"y":3,"radius":0,"spread":0,
+                "color":"#000000","opacity":1,"shadowKnockout":true}]}}
+    }))
+    .unwrap();
+    document.validate().unwrap();
+    assert!(shape(&document).effects[0].shadow_knockout);
+    assert!(!shape(&document).effects[0].sketch_shadow_offset);
+    let pixels = render(&document, RasterProfile::Analytic).unwrap();
+    let at = |x: usize, y: usize| {
+        let i = (y * W + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    // A 90° rotation [0,1,-1,0,120,40] maps the 24×16 rectangle to
+    // (104..120, 40..64). Its ordinary .fd knockout shadow stays offset by
+    // canvas-space (8,3), so the 2× frame keeps shadow at world (122,50).
+    // Rotating the authored offset with the layer (-3,8) would miss this pixel.
+    assert_eq!(at(244, 100), [0, 0, 0, 255]);
+}
+
+#[test]
 fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
     println!("STAGE\tcell\tsource\tcompositing\tcoverage\torder\tsupport\tnative\tgpu");
     for cell in cells() {

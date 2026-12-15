@@ -61,10 +61,11 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
-/// Native Sketch rotates an outer shadow's authored offset with its layer.
-/// Other sources keep the canvas-space light direction used by the packet.
+/// Native Sketch outer shadows rotate their authored offset with the layer.
+/// Other sources, including ordinary `.fd` knockout shadows, keep the
+/// canvas-space light direction used by the packet.
 fn effect_paint_offset(n: &GpuNode, fx: &Effect) -> Point {
-    if fx.shadow_knockout {
+    if fx.sketch_shadow_offset {
         n.matrix.point(Point::new(fx.x, fx.y)) - n.matrix.point(Point::default())
     } else {
         n.matrix.shadow_offset(fx.x, fx.y)

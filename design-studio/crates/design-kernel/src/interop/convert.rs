@@ -1033,6 +1033,7 @@ impl<'a> Importer<'a> {
                         inactive_gradient_blur: None,
                         show_shadow_behind_node: None,
                         shadow_knockout: !inner,
+                        sketch_shadow_offset: !inner,
                         sketch_backdrop: false,
                         color_controls: None,
                         zoom_blur: None,
@@ -1125,6 +1126,7 @@ impl<'a> Importer<'a> {
                         inactive_gradient_blur: None,
                         show_shadow_behind_node: None,
                         shadow_knockout: false,
+                        sketch_shadow_offset: false,
                         color_controls: (kind == "background-blur")
                             .then(|| crate::color_controls::ColorControls {
                                 space: Some(self.color_space),
@@ -1191,6 +1193,7 @@ impl<'a> Importer<'a> {
                     inactive_gradient_blur: None,
                     show_shadow_behind_node: None,
                     shadow_knockout: false,
+                    sketch_shadow_offset: false,
                     sketch_backdrop: false,
                     color_controls: Some(controls),
                     zoom_blur: None,

@@ -1657,6 +1657,7 @@ impl FigImporter {
                     inactive_gradient_blur: None,
                     show_shadow_behind_node,
                     shadow_knockout: false,
+                    sketch_shadow_offset: false,
                     sketch_backdrop: false,
                     color_controls: None,
                     zoom_blur: None,

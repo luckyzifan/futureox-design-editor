@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { validate_document_json } from './generated/design-kernel/design_kernel'
-import { blank, node, paint, validateDocument } from './model'
-import { shadowWorldOffset, shadowLocalOffset, shadowLayerOffset } from './shadow-offset'
+import { blank, effect, node, paint, validateDocument } from './model'
+import { shadowWorldOffset, shadowLocalOffset, shadowLayerOffset, shadowEffectOffset, shadowFilterOffset } from './shadow-offset'
 import { isLocalVideoData } from './local-video-fill'
 import { bytesToBase64 } from './shared/encoding'
 import { importWebClipperIr, WEB_CLIPPER_IR_VERSION } from './import-web-ir'
@@ -42,6 +42,27 @@ describe('removed-issue regressions (#2830-#2850)', () => {
     expect(shadowWorldOffset([-1, 0, 0, 1, 50, 0], 20, 0)).toEqual({ x: 20, y: 0 })
     expect(shadowLocalOffset([0, 1, -1, 0, 10, 20], 0, 20)).toEqual({ x: 20, y: 0 })
     expect(shadowLayerOffset([0, 1, -1, 0, 10, 20], 0, 20)).toEqual({ x: -20, y: 0 })
+  })
+
+  test('only native Sketch outer shadows rotate their offset with the layer', () => {
+    const rotation: [number, number, number, number, number, number] = [0, 1, -1, 0, 10, 20]
+    // A local .fd knockout shadow keeps the canvas-space light direction.
+    expect(shadowEffectOffset(rotation, { x: 8, y: 3 })).toEqual({ x: 8, y: 3 })
+    expect(shadowFilterOffset(rotation, { x: 8, y: 3 })).toEqual({ x: 3, y: -8 })
+    // The native Sketch outer shadow follows the layer it was imported with.
+    expect(shadowEffectOffset(rotation, { x: 8, y: 3, sketchShadowOffset: true })).toEqual({ x: -3, y: 8 })
+    expect(shadowFilterOffset(rotation, { x: 8, y: 3, sketchShadowOffset: true })).toEqual({ x: 8, y: 3 })
+  })
+
+  test('sketchShadowOffset is admitted only on shadow effects', () => {
+    const doc = blank('sketch-shadow-flag')
+    const shape = node('rectangle')
+    shape.effects = [{ ...effect('shadow'), sketchShadowOffset: true }]
+    doc.nodes[shape.id] = shape
+    doc.pages[0].children.push(shape.id)
+    expect(() => validateDocument(doc)).not.toThrow()
+    shape.effects = [{ ...effect('blur'), sketchShadowOffset: true }]
+    expect(() => validateDocument(doc)).toThrow()
   })
 
   test('a future schema version reports a version error, not the document memory limit', () => {
