@@ -34,6 +34,28 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   return `data:${mime};base64,${btoa(binary)}`
 }
 
+/** Thumbnail cards are ~100 CSS px wide. Rasterizing a full 2x print sheet
+ * for each card would repeat the expensive document load/render before the
+ * user even asks to print, so previews use a bounded long edge. */
+const PRINT_PREVIEW_MAX_EDGE = 512
+/** Mirrors the host's validated printable-document limit. */
+const PRINT_HTML_BYTE_LIMIT = 32 * 1024 * 1024
+
+function printPreviewScale(plan: ReturnType<typeof collectPrintableSheets>[number]): number {
+  // Whole-page plans report placeholder dimensions; one page is already plenty
+  // for a thumbnail and can be large, so use half design scale.
+  if (plan.id.startsWith('page:')) return 0.5
+  const edge = Math.max(plan.width, plan.height)
+  if (!Number.isFinite(edge) || edge <= 0) return 1
+  return Math.min(2, Math.max(0.05, PRINT_PREVIEW_MAX_EDGE / edge))
+}
+
+function createPrintRequestId(): string {
+  const source = typeof crypto !== 'undefined' ? crypto : undefined
+  if (source && typeof source.randomUUID === 'function') return source.randomUUID()
+  return `print_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+}
+
 export type PrintDialogMode = 'page-setup' | 'print'
 
 export function PrintDialog({
@@ -65,7 +87,12 @@ export function PrintDialog({
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [previews, setPreviews] = useState<RenderedPrintSheet[]>([])
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [previewNonce, setPreviewNonce] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
+  const hostRequestRef = useRef<string | null>(null)
   const webCleanupRef = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -81,6 +108,11 @@ export function PrintDialog({
   useEffect(() => () => {
     abortRef.current?.abort()
     abortRef.current = null
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    const requestId = hostRequestRef.current
+    hostRequestRef.current = null
+    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(() => {})
     webCleanupRef.current?.()
     webCleanupRef.current = null
   }, [])
@@ -90,74 +122,136 @@ export function PrintDialog({
     setStatus('')
   }, [])
 
-  const renderAllSheets = useCallback(async (signal: AbortSignal, onProgress?: (ratio: number) => void): Promise<RenderedPrintSheet[]> => {
+  const renderAllSheets = useCallback(async (
+    signal: AbortSignal,
+    onProgress?: (ratio: number) => void,
+    options: { scale?: number | 'preview'; onSheet?: (sheet: RenderedPrintSheet) => void } = {},
+  ): Promise<RenderedPrintSheet[]> => {
     if (!plans.length) throw new Error(tx('当前范围没有可打印内容', 'No printable content in the selected scope.'))
     const rendered: RenderedPrintSheet[] = []
+    const deliver = (sheet: RenderedPrintSheet, index: number) => {
+      rendered.push(sheet)
+      options.onSheet?.(sheet)
+      onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
+    }
     if (renderSheet) {
       for (const [index, plan] of plans.entries()) {
         if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
-        rendered.push(await renderSheet(plan, signal))
-        onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
+        deliver(await renderSheet(plan, signal), index)
       }
       return rendered
     }
-    const { exportImage } = await import('./export')
+    const { createExportSession } = await import('./export')
+    if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
     const colorOutput = s.doc.colorManagement
       ? { space: 'srgb' as const, toneMap: 'none' as const }
       : undefined
-    for (const [index, plan] of plans.entries()) {
-      if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
-      // Use exact CPU/vector rendering pipeline at 2x print density, never low-res canvas capture.
-      const asset = await exportImage(s.doc, plan.pageId, 'png', 2, colorOutput, signal, plan.target)
-      const dataUrl = await blobToDataUrl(asset.blob)
-      rendered.push({
-        id: plan.id,
-        title: plan.title,
-        pageName: plan.pageName,
-        dataUrl,
-        width: asset.width ?? plan.width,
-        height: asset.height ?? plan.height,
-      })
-      onProgress?.(0.1 + (0.7 * (index + 1)) / plans.length)
+    // One session per run reuses the worker's loaded document across sheets.
+    // A fresh KernelClient per sheet would resend the full document N times.
+    const session = createExportSession(s.doc, signal)
+    try {
+      for (const [index, plan] of plans.entries()) {
+        if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+        // Exact CPU/vector rendering, never a low-res canvas capture. Preview
+        // cards use a bounded edge; actual printing keeps 2x print density.
+        const scale = options.scale === 'preview' ? printPreviewScale(plan) : options.scale ?? 2
+        const asset = await session.exportImage(
+          plan.pageId,
+          'png',
+          scale,
+          colorOutput,
+          plan.target,
+        )
+        if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+        if (!asset.blob.size) throw new Error(tx(`无法渲染「${plan.title}」`, `Could not render "${plan.title}".`))
+        const dataUrl = await blobToDataUrl(asset.blob)
+        deliver({
+          id: plan.id,
+          title: plan.title,
+          pageName: plan.pageName,
+          dataUrl,
+          width: asset.width ?? plan.width,
+          height: asset.height ?? plan.height,
+        }, index)
+      }
+      return rendered
+    } finally {
+      session.dispose()
     }
-    return rendered
   }, [plans, renderSheet, s.doc, locale])
 
-  async function generatePreview() {
-    if (busy || !plans.length) return
-    if (!commitExportEdits(editor)) return
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
-    setBusy(true)
-    setStatus(tx('正在通过精确渲染管线生成打印预览…', 'Rendering exact print preview…'))
-    try {
-      const sheets = await withDesktopProgress(
-        report => renderAllSheets(controller.signal, report),
-        0.1,
-      )
-      if (controller.signal.aborted) return
-      setPreviews(sheets)
-      setStatus(tx(`已生成 ${sheets.length} 页打印预览`, `Prepared ${sheets.length} printable sheet(s).`))
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setStatus(error instanceof Error ? error.message : String(error))
-      }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null
-        setBusy(false)
-      }
+  // Artboard thumbnails are part of the print preview, not a separate action:
+  // render them as soon as the print range is known so the cards never show an
+  // unexplained blank placeholder. Failures are reported instead of leaving a
+  // blank page that looks printable.
+  useEffect(() => {
+    if (mode !== 'print' || !plans.length) {
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+      setPreviewBusy(false)
+      setPreviewError('')
+      if (!plans.length) setPreviews([])
+      return
     }
-  }
+    previewAbortRef.current?.abort()
+    const controller = new AbortController()
+    previewAbortRef.current = controller
+    let alive = true
+    setPreviewBusy(true)
+    setPreviewError('')
+    setPreviews([])
+    void (async () => {
+      try {
+        await renderAllSheets(controller.signal, undefined, {
+          scale: 'preview',
+          onSheet: sheet => {
+            if (!alive || controller.signal.aborted) return
+            setPreviews(previous => [...previous.filter(item => item.id !== sheet.id), sheet])
+          },
+        })
+      } catch (error) {
+        if (alive && !controller.signal.aborted) {
+          const message = error instanceof Error ? error.message : String(error)
+          setPreviewError(tx(`打印预览生成失败：${message}`, `Print preview failed: ${message}`))
+        }
+      } finally {
+        if (previewAbortRef.current === controller) previewAbortRef.current = null
+        if (alive) setPreviewBusy(false)
+      }
+    })()
+    return () => {
+      alive = false
+      controller.abort()
+      if (previewAbortRef.current === controller) previewAbortRef.current = null
+    }
+  }, [mode, plans, renderAllSheets, previewNonce, locale])
+
+  const closeDialog = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    const requestId = hostRequestRef.current
+    hostRequestRef.current = null
+    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(() => {})
+    setBusy(false)
+    setPreviewBusy(false)
+    onClose()
+  }, [onClose])
 
   async function executePrint(outputMode: 'print' | 'pdf') {
     if (busy || !plans.length) return
     if (!commitExportEdits(editor)) return
     savePageSetup(setup)
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    setPreviewBusy(false)
+    setPreviewError('')
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    const requestId = createPrintRequestId()
+    hostRequestRef.current = requestId
     setBusy(true)
     setStatus(
       outputMode === 'pdf'
@@ -166,18 +260,35 @@ export function PrintDialog({
     )
     try {
       const sheets = await withDesktopProgress(async report => {
-        const rendered = await renderAllSheets(controller.signal, report)
+        let prepared = 0
+        const rendered = await renderAllSheets(controller.signal, report, {
+          onSheet: () => {
+            if (controller.signal.aborted) return
+            prepared += 1
+            setStatus(outputMode === 'pdf'
+              ? tx(`正在生成打印 PDF… ${prepared}/${plans.length}`, `Generating print PDF… ${prepared}/${plans.length}`)
+              : tx(`正在准备打印页… ${prepared}/${plans.length}`, `Preparing print sheets… ${prepared}/${plans.length}`))
+          },
+        })
         if (controller.signal.aborted) return rendered
         setPreviews(rendered)
         report(0.85)
         const html = buildPrintableHtmlDocument(rendered, setup, s.doc.name)
+        if (new TextEncoder().encode(html).byteLength > PRINT_HTML_BYTE_LIMIT) {
+          throw new Error(tx(
+            '打印内容超过 32 MiB 上限。请缩小打印范围或降低缩放比例后重试。',
+            'Printable content exceeds the 32 MiB limit. Reduce the print scope or scale and try again.',
+          ))
+        }
         if (desktop?.printDocument) {
           const request = toDesktopPrintRequest(setup, {
             mode: outputMode,
             html,
             filename: `${s.doc.name || 'Untitled'}.pdf`,
+            requestId,
           })
           const result = await desktop.printDocument(request)
+          if (controller.signal.aborted) return rendered
           if (result.status === 'cancelled') {
             setStatus(tx('已取消打印', 'Print cancelled.'))
           } else if (result.status === 'ok') {
@@ -196,7 +307,7 @@ export function PrintDialog({
         webCleanupRef.current = runWebPrintFallback(rendered, setup)
         setStatus(tx(`已调用浏览器打印（共 ${rendered.length} 页）`, `Opened browser print dialog (${rendered.length} sheet(s)).`))
         return rendered
-      }, 0.1)
+      }, 0.1, controller.signal)
       if (!controller.signal.aborted && !sheets.length) {
         setStatus(tx('没有可打印内容', 'Nothing to print.'))
       }
@@ -205,6 +316,7 @@ export function PrintDialog({
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
+      if (hostRequestRef.current === requestId) hostRequestRef.current = null
       if (abortRef.current === controller) {
         abortRef.current = null
         setBusy(false)
@@ -217,7 +329,7 @@ export function PrintDialog({
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget) closeDialog()
       }}
     >
       <section
@@ -228,7 +340,7 @@ export function PrintDialog({
         aria-label={mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印文档', 'Print Document')}
         tabIndex={-1}
         style={{ width: 'min(620px, 94vw)', maxHeight: 'min(740px, 92vh)' }}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, closeDialog)}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -241,9 +353,8 @@ export function PrintDialog({
             ref={closeButton}
             type="button"
             className="dialog-close-btn"
-            disabled={busy}
             aria-label={tx('关闭打印对话框', 'Close print dialog')}
-            onClick={onClose}
+            onClick={closeDialog}
           >
             ×
           </button>
@@ -416,12 +527,23 @@ export function PrintDialog({
                 <button
                   type="button"
                   className="dialog-btn"
-                  disabled={busy || !plans.length}
-                  onClick={() => void generatePreview()}
+                  disabled={busy || previewBusy || !plans.length}
+                  aria-busy={previewBusy || undefined}
+                  onClick={() => {
+                    if (!commitExportEdits(editor)) return
+                    setPreviewError('')
+                    setPreviewNonce(value => value + 1)
+                  }}
                 >
                   {tx('生成预览', 'Preview')}
                 </button>
               </div>
+
+              {previewError && (
+                <p className="dialog-status-note" role="alert" data-testid="print-preview-error" style={{ marginTop: 8 }}>
+                  {previewError}
+                </p>
+              )}
 
               {plans.length === 0 ? (
                 <p className="dialog-status-note" role="note" style={{ marginTop: 8 }}>
@@ -431,10 +553,12 @@ export function PrintDialog({
                 <div className="print-sheet-list" style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
                   {plans.map((plan, index) => {
                     const rendered = previews.find(item => item.id === plan.id)
+                    const previewState = rendered ? 'ready' : previewBusy ? 'rendering' : previewError ? 'failed' : 'pending'
                     return (
                       <div
                         key={plan.id}
                         data-testid="print-sheet-card"
+                        data-preview-state={previewState}
                         style={{
                           width: 112,
                           padding: 6,
@@ -459,7 +583,13 @@ export function PrintDialog({
                           {rendered ? (
                             <img src={rendered.dataUrl} alt={plan.title} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                           ) : (
-                            <span style={{ color: '#8a909d', fontSize: 10 }}>#{index + 1}</span>
+                            <span style={{ color: '#8a909d', fontSize: previewState === 'rendering' ? 9 : 10 }}>
+                              {previewState === 'rendering'
+                                ? tx('渲染中…', 'Rendering…')
+                                : previewState === 'failed'
+                                  ? tx('预览失败', 'Preview failed')
+                                  : `#${index + 1}`}
+                            </span>
                           )}
                         </div>
                         <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={plan.title}>
@@ -486,7 +616,7 @@ export function PrintDialog({
             {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
           </button>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="dialog-btn" onClick={closeDialog}>
               {tx('取消', 'Cancel')}
             </button>
             {mode === 'page-setup' ? (
@@ -497,7 +627,7 @@ export function PrintDialog({
                 onClick={() => {
                   savePageSetup(setup)
                   setStatus(tx('已保存页面设置', 'Page setup saved.'))
-                  onClose()
+                  closeDialog()
                 }}
               >
                 {tx('保存设置', 'Save setup')}

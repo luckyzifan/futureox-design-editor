@@ -366,6 +366,7 @@ export type DesktopPrintRequest = {
   printBackground?: boolean
   html?: string
   filename?: string
+  requestId?: string
 }
 export interface DesktopBridge {
   /** Presentation-only native chrome sync. The host validates the value. */
@@ -546,6 +547,7 @@ export interface DesktopBridge {
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>
   printDocument?(request: DesktopPrintRequest): Promise<DesktopResult<{ displayName?: string }>>
+  cancelPrintDocument?(requestId: string): Promise<DesktopResult>
   rendererReady?(locale?: 'zh-CN' | 'en'): Promise<DesktopResult<{ hasPendingOpen?: true }>>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   MAC_TABBING_IDENTIFIER,
   applyWindowProgress,
+  cancelHostPrint,
   macWindowOptions,
   normalizeWindowProgress,
   runHostPrint,
@@ -89,6 +90,8 @@ test('validatePrintRequest enforces schema allowlist, bounds, and rejects script
   assert.throws(() => validatePrintRequest({ html: '<script>alert(1)</script>' }), TypeError)
   assert.throws(() => validatePrintRequest({ html: '<img src="https://evil.example/x.png" />' }), TypeError)
   assert.throws(() => validatePrintRequest({ html: '<iframe src="data:text/html,hi"></iframe>' }), TypeError)
+  assert.throws(() => validatePrintRequest({ requestId: 'not a valid id!' }), TypeError)
+  assert.equal(validatePrintRequest({ requestId: 'print_abc-1' }).requestId, 'print_abc-1')
 })
 
 test('runHostPrint prints via isolated sandboxed window and always cleans up window and progress bar', async () => {
@@ -193,6 +196,184 @@ test('runHostPrint prints via isolated sandboxed window and always cleans up win
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('runHostPrint chooses the PDF destination before generating and skips work when cancelled', async () => {
+  const events = []
+  let pdfCalls = 0
+  let windows = 0
+  class StubWindow extends EventEmitter {
+    constructor() {
+      super()
+      windows += 1
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        printToPDF: async () => {
+          pdfCalls += 1
+          return Buffer.from('%PDF-1.4\n%%EOF\n')
+        },
+      })
+    }
+    isDestroyed() { return false }
+    async loadURL() {}
+    destroy() {}
+  }
+  const parentWindow = {
+    isDestroyed: () => false,
+    setProgressBar() {},
+    webContents: new StubWindow().webContents,
+  }
+  windows = 0
+  const cancelled = await runHostPrint({
+    BrowserWindow: StubWindow,
+    dialog: {
+      showSaveDialog: async () => {
+        events.push('dialog')
+        return { canceled: true }
+      },
+    },
+    parentWindow,
+    session: { partition: 'isolated' },
+    text: desktopText.en,
+    value: { mode: 'pdf', html: '<!doctype html><html><body><p>Sheet</p></body></html>' },
+    writeFile,
+  })
+  assert.deepEqual(cancelled, { status: 'cancelled' })
+  assert.deepEqual(events, ['dialog'])
+  assert.equal(pdfCalls, 0, 'a cancelled destination must not pay for PDF rasterization')
+  assert.equal(windows, 0, 'a cancelled destination must not open a hidden print window')
+})
+
+test('runHostPrint stages large printable documents as a file URL instead of an oversized data URL', async () => {
+  const urls = []
+  const progress = []
+  class StubWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        print: (options, callback) => callback(true, ''),
+        printToPDF: async () => Buffer.from('%PDF-1.4\n%%EOF\n'),
+      })
+    }
+    isDestroyed() { return false }
+    async loadURL(url) { urls.push(url) }
+    destroy() {}
+  }
+  const parentWindow = {
+    isDestroyed: () => false,
+    setProgressBar: value => progress.push(value),
+    webContents: new StubWindow().webContents,
+  }
+  // Twenty-one 2x sheets already exceed Chromium's ~2 MiB data-URL limit.
+  const html = `<!doctype html><html><body><p>${'x'.repeat(2_500_000)}</p></body></html>`
+  const result = await runHostPrint({
+    BrowserWindow: StubWindow,
+    dialog: { showSaveDialog: async () => ({ canceled: true }) },
+    parentWindow,
+    session: { partition: 'isolated' },
+    text: desktopText.en,
+    value: { mode: 'print', pageSize: 'A4', html },
+    writeFile,
+  })
+  assert.deepEqual(result, { status: 'ok' })
+  assert.equal(urls.length, 1)
+  assert.ok(urls[0].startsWith('file://'), `expected file URL, got ${urls[0].slice(0, 32)}`)
+  assert.equal(urls[0].includes('data:text/html'), false)
+  const staged = fileURLToPath(urls[0])
+  await assert.rejects(readFile(staged), /ENOENT/, 'the staged printable document must be cleaned up')
+  assert.equal(progress.at(-1), -1)
+})
+
+test('cancelHostPrint closes the hidden print window and settles the pending job', async () => {
+  let rejectPdf
+  let destroyed = false
+  let signalPdfStarted
+  const pdfStarted = new Promise(resolve => { signalPdfStarted = resolve })
+  class StubWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        printToPDF: () => new Promise((_resolve, reject) => {
+          rejectPdf = reject
+          signalPdfStarted()
+        }),
+      })
+    }
+    isDestroyed() { return destroyed }
+    async loadURL() {}
+    destroy() {
+      destroyed = true
+      rejectPdf?.(Object.assign(new Error('window destroyed'), { code: 'PRINT_CANCELLED' }))
+    }
+  }
+  const parentWindow = {
+    isDestroyed: () => false,
+    setProgressBar() {},
+    webContents: new EventEmitter(),
+  }
+  const pending = runHostPrint({
+    BrowserWindow: StubWindow,
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: path.join(os.tmpdir(), 'cancelled-print.pdf') }) },
+    parentWindow,
+    session: { partition: 'isolated' },
+    text: desktopText.en,
+    value: {
+      mode: 'pdf',
+      pageSize: 'A4',
+      html: '<!doctype html><html><body><p>Sheet</p></body></html>',
+      requestId: 'print_cancel_1',
+    },
+    writeFile: async () => {},
+  })
+  await pdfStarted
+  assert.deepEqual(cancelHostPrint('print_cancel_1'), { status: 'cancelled' })
+  assert.deepEqual(await pending, { status: 'cancelled' })
+  assert.equal(destroyed, true)
+  assert.throws(() => cancelHostPrint('bad id!'), TypeError)
+})
+
+test('runHostPrint bounds printToPDF so the PDF dialog can never hang forever', async () => {  const progress = []
+  let destroyed = false
+  let writes = 0
+  class StubWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        printToPDF: () => new Promise(() => {}),
+      })
+    }
+    isDestroyed() { return false }
+    async loadURL() {}
+    destroy() { destroyed = true }
+  }
+  const parentWindow = {
+    isDestroyed: () => false,
+    setProgressBar: value => progress.push(value),
+    webContents: new StubWindow().webContents,
+  }
+  const started = Date.now()
+  const result = await runHostPrint({
+    BrowserWindow: StubWindow,
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: path.join(os.tmpdir(), 'never-written.pdf') }) },
+    parentWindow,
+    session: { partition: 'isolated' },
+    text: desktopText.en,
+    value: { mode: 'pdf', pageSize: 'A4', html: '<!doctype html><html><body><p>Sheet</p></body></html>' },
+    writeFile: async (target) => { if (String(target).endsWith('.pdf')) writes += 1 },
+    pdfTimeoutMs: 25,
+  })
+  assert.deepEqual(result, {
+    status: 'error',
+    code: 'PRINT_PDF_TIMEOUT',
+    message: desktopText.en.printTimeout,
+  })
+  assert.ok(Date.now() - started < 5_000)
+  assert.equal(writes, 0)
+  assert.equal(destroyed, true)
+  assert.equal(progress.at(-1), -1)
 })
 
 // Boot the real main.mjs module with OS/Electron boundaries stubbed (matching main.test.mjs)

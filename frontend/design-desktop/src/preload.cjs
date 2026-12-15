@@ -362,6 +362,7 @@ contextBridge.exposeInMainWorld(
     setProgressBar: value => invoke('set-progress-bar', value),
     clearRepresentedFile: () => invoke('clear-represented-file'),
     printDocument: value => invoke('print-document', value),
+    cancelPrintDocument: requestId => invoke('print-cancel', requestId),
     rendererReady: locale => invoke('renderer-ready', locale),
     openExternalLink: (value) => invoke('open-external-link', value),
     performTextCommand: (value) => invoke('text-command', value),
