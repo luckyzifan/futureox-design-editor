@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, paint } from './model'
+import { blank, node, paint, type Matrix } from './model'
 import { interfacePreference } from './interface-preference'
 import { deleteSketchInteriorAnchor } from './sketch-path-commands'
 import { canDeleteAndHealSelection, deleteAndHealSelection } from './figma-vector-menu'
