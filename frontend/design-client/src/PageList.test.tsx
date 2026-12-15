@@ -86,6 +86,21 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(editor.state.doc).toEqual(before)
 })
 
+test('page actions from the options button are capped to the room below the trigger', async () => {
+  const [page] = userPages(editor.state.doc)
+  await renderPages()
+  const trigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${page.id}"] button.page-options`)!
+  trigger.getBoundingClientRect = () => ({
+    left: 100, top: 700, right: 124, bottom: 728, width: 24, height: 28, x: 100, y: 700, toJSON: () => ({}),
+  }) as DOMRect
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  // jsdom window is 768px tall and the page menu is estimated at 180px tall.
+  expect(menu.style.top).toBe('580px')
+  expect(menu.style.maxHeight).toBe('180px')
+  expect(menu.style.overflowY).toBe('auto')
+})
+
 test.each(['current', 'inactive'] as const)('Figma duplicates the %s page, stays on the active page with selection/view intact, and supports undo', async which => {
   interfacePreference.set({ uiMode: 'figma' })
   const [overview, secondary] = userPages(editor.state.doc)
@@ -202,4 +217,77 @@ test('Escape closes the page menu and returns focus to its page row', async () =
   expect(document.querySelector('.page-menu')).toBeNull()
   expect(document.activeElement).toBe(rows[1])
   expect(editor.state.page).toBe(pages[0].id)
+})
+
+test('keyboard (0,0) contextmenu and Shift+F10 anchor page and divider menus to the row rect (#3098)', async () => {
+  editor.addPage()
+  editor.renamePage('---')
+  const pages = userPages(editor.state.doc)
+  const regularPage = pages[1]
+  const dividerPage = pages[2]
+  await renderPages()
+
+  const pageRow = document.querySelector<HTMLElement>(`[data-layer-drop-page="${regularPage.id}"]`)!
+  pageRow.getBoundingClientRect = () => ({
+    left: 16, top: 151, right: 236, bottom: 183, width: 220, height: 32, x: 16, y: 151, toJSON: () => ({}),
+  }) as DOMRect
+  await act(async () => {
+    pageRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0, button: 2 }))
+  })
+  let menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect(menu).toBeTruthy()
+  expect(menu.style.left).toBe('16px')
+  expect(menu.style.top).toBe('183px')
+
+  await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.page-menu')).toBeNull()
+
+  const pageButton = pageRow.querySelector<HTMLButtonElement>('button.page')!
+  await act(async () => {
+    pageButton.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect(menu).toBeTruthy()
+  expect(menu.style.left).toBe('16px')
+  expect(menu.style.top).toBe('183px')
+
+  await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+
+  const dividerRow = document.querySelector<HTMLElement>(`[data-page-divider="${dividerPage.id}"]`)!
+  dividerRow.getBoundingClientRect = () => ({
+    left: 16, top: 210, right: 236, bottom: 226, width: 220, height: 16, x: 16, y: 210, toJSON: () => ({}),
+  }) as DOMRect
+  await act(async () => {
+    dividerRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0, button: 2 }))
+  })
+  menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect(menu).toBeTruthy()
+  expect(menu.style.left).toBe('16px')
+  expect(menu.style.top).toBe('226px')
+})
+
+test('page-options trigger exposes menu ARIA state linked to the page-menu portal (#3098)', async () => {
+  const [first, second] = userPages(editor.state.doc)
+  await renderPages()
+  const firstTrigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${first.id}"] button.page-options`)!
+  const secondTrigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${second.id}"] button.page-options`)!
+
+  expect(firstTrigger.getAttribute('aria-haspopup')).toBe('menu')
+  expect(firstTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(firstTrigger.hasAttribute('aria-controls')).toBe(false)
+  expect(secondTrigger.getAttribute('aria-haspopup')).toBe('menu')
+  expect(secondTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(secondTrigger.hasAttribute('aria-controls')).toBe(false)
+
+  await act(async () => { firstTrigger.click() })
+  const menu = document.querySelector<HTMLElement>('.page-menu')!
+  expect(menu.id).toBeTruthy()
+  expect(firstTrigger.getAttribute('aria-expanded')).toBe('true')
+  expect(firstTrigger.getAttribute('aria-controls')).toBe(menu.id)
+  expect(secondTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(secondTrigger.hasAttribute('aria-controls')).toBe(false)
+
+  await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(firstTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(firstTrigger.hasAttribute('aria-controls')).toBe(false)
 })

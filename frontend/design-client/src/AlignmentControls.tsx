@@ -23,12 +23,22 @@ export function FlipControls({ editor }: { editor: Editor }) {
     'flip-horizontal': mirrors.length > 0 && mirrors.every(mirror => mirror.flipH),
     'flip-vertical': mirrors.length > 0 && mirrors.every(mirror => mirror.flipV),
   }
+  // lucide names FlipHorizontal2/FlipVertical2 after the dashed axis, not the
+  // mirror direction: FlipHorizontal2 draws carets over a horizontal axis (a
+  // vertical flip). Map each command to the icon that points across its own
+  // axis so the Sketch inspector buttons match their actions (#3097).
+  const flipIcons = {
+    'flip-horizontal': FlipVertical2,
+    'flip-vertical': FlipHorizontal2,
+  } as const
   return <>
-    {([['flip-horizontal', '水平翻转', FlipHorizontal2], ['flip-vertical', '垂直翻转', FlipVertical2]] as const).map(([command, title, Icon]) =>
-      <button type="button" key={command} title={tr(title)} aria-label={tr(title)} disabled={disabled}
+    {([['flip-horizontal', '水平翻转'], ['flip-vertical', '垂直翻转']] as const).map(([command, title]) => {
+      const Icon = flipIcons[command]
+      return <button type="button" key={command} title={tr(title)} aria-label={tr(title)} disabled={disabled}
         aria-pressed={pressed[command]}
         onClick={() => void dispatchEditorCommand(editor, command)}><Icon size={16}/>
-        {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>)}
+        {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>
+    })}
   </>
 }
 
