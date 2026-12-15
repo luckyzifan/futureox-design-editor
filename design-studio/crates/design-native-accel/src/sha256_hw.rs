@@ -177,6 +177,17 @@ mod tests {
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
 
+        // Linux x86_64 is not an unconditional SHA-NI baseline, so only pin the
+        // hardware dispatch when the CPU advertises the same ISA the C detector
+        // requires; otherwise the comparisons below would silently stay scalar.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if std::arch::is_x86_feature_detected!("sha")
+            && std::arch::is_x86_feature_detected!("ssse3")
+            && std::arch::is_x86_feature_detected!("sse4.1")
+        {
+            assert!(sha256_hw_supported(), "Linux x86_64 SHA-NI must dispatch to hardware SHA-256");
+        }
+
         // Exhaustively verify every padding boundary (0..=260 + multi-block sizes)
         // across hardware SHA-256, C11 scalar SHA-256, and pure-Rust SHA-256.
         let arena: Vec<u8> = (0..65_537).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
