@@ -46,7 +46,7 @@ export function sliderDisplayValue(value: number, scale: number) {
 export function sliderEditedValue(value: number, scale: number) {
   return scale === 1 ? value : Number((value / scale).toPrecision(12))
 }
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -66,6 +66,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   diagnosticFamily?: number
   unit?: NumericUnit
   unitSuffix?: string
+  /** The surrounding unit select owns the visible suffix; keep parsing/aria semantics. */
+  hideUnitSuffix?: boolean
   /** Display-only. The committed number stays full precision until the field edits it. */
   formatValue?: (value: number) => string
   /** Short mark shown in the field. `label` remains the accessible name. */
@@ -390,7 +392,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         }
       }}
     />
-    {resolvedUnitSuffix && (
+    {resolvedUnitSuffix && !hideUnitSuffix && (
       <span className="number-unit" aria-hidden="true">{resolvedUnitSuffix}</span>
     )}
   </label>

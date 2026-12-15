@@ -698,7 +698,9 @@ describe('#2780 Input fields & angle conventions', () => {
       )
     })
     const lh = mount.querySelector<HTMLInputElement>('input[aria-label="Line height (%)"]')!
-    expect(lh.parentElement?.querySelector('.number-unit')?.textContent).toBe('%')
+    // #3220/#3240: the line-height mode select already shows the percent unit.
+    expect(lh.parentElement?.querySelector('.number-unit')).toBeNull()
+    expect(lh.closest('.figma-line-height-cell')?.querySelector('select')?.value).toBe('percent')
     const maxW = mount.querySelector<HTMLInputElement>('input[aria-label="Maximum width"]')!
     expect(maxW.value).toBe('123.46')
     expect(mount.querySelector('input[aria-label="Rotation angle"]')).toBeTruthy()

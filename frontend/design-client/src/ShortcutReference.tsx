@@ -207,6 +207,12 @@ function ShortcutDock() {
       panel.style.removeProperty('bottom')
     }
   }, [uiMode])
+  const contentRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // Pin each fresh tab list to its first row; the CSS opts the scroll box
+    // out of Chromium scroll anchoring as well (#3221).
+    if (contentRef.current) contentRef.current.scrollTop = 0
+  }, [activeTab])
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
   const tools = useMemo(() => {
     const map = new Map<string, string>()
@@ -264,7 +270,7 @@ function ShortcutDock() {
     </div>
     {/* Keyed per tab: the list is one scroll container, so without a remount a
         tab opened after scrolling another tab starts half a row down (#2910). */}
-    <div key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
+    <div ref={contentRef} key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
       {activeTab === 'layout' ? <>
         <label>{text.keyboard}<select value={figmaKeyboardLayout}
           onChange={event => {

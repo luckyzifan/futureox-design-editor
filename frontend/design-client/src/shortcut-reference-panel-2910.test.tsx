@@ -123,7 +123,12 @@ test('#2910 the panel clears the toolbar and only its list scrolls', () => {
   expect(panel[0].display).toBe('flex')
   expect(panel[0]['flex-direction']).toBe('column')
   // The list is the only scrolling part and may shrink to fit.
-  expect(declarations(shared, /^\.shortcut-reference-content$/)[0]).toMatchObject({ 'min-height': '0', 'overflow-y': 'auto' })
+  expect(declarations(shared, /^\.shortcut-reference-content$/)[0]).toMatchObject({ 'min-height': '0', 'overflow-y': 'auto', 'overflow-anchor': 'none' })
+  // The keyed list also opts out of Chromium scroll anchoring and pins its
+  // scroll position after each tab switch (#3221).
+  const reference = readFileSync(new FileURL('./ShortcutReference.tsx', import.meta.url), 'utf8')
+  expect(reference).toMatch(/useLayoutEffect\(\(\) => \{[\s\S]*contentRef\.current\.scrollTop = 0[\s\S]*\}, \[activeTab\]\)/)
+  expect(reference).toContain('ref={contentRef} key={activeTab} className="shortcut-reference-content"')
   // Title and tab rows never shrink, so the first row is never clipped by them.
   const headerRule = modal.nodes.find(node => node.type === 'rule' && /\.shortcut-reference > header/.test((node as postcss.Rule).selector)) as postcss.Rule
   expect(headerRule.selector.replace(/\s+/g, ' ')).toBe('.shortcut-reference > header, .shortcut-reference > [role="tablist"]')

@@ -144,9 +144,12 @@ describe('#3212 Angle 360 normalization, constraint preservation & summary label
     }
   })
 
-  test('figma-constraints-disclosure summary prevents single-glyph CJK orphan wrap on 父画板尺寸约束', () => {
+  test('figma-constraints-disclosure summary keeps the label and constraint badge on one row', () => {
     const css = readFileSync(path.join(srcDir, 'figma-editor-workspace.css'), 'utf8')
-    expect(css).toMatch(/\.figma-constraints-disclosure > summary\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/)
-    expect(css).toMatch(/\.figma-constraints-disclosure > summary > span:first-child\s*\{[^}]*white-space:\s*nowrap;/)
+    // #3212 stopped a single CJK glyph from orphaning; #3217 keeps the label
+    // and the Figma scale summary together instead of wrapping the badge.
+    expect(css).toMatch(/\.figma-constraints-disclosure > summary\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*nowrap;/)
+    expect(css).toMatch(/\.figma-constraints-disclosure > summary > span:first-child\s*\{[^}]*flex:\s*none;[^}]*white-space:\s*nowrap;/)
+    expect(css).toMatch(/\.figma-constraints-disclosure > summary > \.figma-constraints-badge\s*\{[^}]*flex:\s*0 1 auto;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/)
   })
 })
