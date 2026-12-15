@@ -5,8 +5,9 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 function isEvent(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  if (!['prompt', 'draft', 'close'].includes(value.kind)) return false
-  if (value.kind === 'close') return Object.keys(value).length === 1
+  if (!['prompt', 'draft', 'undo', 'plan-dismiss', 'close'].includes(value.kind)) return false
+  if (value.kind === 'close' || value.kind === 'undo' || value.kind === 'plan-dismiss')
+    return Object.keys(value).length === 1
   return Object.keys(value).length === 2 && typeof value.text === 'string' && value.text.length <= 20000
 }
 

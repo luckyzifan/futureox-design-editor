@@ -78,3 +78,53 @@ test('assistant snapshots are bounded and reject unknown fields', async () => {
   await assert.rejects(host.open({ ...state, messages: Array.from({ length: 201 }, (_, i) => ({ id: `m${i}`, role: 'user', text: 'x' })) }), /transcript/)
   await assert.rejects(host.open({ ...state, locale: 'fr' }), /locale/)
 })
+
+// #3069: the detached renderer needs bounded rich message/tool/plan data.
+test('assistant snapshots carry bounded reasoning, tools, plan and undo state', async () => {
+  const { host, state, childSent, handlers, sender } = fixture()
+  const rich = {
+    ...state,
+    messages: [
+      state.messages[0],
+      {
+        id: 'm2', role: 'assistant', text: '## 完成', reasoning: '先读取选区',
+        tools: [{
+          id: 't1', name: 'get_selection', server: 'futureox-design', readOnly: true,
+          status: 'completed', durationMs: 12, output: 'ok', affectedNodeIds: ['n1'],
+        }],
+      },
+    ],
+    plan: { title: '执行计划', steps: [{ id: 's1', title: '读取选区', status: 'completed' }] },
+    changeCount: 2,
+    canUndo: true,
+  }
+  assert.equal((await host.open(rich)).status, 'ok')
+  assert.deepEqual(handlers.get('design-assistant:read')(sender()), rich)
+  assert.equal(host.update(rich).status, 'ok')
+  assert.deepEqual(childSent.at(-1), rich)
+})
+
+test('rich assistant payloads fail closed on unbounded or unknown fields', async () => {
+  const { host, state } = fixture()
+  const message = (tools, extra = {}) => ({ ...state, messages: [{ id: 'm1', role: 'assistant', text: 'x', tools, ...extra }] })
+  await assert.rejects(host.open(message([{ id: 't1', name: 'n', server: 's', readOnly: true, status: 'completed', unknown: true }])), /Invalid desktop request/)
+  await assert.rejects(host.open(message([{ id: 't1', name: 'n', server: 's', readOnly: true, status: 'lost' }])), /tool status/)
+  await assert.rejects(host.open(message([{ id: 't1', name: 'n', server: 's', readOnly: true, status: 'completed', output: 'x'.repeat(4_001) }])), /tool output/)
+  await assert.rejects(host.open(message(Array.from({ length: 41 }, (_, i) => ({ id: `t${i}`, name: 'n', server: 's', readOnly: true, status: 'completed' })))), /tool timeline/)
+  await assert.rejects(host.open({ ...state, plan: { title: 'p', steps: Array.from({ length: 51 }, (_, i) => ({ id: `s${i}`, title: 's', status: 'pending' })) } }), /plan steps/)
+  await assert.rejects(host.open({ ...state, plan: { title: 'p', steps: [{ id: 's1', title: 's', status: 'running' }] } }), /plan step status/)
+  await assert.rejects(host.open({ ...state, changeCount: 1.5 }), /change count/)
+  await assert.rejects(host.open({ ...state, canUndo: 'yes' }), /undo state/)
+})
+
+test('undo and plan-dismiss events are relayed without payloads', async () => {
+  const { host, state, received, handlers, sender } = fixture()
+  await host.open(state)
+  const event = handlers.get('design-assistant:event')
+  event(sender(), { kind: 'undo' })
+  assert.deepEqual(received.at(-1), { kind: 'undo' })
+  event(sender(), { kind: 'plan-dismiss' })
+  assert.deepEqual(received.at(-1), { kind: 'plan-dismiss' })
+  assert.throws(() => event(sender(), { kind: 'undo', text: 'extra' }), /Invalid desktop request/)
+  assert.throws(() => event(sender(), { kind: 'unknown' }), /Invalid assistant event/)
+})

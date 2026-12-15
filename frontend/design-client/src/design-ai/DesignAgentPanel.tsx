@@ -13,7 +13,6 @@ import {
   GitCompare,
   ImagePlus,
   Layers,
-  Loader2,
   PanelRight,
   Pencil,
   Plug,
@@ -72,7 +71,8 @@ import {
   type ScoringPanelistRole,
 } from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
-import { LayerRichText, MarkdownView } from './MarkdownView'
+import { LayerRichText } from './MarkdownView'
+import { AssistantMessageView } from './AssistantMessage'
 import {
   activeAtMention,
   buildLayerContextBlock,
@@ -83,11 +83,11 @@ import {
   type MentionableLayer,
 } from './layer-references'
 import { useInterfacePreferences } from '../interface-preference'
-import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
+import { assistantWindowMessages, assistantWindowPlan } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
@@ -695,11 +695,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     ])
   }, [])
 
-  const freshConversation = useCallback(() => {
-    const previous = session.current
-    // Keep the finished conversation in this file's history instead of
-    // dropping it when a new conversation starts.
-    if (rows.length > 0) persistCurrentSession(rows, sessionUsage)
+  /** Reset everything the current conversation owns without touching stored
+   * history. Callers persist or delete the previous session first. */
+  const resetConversationView = useCallback((previous: string) => {
     generation.current += 1
     abortRef.current?.abort()
     abortRef.current = null
@@ -739,7 +737,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     pageDrafts.current.delete(target)
     lastTarget.current = target
     void cancelTurn(desktop, endpoint, previous)
-  }, [desktop, endpoint, persistCurrentSession, rows, sessionUsage, target])
+  }, [desktop, endpoint, target])
+
+  const freshConversation = useCallback(() => {
+    const previous = session.current
+    // Keep the finished conversation in this file's history instead of
+    // dropping it when a new conversation starts.
+    if (rows.length > 0) persistCurrentSession(rows, sessionUsage)
+    resetConversationView(previous)
+  }, [persistCurrentSession, resetConversationView, rows, sessionUsage])
 
   const executeSlashCommand = useCallback(async (raw: string): Promise<boolean> => {
     const parsed = parseSlashInput(raw)
@@ -1593,12 +1599,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           (locale === 'en' ? `${editor.state.selection.length} selected` : `已选 ${editor.state.selection.length} 层`)
         : undefined]
       .filter(Boolean).join(' · ').slice(0, 600),
-    messages: rows
-      .filter(row => row.role === 'user' || row.role === 'agent')
-      .slice(-120)
-      .map(row => ({ id: row.id, role: row.role === 'user' ? 'user' as const : 'assistant' as const, text: row.text.slice(0, 20000) })),
+    messages: assistantWindowMessages(rows),
     draft: input.slice(0, 20000),
     busy,
+    plan: assistantWindowPlan(taskPlan),
+    changeCount: designChanges.length,
+    canUndo: editor.canUndo,
   })
   useEffect(() => {
     const host = assistantWindowHost()
@@ -1606,15 +1612,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return host.subscribe(event => {
       if (event.kind === 'prompt') submitComposerRef.current(event.text)
       else if (event.kind === 'draft') setInput(event.text)
+      else if (event.kind === 'undo') editor.undo()
+      else if (event.kind === 'plan-dismiss') setTaskPlan(null)
       else if (event.kind === 'closed') setPoppedOut(false)
     })
-  }, [])
+  }, [editor])
   useEffect(() => {
     const host = assistantWindowHost()
     if (!host || !poppedOut) return
     const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
     return () => clearTimeout(timer)
-  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length])
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length, snapshot.version, taskPlan, designChanges])
+
   const popOutAssistant = async () => {
     const host = assistantWindowHost()
     if (!host) return
@@ -1691,6 +1700,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       { ...saved, updatedAt: Date.now() },
       ...savedSessionsRef.current.filter(item => item.id !== saved.id),
     ])
+  }
+
+  /** Remove one retained conversation, bounded by the same 24-slot store.
+   * Deleting the open conversation leaves the panel in a fresh one instead of
+   * silently showing rows that no longer have a history entry. */
+  const deleteSession = (saved: SavedSession) => {
+    if (busy || saved.documentId !== editor.state.doc.id) return
+    commitSavedSessions(savedSessionsRef.current.filter(item => item.id !== saved.id))
+    if (saved.id === session.current) resetConversationView(saved.id)
   }
 
   useEffect(() => {
@@ -1944,7 +1962,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       <header className="design-agent-header">
         <h2>
           <Sparkles size={14} />
-          {tr('设计助手')}
+          <span className="design-agent-title-text">{tr('设计助手')}</span>
         </h2>
         <button
           type="button"
@@ -1987,22 +2005,52 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <AppWindow size={13} />
         </button>}
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
-        <button type="button" aria-pressed="true" onClick={closeAssistant}>{tr('切换')}</button>
+        <button
+          type="button"
+          className="nomi-header-icon-btn"
+          aria-label={locale === 'en' ? 'Close the design assistant' : '关闭设计助手'}
+          title={locale === 'en' ? 'Close assistant' : '关闭助手'}
+          onClick={closeAssistant}
+        >
+          <X size={13} />
+        </button>
       </header>
 
-      {visibleSessions.length > 1 && (
-        <div className="nomi-session-bar" aria-label={locale === 'en' ? 'Recent chats' : '历史对话'}>
-          {visibleSessions.slice(0, 6).map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nomi-session-tab${item.id === session.current ? ' is-current' : ''}`}
-              onClick={() => loadSession(item)}
-              title={item.title}
-            >
-              {item.title}
-            </button>
-          ))}
+      {visibleSessions.length > 0 && (
+        <div
+          className="nomi-session-bar"
+          data-session-count={visibleSessions.length}
+          aria-label={locale === 'en' ? 'Chat history' : '历史对话'}
+        >
+          {visibleSessions.map(item => {
+            const current = item.id === session.current
+            return (
+              <span key={item.id} className="nomi-session-item" data-session-id={item.id}>
+                <button
+                  type="button"
+                  className={`nomi-session-tab${current ? ' is-current' : ''}`}
+                  aria-current={current ? 'true' : undefined}
+                  onClick={() => loadSession(item)}
+                  title={item.title}
+                >
+                  {item.title}
+                </button>
+                <button
+                  type="button"
+                  className="nomi-session-delete"
+                  data-session-delete={item.id}
+                  disabled={busy}
+                  aria-label={locale === 'en' ? `Delete chat “${item.title}”` : `删除对话「${item.title}」`}
+                  title={busy
+                    ? (locale === 'en' ? 'Wait for the current reply before deleting' : '请等待当前回复结束后再删除')
+                    : (locale === 'en' ? 'Delete this chat' : '删除这段对话')}
+                  onClick={() => deleteSession(item)}
+                >
+                  <X size={10} aria-hidden="true" />
+                </button>
+              </span>
+            )
+          })}
         </div>
       )}
 
@@ -2189,23 +2237,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       {(row.redactedCount ?? 0) > 0 && <span className="nomi-badge-info">隐私脱敏 {row.redactedCount}</span>}
                     </div>
                   )}
-                  {row.reasoning && <ReasoningBlock text={row.reasoning} streaming={row.streaming && !row.text} />}
-                  {row.tools && row.tools.length > 0 && (
-                    <ToolTimeline
-                      tools={row.tools}
-                      onSelectNode={selectCanvasNode}
-                      onUndo={() => editor.undo()}
-                      onZoomImage={setLightboxSrc}
-                    />
-                  )}
-                  {row.text ? (
-                    <MarkdownView text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
-                  ) : row.streaming ? (
-                    <div className="nomi-status-line">
-                      <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
-                      <span>正在生成回复…</span>
-                    </div>
-                  ) : null}
+                  <AssistantMessageView
+                    role="assistant"
+                    text={row.text}
+                    reasoning={row.reasoning}
+                    tools={row.tools}
+                    streaming={row.streaming}
+                    locale={locale}
+                    knownNodeIds={knownNodeIds}
+                    onSelectNode={selectCanvasNode}
+                    onUndo={() => editor.undo()}
+                    onZoomImage={setLightboxSrc}
+                  />
                   {!row.streaming && !busy && row.text && (
                     <div className="nomi-row-actions is-left">
                       <button type="button" className="nomi-row-act-btn" title="复制 Markdown" aria-label="复制回复" onClick={() => copyRowText(row)}>

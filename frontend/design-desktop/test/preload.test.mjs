@@ -174,6 +174,30 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
   assert.equal(api.process, undefined)
 })
 
+test('assistant window subscription forwards undo and plan-dismiss events from the detached window', () => {
+  const { api, events } = load()
+  const received = []
+  assert.throws(() => api.assistantWindow.subscribe(null), /Expected a callback/)
+  const unsubscribe = api.assistantWindow.subscribe(value => received.push(value))
+  const send = value => events.emit('design-desktop:assistant-event', { sender: { secret: true } }, value)
+  send({ kind: 'undo' })
+  send({ kind: 'plan-dismiss' })
+  send({ kind: 'prompt', text: 'hi' })
+  send({ kind: 'draft', text: 'd' })
+  send({ kind: 'closed' })
+  send({ kind: 'unknown' })
+  send(null)
+  assert.deepEqual(received, [
+    { kind: 'undo' }, { kind: 'plan-dismiss' }, { kind: 'prompt', text: 'hi' },
+    { kind: 'draft', text: 'd' }, { kind: 'closed' },
+  ])
+  unsubscribe()
+  unsubscribe()
+  send({ kind: 'undo' })
+  assert.equal(received.length, 5)
+  assert.equal(events.listenerCount('design-desktop:assistant-event'), 0)
+})
+
 test('Figma keyboard layout updates use the fixed desktop IPC channel', async () => {
   const { api, calls } = load()
   for (const layout of ['de-qwertz', 'us-qwerty']) {

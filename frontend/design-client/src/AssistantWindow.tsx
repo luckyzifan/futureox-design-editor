@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { AssistantWindowEvent, AssistantWindowSnapshot } from './assistant-window-contract'
+import { assistantToolRecord, AssistantMessageView } from './design-ai/AssistantMessage'
+import { TaskPlanCard } from './design-ai/DesignChangesPanel'
+import type { InterfaceLocale } from './interface-preference'
+import './design-ai/design-agent.css'
 import './assistant-window.css'
 
 type AssistantBridge = {
   read(): Promise<AssistantWindowSnapshot>
-  event(value: Extract<AssistantWindowEvent, { kind: 'prompt' | 'draft' | 'close' }>): Promise<{ status: string }>
+  event(value: Extract<AssistantWindowEvent, { kind: 'prompt' | 'draft' | 'undo' | 'plan-dismiss' | 'close' }>): Promise<{ status: string }>
   subscribe(callback: (snapshot: AssistantWindowSnapshot) => void): () => void
 }
 
@@ -15,7 +19,7 @@ const empty: AssistantWindowSnapshot = {
   locale: 'zh-CN', title: '设计助手', context: '', messages: [], draft: '', busy: false,
 }
 
-function AssistantWindow() {
+export function AssistantWindow() {
   const [snapshot, setSnapshot] = useState<AssistantWindowSnapshot>(empty)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
@@ -43,6 +47,9 @@ function AssistantWindow() {
 
   useEffect(() => { composer.current?.focus() }, [])
 
+  const locale: InterfaceLocale = snapshot.locale === 'en' ? 'en' : 'zh-CN'
+  const en = locale === 'en'
+
   const send = async () => {
     const api = bridge()
     const text = draft.trim()
@@ -52,7 +59,18 @@ function AssistantWindow() {
       await api.event({ kind: 'prompt', text })
       setDraft('')
     } catch {
-      setError(snapshot.locale === 'en' ? 'The message was not sent.' : '消息未发送。')
+      setError(en ? 'The message was not sent.' : '消息未发送。')
+    }
+  }
+
+  const act = async (event: Extract<AssistantWindowEvent, { kind: 'undo' | 'plan-dismiss' }>) => {
+    const api = bridge()
+    if (!api) return
+    setError('')
+    try {
+      await api.event(event)
+    } catch {
+      setError(en ? 'The editor did not accept that action.' : '编辑器未接受该操作。')
     }
   }
 
@@ -67,7 +85,6 @@ function AssistantWindow() {
     }
   }
 
-  const en = snapshot.locale === 'en'
   return <main className="assistant-window" aria-label={snapshot.title}>
     <header>
       <div>
@@ -83,11 +100,28 @@ function AssistantWindow() {
       {snapshot.messages.map(message => (
         <article key={message.id} className={`assistant-row is-${message.role}`} data-role={message.role}>
           <b>{message.role === 'user' ? (en ? 'You' : '你') : message.role === 'assistant' ? (en ? 'Assistant' : '助手') : (en ? 'System' : '系统')}</b>
-          <p>{message.text}</p>
+          <AssistantMessageView
+            role={message.role}
+            text={message.text}
+            reasoning={message.reasoning}
+            tools={message.tools?.map(assistantToolRecord)}
+            locale={locale}
+            onUndo={() => void act({ kind: 'undo' })}
+          />
         </article>
       ))}
       {snapshot.busy && <p className="assistant-working" role="status">{en ? 'Assistant is working…' : '助手正在处理…'}</p>}
     </div>
+    {(snapshot.plan || snapshot.canUndo) && <div className="assistant-canvas-state">
+      {snapshot.canUndo && <div className="assistant-canvas-actions">
+        <button type="button" onClick={() => void act({ kind: 'undo' })}>
+          {en
+            ? `Undo the last canvas edit${snapshot.changeCount ? ` (${snapshot.changeCount} changes)` : ''}`
+            : `撤销上一步画布修改${snapshot.changeCount ? `（${snapshot.changeCount} 处变更）` : ''}`}
+        </button>
+      </div>}
+      {snapshot.plan && <TaskPlanCard plan={{ ...snapshot.plan, updatedAt: 0 }} onDismiss={() => void act({ kind: 'plan-dismiss' })} locale={locale} />}
+    </div>}
     <div className="assistant-composer">
       <textarea ref={composer} rows={4} value={draft} maxLength={20000}
         aria-label={en ? 'Message the design assistant' : '向设计助手发送消息'}
@@ -108,4 +142,5 @@ function AssistantWindow() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<AssistantWindow />)
+const mount = typeof document === 'undefined' ? null : document.getElementById('root')
+if (mount) createRoot(mount).render(<AssistantWindow />)

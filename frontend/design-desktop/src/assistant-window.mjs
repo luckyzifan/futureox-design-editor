@@ -5,27 +5,101 @@ import { APP_URL, CSP, isAppResource, record, resourcePath } from './security.mj
 const assistantUrl = new URL('assistant.html', APP_URL).href
 const MAX_MESSAGES = 200
 const MAX_MESSAGE_BYTES = 180_000
+const MAX_REASONING_BYTES = 20_000
+const MAX_TOOLS = 40
+const MAX_TOOL_OUTPUT_BYTES = 4_000
+const MAX_TOOL_ERROR_BYTES = 1_000
+const MAX_AFFECTED_NODES = 32
+const MAX_PLAN_STEPS = 50
+const MAX_PLAN_TEXT = 500
 const MAX_DRAFT = 20_000
 const MAX_CONTEXT = 600
+const ID_PATTERN = /^[\w:-]{1,128}$/
+
+function defined(value) {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined))
+}
+
+function toolSnapshot(input) {
+  record(input, ['id', 'name', 'server', 'readOnly', 'status', 'durationMs', 'mutated', 'output', 'error', 'affectedNodeIds'])
+  if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) throw new Error('Invalid assistant tool id')
+  if (typeof input.name !== 'string' || !input.name || input.name.length > 120) throw new Error('Invalid assistant tool name')
+  if (typeof input.server !== 'string' || input.server.length > 80) throw new Error('Invalid assistant tool server')
+  if (typeof input.readOnly !== 'boolean') throw new Error('Invalid assistant tool readOnly')
+  if (!['running', 'completed', 'error', 'denied'].includes(input.status)) throw new Error('Invalid assistant tool status')
+  if (input.durationMs !== undefined && (typeof input.durationMs !== 'number' || !Number.isFinite(input.durationMs) ||
+      input.durationMs < 0 || input.durationMs > 86_400_000)) throw new Error('Invalid assistant tool duration')
+  if (input.mutated !== undefined && typeof input.mutated !== 'boolean') throw new Error('Invalid assistant tool mutated')
+  if (input.output !== undefined && (typeof input.output !== 'string' || Buffer.byteLength(input.output) > MAX_TOOL_OUTPUT_BYTES))
+    throw new Error('Invalid assistant tool output')
+  if (input.error !== undefined && (typeof input.error !== 'string' || Buffer.byteLength(input.error) > MAX_TOOL_ERROR_BYTES))
+    throw new Error('Invalid assistant tool error')
+  if (input.affectedNodeIds !== undefined && (!Array.isArray(input.affectedNodeIds) ||
+      input.affectedNodeIds.length > MAX_AFFECTED_NODES ||
+      input.affectedNodeIds.some(id => typeof id !== 'string' || !ID_PATTERN.test(id))))
+    throw new Error('Invalid assistant tool nodes')
+  return defined({
+    id: input.id, name: input.name, server: input.server, readOnly: input.readOnly, status: input.status,
+    durationMs: input.durationMs, mutated: input.mutated, output: input.output, error: input.error,
+    affectedNodeIds: input.affectedNodeIds,
+  })
+}
+
+function planSnapshot(input) {
+  if (input === null) return null
+  record(input, ['title', 'steps'])
+  if (typeof input.title !== 'string' || input.title.length > 200) throw new Error('Invalid assistant plan title')
+  if (!Array.isArray(input.steps) || input.steps.length > MAX_PLAN_STEPS) throw new Error('Invalid assistant plan steps')
+  const steps = input.steps.map(step => {
+    record(step, ['id', 'title', 'status', 'note'])
+    if (typeof step.id !== 'string' || !ID_PATTERN.test(step.id)) throw new Error('Invalid assistant plan step id')
+    if (typeof step.title !== 'string' || step.title.length > MAX_PLAN_TEXT) throw new Error('Invalid assistant plan step title')
+    if (!['pending', 'in_progress', 'completed', 'failed'].includes(step.status)) throw new Error('Invalid assistant plan step status')
+    if (step.note !== undefined && (typeof step.note !== 'string' || step.note.length > MAX_PLAN_TEXT))
+      throw new Error('Invalid assistant plan step note')
+    return defined({ id: step.id, title: step.title, status: step.status, note: step.note })
+  })
+  return { title: input.title, steps }
+}
+
+function messageSnapshot(input) {
+  record(input, ['id', 'role', 'text', 'reasoning', 'tools'])
+  if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) throw new Error('Invalid assistant message id')
+  if (!['user', 'assistant', 'system'].includes(input.role)) throw new Error('Invalid assistant message role')
+  if (typeof input.text !== 'string' || Buffer.byteLength(input.text) > MAX_MESSAGE_BYTES)
+    throw new Error('Invalid assistant message text')
+  if (input.reasoning !== undefined && (typeof input.reasoning !== 'string' ||
+      Buffer.byteLength(input.reasoning) > MAX_REASONING_BYTES)) throw new Error('Invalid assistant reasoning')
+  let tools
+  if (input.tools !== undefined) {
+    if (!Array.isArray(input.tools) || input.tools.length > MAX_TOOLS) throw new Error('Invalid assistant tool timeline')
+    tools = input.tools.map(toolSnapshot)
+  }
+  return defined({ id: input.id, role: input.role, text: input.text, reasoning: input.reasoning, tools })
+}
 
 function snapshot(input) {
-  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy'])
+  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'plan', 'changeCount', 'canUndo'])
   if (!['zh-CN', 'en'].includes(input.locale)) throw new Error('Invalid assistant locale')
   if (typeof input.title !== 'string' || input.title.length > 200) throw new Error('Invalid assistant title')
   if (typeof input.context !== 'string' || input.context.length > MAX_CONTEXT) throw new Error('Invalid assistant context')
   if (typeof input.draft !== 'string' || input.draft.length > MAX_DRAFT) throw new Error('Invalid assistant draft')
   if (typeof input.busy !== 'boolean') throw new Error('Invalid assistant busy state')
   if (!Array.isArray(input.messages) || input.messages.length > MAX_MESSAGES) throw new Error('Invalid assistant transcript')
-  const messages = input.messages.map(message => {
-    record(message, ['id', 'role', 'text'])
-    if (typeof message.id !== 'string' || !/^[\w:-]{1,128}$/.test(message.id)) throw new Error('Invalid assistant message id')
-    if (!['user', 'assistant', 'system'].includes(message.role)) throw new Error('Invalid assistant message role')
-    if (typeof message.text !== 'string' || Buffer.byteLength(message.text) > MAX_MESSAGE_BYTES)
-      throw new Error('Invalid assistant message text')
-    return { id: message.id, role: message.role, text: message.text }
-  })
-  return { locale: input.locale, title: input.title, context: input.context, messages,
+  const messages = input.messages.map(messageSnapshot)
+  const next = { locale: input.locale, title: input.title, context: input.context, messages,
     draft: input.draft, busy: input.busy }
+  if (input.plan !== undefined) next.plan = planSnapshot(input.plan)
+  if (input.changeCount !== undefined) {
+    if (!Number.isInteger(input.changeCount) || input.changeCount < 0 || input.changeCount > 10_000)
+      throw new Error('Invalid assistant change count')
+    next.changeCount = input.changeCount
+  }
+  if (input.canUndo !== undefined) {
+    if (typeof input.canUndo !== 'boolean') throw new Error('Invalid assistant undo state')
+    next.canUndo = input.canUndo
+  }
+  return next
 }
 
 /** Serve only the window entry and static renderer assets. */
@@ -95,7 +169,14 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     const state = child(event)
     record(value, ['kind', 'text'])
     if (value.kind === 'close') {
+      record(value, ['kind'])
       close()
+      return { status: 'ok' }
+    }
+    if (value.kind === 'undo' || value.kind === 'plan-dismiss') {
+      record(value, ['kind'])
+      const win = owner()
+      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event', { kind: value.kind })
       return { status: 'ok' }
     }
     if (!['prompt', 'draft'].includes(value.kind) || typeof value.text !== 'string' ||
