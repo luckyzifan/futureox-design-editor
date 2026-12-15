@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
-import { wholeRowsHeight } from './menu-rows'
+import { MIN_ROW_MENU_HEIGHT, wholeRowsHeight } from './menu-rows'
 
 /**
  * Place a menu against its trigger. Default menus open above and flip below when
@@ -65,7 +65,13 @@ export function AnchoredMenu({
       const naturalHeight = element.clientHeight > 0
         ? Math.max(size.height, element.scrollHeight + Math.max(0, size.height - element.clientHeight))
         : size.height
-      const next = clampAnchoredMenu(box, { width: size.width, height: naturalHeight }, { prefer })
+      // The effects menu scrolls below its trigger in whole rows. Only slide
+      // it over the trigger if there is too little space for that scroll box.
+      const margin = 8
+      const height = wholeRows && prefer === 'below'
+        ? Math.min(naturalHeight, Math.max(MIN_ROW_MENU_HEIGHT, window.innerHeight - box.bottom - 2 * margin))
+        : naturalHeight
+      const next = clampAnchoredMenu(box, { width: size.width, height }, { prefer, margin })
       setPosition(old => old?.left === next.left && old?.top === next.top && old?.maxHeight === next.maxHeight ? old : next)
     }
     place()
@@ -75,7 +81,7 @@ export function AnchoredMenu({
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', place, true)
     }
-  }, [anchor, prefer, children])
+  }, [anchor, prefer, children, wholeRows])
   useLayoutEffect(() => {
     const measure = () => {
       const element = menu.current
@@ -101,7 +107,7 @@ export function AnchoredMenu({
         setRowBound(old => old === null ? old : null)
         return
       }
-      const next = wholeRowsHeight(rows, room - borderTop - borderBottom) + borderTop + borderBottom
+      const next = Math.min(room, wholeRowsHeight(rows, room - borderTop - borderBottom) + borderTop + borderBottom)
       setRowBound(old => old === next ? old : next)
     }
     measure()
