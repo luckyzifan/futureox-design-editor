@@ -102,7 +102,7 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
-import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
+import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -1887,6 +1887,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const canOrient = !!resizeNode && !hasSpatialSelection
   const localSelection = useMemo(() => canOrient ? selectionLocalBounds(state.doc, resizeNode!.id) : null,
     [state.doc, resizeNode?.id, canOrient, geometryReady])
+  // Chrome ink union for text selection outline, transform handles, hit targets
+  // and size-chip anchor. Keeping handles on the exact chrome corners ensures
+  // GPU-drawn handle vertices, SVG handles, and pointer hit areas never drift.
+  // Resize basis, size badge text, inspector W/H and export keep `localSelection`.
+  const selectionChromeLocal = useMemo(() => canOrient ? selectionChromeLocalBounds(state.doc, resizeNode!.id) : null,
+    [state.doc, resizeNode?.id, canOrient, geometryReady])
   // Selected rows follow the snapshot's page and geometry epoch. Camera-only
   // updates project the same world corners at the new zoom.
   const selectionMembers = useMemo(() => selectionOutlineMembers(state.doc, selected), [state.doc, selected])
@@ -1895,9 +1901,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionCorners = useMemo(() => localSelection
     ? boxPoints(localSelection).map((p) => apply(selected[0].matrix, p))
     : sharedOutline?.corners ?? boxPoints(looseSelectionBox), [localSelection, selected, looseSelectionBox, sharedOutline])
+  const selectionChromeCorners = useMemo(() => selectionChromeLocal
+    ? boxPoints(selectionChromeLocal).map((p) => apply(selected[0].matrix, p))
+    : selectionCorners, [selectionChromeLocal, selectionCorners, selected])
   // One object keeps its local geometry. Several objects that share a rotation
   // use that orientation; mixed rotations keep the scene's page-aligned union.
   const selectionBox = useMemo(() => bounds(selectionCorners), [selectionCorners])
+  const selectionChromeBox = useMemo(() => bounds(selectionChromeCorners), [selectionChromeCorners])
   const selectionPivotFrame = () => sharedOutline
     ? { basis: sharedOutline.basis, box: sharedOutline.box }
     : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
@@ -2026,7 +2036,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!measurementTarget || measurementDocument !== state.doc || state.selection.length !== 1) return null
     return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection[0], measurementTarget)
   }, [editor, state.doc, state.selection, measurementTarget, measurementDocument])
-  const transformHandles = useMemo(() => selectionHandles(selectionCorners, zoom), [selectionCorners, zoom])
+  // Transform handles and guide intercepts share the exact selection chrome
+  // corners used by both the SVG outline and GPU overlay vertices (#2964).
+  const transformHandles = useMemo(() => selectionHandles(selectionChromeCorners, zoom), [selectionChromeCorners, zoom])
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
   shownPixelDocumentRef.current = shownPixelDocument
@@ -2071,23 +2083,32 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const chromeLocalSelection = useMemo(() => chromeDocument === state.doc
     ? localSelection : (chromeCanOrient ? selectionLocalBounds(chromeDocument, chromeResizeNode!.id) : null),
     [chromeDocument, state.doc, localSelection, chromeCanOrient, chromeResizeNode?.id, geometryReady])
+  const chromeInkSelection = useMemo(() => chromeDocument === state.doc
+    ? selectionChromeLocal : (chromeCanOrient ? selectionChromeLocalBounds(chromeDocument, chromeResizeNode!.id) : null),
+    [chromeDocument, state.doc, selectionChromeLocal, chromeCanOrient, chromeResizeNode?.id, geometryReady])
   const chromeSelectionMembers = useMemo(() => chromeDocument === state.doc ? selectionMembers
     : selectionOutlineMembers(chromeDocument, chromeSelected), [chromeDocument, state.doc, selectionMembers, chromeSelected])
   const chromeSharedOutline = useMemo(() => chromeSelectionMembers === selectionMembers ? sharedOutline
     : hasSpatialSelection ? null : sharedRotationFrame(chromeSelectionMembers),
     [chromeSelectionMembers, selectionMembers, sharedOutline, hasSpatialSelection])
-  const chromeSelectionCorners = useMemo(() => {
+  const chromeAuthoredCorners = useMemo(() => {
     if (chromeDocument === state.doc) return selectionCorners
     return chromeLocalSelection
       ? boxPoints(chromeLocalSelection).map((p) => apply(chromeSelected[0].matrix, p))
       : chromeSharedOutline?.corners ?? boxPoints(chromeLooseSelectionBox)
   }, [chromeDocument, state.doc, selectionCorners, chromeLocalSelection, chromeSelected, chromeSharedOutline, chromeLooseSelectionBox])
-  const chromeSelectionBox = useMemo(() => chromeDocument === state.doc
-    ? selectionBox : bounds(chromeSelectionCorners),
-    [chromeDocument, state.doc, selectionBox, chromeSelectionCorners])
+  // Snapshot chrome outline and handles both share the same text ink union as
+  // the live chrome so GPU vertices and interactive handle hits stay aligned.
+  const chromeOutlineCorners = useMemo(() => chromeInkSelection
+    ? boxPoints(chromeInkSelection).map((p) => apply(chromeSelected[0].matrix, p))
+    : chromeAuthoredCorners,
+    [chromeInkSelection, chromeAuthoredCorners, chromeSelected])
+  const chromeOutlineBox = useMemo(() => chromeDocument === state.doc
+    ? selectionChromeBox : bounds(chromeOutlineCorners),
+    [chromeDocument, state.doc, selectionChromeBox, chromeOutlineCorners])
   const chromeTransformHandles = useMemo(() => chromeDocument === state.doc
-    ? transformHandles : selectionHandles(chromeSelectionCorners, zoom),
-    [chromeDocument, state.doc, transformHandles, chromeSelectionCorners, zoom])
+    ? transformHandles : selectionHandles(chromeOutlineCorners, zoom),
+    [chromeDocument, state.doc, transformHandles, chromeOutlineCorners, zoom])
   const holdRotationChrome = rotationChromeHeldToTexture({
     kind: ownedDrag?.kind,
     liveDocument: state.doc,
@@ -2098,12 +2119,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? rotationStartMemberCorners(chromeSelected.map(entry => {
       const source = ownedDrag.sourceDocument || state.doc
       const node = source.nodes[entry.id]
-      return { id: entry.id, bounds: node ? selectionLocalBounds(source, entry.id) : { x: Number.NaN, y: Number.NaN, width: Number.NaN, height: Number.NaN } }
+      const box = node
+        ? (chromeSelected.length === 1 ? selectionChromeLocalBounds(source, entry.id) : selectionLocalBounds(source, entry.id))
+        : { x: Number.NaN, y: Number.NaN, width: Number.NaN, height: Number.NaN }
+      return { id: entry.id, bounds: box }
     }), ownedDrag.matrices)
     : null
   const drawnCorners = heldRotationMembers
     ? rotationStartOutline(heldRotationMembers, chromeSelected.map(entry => ownedDrag?.matrices[entry.id]))
-    : chromeSelectionCorners
+    : chromeOutlineCorners
   const drawnHandles = heldRotationMembers ? selectionHandles(drawnCorners, zoom) : chromeTransformHandles
   const capturedTransform = !!ownedDrag && ['move', 'resize', 'scale', 'rotate', 'pivot', 'parameter'].includes(ownedDrag.kind)
   // New controls must describe the displayed document. Keep the existing
@@ -2168,12 +2192,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
-    selectionCorners:spatialOutline ?? selectionCorners,selectionBox,measurementSelectionBounds:measurementSpace?.selection ?? selectionMeasurementBounds,
+    selectionCorners:spatialOutline ?? selectionChromeCorners,selectionBox:selectionChromeBox,measurementSelectionBounds:measurementSpace?.selection ?? selectionMeasurementBounds,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionCorners,selectionBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -3523,7 +3547,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!host.current?.contains(target) || target.closest('button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.pencil-controls,.rich-text-editor')) return
     if (gradientKeyboardTarget) setGradientKeyboardTarget(null)
     if ((kind === 'resize' || kind === 'rotate') && state.tool === 'select' &&
-        smallSelectionInterior(selectionCorners, displayViewRef.current.zoom,
+        smallSelectionInterior(selectionChromeCorners, displayViewRef.current.zoom,
           screenToWorld(displayViewRef.current, screenPoint(e)))) kind = 'move'
     // Native Sketch ignores the rotation hotspot while the platform modifier
     // is held. Fall through to the ordinary press so the pointer picks and
@@ -3617,7 +3641,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       s = editor.state
     if (rotationShortcut.current) {
       if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
-          !pointInContours(p, [selectionCorners])) kind = 'rotate'
+          !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
       setRotationShortcut(false)
     }
     if (!navigation && uiMode === 'sketch' && s.tool === 'select' && e.button === 0 &&
@@ -3852,7 +3876,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section')
       if (containerMarquee) containerMarqueeHit = hit
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
-      const intentOptions = { inside: pointInContours(p, [selectionCorners]), deep: deepChord,
+      const intentOptions = { inside: pointInContours(p, [selectionChromeCorners]), deep: deepChord,
         additive: e.shiftKey || s.tool === 'multiselect',
         readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool) }
       const hitNode = hit ? s.doc.nodes[hit] : null
@@ -3861,7 +3885,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         ? !title && !hit && intentOptions.inside && !intentOptions.readOnly && !deepChord &&
             !intentOptions.additive && !sectionFillsView(selectedNode.id)
           ? { selection: [selectedNode.id], clickSelection: [] } : null
-        : selectedOwnedDragIntent(selectedNode, hit, hitNode?.kind ?? null, selectionCorners, p, capturedView.zoom, intentOptions) ||
+        : selectedOwnedDragIntent(selectedNode, hit, hitNode?.kind ?? null, selectionChromeCorners, p, capturedView.zoom, intentOptions) ||
         selectedGroupDragIntent(selectedNode, hit, intentOptions) ||
         selectedChildDragIntent(selectedNode, hit, selected.find(entry => entry.id === selectedNode?.id)?.ancestors || [], intentOptions)
       const containerHit=hit&&selected.length>1&&selected.every(entry=>entry.ancestors.includes(hit))
@@ -4304,7 +4328,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           width: host.current.clientWidth || size.width,
           height: host.current.clientHeight || size.height,
         },
-        corners: selectionCorners,
+        corners: selectionChromeCorners,
         memberCorners,
         drawSelection: true,
         selectionColor,
@@ -4411,7 +4435,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   width: host.current.clientWidth || size.width,
                   height: host.current.clientHeight || size.height,
                 },
-                corners: selectionCorners, drawSelection: true, selectionColor,
+                corners: selectionChromeCorners, drawSelection: true, selectionColor,
                 sizeLabel: uiMode === 'figma' ? selectionSizeLabel(localSelection, selectionBox, selected[0]?.matrix) : undefined,
                 sizePillFill: selectionAccent,
                 ids: d.ids,
@@ -4468,7 +4492,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return false
       }
       const mounted = mountGroupDragPreview(host.current, {
-        plan, view: d.view, corners: selectionCorners, drawSelection: uiMode !== 'sketch', selectionColor, ids: d.ids,
+        plan, view: d.view, corners: selectionChromeCorners, drawSelection: uiMode !== 'sketch', selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           restoreGpuOverlays()
@@ -4557,7 +4581,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (plan && visible && host.current) {
         if (!layer) {
           const mounted = mountGestureFollow(host.current, {
-            box: visible, view: d.view, corners: selectionCorners, hole: 'border',
+            box: visible, view: d.view, corners: selectionChromeCorners, hole: 'border',
             fixedCovers: plan.covers, clip: plan.clip, leaf: true, holdMs: followHoldMs,
             drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
             onDestroy: () => {
@@ -4576,7 +4600,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!fitted) { d.followPlan=null; dropGestureFollow(); return }
     if (!layer) {
       const mounted = mountGestureFollow(host.current, {
-        box: fitted, view:d.view, corners:selectionCorners,
+        box: fitted, view:d.view, corners:selectionChromeCorners,
         hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
         drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
         onDestroy: () => {
@@ -6913,15 +6937,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               />
               {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && (() => {
                 const pill = uiMode === 'figma'
-                  ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeSelectionBox)
-                  : { anchor: { x: chromeSelectionBox.x + chromeSelectionBox.width / 2, y: chromeSelectionBox.y + chromeSelectionBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+                  ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeOutlineBox)
+                  : { anchor: { x: chromeOutlineBox.x + chromeOutlineBox.width / 2, y: chromeOutlineBox.y + chromeOutlineBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
                 return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered
                   tone={chromeComponentSelection ? 'component' : 'accent'} chipFill={selectionAccent}
                   x={pill.anchor.x}
                   y={pill.anchor.y + pill.offsetY / zoom}
                   rotateOrigin={pill.angle !== 0 ? pill.anchor : undefined}
                   rotateDeg={pill.angle !== 0 ? pill.angle : undefined}
-                  text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
+                  text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeOutlineBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
                   size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />
               })()}
               {(() => {
