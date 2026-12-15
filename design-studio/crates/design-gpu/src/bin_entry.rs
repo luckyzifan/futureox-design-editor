@@ -1171,6 +1171,8 @@ fn serve_frame(
         stats["tiles_rasterised"] = json!(tiled.tiles_rasterised);
         stats["tiles_cached"] = json!(tiled.tiles_cached);
         stats["full_frames"] = json!(tiled.full_frames);
+        stats["exact_viewport_reused_frames"] = json!(tiled.exact_viewport_reused_frames);
+        stats["exact_viewport_rasterised_frames"] = json!(tiled.exact_viewport_rasterised_frames);
     } else {
         stats["frames"] = json!(*frames);
         stats["unchanged_frames"] = json!(native_tiles.unchanged_frames);
@@ -1195,4 +1197,94 @@ fn serve_frame(
         }),
         rgba: Some(frame.rgba),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn serve_frame_reports_exact_viewport_reuse_and_rasterised_stats() {
+    let mut engine = Engine::new();
+    engine
+        .load_document(
+            &json!({
+                "schemaVersion": 1, "id": "d", "name": "serve-stats",
+                "pages": [{"id": "p", "name": "p", "children": ["r"], "background": "#ffffff"}],
+                "nodes": {
+                    "r": {"id": "r", "kind": "rectangle", "width": 48, "height": 36,
+                        "transform": [1, 0, 0, 1, 10, 10],
+                        "fills": [{"kind": "solid", "color": "#467aee", "opacity": 0.65}]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let mut host = TiledFrameHost::new();
+    let mut native_tiles = NativeServeTiles::default();
+    let mut frames = 0;
+    let mut total_render_ms = 0.;
+    let request = json!({
+        "cmd": "frame",
+        "options": {
+            "pageId": "p",
+            "width": 128,
+            "height": 96,
+            "rasterProfile": "analytic",
+            "view": {"x": -11., "y": -7., "zoom": 1.25}
+        }
+    });
+
+    let first = serve_frame(
+        Protocol::Json,
+        &request,
+        Some(&mut engine),
+        Some(&mut host),
+        None,
+        None,
+        &mut native_tiles,
+        &mut frames,
+        &mut total_render_ms,
+    )
+    .unwrap();
+    assert_eq!(first.metadata["stats"]["frames"], 1);
+    assert_eq!(first.metadata["stats"]["full_frames"], 1);
+    assert_eq!(first.metadata["stats"]["exact_viewport_rasterised_frames"], 1);
+    assert_eq!(first.metadata["stats"]["exact_viewport_reused_frames"], 0);
+    assert_eq!(first.metadata["stats"]["unchanged_frames"], 0);
+
+    let second = serve_frame(
+        Protocol::Json,
+        &request,
+        Some(&mut engine),
+        Some(&mut host),
+        None,
+        None,
+        &mut native_tiles,
+        &mut frames,
+        &mut total_render_ms,
+    )
+    .unwrap();
+    assert_eq!(second.metadata["stats"]["frames"], 2);
+    assert_eq!(second.metadata["stats"]["full_frames"], 2);
+    assert_eq!(second.metadata["stats"]["exact_viewport_rasterised_frames"], 2);
+    assert_eq!(second.metadata["stats"]["exact_viewport_reused_frames"], 0);
+    assert_eq!(second.metadata["stats"]["unchanged_frames"], 0);
+    assert_eq!(second.rgba, first.rgba);
+
+    let third = serve_frame(
+        Protocol::Json,
+        &request,
+        Some(&mut engine),
+        Some(&mut host),
+        None,
+        None,
+        &mut native_tiles,
+        &mut frames,
+        &mut total_render_ms,
+    )
+    .unwrap();
+    assert_eq!(third.metadata["stats"]["frames"], 3);
+    assert_eq!(third.metadata["stats"]["full_frames"], 3);
+    assert_eq!(third.metadata["stats"]["exact_viewport_rasterised_frames"], 2);
+    assert_eq!(third.metadata["stats"]["exact_viewport_reused_frames"], 1);
+    assert_eq!(third.metadata["stats"]["unchanged_frames"], 1);
+    assert_eq!(third.rgba, first.rgba);
 }

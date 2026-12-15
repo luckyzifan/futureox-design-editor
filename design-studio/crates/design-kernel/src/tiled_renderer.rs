@@ -209,6 +209,9 @@ pub struct AssembledFrame {
     pub visible_tiles: usize,
     /// True when the pixels come from an exact viewport instead of world tiles.
     pub exact_viewport: bool,
+    /// True only when an exact viewport was recalled directly from cached
+    /// viewport bytes without rasterising pixels.
+    pub exact_viewport_reused: bool,
     pub rgba: Vec<u8>,
 }
 
