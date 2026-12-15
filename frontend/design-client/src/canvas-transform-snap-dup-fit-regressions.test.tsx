@@ -107,6 +107,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   editor.dispose()
   dom.window.close()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   expect(errors).toEqual([])
@@ -408,6 +409,9 @@ test('#2784 Sketch hides selection outline and size pill during move and hides 8
 // #2785 — Sketch drag smart guides ignore sibling group children & show pink distances
 // ---------------------------------------------------------------------------
 test('#2785 Sketch drag skips sibling group child snap and renders pink 125 / 133 spacing readouts while Figma keeps child snap', async () => {
+  // This case observes document previews. Keep the 150ms retained SVG
+  // warm-up deterministic even on a heavily loaded test machine.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { peach, blue, cyan, orangeGroup, orangeBg, purpleChild } = buildQaScene()
   await mountWorkspace(
     [peach, blue, cyan, orangeGroup, orangeBg, purpleChild],
@@ -449,6 +453,33 @@ test('#2785 Sketch drag skips sibling group child snap and renders pink 125 / 13
   expect(editor.state.doc.nodes[cyan.id].transform[4]).toBeCloseTo(417.5, 5)
   expect(editor.state.doc.nodes[cyan.id].transform[5]).toBeCloseTo(158, 5)
   await act(async () => { key('Escape') })
+  expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([393, 141])
+})
+
+test('#2785 warmed Figma drag snaps the visible SVG and commits the same position on release', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { peach, blue, cyan, orangeGroup, orangeBg, purpleChild } = buildQaScene()
+  await mountWorkspace(
+    [peach, blue, cyan, orangeGroup, orangeBg, purpleChild],
+    [peach.id, blue.id, cyan.id, orangeGroup.id],
+    { uiMode: 'figma', snap: true, snapPixels: true },
+  )
+  await act(async () => editor.select([cyan.id]))
+  await act(async () => { vi.advanceTimersByTime(200) })
+  const before = editor.state.doc
+  const origin = { x: 452, y: 176 }
+  const target = { x: origin.x + 27.5, y: origin.y + 16 }
+  await at('pointerdown', origin)
+  await at('pointermove', target)
+  const visible = host().querySelector<HTMLElement>('[data-testid="canvas-edit-preview"][data-direct-move="true"]')
+  expect(visible?.style.visibility).toBe('visible')
+  const shape = visible?.querySelector(`[data-edit-node="${cyan.id}"]`)
+  expect(shape?.getAttribute('transform')).toBe('matrix(1 0 0 1 417.5 158)')
+  expect(editor.state.doc).toBe(before)
+  await at('pointerup', target)
+  expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([417.5, 158])
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
 })
 
 // ---------------------------------------------------------------------------
