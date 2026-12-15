@@ -136,6 +136,7 @@ import {
   subscribeBitmapEdit,
 } from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
+import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
 
@@ -1069,6 +1070,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     id: string
     settings: PencilSettings
     tool: FreehandTool
+    localPreview: boolean
     uiMode: 'figma' | 'sketch'
     session: number
     page: string
@@ -1090,6 +1092,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   } | null>(null)
   const pencilFrame = useRef<number | null>(null)
   const pencilFitTick = useRef(0)
+  const freehandPreview = useRef<FreehandPreviewHandle>(null)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<{ node: DesignNode; document: DesignDocument; session: number; page: string } | null>(null)
@@ -1165,6 +1168,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (pencilFrame.current !== null) cancelAnimationFrame(pencilFrame.current)
     pencilFrame.current = null
     pencil.current = null
+    freehandPreview.current?.draw(null)
     setPencilPreview(null)
   }
   function pencilPreviewFrame() {
@@ -1185,7 +1189,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     try {
       const previewSettings = draft.tool === 'brush' ? brushPreviewSettings(draft.settings) : draft.settings
       draft.fitted = { array: samples, count: samples.length, last, pressure: last?.pressure }
-      setPencilPreview(freehandNode(draft.id, samples, previewSettings, draft.zoom, draft.tool, draft.uiMode, locale))
+      const preview = freehandNode(draft.id, samples, previewSettings, draft.zoom, draft.tool, draft.uiMode, locale)
+      if (draft.localPreview) freehandPreview.current?.draw(preview)
+      else setPencilPreview(preview)
     } catch (error) {
       cancelPencil()
       editor.notify(String(error))
@@ -1199,7 +1205,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       setShapePreview(null)
       if(creation?.kind==='create'){editor.cancel();drag.current=null;setRubber(null)}
     }
-  }, [state.page, state.doc.id, state.tool])
+  }, [state.page, state.doc.id, state.tool, editor.sessionGeneration])
   useEffect(
     () => () => {
       if (pencilFrame.current !== null) cancelAnimationFrame(pencilFrame.current)
@@ -2324,6 +2330,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
+  // Small SDR pages can show the committed node through CanvasEditPreview
+  // before the raster handoff. Painting it twice would darken markers.
+  const inkBacking = editPreviewVisible && vectorPreviewSupported
+    ? renderedDocument
+    : presentationScopeMatches ? presented.interactionDocument ?? presented.document : undefined
   const [refineDocument, setRefineDocument] = useState(renderedDocument)
   const filterGesture = progressiveBlurCanvas && editor.interactionActive &&
     (ownedDrag?.parameter === 'blurEndpoint' || ownedDrag?.parameter === 'blurStop')
@@ -3704,7 +3715,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       input.append([e.nativeEvent], map)
       editor.begin(tool === 'pencil' ? '绘制铅笔路径' : '绘制画笔路径')
       const settings = tool === 'brush' && uiMode === 'figma' ? { ...s[tool] } : brushPreviewSettings({ ...s[tool] })
-      pencil.current = { actionToken: actionTrace.begin(CanvasAction.create, ActionSource.pointer, {routeSupported:true,geometrySupported:false}), actionRevision:editor.state.version, input, map, id: uid(), settings, tool, uiMode, zoom: view.zoom, pointerType: e.pointerType || '', session:editor.sessionGeneration, page:s.page }
+      // Textured and color-managed previews need the regular material pipeline.
+      const localPreview = !s.doc.colorManagement && !s.pixelPreview && !outlines && !animation &&
+        tool !== 'washi-tape' && !(tool === 'brush' && settings.style)
+      pencil.current = {
+        actionToken: actionTrace.begin(CanvasAction.create, ActionSource.pointer, { routeSupported: true, geometrySupported: false }),
+        actionRevision: s.version, input, map, id: uid(), settings, tool, uiMode, localPreview,
+        zoom: view.zoom, pointerType: e.pointerType || '', session: editor.sessionGeneration, page: s.page,
+      }
       pencilFrame.current = requestAnimationFrame(pencilPreviewFrame)
       return
     }
@@ -5350,7 +5368,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         draft.input.append(['nativeEvent' in e ? e.nativeEvent : e], draft.map, true, e.shiftKey)
         const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
         cancelPencil(false)
-        if (n.opacity > 0) editor.addFreehand(n)
+        if (n.opacity > 0) {
+          editor.addFreehand(n)
+          if (draft.localPreview && editor.state.doc.nodes[n.id]) {
+            freehandPreview.current?.commit(n.id)
+            notifyDocumentCommit('edit')
+          }
+        }
         if (draft.actionToken) actionTrace.finish(draft.actionToken, editor.state.version !== draft.actionRevision ? ActionOutcome.committed : ActionOutcome.unchanged, ActionReason.none)
       } catch (error) {
         if (draft.actionToken) actionTrace.finish(draft.actionToken, ActionOutcome.rejected, ActionReason.validation)
@@ -7080,6 +7104,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             worldFromEvent={event => screenToWorld(displayViewRef.current, screenPoint(event))} />
           <MakeGridCanvasPreview editor={editor} zoom={zoom} locale={locale} />
           <OffsetPathOriginalPreview editor={editor} zoom={zoom} />
+        </g>
+        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+          <FreehandPreview key={`${editor.sessionGeneration}:${state.page}`} ref={freehandPreview}
+            document={state.doc} presented={inkBacking} />
         </g>
         {creationGhost && <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>

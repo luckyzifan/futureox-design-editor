@@ -25,18 +25,21 @@ const bootstrapDom = await vi.hoisted(async () => {
 })
 bootstrapDom.window.close()
 
+let pausePresentation = false
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
   return { KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
     useLayoutEffect(() => {
+      if (pausePresentation) return
       props.onPresentation?.({ ...props, epoch: props.presentationEpoch!, pixelRatio: 1, managed: false })
     }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
-    return <div data-testid="surface-boundary" />
+    return <div data-testid="surface-boundary" data-node-count={Object.keys(props.document.nodes).length} />
   } }
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
 beforeEach(() => {
+  pausePresentation = false
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -63,6 +66,7 @@ beforeEach(() => {
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
+  vi.useRealTimers()
   await act(async () => root.unmount()); editor.dispose(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
@@ -91,9 +95,59 @@ async function marquee(from: number[], to: number[], options: MouseEventInit = {
 function unchanged(doc: typeof editor.state.doc) {
   expect(editor.state.doc).toBe(doc); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
 }
+async function flushFrame() {
+  await act(async () => {
+    const callbacks = [...frames.values()]
+    frames.clear()
+    for (const callback of callbacks) callback(performance.now())
+  })
+}
 const ordered = (values: string[]) => [...values].sort()
 
+test('successive pencil strokes remain visible until a raster-only page is presented', async () => {
+  const background = node('rectangle', 500, 500, 40, 40)
+  background.blend = 'linear-burn'
+  await render([background])
+  pausePresentation = true
+  const pending = () => mount.querySelectorAll('[data-testid="freehand-wet-ink"] > g').length
+  for (const [index, y] of [100, 150].entries()) {
+    await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
+    await act(async () => pointer('pointerdown', 100, y))
+    await act(async () => pointer('pointermove', 125, y + 10))
+    await flushFrame()
+    expect(pending()).toBe(index + 1)
+    await act(async () => pointer('pointerup', 160, y + 5))
+    expect(pending()).toBe(index + 1)
+  }
+  await act(async () => editor.undo())
+  expect(pending()).toBe(1)
+  await act(async () => editor.undo())
+  expect(pending()).toBe(0)
+})
 
+for (const tool of ['pencil', 'brush', 'marker'] as const) test(`${tool} paints live ink without submitting page revisions before release`, async () => {
+  const before = await render([])
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const surfaceCount = () => mount.querySelector<HTMLElement>('[data-testid="surface-boundary"]')!.dataset.nodeCount
+  const ink = () => mount.querySelector('[data-testid="freehand-wet-ink"]')
+  await act(async () => { await dispatchEditorCommand(editor, `set-tool-${tool}`) })
+  for (const finish of ['pointercancel', 'pointerup']) {
+    await act(async () => pointer('pointerdown', 100, 100))
+    await act(async () => pointer('pointermove', 140, 125))
+    await flushFrame()
+    expect(ink()?.querySelector('path')?.getAttribute('d')).toBeTruthy()
+    expect(surfaceCount()).toBe('0')
+    unchanged(before)
+    await act(async () => pointer(finish, 160, 140))
+    await flushFrame()
+    expect(ink()).toBeNull()
+    // The existing small-page edit preview owns the stroke until raster sync.
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(surfaceCount()).toBe(finish === 'pointercancel' ? '0' : '1')
+  }
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
 
 for (const tool of ['pencil', 'brush', 'marker', 'washi-tape'] as const) test(`set-tool-${tool}: real Canvas freehand commits editable geometry once, cancels and protects unrelated lock`, async () => {
   const locked = node('rectangle', 500, 500, 40, 40); locked.locked = true

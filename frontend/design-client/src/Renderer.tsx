@@ -362,7 +362,7 @@ function Filter({ id, effects, width, height, matrix }: { id: string; effects: E
     </filter>
   )
 }
-const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect, rectBorder }: {
+export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, rectBorder }: {
   n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; rectBorder?: Stroke
 }) {
   const fillD = shapeD(n, true),
@@ -692,7 +692,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <Surface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} rectBorder={rectBorder} />
+                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} rectBorder={rectBorder} />
               </g>
               <g
                 id={`visual-${id}`}
