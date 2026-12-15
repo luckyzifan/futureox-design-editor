@@ -59,7 +59,7 @@ function installFrameClock() {
   vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { queue.push({ id: ++id, run }); return id })
   vi.stubGlobal('cancelAnimationFrame', (frame: number) => { cancelled.add(frame) })
   return {
-    pending: () => queue.length,
+    pending: () => queue.filter(item => !cancelled.has(item.id)).length,
     pump(limit = CAMERA_ANIMATION_FRAMES * 3) {
       let frames = 0
       while (queue.length && frames++ < limit) {
@@ -179,4 +179,37 @@ test('#3053-9 camera interpolation keeps zoom geometric and endpoints exact', ()
   expect(middle.zoom).toBeCloseTo(Math.pow(8, 0.875), 9)
   expect(middle.x).toBeGreaterThan(from.x)
   expect(middle.x).toBeLessThan(to.x)
+})
+
+test('#3053-10 reopening the same document id cancels the previous session animation', async () => {
+  const clock = installFrameClock()
+  interfacePreference.set({ uiMode: 'sketch', sketchAnimateZoom: true })
+  await dispatchEditorCommand(editor, 'zoom-in')
+  const previousSession = editor.sessionGeneration
+  expect(clock.pending()).toBeGreaterThan(0)
+  // Same document id, page, selection and camera, but a fresh editor session.
+  expect(editor.load(structuredClone(editor.state.doc), true)).toBe(true)
+  expect(editor.sessionGeneration).toBeGreaterThan(previousSession)
+  expect(editor.state.view).toEqual(view)
+  expect(clock.pending()).toBe(0)
+  clock.pump()
+  expect(editor.state.view).toEqual(view)
+  expect(editor.effectiveView()).toEqual(view)
+})
+
+test('#3053-11 switching pages cancels a queued animation even after switching back', async () => {
+  const clock = installFrameClock()
+  const second = blank('Second page').pages[0]
+  expect(editor.load({ ...editor.state.doc, pages: [...editor.state.doc.pages, second] }, true)).toBe(true)
+  interfacePreference.set({ uiMode: 'sketch', sketchAnimateZoom: true })
+  const first = editor.state.page
+  await dispatchEditorCommand(editor, 'zoom-in')
+  expect(clock.pending()).toBeGreaterThan(0)
+  editor.set({ page: second.id })
+  editor.set({ page: first })
+  expect(editor.state.view).toEqual(view)
+  expect(clock.pending()).toBe(0)
+  clock.pump()
+  expect(editor.state.view).toEqual(view)
+  expect(editor.effectiveView()).toEqual(view)
 })
