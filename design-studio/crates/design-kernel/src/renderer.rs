@@ -1299,10 +1299,19 @@ impl Engine {
             self.pose_prefix = None;
             self.clear_settled_cuts();
             // Quantisation changes glyph pixels without bumping the content
-            // revision, so an older exact viewport cannot be recalled.
+            // revision, so older paths and frames cannot be recalled.
             self.exact_viewports.clear();
             self.pan_tiles.clear();
             self.settled_off_bucket_exact = None;
+            self.tiled = None;
+            self.paths.clear();
+            self.line_basis.clear();
+            self.camera_prepare = None;
+            self.pending_camera = None;
+            self.cpu_geometry.clear();
+            self.pending_cpu_geometry = None;
+            self.world_support = None;
+            self.page_support = None;
         }
         self.fonts.set_glyph_origin_quantization(on);
     }
@@ -1366,6 +1375,8 @@ impl Engine {
             self.exact_viewports.clear();
             self.pan_tiles.clear();
             self.settled_off_bucket_exact = None;
+            self.tiled = None;
+            self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
         self.images.set_mip_enabled(mips);
     }
