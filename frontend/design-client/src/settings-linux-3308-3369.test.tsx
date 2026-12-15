@@ -165,8 +165,14 @@ test('#3309 #3313 #3311 #3314 #3315 modifier hints follow the platform instead o
   expect(undoHelp()).toContain('可用 Ctrl+Z 撤销')
   expect(undoHelp()).not.toContain('⌘Z')
   const imagePanel = host!.querySelector('.design-ai-image-panel')!
-  expect([...imagePanel.querySelectorAll<HTMLOptionElement>('select[aria-label="模型"] option')].map(option => option.textContent))
+  const modelTrigger = imagePanel.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="模型"]')!
+  expect(modelTrigger).not.toBeNull()
+  await act(async () => { modelTrigger.click() })
+  const modelMenu = document.querySelector<HTMLElement>('[role="listbox"]')!
+  expect(modelMenu).not.toBeNull()
+  expect([...modelMenu.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent))
     .toEqual(['Seedream 5.0 Pro', 'Seedream 5.0 Flash'])
+  await act(async () => { modelTrigger.click() })
   expect(imagePanel.querySelector('.design-ai-check')!.textContent).toBe('生成后自动分层（两次模型请求）')
   setPlatform('MacIntel')
   await mount(<AgentSettings editor={ensureEditor()} initialSection="images" />)

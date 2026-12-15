@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -32,10 +33,13 @@ export function SketchDataDialog({
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const datasets = listSketchDatasets(s.doc, locale)
   const dialog = useRef<HTMLElement>(null)
-  const firstControl = useRef<HTMLSelectElement>(null)
+  const firstControl = useRef<HTMLElement>(null)
   const dataFileInput = useRef<HTMLInputElement>(null)
   const imageFilesInput = useRef<HTMLInputElement>(null)
   const imageDirInput = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    firstControl.current = dialog.current?.querySelector<HTMLElement>('[role="combobox"]') ?? null
+  }, [])
   useModalOwnership(dialog, firstControl)
 
   const [datasetId, setDatasetId] = useState(() => datasets[0]?.id ?? 'builtin-names')
@@ -207,52 +211,53 @@ export function SketchDataDialog({
           <div className="dialog-grid-2">
             <label className="dialog-field">
               <span>{tx('数据集', 'Dataset')}</span>
-              <select
-                ref={firstControl}
-                aria-label={tx('数据集', 'Dataset')}
+              <AppSelect
+                ariaLabel={tx('数据集', 'Dataset')}
+                triggerTestId="sketch-data-dataset"
+                menuTestId="sketch-data-dataset-menu"
                 value={activeDataset?.id ?? ''}
-                onChange={e => {
-                  setDatasetId(e.target.value)
+                options={datasets.map(ds => ({
+                  value: ds.id,
+                  label: `${ds.name} (${ds.records ? ds.records.length : ds.items.length})`,
+                }))}
+                onChange={next => {
+                  setDatasetId(next)
                   setField('')
                   setError('')
                 }}
-              >
-                {datasets.map(ds => (
-                  <option key={ds.id} value={ds.id}>
-                    {ds.name} ({ds.records ? ds.records.length : ds.items.length})
-                  </option>
-                ))}
-              </select>
+              />
             </label>
 
             <label className="dialog-field">
               <span>{tx('填充顺序', 'Order')}</span>
-              <select
-                aria-label={tx('填充顺序', 'Order')}
+              <AppSelect
+                ariaLabel={tx('填充顺序', 'Order')}
+                triggerTestId="sketch-data-order"
+                menuTestId="sketch-data-order-menu"
                 value={order}
-                onChange={e => setOrder(e.target.value as SketchDataOrder)}
-              >
-                <option value="sequential">{tx('顺序填充', 'Sequential')}</option>
-                <option value="random">{tx('随机填充（不重复洗牌）', 'Random (shuffled)')}</option>
-              </select>
+                options={[
+                  { value: 'sequential', label: tx('顺序填充', 'Sequential') },
+                  { value: 'random', label: tx('随机填充（不重复洗牌）', 'Random (shuffled)') },
+                ]}
+                onChange={next => setOrder(next as SketchDataOrder)}
+              />
             </label>
           </div>
 
           {activeDataset?.fields?.length ? (
             <label className="dialog-field">
               <span>{tx('JSON 字段映射', 'JSON Field')}</span>
-              <select
-                aria-label={tx('JSON 字段映射', 'JSON Field')}
+              <AppSelect
+                ariaLabel={tx('JSON 字段映射', 'JSON Field')}
+                triggerTestId="sketch-data-field"
+                menuTestId="sketch-data-field-menu"
                 value={field}
-                onChange={e => setField(e.target.value)}
-              >
-                <option value="">{tx('按图层名称自动匹配多字段', 'Auto-match fields by layer name')}</option>
-                {activeDataset.fields.map(f => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: tx('按图层名称自动匹配多字段', 'Auto-match fields by layer name') },
+                  ...activeDataset.fields.map(f => ({ value: f, label: f })),
+                ]}
+                onChange={setField}
+              />
             </label>
           ) : null}
 

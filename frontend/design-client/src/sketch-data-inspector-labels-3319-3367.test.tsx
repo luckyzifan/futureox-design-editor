@@ -44,6 +44,18 @@ function mount() {
   return host
 }
 
+/** Reads the labels of an in-app AppSelect listbox (#3434) and closes it again. */
+async function comboboxOptions(dialog: HTMLElement, label: string) {
+  const trigger = dialog.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+  expect(trigger).not.toBeNull()
+  await act(async () => { trigger!.click() })
+  const listbox = dialog.querySelector<HTMLElement>('[role="listbox"]')
+  expect(listbox).not.toBeNull()
+  const labels = [...listbox!.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent)
+  await act(async () => { trigger!.click() })
+  return labels
+}
+
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = undefined
@@ -154,9 +166,7 @@ test('#3363/#3364/#3365 zh-CN Sketch data dialog title and dataset names stay Ch
   const title = dialog.querySelector(':scope > header strong')
   expect(title?.textContent).toBe('Sketch 本地数据填充')
   expect(title?.textContent).not.toContain('Sketch Data')
-  const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="数据集"]')!
-  expect(select).not.toBeNull()
-  const labels = [...select.options].map(option => option.textContent)
+  const labels = await comboboxOptions(dialog, '数据集')
   expect(labels).toEqual(['姓名 (14)', '职位 (8)', '城市 (8)', '本地头像 (6)', '团队成员卡片 (JSON) (6)'])
   const joined = labels.join('\n')
   for (const english of ['/ Names', '/ Roles', '/ Cities', '/ Local Avatars']) {
@@ -176,9 +186,7 @@ test('#3363/#3364/#3365 English Sketch data dialog keeps its English title and d
   expect(dialog).not.toBeNull()
   expect(dialog.getAttribute('aria-label')).toBe('Sketch Data Population')
   expect(dialog.querySelector(':scope > header strong')?.textContent).toBe('Sketch Data Population')
-  const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="Dataset"]')!
-  expect(select).not.toBeNull()
-  expect([...select.options].map(option => option.textContent))
+  expect(await comboboxOptions(dialog, 'Dataset'))
     .toEqual(['Names (12)', 'Roles (8)', 'Cities (8)', 'Local Avatars (6)', 'Team Member Cards (JSON) (6)'])
   expect(dialog.querySelector('[data-testid="sketch-data-preview"]')?.textContent).toContain('Alex Morgan')
   expect(listSketchDatasets(editor.state.doc, 'en').map(dataset => dataset.name))
