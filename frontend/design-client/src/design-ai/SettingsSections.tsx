@@ -482,7 +482,7 @@ export function RoutingPrivacySection({
           <label>
             {en
               ? `Add custom secrets (one per line · ${config.privacy.customSecretCount} saved, never echoed)`
-              : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount} 条，不回显原文）`}
+              : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount}\u00a0条，不回显原文）`}
             <textarea
               aria-label={tr("自定义敏感词")}
               placeholder={tr("例如：内部项目代号或私有 Token")}
@@ -493,7 +493,7 @@ export function RoutingPrivacySection({
           <label>
             {en
               ? `Redaction allowlist (one per line · ${config.privacy.allowlistCount} saved)`
-              : `放行白名单（每行一个 · 已登记 ${config.privacy.allowlistCount} 条）`}
+              : `放行白名单（每行一个 · 已登记 ${config.privacy.allowlistCount}\u00a0条）`}
             <textarea
               aria-label={tr("脱敏白名单")}
               placeholder={tr("永远不脱敏的示例字符串")}
@@ -1385,7 +1385,7 @@ export function MemorySection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计记忆管理")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>{en ? 'Local Design Memory' : '本地设计记忆（Design Memory）'}</h3>
+          <h3>{en ? 'Local Design Memory' : '本地设计记忆'}</h3>
           <p className="nomi-sec-desc">
             {en
               ? 'Remembers your brand colors, corner radii, type scale, and interaction preferences locally. Automatically rejects API keys and private keys.'
@@ -1588,11 +1588,11 @@ export function KnowledgeSection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计规范知识库")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>{en ? 'Local Design Knowledge Base' : '本地设计规范知识库（Knowledge Base）'}</h3>
+          <h3>{en ? 'Local Design Knowledge Base' : '本地设计规范知识库'}</h3>
           <p className="nomi-sec-desc">
             {en
               ? 'Import Design System, brand manual, and component spec Markdown documents with zero cloud dependencies, offline chunking, and BM25 search.'
-              : '导入团队 Design System、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。'}
+              : '导入团队设计系统、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。'}
           </p>
         </div>
         <div className="nomi-header-actions">
