@@ -9281,18 +9281,12 @@ impl Painter<'_> {
                                         if alpha == 0. {
                                             continue;
                                         }
-                                        let phase = [
-                                            (x0 + x as i32).rem_euclid(512) as u32,
-                                            (y0 + y as i32).rem_euclid(512) as u32,
-                                        ];
-                                        let noise = crate::figma_gradient::dither_offset(phase)
-                                            .map_err(|error| error.to_string())?;
-                                        let mut rgba =
-                                            pixel.0.map(|value| (value + noise).abs().min(1.));
-                                        if alpha == 1. {
-                                            rgba[3] = 1.;
-                                        }
-                                        *pixel = Pixel(rgba).rgba8_quantized();
+                                        *pixel = crate::effects::figma_dithered_pixel(
+                                            *pixel,
+                                            x0 + x as i32,
+                                            y0 + y as i32,
+                                            self.profile,
+                                        )?;
                                     }
                                 }
                             }
