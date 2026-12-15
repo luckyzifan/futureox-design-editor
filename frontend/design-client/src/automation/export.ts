@@ -33,6 +33,16 @@ export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
    * geometry that HTML renders as inline SVG, so copied CSS still carries the
    * layer's paints. The HTML package never uses both at once. */
   keepBoxPaint?: boolean
+  /** Explicit canvas region scope (custom region / canvas slice) so HTML
+   * handoff captures the page content the region owns instead of the full page. */
+  region?: CodeExportRegion
+}
+export type CodeExportRegion = {
+  bounds: Bounds
+  sliceId?: string
+  groupNodeId?: string
+  backgroundColor?: string
+  includesPageBackground?: boolean
 }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
 export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
@@ -193,6 +203,22 @@ function sliceExportScope(document: DesignDocument, nodeIds: readonly string[] |
   }
 }
 
+/** An explicit custom region / canvas slice captures the same page layers as a
+ * selected slice, but its viewport comes from the panel's region fields. */
+function regionExportScope(region: CodeExportRegion): SliceExportScope {
+  const bounds = region.bounds
+  if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0)
+    throw new AutomationError('invalid_params', 'Export region must have finite positive bounds')
+  return {
+    ids: region.sliceId ? [region.sliceId] : [],
+    region: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+    ...(region.backgroundColor ? { backgroundColor: region.backgroundColor } : {}),
+    includesPageBackground: Boolean(region.includesPageBackground),
+    captures: [{ bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }, ...(region.groupNodeId ? { groupId: region.groupNodeId } : {}) }],
+    rotated: false,
+  }
+}
+
 /** Page-level roots and intersecting node IDs for a slice capture.
  * Roots stay in their authored page coordinates so nested transforms, clipping
  * and paint survive, while non-intersecting sibling subtrees (such as text
@@ -282,32 +308,43 @@ function sliceContentSelection(document: DesignDocument, pageId: string, scope: 
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void) {
   const options = codeOptions(input as Record<string, unknown>)
-  const source = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
-  if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
-  if (source.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
+  // An explicit region is bounded after intersecting page layers are pruned;
+  // checking the whole page budget first would reject large canvases whose
+  // region only owns a handful of nodes.
+  if (!input.region) {
+    const source = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
+    if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
+    if (source.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
+  }
   const resolved = kernelLayout(document)
-  const sliceScope = sliceExportScope(resolved, options.nodeIds)
+  const sliceScope = sliceExportScope(resolved, options.nodeIds) ?? (input.region ? regionExportScope(input.region) : undefined)
   const scopePage = sliceScope
     ? resolved.pages.find(item => item.id === (options.pageId ?? resolved.pages[0]?.id)) : undefined
+  if (sliceScope && !scopePage) throw new AutomationError('invalid_params', 'Page does not exist')
   // A slice capture needs the page layers under its region, not the marker
   // node itself. Keep page-level roots so every authored coordinate space and
-  // clip survives; an empty region falls back to the marker so the bounded
-  // context walk still reports a valid (empty) scope.
+  // clip survives; an empty region stays an empty bounded scene.
   const sliceSelection = sliceScope && scopePage ? sliceContentSelection(resolved, scopePage.id, sliceScope) : undefined
   const scopedIds = sliceSelection?.roots
-  const resolvedContext = contextEntries(resolved, {
+  const emptySliceScope = Boolean(sliceScope && sliceSelection && !sliceSelection.roots.length)
+  const resolvedContext = emptySliceScope ? undefined : contextEntries(resolved, {
     ...options,
     ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
     maxDepth: 64, limit: 500,
   })
-  const entries = sliceScope
-    ? resolvedContext.entries.filter(entry => entry.node.kind !== 'slice' && (sliceSelection?.includedIds.has(entry.node.id) ?? false))
-    : resolvedContext.entries
-  const roots = sliceScope
-    ? resolvedContext.roots.filter(id => resolved.nodes[id]?.kind !== 'slice' && (sliceSelection?.includedIds.has(id) ?? false))
-    : resolvedContext.roots
+  const page = resolvedContext?.page ?? scopePage!
+  const omittedByDepth = resolvedContext?.omittedByDepth ?? 0
+  const entries = resolvedContext
+    ? sliceScope
+      ? resolvedContext.entries.filter(entry => entry.node.kind !== 'slice' && (sliceSelection?.includedIds.has(entry.node.id) ?? false))
+      : resolvedContext.entries
+    : []
+  const roots = resolvedContext
+    ? sliceScope
+      ? resolvedContext.roots.filter(id => resolved.nodes[id]?.kind !== 'slice' && (sliceSelection?.includedIds.has(id) ?? false))
+      : resolvedContext.roots
+    : []
   const slicePrunedParents = sliceSelection?.prunedParents ?? new Set<string>()
-  const { page, omittedByDepth } = resolvedContext
   if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
   const warn = (code: string, message: string, nodeId?: string) => {
@@ -315,7 +352,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   }
   if (sliceScope) {
     const id = sliceScope.ids.length === 1 ? sliceScope.ids[0] : undefined
-    warn('SLICE_EXPORT_REGION', 'The export includes visible layers inside the slice and omits the marker.', id)
+    warn('SLICE_EXPORT_REGION', sliceScope.ids.length
+      ? 'The export includes visible layers inside the slice and omits the marker.'
+      : 'The export includes visible layers inside the region and omits content outside it.', id)
     if (sliceScope.rotated) warn('SLICE_ROTATION_APPROXIMATION', 'A rotated slice exports its world-aligned bounding box as the scene viewport; use PNG/SVG for the exact rotated region.', id)
     if (sliceScope.ids.length > 1) warn('MULTIPLE_SLICE_SCOPE', 'Selected slices share a single HTML viewport. Layers must intersect at least one slice.', id)
   } else if (options.nodeIds?.some(id => resolved.nodes[id]?.kind === 'slice'))
@@ -1066,7 +1105,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       : ''
     markup.set(n.id, `<div id="${nodeIdMap[n.id].elementId}" class="${classes}" data-node-id="${htmlEscape(n.id)}" data-node-kind="${htmlEscape(n.kind)}"${layoutAttr}${componentAttr} aria-label="${htmlEscape(n.name)}">${content}</div>`)
   }
-  const sceneAttribute = sliceScope ? ` data-export-slice="${htmlEscape(sliceScope.ids.join(' '))}"` : ''
+  const sceneAttribute = sliceScope?.ids.length ? ` data-export-slice="${htmlEscape(sliceScope.ids.join(' '))}"` : ''
   const html = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"><title>${htmlEscape(document.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main class="design-scene"${sceneAttribute}><!-- Futureox Design approximate handoff HTML/CSS: editable semantic layout approximation, not pixel-exact raster export. --><div class="design-scene-content">${roots.map(id => markup.get(id) ?? '').join('')}</div></main></body></html>`
   const css = `${rules.map(rule => rule.css).join('\n')}\n`
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)

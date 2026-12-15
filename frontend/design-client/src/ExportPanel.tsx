@@ -45,9 +45,12 @@ import {
   APPROXIMATE_HTML_NOTICE_ZH,
   copyDesignHtml,
   exportDesignHtmlZip,
+  fitHtmlPreview,
+  HTML_PREVIEW_FALLBACK_WIDTH,
+  HTML_PREVIEW_VIEWPORT_HEIGHT,
   sandboxedCodePreview,
 } from './html-handoff'
-import { exportDesignCode } from './automation/export'
+import { exportDesignCode, type CodeExportOptions } from './automation/export'
 import { KernelClient } from './kernel/client'
 import {
   defaultMotionFps,
@@ -150,6 +153,66 @@ function snapshotExportDocument(doc: DesignDocument): DesignDocument {
   return immutableDocument(doc) ? Object.freeze({ ...doc }) : structuredClone(doc)
 }
 
+/** Fit a generated HTML scene into the export dialog preview: the iframe keeps
+ * the authored scene width so its document has no horizontal scroll, then the
+ * frame is scaled down to the available card width. */
+function HtmlPreviewFrame({ title, srcDoc, width, height }: { title: string; srcDoc: string; width: number; height: number }) {
+  const host = useRef<HTMLDivElement>(null)
+  const [hostWidth, setHostWidth] = useState(HTML_PREVIEW_FALLBACK_WIDTH)
+  useEffect(() => {
+    const element = host.current
+    if (!element) return
+    const measure = () => {
+      const next = element.clientWidth
+      if (next > 0) setHostWidth(next)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const fit = fitHtmlPreview(width, height, hostWidth)
+  return (
+    <div
+      ref={host}
+      className="html-preview-frame"
+      data-testid="export-html-preview"
+      data-preview-scale={fit.scale}
+      data-preview-width={fit.width}
+      data-preview-height={fit.height}
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: fit.viewportHeight,
+        marginTop: 8,
+        border: '1px solid var(--workspace-border)',
+        borderRadius: 6,
+        background: '#fff',
+        overflow: 'hidden',
+      }}
+    >
+      <iframe
+        title={title}
+        sandbox=""
+        srcDoc={srcDoc}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: fit.frameWidth,
+          height: Math.ceil(fit.frameHeight),
+          border: 0,
+          display: 'block',
+          background: '#fff',
+          transform: fit.scale < 1 ? `scale(${fit.scale})` : undefined,
+          transformOrigin: 'top left',
+        }}
+      />
+    </div>
+  )
+}
+
 export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget, onOpenFramesPdf }: {
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
   initialTarget?: 'assets' | 'selection-presets'
@@ -185,7 +248,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [sliceUseBg, setSliceUseBg] = useState(false)
   const [sliceBgColor, setSliceBgColor] = useState('#ffffff')
   const [revealToken, setRevealToken] = useState<string | null>(null)
-  const [htmlPreview, setHtmlPreview] = useState<string | null>(null)
+  const [htmlPreviewOpen, setHtmlPreviewOpen] = useState(false)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const desktop = desktopBridge()
   const hasNativeSave = Boolean(desktop?.saveExportFile)
@@ -833,6 +896,70 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     [gamut],
   )
   const previewScale = scales.find(value => value > 0) ?? 1
+  /** One scope for Copy as HTML, HTML ZIP and the live HTML preview so the
+   * three outputs can never silently drift back to the whole page. */
+  function htmlScopeOptions(): CodeExportOptions {
+    if (kind === 'selection') {
+      if (!s.selection.length) throw new Error(tx('请选择图层或画板', 'Select a layer or frame'))
+      return { pageId: s.page, nodeIds: [...s.selection], localOrigin: true }
+    }
+    if (kind === 'slice') {
+      const bounds = {
+        x: Number(region.x),
+        y: Number(region.y),
+        width: Number(region.width),
+        height: Number(region.height),
+      }
+      if (([region.x, region.y, region.width, region.height] as const).some(value => !value.trim()) ||
+          !Object.values(bounds).every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0)
+        throw new Error(tx('请填写有效且大于 0 的切片坐标和尺寸', 'Enter a valid slice position and size greater than 0.'))
+      const sliceNode = selectedSliceId ? s.doc.nodes[selectedSliceId] : undefined
+      const selectedSlice = sliceNode?.kind === 'slice' ? sliceNode : undefined
+      return {
+        pageId: s.page,
+        region: {
+          bounds,
+          ...(selectedSlice ? { sliceId: selectedSlice.id } : {}),
+          ...(selectedSlice && sliceGroupOnly && selectedSliceInfo?.hasGroup
+            ? { groupNodeId: sliceParentContainerId(s.doc, selectedSlice.id) }
+            : {}),
+          ...(sliceUseBg ? { backgroundColor: normalizeMatteHex(sliceBgColor) } : {}),
+          ...(selectedSlice && figmaSliceIncludesPageBackground(s.doc, selectedSlice) ? { includesPageBackground: true } : {}),
+        },
+      }
+    }
+    if (kind === 'page') return { pageId: s.page }
+    throw new Error(tx('当前导出目标不支持 HTML 交付', 'HTML handoff is unavailable for this export target.'))
+  }
+  function htmlZipBaseName(options: CodeExportOptions): string {
+    const single = options.nodeIds?.length === 1 ? options.nodeIds[0] : options.region?.sliceId
+    return single ? (s.doc.nodes[single]?.name || s.doc.name) : s.doc.name
+  }
+  const htmlPreviewKey = JSON.stringify({
+    kind,
+    selection: s.selection,
+    page: s.page,
+    documentId: s.doc.id,
+    version: s.version,
+    region,
+    selectedSliceId,
+    sliceGroupOnly,
+    sliceUseBg,
+    sliceBgColor,
+    locale,
+  })
+  // Regenerated from the current scope/selection/document on every relevant
+  // change, so an open preview can never display a stale scope next to fresh ZIPs.
+  const htmlPreview = useMemo(() => {
+    if (!htmlPreviewOpen) return null
+    try {
+      const options = htmlScopeOptions()
+      const code = exportDesignCode(s.doc, { maxNodes: 500, ...options })
+      return { srcDoc: sandboxedCodePreview(code), width: Math.max(1, code.bounds.width), height: Math.max(1, code.bounds.height), error: null as string | null }
+    } catch (error) {
+      return { srcDoc: null, width: 0, height: 0, error: error instanceof Error ? error.message : String(error) }
+    }
+  }, [htmlPreviewOpen, htmlPreviewKey])
   if(pickCanvas)return <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
     setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
     setKind('slice');stopPicking();release();setAssets([]);setStatus('')
@@ -1398,8 +1525,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 className="dialog-btn"
                 onClick={() => void (async () => {
                   try {
-                    const nodeIds = kind === 'selection' && s.selection.length ? s.selection : undefined
-                    await copyDesignHtml(s.doc, { pageId: s.page, nodeIds })
+                    const options = htmlScopeOptions()
+                    await copyDesignHtml(s.doc, options)
                     setStatus(tx('已复制 HTML + CSS 代码到剪贴板（近似语义交付）', 'Copied approximate HTML + CSS to clipboard.'))
                   } catch (error) {
                     setStatus(error instanceof Error ? error.message : String(error))
@@ -1413,9 +1540,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 className="dialog-btn"
                 onClick={() => void (async () => {
                   try {
-                    const nodeIds = kind === 'selection' && s.selection.length ? s.selection : undefined
-                    const base = nodeIds?.length === 1 ? (s.doc.nodes[nodeIds[0]]?.name || s.doc.name) : s.doc.name
-                    const out = await exportDesignHtmlZip(s.doc, base, { pageId: s.page, nodeIds })
+                    const options = htmlScopeOptions()
+                    const base = htmlZipBaseName(options)
+                    const out = await exportDesignHtmlZip(s.doc, base, options)
                     if (out.status === 'cancelled') {
                       setStatus(tx('已取消导出 HTML 包', 'HTML bundle export cancelled.'))
                     } else {
@@ -1432,32 +1559,24 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               <button
                 type="button"
                 className="dialog-btn"
-                onClick={() => {
-                  if (htmlPreview) {
-                    setHtmlPreview(null)
-                    return
-                  }
-                  try {
-                    const nodeIds = kind === 'selection' && s.selection.length ? s.selection : undefined
-                    const code = exportDesignCode(s.doc, { pageId: s.page, nodeIds, maxNodes: 500 })
-                    setHtmlPreview(sandboxedCodePreview(code))
-                  } catch (error) {
-                    setStatus(error instanceof Error ? error.message : String(error))
-                  }
-                }}
+                aria-expanded={htmlPreviewOpen}
+                onClick={() => setHtmlPreviewOpen(open => !open)}
               >
-                {htmlPreview ? tx('收起 HTML 预览', 'Hide HTML preview') : tx('预览 HTML', 'Preview HTML')}
+                {htmlPreviewOpen ? tx('收起 HTML 预览', 'Hide HTML preview') : tx('预览 HTML', 'Preview HTML')}
               </button>
             </div>
             <p className="dialog-status-note html-preview-note" style={{ marginTop: 6 }}>
               {locale === 'en' ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
             </p>
-            {htmlPreview && (
-              <iframe
+            {htmlPreview?.error && (
+              <p className="dialog-status-note" role="alert" style={{ marginTop: 6 }}>{htmlPreview.error}</p>
+            )}
+            {htmlPreview?.srcDoc && (
+              <HtmlPreviewFrame
                 title={tx('HTML 近似交付预览', 'HTML approximate handoff preview')}
-                sandbox=""
-                srcDoc={htmlPreview}
-                style={{ width: '100%', height: 220, marginTop: 8, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff' }}
+                srcDoc={htmlPreview.srcDoc}
+                width={htmlPreview.width}
+                height={htmlPreview.height}
               />
             )}
           </fieldset>}

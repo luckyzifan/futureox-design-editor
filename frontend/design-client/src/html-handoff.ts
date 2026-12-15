@@ -11,6 +11,31 @@ export const APPROXIMATE_HTML_NOTICE_ZH =
 export const APPROXIMATE_HTML_NOTICE_EN =
   'HTML/CSS is an editable approximate handoff (Flex/Grid), not a pixel-exact raster export; use PNG/SVG/PDF for pixel fidelity.'
 
+/** Fixed visual height of the export dialog HTML preview; wide scenes scale
+ * down to fit its width instead of opening on an empty or clipped slice. */
+export const HTML_PREVIEW_VIEWPORT_HEIGHT = 220
+/** Dialog card content width used before the host width is measured (jsdom,
+ * first paint) so the preview scale stays deterministic without ResizeObserver. */
+export const HTML_PREVIEW_FALLBACK_WIDTH = 562
+
+/** Measure how a generated HTML scene sits inside the preview iframe slot:
+ * the inner iframe keeps the authored scene width (so its document never
+ * needs a horizontal scrollbar) and is scaled visually to the host width. */
+export function fitHtmlPreview(sceneWidth: number, sceneHeight: number, containerWidth: number, viewportHeight = HTML_PREVIEW_VIEWPORT_HEIGHT) {
+  const width = Number.isFinite(sceneWidth) && sceneWidth > 0 ? sceneWidth : 1
+  const height = Number.isFinite(sceneHeight) && sceneHeight > 0 ? sceneHeight : 1
+  const available = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : HTML_PREVIEW_FALLBACK_WIDTH
+  const scale = Math.min(1, available / width)
+  return {
+    width,
+    height,
+    scale,
+    frameWidth: width,
+    frameHeight: Math.max(viewportHeight, viewportHeight / scale),
+    viewportHeight,
+  }
+}
+
 export function codeExportZip(result: DesignCodeResult): Uint8Array {
   const files: Record<string, Uint8Array> = {
     'index.html': strToU8(result.html),
