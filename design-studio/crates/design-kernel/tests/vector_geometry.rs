@@ -163,3 +163,65 @@ fn malformed_sequences_nonfinite_and_command_overflow_fail_before_render() {
         Some(VectorGeometry::ordered_network(&network(4), true).unwrap().into());
     assert!(doc.validate().is_err());
 }
+
+fn square_corner_geometry() -> VectorGeometry {
+    serde_json::from_value(json!({
+        "fillRule": "nonzero",
+        "fill": [],
+        "cornerSource": {
+            "network": {
+                "fillRule": "nonzero",
+                "vertices": [
+                    {"id": "a", "x": 0., "y": 0.}, {"id": "b", "x": 100., "y": 0.},
+                    {"id": "c", "x": 100., "y": 100.}, {"id": "d", "x": 0., "y": 100.}
+                ],
+                "edges": [
+                    {"id": "ab", "from": "a", "to": "b"}, {"id": "bc", "from": "b", "to": "c"},
+                    {"id": "cd", "from": "c", "to": "d"}, {"id": "da", "from": "d", "to": "a"}
+                ]
+            },
+            "radii": [20., 20., 20., 20.],
+            "smoothing": 0.,
+            "scale": [1., 1.]
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn per_vertex_corner_smoothing_moves_only_the_selected_corner() {
+    let rounded = square_corner_geometry()
+        .edit_corners(&[20., 20., 20., 20.], 0.)
+        .unwrap();
+    let edited = rounded
+        .edit_corners_per_point(&[20., 20., 20., 20.], &[0.5, 0., 0., 0.])
+        .unwrap();
+    // Only the selected corner's entry point and cubic change. The other
+    // rounded/unrounded corners keep their exact authored curve commands.
+    assert_eq!(edited.fill[2..], rounded.fill[2..]);
+    assert_ne!(edited.fill[1], rounded.fill[1]);
+    let source = edited.corner_source.as_ref().unwrap();
+    assert_eq!(source.smoothings.as_deref(), Some(&[0.5, 0., 0., 0.][..]));
+    assert_eq!(source.smoothing, 0.);
+    // The legacy uniform edit still clears the per-vertex override.
+    let uniform = edited.edit_corners(&[20., 20., 20., 20.], 0.25).unwrap();
+    assert!(uniform.corner_source.as_ref().unwrap().smoothings.is_none());
+}
+
+#[test]
+fn per_vertex_corner_smoothing_requires_schema_41() {
+    let edited = square_corner_geometry()
+        .edit_corners_per_point(&[20., 20., 20., 20.], &[0.5, 0., 0., 0.])
+        .unwrap();
+    let mut doc = document(&network(4));
+    let node = doc.nodes.get_mut("n").unwrap();
+    node.network = None;
+    node.vector_geometry = Some(edited.into());
+    doc.schema_version = 40;
+    assert!(doc
+        .validate()
+        .unwrap_err()
+        .contains("Per-vertex corner smoothing requires schema 41"));
+    doc.schema_version = 41;
+    doc.validate().unwrap();
+}

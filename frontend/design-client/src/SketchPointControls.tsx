@@ -6,6 +6,7 @@ import { editablePointNetwork } from './editable-network'
 import { changeCurveModes, explicitCurveMode, SKETCH_CURVE_MODES, anchorModeLabels } from './pen-geometry'
 import { Settings, SquareRoundCorner } from 'lucide-react'
 import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
+import { MixedNumberField } from './MixedNumberField'
 import { NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
 import { translateVertices } from './utility-tools'
@@ -15,8 +16,8 @@ import { sketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
 import { vectorNetworkStats, vertexDegree } from './vector-editing-depth'
 import {
-  editablePointCorner, pointNetworkPatch, setEditablePointCorner,
-  setEditablePointSmoothing, toggleEditablePointMaxCorner,
+  editablePointCorners, pointCornerSmoothing, pointNetworkPatch,
+  setEditablePointCorners, setEditablePointSmoothings, toggleEditablePointMaxCorners,
 } from './vector-point-corners'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import './sketch-corner-controls.css'
@@ -39,13 +40,17 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const network = useMemo(() => {
     try { return editablePointNetwork(node, true) } catch { return undefined }
   }, [node])
-  const selectedId = editingVertices?.length === 1 ? editingVertices[0] : !editingVertices?.length ? editingVertex : null
-  const corner = useMemo(() => network && selectedId ? editablePointCorner(node, network, selectedId) : undefined,
-    [node, network, selectedId])
-  const cornerSmoothing = corner ? (corner.kind === 'rectangle' ? node.smoothing : corner.source.smoothing) : 0
+  const corners = useMemo(() => network ? editablePointCorners(node, network,
+    editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []) : undefined,
+    [node, network, editingVertex, editingVertices])
   if (!network) return null
   const ids = new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])
   const points = network.vertices.filter(point => ids.has(point.id))
+  const cornerScale = corners?.[0]?.scale ?? 0
+  const sharedRadius = corners?.every(corner => corner.radius === corners[0].radius) ? corners[0].radius : undefined
+  const cornerSmoothings = corners?.map(corner => pointCornerSmoothing(node, corner))
+  const sharedSmoothing = cornerSmoothings?.every(value => value === cornerSmoothings[0]) ? cornerSmoothings[0] : undefined
+  const maxCorner = !!corners?.length && corners.every(corner => corner.radius === MAX_SKETCH_RADIUS)
   const frame = sketchFrameDistance(doc,node.id,editor.parentMap())?.frameId
   const world = worldMatrix(doc,node.id)
   const basis = frame ? multiply(inverse(worldMatrix(doc,frame)),world) : world
@@ -102,7 +107,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         </button>
       })}
     </div>
-    {corner && corner.scale > 0 && (
+    {corners && corners.length > 0 && cornerScale > 0 && (
       <div className="sketch-corner-controls sketch-point-corners"
         onKeyDown={event => {
           if (cornerSettings && event.key === 'Escape') {
@@ -117,30 +122,47 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
             onClick={() => setCornerSettings(!cornerSettings)}><Settings size={14} /></button>
           <button type="button" title={en ? 'Toggle maximum corner radius' : '切换最大圆角'}
             aria-label={en ? 'Toggle maximum corner radius' : '切换最大圆角'}
-            aria-pressed={corner.radius === MAX_SKETCH_RADIUS}
+            aria-pressed={maxCorner}
             onPointerDown={event => event.preventDefault()}
             onClick={() => {
               if (!ownsPoints() || !commitPendingEdits(editor)) return
-              editor.update([node.id], target => toggleEditablePointMaxCorner(target, corner), '最大圆角')
+              editor.update([node.id], target => toggleEditablePointMaxCorners(target, corners), '最大圆角')
             }}><SquareRoundCorner size={15} /></button>
         </div>
         <div className="sketch-corner-main">
-          <UnitNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
-            unit="length" unitScale={corner.scale} value={corner.radius} min={0} max={1e7}
-            formatValue={value => value === MAX_SKETCH_RADIUS * corner.scale
-              ? (en ? 'Max' : '最大') : String(+value.toFixed(2))}
-            onChange={value => {
-              if (!ownsPoints() || value === corner.radius) return
-              editor.update([node.id], target => setEditablePointCorner(target, corner, value), '修改矢量圆角')
-            }} />
+          {sharedRadius !== undefined
+            ? <UnitNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
+              unit="length" unitScale={cornerScale} value={sharedRadius} min={0} max={1e7}
+              formatValue={value => value === MAX_SKETCH_RADIUS * cornerScale
+                ? (en ? 'Max' : '最大') : String(+value.toFixed(2))}
+              onChange={value => {
+                if (!ownsPoints() || value === sharedRadius) return
+                editor.update([node.id], target => setEditablePointCorners(target, corners, value), '修改矢量圆角')
+              }} />
+            : <MixedNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
+              unit="length" min={0} max={1e7 * cornerScale} value={undefined} bases={corners.map(corner => corner.radius * cornerScale)}
+              formatValue={value => value === MAX_SKETCH_RADIUS * cornerScale
+                ? (en ? 'Max' : '最大') : String(+value.toFixed(2))}
+              onChange={value => {
+                if (!ownsPoints()) return
+                editor.update([node.id], target => setEditablePointCorners(target, corners, value / cornerScale), '修改矢量圆角')
+              }} />}
         </div>
-        {cornerSettings && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
-          unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
-          sliderLabel={en ? 'Smoothing' : '平滑度'} value={cornerSmoothing * 100}
-          onChange={value => {
-            if (!ownsPoints()) return
-            editor.update([node.id], target => setEditablePointSmoothing(target, corner, value / 100), '圆角平滑 %')
-          }} />}
+        {cornerSettings && (sharedSmoothing !== undefined
+          ? <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+            unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
+            sliderLabel={en ? 'Smoothing' : '平滑度'} value={sharedSmoothing * 100}
+            onChange={value => {
+              if (!ownsPoints()) return
+              editor.update([node.id], target => setEditablePointSmoothings(target, corners, value / 100), '圆角平滑 %')
+            }} />
+          : <MixedNumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+            unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
+            bases={(cornerSmoothings ?? []).map(value => value * 100)} value={undefined}
+            onChange={value => {
+              if (!ownsPoints()) return
+              editor.update([node.id], target => setEditablePointSmoothings(target, corners, value / 100), '圆角平滑 %')
+            }} />)}
       </div>
     )}
     {hasClosedVectorPath(node) && (
