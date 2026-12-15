@@ -40,11 +40,21 @@ fn sibling(database: &Path, suffix: &str) -> PathBuf {
     database.with_file_name(name)
 }
 
+fn marker_with(digest: &str) -> String {
+    format!("Futureox SQLite workspace reopen reserve v1\n{digest}\n")
+}
+
 fn marker(database: &Path) -> String {
-    format!(
-        "Futureox SQLite workspace reopen reserve v1\n{}\n",
-        crate::hash(database.as_os_str().as_encoded_bytes()),
-    )
+    let digest = crate::hash(database.as_os_str().as_encoded_bytes());
+    marker_with(&digest)
+}
+
+/// Marker written by pre-fix x86 SHA-NI builds (#2907/#3272). Accepted only
+/// for existing reserves so an upgrade can keep using them; new reserves use
+/// the canonical marker.
+fn legacy_marker(database: &Path) -> String {
+    let digest = crate::legacy_hash(database.as_os_str().as_encoded_bytes());
+    marker_with(&digest)
 }
 
 #[cfg(test)]
@@ -222,7 +232,9 @@ fn verified_reserve_handle(database: &Path, path: &Path, reuse: Option<&mut fs::
     let Ok(current) = fs::symlink_metadata(path) else {
         return false;
     };
-    if footer != marker.as_bytes() || !regular_reserve(&current) {
+    let marker_matches = footer == marker.as_bytes()
+        || footer == legacy_marker(database).as_bytes();
+    if !marker_matches || !regular_reserve(&current) {
         return false;
     }
     #[cfg(unix)]
@@ -455,6 +467,37 @@ mod tests {
         drop(held);
         assert_eq!(try_release(&database), ReserveRelease::Released);
         assert!(!reserve.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_x86_shani_reserve_marker_is_verified_without_rewrite() {
+        let directory =
+            std::env::temp_dir().join(format!("futureox-reserve-legacy-{}", crate::unique_id()));
+        fs::create_dir(&directory).unwrap();
+        let database = directory.join("workspace.sqlite3");
+        let reserve = reserve_path(&database);
+        let legacy = format!(
+            "Futureox SQLite workspace reopen reserve v1\n{}\n",
+            crate::legacy_hash(database.as_os_str().as_encoded_bytes())
+        );
+        let mut bytes = vec![0; RESERVE_BYTES];
+        bytes[RESERVE_BYTES - legacy.len()..].copy_from_slice(legacy.as_bytes());
+        fs::write(&reserve, &bytes).unwrap();
+        assert!(verified_reserve(&database, &reserve));
+        assert!(replenish(&database), "a verified legacy reserve is reused");
+        assert_eq!(fs::read(&reserve).unwrap(), bytes);
+        let held = hold_shared(&database).expect("legacy reservation can be held");
+        assert_eq!(try_release(&database), ReserveRelease::Busy);
+        drop(held);
+        assert_eq!(try_release(&database), ReserveRelease::Released);
+
+        let mut damaged = bytes;
+        damaged[RESERVE_BYTES - legacy.len() + 1] ^= 1;
+        fs::write(&reserve, &damaged).unwrap();
+        assert!(!verified_reserve(&database, &reserve));
+        assert!(!replenish(&database));
+        assert_eq!(fs::read(&reserve).unwrap(), damaged);
         fs::remove_dir_all(directory).unwrap();
     }
 
