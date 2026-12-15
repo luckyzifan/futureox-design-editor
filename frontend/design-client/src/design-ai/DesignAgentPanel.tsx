@@ -1590,6 +1590,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }
   const submitComposerRef = useRef<(text: string) => void>(() => {})
   submitComposerRef.current = submitComposer
+  // The child can still show the preceding document during the publication
+  // debounce. Bind undo to the published edit, even across a same-ID reopen.
+  const publishedUndo = useRef<{ token: string; editor: Editor; generation: number; version: number } | null>(null)
+  const publishUndo = () => {
+    if (!editor.canUndo || editor.interactionActive) {
+      publishedUndo.current = null
+      return { canUndo: false }
+    }
+    let current = publishedUndo.current
+    if (!current || current.editor !== editor || current.generation !== editor.sessionGeneration ||
+        current.version !== editor.state.version) {
+      current = { token: crypto.randomUUID(), editor, generation: editor.sessionGeneration, version: editor.state.version }
+      publishedUndo.current = current
+    }
+    return { canUndo: true, undoToken: current.token }
+  }
   const assistantSnapshot = () => ({
     locale: (locale === 'en' ? 'en' : 'zh-CN') as 'en' | 'zh-CN',
     title: tr('设计助手'),
@@ -1604,7 +1620,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     busy,
     plan: assistantWindowPlan(taskPlan),
     changeCount: designChanges.length,
-    canUndo: editor.canUndo,
+    ...publishUndo(),
   })
   useEffect(() => {
     const host = assistantWindowHost()
@@ -1612,9 +1628,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return host.subscribe(event => {
       if (event.kind === 'prompt') submitComposerRef.current(event.text)
       else if (event.kind === 'draft') setInput(event.text)
-      else if (event.kind === 'undo') editor.undo()
+      else if (event.kind === 'undo') {
+        const current = publishedUndo.current
+        if (!current || current.token !== event.undoToken || current.editor !== editor ||
+            current.generation !== editor.sessionGeneration || current.version !== editor.state.version ||
+            editor.interactionActive || !editor.canUndo) return
+        publishedUndo.current = null
+        editor.undo()
+      }
       else if (event.kind === 'plan-dismiss') setTaskPlan(null)
-      else if (event.kind === 'closed') setPoppedOut(false)
+      else if (event.kind === 'closed') { publishedUndo.current = null; setPoppedOut(false) }
     })
   }, [editor])
   useEffect(() => {
@@ -1622,7 +1645,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!host || !poppedOut) return
     const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
     return () => clearTimeout(timer)
-  }, [poppedOut, rows, input, busy, locale, page?.name, editor.state.selection.length, snapshot.version, taskPlan, designChanges])
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor, editor.sessionGeneration, editor.state.selection.length, snapshot.version, taskPlan, designChanges])
 
   const popOutAssistant = async () => {
     const host = assistantWindowHost()

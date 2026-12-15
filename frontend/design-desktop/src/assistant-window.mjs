@@ -79,7 +79,7 @@ function messageSnapshot(input) {
 }
 
 function snapshot(input) {
-  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'plan', 'changeCount', 'canUndo'])
+  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'plan', 'changeCount', 'canUndo', 'undoToken'])
   if (!['zh-CN', 'en'].includes(input.locale)) throw new Error('Invalid assistant locale')
   if (typeof input.title !== 'string' || input.title.length > 200) throw new Error('Invalid assistant title')
   if (typeof input.context !== 'string' || input.context.length > MAX_CONTEXT) throw new Error('Invalid assistant context')
@@ -98,6 +98,12 @@ function snapshot(input) {
   if (input.canUndo !== undefined) {
     if (typeof input.canUndo !== 'boolean') throw new Error('Invalid assistant undo state')
     next.canUndo = input.canUndo
+  }
+  if (input.undoToken !== undefined) {
+    if (!input.canUndo || typeof input.undoToken !== 'string' || !/^[a-f0-9-]{36}$/i.test(input.undoToken)) {
+      throw new Error('Invalid assistant undo token')
+    }
+    next.undoToken = input.undoToken
   }
   return next
 }
@@ -167,13 +173,24 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
   })
   ipcMain.handle('design-assistant:event', (event, value) => {
     const state = child(event)
+    if (value?.kind === 'undo') {
+      record(value, ['kind', 'undoToken'])
+      const { undoToken } = state.snapshot
+      if (!state.snapshot.canUndo || !undoToken || undoToken !== value.undoToken) throw new Error('Stale assistant undo')
+      const win = owner()
+      if (!win || state.parent !== win) throw new Error('Stale assistant owner')
+      delete state.snapshot.undoToken
+      state.snapshot.canUndo = false
+      win.webContents.send('design-desktop:assistant-event', { kind: 'undo', undoToken })
+      return { status: 'ok' }
+    }
     record(value, ['kind', 'text'])
     if (value.kind === 'close') {
       record(value, ['kind'])
       close()
       return { status: 'ok' }
     }
-    if (value.kind === 'undo' || value.kind === 'plan-dismiss') {
+    if (value.kind === 'plan-dismiss') {
       record(value, ['kind'])
       const win = owner()
       if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event', { kind: value.kind })

@@ -43,7 +43,7 @@ const richSnapshot = (locale: 'zh-CN' | 'en' = 'zh-CN'): AssistantWindowSnapshot
     ],
   },
   changeCount: 2,
-  canUndo: true,
+  canUndo: true, undoToken: 'ab57ce6e-7293-4633-80d6-65303edc452e',
 })
 
 async function mount(snapshot: AssistantWindowSnapshot, events: AssistantWindowEvent[]) {
@@ -102,7 +102,7 @@ test('3069 detached replies use Markdown, reasoning, the tool timeline and the t
   expect(undo.textContent).toContain('撤销上一步画布修改')
   expect(undo.textContent).toContain('2 处变更')
   await act(async () => { undo.click() })
-  expect(events).toContainEqual({ kind: 'undo' })
+  expect(events).toContainEqual({ kind: 'undo', undoToken: 'ab57ce6e-7293-4633-80d6-65303edc452e' })
 
   const dismiss = element.querySelector<HTMLButtonElement>('.nomi-task-plan button[aria-label="隐藏任务清单"]')
   await act(async () => { dismiss!.click() })

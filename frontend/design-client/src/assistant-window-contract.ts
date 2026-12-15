@@ -54,12 +54,14 @@ export type AssistantWindowSnapshot = {
   changeCount?: number
   /** Whether the editor still has a canvas edit to undo. */
   canUndo?: boolean
+  /** Single-use correlation with the exact canvas state displayed by the child. */
+  undoToken?: string
 }
 
 export type AssistantWindowEvent =
   | { kind: 'prompt'; text: string }
   | { kind: 'draft'; text: string }
-  | { kind: 'undo' }
+  | { kind: 'undo'; undoToken: string }
   | { kind: 'plan-dismiss' }
   | { kind: 'close' }
   | { kind: 'closed' }

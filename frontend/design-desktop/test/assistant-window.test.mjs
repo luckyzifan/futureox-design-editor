@@ -117,12 +117,17 @@ test('rich assistant payloads fail closed on unbounded or unknown fields', async
   await assert.rejects(host.open({ ...state, canUndo: 'yes' }), /undo state/)
 })
 
-test('undo and plan-dismiss events are relayed without payloads', async () => {
+test('detached undo must match the current snapshot and cannot be replayed', async () => {
   const { host, state, received, handlers, sender } = fixture()
   await host.open(state)
   const event = handlers.get('design-assistant:event')
-  event(sender(), { kind: 'undo' })
-  assert.deepEqual(received.at(-1), { kind: 'undo' })
+  const undoToken = 'ab57ce6e-7293-4633-80d6-65303edc452e'
+  assert.throws(() => event(sender(), { kind: 'undo' }), /Stale assistant undo/)
+  host.update({ ...state, canUndo: true, undoToken })
+  assert.throws(() => event(sender(), { kind: 'undo', undoToken: 'old' }), /Stale assistant undo/)
+  event(sender(), { kind: 'undo', undoToken })
+  assert.deepEqual(received.at(-1), { kind: 'undo', undoToken })
+  assert.throws(() => event(sender(), { kind: 'undo', undoToken }), /Stale assistant undo/)
   event(sender(), { kind: 'plan-dismiss' })
   assert.deepEqual(received.at(-1), { kind: 'plan-dismiss' })
   assert.throws(() => event(sender(), { kind: 'undo', text: 'extra' }), /Invalid desktop request/)

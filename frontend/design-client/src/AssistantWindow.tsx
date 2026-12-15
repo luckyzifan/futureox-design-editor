@@ -106,15 +106,15 @@ export function AssistantWindow() {
             reasoning={message.reasoning}
             tools={message.tools?.map(assistantToolRecord)}
             locale={locale}
-            onUndo={() => void act({ kind: 'undo' })}
+            onUndo={() => { if (snapshot.canUndo && snapshot.undoToken) void act({ kind: 'undo', undoToken: snapshot.undoToken }) }}
           />
         </article>
       ))}
       {snapshot.busy && <p className="assistant-working" role="status">{en ? 'Assistant is working…' : '助手正在处理…'}</p>}
     </div>
     {(snapshot.plan || snapshot.canUndo) && <div className="assistant-canvas-state">
-      {snapshot.canUndo && <div className="assistant-canvas-actions">
-        <button type="button" onClick={() => void act({ kind: 'undo' })}>
+      {snapshot.canUndo && snapshot.undoToken && <div className="assistant-canvas-actions">
+        <button type="button" onClick={() => { if (snapshot.canUndo && snapshot.undoToken) void act({ kind: 'undo', undoToken: snapshot.undoToken }) }}>
           {en
             ? `Undo the last canvas edit${snapshot.changeCount ? ` (${snapshot.changeCount} changes)` : ''}`
             : `撤销上一步画布修改${snapshot.changeCount ? `（${snapshot.changeCount} 处变更）` : ''}`}
