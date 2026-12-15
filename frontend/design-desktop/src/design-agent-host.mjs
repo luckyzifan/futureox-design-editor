@@ -449,8 +449,19 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     await writeFileAtomic(file, JSON.stringify({ providers: saved.providers, active: saved.active }), { mode: 0o600 })
   }
 
+  function hasNonEmptySecret(provider) {
+    if (!provider || typeof provider !== 'object') return false
+    if (typeof provider.secret === 'string' && provider.secret.trim().length > 0) return true
+    return Array.isArray(provider.secrets) && provider.secrets.some(s => typeof s === 'string' && s.trim().length > 0)
+  }
+
   async function replay(saved) {
-    for (const provider of saved.providers) await postDirect('/v1/providers', provider)
+    for (const provider of saved.providers) {
+      const body = provider && typeof provider === 'object' && !hasNonEmptySecret(provider) && provider.kind !== 'ccswitch'
+        ? { ...provider, clear_secret: true }
+        : provider
+      await postDirect('/v1/providers', body)
+    }
     if (!saved.active) return
     const row = saved.providers.find(item => item?.id === saved.active)
     const body = { id: saved.active }
@@ -481,16 +492,27 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         try {
           const file = store()
           const saved = file ? await readSaved(file) : null
+          const explicitClear = Boolean(value && typeof value === 'object' && value.clear_secret === true)
           const requestBody = value && typeof value === 'object' ? { ...value } : value
-          if (requestBody && typeof requestBody === 'object') delete requestBody.clear_secret
+          if (requestBody && typeof requestBody === 'object') {
+            if (explicitClear) {
+              requestBody.clear_secret = true
+              requestBody.secret = ''
+              delete requestBody.secrets
+            } else {
+              delete requestBody.clear_secret
+            }
+          }
           await request('POST', '/v1/providers', requestBody)
           if (file) {
             const existing = saved.providers.find(item => item?.id === value?.id)
             const persisted = value && typeof value === 'object' ? { ...value } : value
             if (persisted && typeof persisted === 'object') {
-              const explicitClear = persisted.clear_secret === true
               delete persisted.clear_secret
-              if (existing && persisted.kind !== 'local' && !explicitClear) {
+              if (explicitClear) {
+                persisted.secret = ''
+                delete persisted.secrets
+              } else if (existing && persisted.kind !== 'local') {
                 const incomingSecret = typeof persisted.secret === 'string' ? persisted.secret.trim() : ''
                 const incomingSecrets = Array.isArray(persisted.secrets)
                   ? persisted.secrets.filter(s => typeof s === 'string' && s.trim().length > 0)

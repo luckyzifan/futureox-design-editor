@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost } from '../src/design-agent-host.mjs'
 
 let portCursor = 28000 + (process.pid % 15000)
 const nextPort = () => portCursor++
+
+function filePath(relative) {
+  return fileURLToPath(new URL(relative, import.meta.url))
+}
+
+function builtAgent() {
+  const names = [
+    process.env.DESIGN_AGENT_BIN,
+    filePath('../dist/bin/futureox-design-agent'),
+    filePath('../../../design-studio/target/desktop-dev/futureox-design-agent'),
+    filePath('../../../design-studio/target/release/futureox-design-agent'),
+    filePath('../../../design-studio/target/debug/futureox-design-agent'),
+  ].filter(Boolean)
+  return names.find(candidate => existsSync(candidate))
+}
 
 async function createMockAgentBinary(dir) {
   const file = path.join(dir, 'mock-design-agent.mjs')
@@ -76,19 +93,26 @@ const server = createServer((req, res) => {
       return
     }
     if (req.method === 'POST' && req.url === '/v1/providers') {
+      const clearSecret = body.clear_secret === true
       const next = { ...body }
+      delete next.clear_secret
       const existing = providers.get(next.id)
-      const incomingSecret = typeof next.secret === 'string' ? next.secret.trim() : ''
-      const incomingSecrets = Array.isArray(next.secrets) ? next.secrets.filter(s => typeof s === 'string' && s.trim()) : []
-      const omittingSecret = !incomingSecret && incomingSecrets.length === 0
-      if (existing && omittingSecret && secretCount(existing) > 0 && next.kind !== 'local') {
-        if (originOf(existing.base_url) !== originOf(next.base_url)) {
-          res.writeHead(400, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ error: '修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。' }))
-          return
+      if (clearSecret) {
+        next.secret = ''
+        next.secrets = []
+      } else {
+        const incomingSecret = typeof next.secret === 'string' ? next.secret.trim() : ''
+        const incomingSecrets = Array.isArray(next.secrets) ? next.secrets.filter(s => typeof s === 'string' && s.trim()) : []
+        const omittingSecret = !incomingSecret && incomingSecrets.length === 0
+        if (existing && omittingSecret && secretCount(existing) > 0 && next.kind !== 'local') {
+          if (originOf(existing.base_url) !== originOf(next.base_url)) {
+            res.writeHead(400, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ error: '修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。' }))
+            return
+          }
+          next.secret = existing.secret
+          next.secrets = existing.secrets
         }
-        next.secret = existing.secret
-        next.secrets = existing.secrets
       }
       providers.set(next.id, next)
       if (!activeId) activeId = next.id
@@ -129,10 +153,10 @@ process.stdin.on('end', () => process.exit(0))
   return file
 }
 
-test('issue #3171: editing an existing provider with empty secret preserves persisted secret and key pool across host restart', { timeout: 20_000 }, async () => {
+test('issue #3171: editing an existing provider with empty secret preserves persisted secret and key pool across host restart', { timeout: 30_000 }, async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-secret-3171-'))
   const storePath = path.join(dir, 'design-agent-providers.json')
-  const bin = process.env.DESIGN_AGENT_BIN || await createMockAgentBinary(dir)
+  const bin = builtAgent() || await createMockAgentBinary(dir)
   const host1 = createDesignAgentHost({ bin, port: nextPort(), storePath, env: process.env })
 
   try {
@@ -229,7 +253,7 @@ test('issue #3171: editing an existing provider with empty secret preserves pers
     assert.equal(pool?.key_count, 2)
     assert.equal(pool?.model, 'pool-v2')
 
-    // 6. Explicit clear_secret: true does clear the persisted secret on disk.
+    // 6. Explicit clear_secret: true clears both the live running provider AND the persisted store on disk!
     const cleared = await host2.upsert({
       id: 'api-demo',
       name: 'Demo API',
@@ -241,11 +265,53 @@ test('issue #3171: editing an existing provider with empty secret preserves pers
       wire: 'openai_chat',
     })
     assert.equal(cleared.status, 'ok')
-    const afterClear = JSON.parse(await readFile(storePath, 'utf8'))
-    assert.equal(afterClear.providers.find(p => p.id === 'api-demo')?.secret, '')
-    assert.equal('clear_secret' in afterClear.providers.find(p => p.id === 'api-demo'), false)
+    const clearedPool = await host2.upsert({
+      id: 'api-pool',
+      name: 'Pool API',
+      kind: 'api',
+      base_url: 'https://pool.demo.test/v1',
+      model: 'pool-v2',
+      secret: '',
+      clear_secret: true,
+      wire: 'openai_chat',
+    })
+    assert.equal(clearedPool.status, 'ok')
+
+    const afterClearDisk = JSON.parse(await readFile(storePath, 'utf8'))
+    const demoDisk = afterClearDisk.providers.find(p => p.id === 'api-demo')
+    const poolDisk = afterClearDisk.providers.find(p => p.id === 'api-pool')
+    assert.equal(demoDisk?.secret, '')
+    assert.equal('clear_secret' in demoDisk, false)
+    assert.equal(poolDisk?.secret, '')
+    assert.equal('secrets' in poolDisk, false)
+    assert.equal('clear_secret' in poolDisk, false)
+
+    // Immediately query the SAME running process without restart -> must reflect has_secret=false, key_count=0!
+    const liveAfterClear = await host2.status()
+    assert.equal(liveAfterClear.status, 'ok')
+    const liveDemo = liveAfterClear.providers.find(p => p.id === 'api-demo')
+    const livePool = liveAfterClear.providers.find(p => p.id === 'api-pool')
+    assert.equal(liveDemo?.has_secret, false)
+    assert.equal(liveDemo?.key_count, 0)
+    assert.equal(livePool?.has_secret, false)
+    assert.equal(livePool?.key_count, 0)
   } finally {
     host2.dispose()
+  }
+
+  // 7. Restart a fresh host reading the same storePath -> cleared secrets must remain cleared!
+  const host3 = createDesignAgentHost({ bin, port: nextPort(), storePath, env: process.env })
+  try {
+    const postRestart = await host3.status()
+    assert.equal(postRestart.status, 'ok')
+    const demo3 = postRestart.providers.find(p => p.id === 'api-demo')
+    const pool3 = postRestart.providers.find(p => p.id === 'api-pool')
+    assert.equal(demo3?.has_secret, false)
+    assert.equal(demo3?.key_count, 0)
+    assert.equal(pool3?.has_secret, false)
+    assert.equal(pool3?.key_count, 0)
+  } finally {
+    host3.dispose()
     await rm(dir, { recursive: true, force: true })
   }
 })

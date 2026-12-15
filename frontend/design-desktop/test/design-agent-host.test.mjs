@@ -495,3 +495,68 @@ test('two agent instances do not adopt the health of the instance already holdin
     assert.equal((await first.status()).status, 'ok')
   } finally { second.dispose(); first.dispose() }
 })
+
+test('real Rust agent clears provider secrets immediately in the live process and across restart', { timeout: 60_000 }, async () => {
+  const bin = builtAgent()
+  assert.ok(bin, 'futureox-design-agent is not installed. Build the desktop app or cargo build -p futureox-design-agent.')
+  const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-clear-secret-'))
+  const storePath = path.join(dir, 'providers.json')
+  const host1 = createDesignAgentHost({ bin, port: nextPort(), storePath, env: agentEnv() })
+  try {
+    const saved = await host1.upsert({
+      id: 'clear-demo',
+      name: 'Clear Demo',
+      kind: 'api',
+      base_url: 'https://clear.example.test/v1',
+      model: 'clear-v1',
+      secret: 'sk-clear-demo-secret-9999',
+      wire: 'openai_chat',
+    })
+    assert.equal(saved.status, 'ok')
+
+    const beforeClear = await host1.status()
+    assert.equal(beforeClear.status, 'ok')
+    const rowBefore = beforeClear.providers.find(item => item.id === 'clear-demo')
+    assert.equal(rowBefore?.has_secret, true)
+    assert.equal(rowBefore?.key_count, 1)
+
+    const cleared = await host1.upsert({
+      id: 'clear-demo',
+      name: 'Clear Demo',
+      kind: 'api',
+      base_url: 'https://clear.example.test/v1',
+      model: 'clear-v1',
+      secret: '',
+      clear_secret: true,
+      wire: 'openai_chat',
+    })
+    assert.equal(cleared.status, 'ok')
+
+    const disk = JSON.parse(await readFile(storePath, 'utf8'))
+    const diskRow = disk.providers.find(item => item.id === 'clear-demo')
+    assert.equal(diskRow?.secret, '')
+    assert.equal('clear_secret' in diskRow, false)
+
+    // Same running Rust process must immediately report has_secret=false, key_count=0 without restart.
+    const liveAfterClear = await host1.status()
+    assert.equal(liveAfterClear.status, 'ok')
+    const rowLive = liveAfterClear.providers.find(item => item.id === 'clear-demo')
+    assert.equal(rowLive?.has_secret, false)
+    assert.equal(rowLive?.key_count, 0)
+  } finally {
+    host1.dispose()
+  }
+
+  // Fresh Rust process after restart must also report has_secret=false, key_count=0.
+  const host2 = createDesignAgentHost({ bin, port: nextPort(), storePath, env: agentEnv() })
+  try {
+    const restarted = await host2.status()
+    assert.equal(restarted.status, 'ok')
+    const rowRestarted = restarted.providers.find(item => item.id === 'clear-demo')
+    assert.equal(rowRestarted?.has_secret, false)
+    assert.equal(rowRestarted?.key_count, 0)
+  } finally {
+    host2.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
