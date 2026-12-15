@@ -58,11 +58,14 @@ async function mount() {
   return editor
 }
 
-/** Add an effect through the real Figma "add effect" select. */
+/** Add an effect through the real Figma "add effect" menu (#2984). */
 async function addEffect(kind: string) {
-  const select = document.querySelector<HTMLSelectElement>('select.figma-effects-add-select')!
-  expect(select).toBeTruthy()
-  await act(async () => { select.value = kind; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  expect(trigger).toBeTruthy()
+  await act(async () => { trigger.click() })
+  const item = document.querySelector<HTMLButtonElement>(`.figma-effects-menu [data-effect-kind="${kind}"]`)!
+  expect(item, `effect menu item ${kind}`).toBeTruthy()
+  await act(async () => { item.click() })
 }
 
 function effectRow(title: string) {

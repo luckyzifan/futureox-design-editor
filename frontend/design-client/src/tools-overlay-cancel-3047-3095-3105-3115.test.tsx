@@ -909,8 +909,9 @@ describe('#3047 ExportFramesPdfDialog & PrintDialog cancellable while busy', () 
       expect(printBtn.disabled).toBe(true)
       expect(cancelBtn.disabled).toBe(false)
       expect(closeBtn.disabled).toBe(false)
-      expect(signals).toHaveLength(1)
-      expect(signals[0].aborted).toBe(false)
+      // Starting the print supersedes the automatic thumbnail preview.
+      expect(signals).toHaveLength(2)
+      expect(signals.map(signal => signal.aborted)).toEqual([true, false])
 
       await act(async () => {
         if (trigger === 'cancel-btn') cancelBtn.click()
@@ -925,7 +926,7 @@ describe('#3047 ExportFramesPdfDialog & PrintDialog cancellable while busy', () 
         await Promise.resolve()
       })
 
-      expect(signals[0].aborted).toBe(true)
+      expect(signals.map(signal => signal.aborted)).toEqual([true, true])
       expect(onClose).toHaveBeenCalledTimes(1)
     }
   })

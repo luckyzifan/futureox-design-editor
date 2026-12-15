@@ -311,11 +311,10 @@ describe('#2637 Inspector Figma drop shadow showShadowBehindNode wiring', () => 
     expect(editor.state.doc.nodes[box.id].effects[0].shadowKnockout).toBeUndefined()
 
     // Newly added Figma drop shadow defaults to showShadowBehindNode: false (Figma 126.13.5).
-    const addSelect = host.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!
-    act(() => {
-      addSelect.value = 'shadow'
-      addSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const addTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="添加效果"]')!
+    act(() => { addTrigger.click() })
+    const shadowItem = document.querySelector<HTMLButtonElement>('.figma-effects-menu [data-effect-kind="shadow"]')!
+    act(() => { shadowItem.click() })
     expect(editor.state.doc.nodes[box.id].effects[1].showShadowBehindNode).toBe(false)
   })
 })
