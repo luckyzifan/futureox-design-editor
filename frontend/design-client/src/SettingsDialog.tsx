@@ -296,11 +296,18 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Auto Link' : '自动链接'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-frame-order`}>{locale==='en' ? 'Frame Order' : '画框顺序'}</label>
-                <select id={`${id}-frame-order`} value={sketchFrameOrder} data-testid="sketch-frame-order"
-                  onChange={e=>interfacePreference.set({sketchFrameOrder:e.currentTarget.value==='rtl'?'rtl':'ltr'})}>
-                  <option value="ltr">{locale==='en'?'Left to Right':'从左往右'}</option>
-                  <option value="rtl">{locale==='en'?'Right to Left':'从右往左'}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-frame-order`}
+                  value={sketchFrameOrder}
+                  ariaLabel={locale==='en' ? 'Frame Order' : '画框顺序'}
+                  triggerTestId="sketch-frame-order"
+                  menuTestId="sketch-frame-order-menu"
+                  options={[
+                    { value: 'ltr', label: locale==='en'?'Left to Right':'从左往右' },
+                    { value: 'rtl', label: locale==='en'?'Right to Left':'从右往左' },
+                  ]}
+                  onChange={next => interfacePreference.set({ sketchFrameOrder: next === 'rtl' ? 'rtl' : 'ltr' })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Auto Link follows this order on each row, then continues on the row below.'
@@ -310,15 +317,21 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Pixel Fitting' : '像素对齐'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-distribution-policy`}>{locale==='en' ? 'When Distributing' : '分布时'}</label>
-                <select id={`${id}-distribution-policy`} value={layerPreferences.distributionPolicy}
-                  data-testid="sketch-distribution-policy"
-                  onChange={event => sketchLayerPreference.set({
-                    distributionPolicy: event.currentTarget.value as SketchDistributionPolicy,
-                  })}>
-                  <option value="ask">{locale==='en' ? 'Ask Every Time' : '每次询问'}</option>
-                  <option value="subpixels">{locale==='en' ? 'Place on Sub-pixels' : '置于亚像素上'}</option>
-                  <option value="pixels">{locale==='en' ? 'Distribute Unevenly' : '不均匀整像素分布'}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-distribution-policy`}
+                  value={layerPreferences.distributionPolicy}
+                  ariaLabel={locale==='en' ? 'When Distributing' : '分布时'}
+                  triggerTestId="sketch-distribution-policy"
+                  menuTestId="sketch-distribution-policy-menu"
+                  options={[
+                    { value: 'ask', label: locale==='en' ? 'Ask Every Time' : '每次询问' },
+                    { value: 'subpixels', label: locale==='en' ? 'Place on Sub-pixels' : '置于亚像素上' },
+                    { value: 'pixels', label: locale==='en' ? 'Distribute Unevenly' : '不均匀整像素分布' },
+                  ]}
+                  onChange={next => sketchLayerPreference.set({
+                    distributionPolicy: next as SketchDistributionPolicy,
+                  })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Applies when Snap to Pixel Grid is on and equal spacing does not land on whole pixels.'
@@ -328,15 +341,21 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Flatten Bitmaps' : '拼合位图'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-flatten-scale`}>{locale==='en' ? 'Flatten to' : '拼合倍率'}</label>
-                <select id={`${id}-flatten-scale`} value={String(layerPreferences.flattenBitmapScale)}
-                  data-testid="sketch-flatten-scale"
-                  onChange={event => sketchLayerPreference.set({
-                    flattenBitmapScale: Number(event.currentTarget.value) as SketchFlattenScale,
-                  })}>
-                  <option value="1">@1x</option>
-                  <option value="2">@2x</option>
-                  <option value="3">@3x</option>
-                </select>
+                <AppSelect
+                  id={`${id}-flatten-scale`}
+                  value={String(layerPreferences.flattenBitmapScale)}
+                  ariaLabel={locale==='en' ? 'Flatten to' : '拼合倍率'}
+                  triggerTestId="sketch-flatten-scale"
+                  menuTestId="sketch-flatten-scale-menu"
+                  options={[
+                    { value: '1', label: '@1x' },
+                    { value: '2', label: '@2x' },
+                    { value: '3', label: '@3x' },
+                  ]}
+                  onChange={next => sketchLayerPreference.set({
+                    flattenBitmapScale: Number(next) as SketchFlattenScale,
+                  })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Raster resolution used by Flatten Selection to Bitmap.'

@@ -18,6 +18,7 @@ import {
 } from './variable-editing'
 import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
 import { clearBindingOverride } from './components'
+import { AppSelect, type AppSelectOption } from './AppSelect'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -504,25 +505,37 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-local-modes">{Object.entries(system.collections).map(([cid, c]) => {
         const localModes = selection.map(id => effectiveNodeVariableModes(doc.nodes[id])?.[cid])
         const value = localModes.every(mode => mode === localModes[0]) ? localModes[0] === undefined ? 'inherit' : `mode:${localModes[0]}` : 'mixed'
-        return <label key={cid}>{c.name}<select aria-label={layerModeLabel(c.name, locale)} value={value} onChange={e => run('设置图层局部模式', d => {
-          for (const id of selection) setEffectiveNodeVariableMode(d, id, cid, e.target.value === 'inherit' ? undefined : e.target.value.slice(5))
-        })}><option value="inherit">{selection.some(id => {
-          const selected = doc.nodes[id]
-          return selected.instance && !selected.instanceOrigin && Object.hasOwn(selected.instance.overrides.$root || {}, 'variableModes')
-        }) ? tr('继承上级模式') : tr('继承上级或组件默认模式')}</option>{value === 'mixed' && <option value="mixed" disabled>{tr('多种模式')}</option>}{c.modes.map(mode => <option key={mode} value={`mode:${mode}`}>{mode}</option>)}</select></label>
+        const options: AppSelectOption[] = [{
+          value: 'inherit',
+          label: selection.some(id => {
+            const selected = doc.nodes[id]
+            return selected.instance && !selected.instanceOrigin && Object.hasOwn(selected.instance.overrides.$root || {}, 'variableModes')
+          }) ? tr('继承上级模式') : tr('继承上级或组件默认模式'),
+        }]
+        if (value === 'mixed') options.push({ value: 'mixed', label: tr('多种模式'), disabled: true })
+        options.push(...c.modes.map(mode => ({ value: `mode:${mode}`, label: mode })))
+        return <label key={cid}>{c.name}<AppSelect ariaLabel={layerModeLabel(c.name, locale)} value={value} options={options} onChange={next => run('设置图层局部模式', d => {
+          for (const id of selection) setEffectiveNodeVariableMode(d, id, cid, next === 'inherit' ? undefined : next.slice(5))
+        })} /></label>
       })}</div>
-      <div className="variables-binding-controls"><select aria-label={tr('绑定属性')} value={property} onChange={e => navigate(() => setProperty(e.target.value))}>
-        {[
+      <div className="variables-binding-controls"><AppSelect ariaLabel={tr('绑定属性')} value={property} minMenuWidth={150}
+        options={[
           ['fills.0.color', '填充颜色'], ['strokes.0.paint.color', '描边颜色'], ['fills.0.opacity', '填充透明度'], ['width', '宽度'], ['height', '高度'], ['opacity', '图层透明度'],
           ['visible', '图层可见性'], ['text', '文字内容'], ['fontSize', '字号'], ['layout.gap', '自动布局间距'], ['textStyle.weight', '字重'],
-        ].map(([path, label]) => <option key={path} value={path}>{tr(label)}</option>)}
-      </select><input aria-label={tr('搜索绑定变量')} placeholder={tr('搜索绑定变量')} value={bindingQuery} onChange={e => setBindingQuery(e.target.value)} /><select aria-label={tr('绑定变量')} value={binding} onChange={e => {
-        if (!commitPendingEdits(editor)) return
-        const before = editor.state.doc
-        editor.updateProperties(selection, n => { n.bindings = { ...n.bindings }; if (e.target.value) n.bindings[property] = e.target.value; else delete n.bindings[property] }, '绑定变量')
-        if (e.target.value) editor.change('绑定变量', draft => { for (const id of selection) clearBindingOverride(draft, id, property) })
-        setError(editor.state.doc === before && editor.state.message !== '绑定变量' ? editor.state.message : '')
-      }}><option value="">{tr('未绑定')}</option>{binding === '__mixed__' && <option value="__mixed__" disabled>{tr('多种绑定')}</option>}{bindingOptions.map(([id, v]) => <option key={id} value={id}>{system.collections[v.collection]?.name} / {v.name}</option>)}</select>{bindingMatches.length > 100 && <small>{tr('显示前 100 项，请搜索缩小范围')}</small>}</div>
+        ].map(([path, label]) => ({ value: path, label: tr(label) }))}
+        onChange={next => navigate(() => setProperty(next))} /><input aria-label={tr('搜索绑定变量')} placeholder={tr('搜索绑定变量')} value={bindingQuery} onChange={e => setBindingQuery(e.target.value)} /><AppSelect ariaLabel={tr('绑定变量')} value={binding} minMenuWidth={200}
+        options={[
+          { value: '', label: tr('未绑定') },
+          ...(binding === '__mixed__' ? [{ value: '__mixed__', label: tr('多种绑定'), disabled: true }] : []),
+          ...bindingOptions.map(([id, v]) => ({ value: id, label: `${system.collections[v.collection]?.name} / ${v.name}` })),
+        ]}
+        onChange={next => {
+          if (!commitPendingEdits(editor)) return
+          const before = editor.state.doc
+          editor.updateProperties(selection, n => { n.bindings = { ...n.bindings }; if (next) n.bindings[property] = next; else delete n.bindings[property] }, '绑定变量')
+          if (next) editor.change('绑定变量', draft => { for (const id of selection) clearBindingOverride(draft, id, property) })
+          setError(editor.state.doc === before && editor.state.message !== '绑定变量' ? editor.state.message : '')
+        }} />{bindingMatches.length > 100 && <small>{tr('显示前 100 项，请搜索缩小范围')}</small>}</div>
     </section>}
   </div>
 }

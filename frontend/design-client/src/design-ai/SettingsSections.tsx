@@ -443,7 +443,7 @@ export function RoutingPrivacySection({
       <div className="nomi-sec-header">
         <div>
           <h3>{tr("路由、上下文与外发隐私")}</h3>
-          <p className="nomi-sec-desc">{tr("跨供应商自动故障转移、流式上下文自动压缩，以及本地优先的外发敏感信息脱敏与回程还原。")}</p>
+          <p className="nomi-sec-desc nomi-sec-desc-terms">{tr("跨供应商自动故障转移、流式上下文自动压缩，以及本地优先的外发敏感信息脱敏与回程还原。")}</p>
         </div>
         <button type="button" className="primary nomi-btn-primary" disabled={saving} onClick={() => void handleSave()}>
           {saving ? tr('保存中…') : tr('保存路由与隐私')}

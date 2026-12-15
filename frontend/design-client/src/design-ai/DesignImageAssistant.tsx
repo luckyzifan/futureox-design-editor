@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
 import {
   captureDesignAiOwner,
@@ -302,36 +303,36 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       <small>{tr('密钥仅保留在本次桌面会话。提示词和选中的原图会发送给火山方舟。')}</small>
     </details>}
     <div className="design-ai-options">
-      <label>{tr('操作')}<select aria-label={tr('操作')} value={mode} onChange={event => {
-        const next = event.target.value as AssistantMode
-        setMode(next)
+      <label>{tr('操作')}<AppSelect ariaLabel={tr('操作')} value={mode} minMenuWidth={200} onChange={next => {
+        const value = next as AssistantMode
+        setMode(value)
         setUnsupported(null)
         setTrace(null)
         setExpanded(null)
-        if (next === 'expand' && selectedImage) setExpandAspect(expandAspectFor(selectedImage.node.width, selectedImage.node.height))
-      }} disabled={busy}>
-        <option value="generate">{tr('生成设计')}</option>
-        <option value="decompose">{tr('拆分选中原图')}</option>
-        <option value="edit">{tr('修改选中原图')}</option>
-        <option value="expand">{tr('按比例扩图（本机）')}</option>
-        <option value="vectorize">{tr('位图转可编辑矢量（本机）')}</option>
-        <option value="object-edit">{tr('对象点选局部重绘（暂不支持）')}</option>
-      </select></label>
-      {!localMode && <label>{tr('模型')}<select aria-label={tr('模型')} value={model} onChange={event => setModel(event.target.value as DesignAiModel)} disabled={busy}>
-        <option value="pro">Seedream 5.0 Pro</option><option value="flash">Seedream 5.0 Flash</option>
-      </select></label>}
-      {!localMode && mode !== 'decompose' && mode !== 'object-edit' && <label>{tr('分辨率')}<select aria-label={tr('分辨率')} value={size} onChange={event => setSize(event.target.value as typeof size)} disabled={busy}>
-        <option>1K</option><option>1.5K</option><option>2K</option>
-      </select></label>}
-      {(mode === 'generate' || mode === 'edit') && <label>{tr('生成张数')}<select aria-label={tr('生成张数')} value={String(count)} onChange={event => {
-        const next = Number(event.target.value) as DesignAiVariantCount
-        setCount(next)
-        if (next > 1) setSplit(false)
-      }} disabled={busy}>
-        <option value="1">{locale === 'en' ? '1 variant' : '1 张'}</option>
-        <option value="2">{locale === 'en' ? '2 variants' : '2 张'}</option>
-        <option value="4">{locale === 'en' ? '4 variants' : '4 张'}</option>
-      </select></label>}
+        if (value === 'expand' && selectedImage) setExpandAspect(expandAspectFor(selectedImage.node.width, selectedImage.node.height))
+      }} disabled={busy} options={[
+        { value: 'generate', label: tr('生成设计') },
+        { value: 'decompose', label: tr('拆分选中原图') },
+        { value: 'edit', label: tr('修改选中原图') },
+        { value: 'expand', label: tr('按比例扩图（本机）') },
+        { value: 'vectorize', label: tr('位图转可编辑矢量（本机）') },
+        { value: 'object-edit', label: tr('对象点选局部重绘（暂不支持）') },
+      ]} /></label>
+      {!localMode && <label>{tr('模型')}<AppSelect ariaLabel={tr('模型')} value={model} onChange={next => setModel(next as DesignAiModel)} disabled={busy} options={[
+        { value: 'pro', label: 'Seedream 5.0 Pro' }, { value: 'flash', label: 'Seedream 5.0 Flash' },
+      ]} /></label>}
+      {!localMode && mode !== 'decompose' && mode !== 'object-edit' && <label>{tr('分辨率')}<AppSelect ariaLabel={tr('分辨率')} value={size} onChange={next => setSize(next as typeof size)} disabled={busy} options={[
+        { value: '1K', label: '1K' }, { value: '1.5K', label: '1.5K' }, { value: '2K', label: '2K' },
+      ]} /></label>}
+      {(mode === 'generate' || mode === 'edit') && <label>{tr('生成张数')}<AppSelect ariaLabel={tr('生成张数')} value={String(count)} onChange={next => {
+        const value = Number(next) as DesignAiVariantCount
+        setCount(value)
+        if (value > 1) setSplit(false)
+      }} disabled={busy} options={[
+        { value: '1', label: locale === 'en' ? '1 variant' : '1 张' },
+        { value: '2', label: locale === 'en' ? '2 variants' : '2 张' },
+        { value: '4', label: locale === 'en' ? '4 variants' : '4 张' },
+      ]} /></label>}
     </div>
     {activeUnsupported && (
       <div
@@ -349,14 +350,14 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       : '先关闭面板，选中一个 PNG / JPEG / WebP 图片图层，再回来操作。')}</small>}
     {mode === 'expand' && selectedImage && expandPreview && (
       <div className="design-ai-local-op" data-local-op="expand">
-        <label>{tr('目标比例')}<select aria-label={tr('目标比例')} value={expandAspect} disabled={busy}
-          onChange={event => { setExpandAspect(event.target.value as ExpandAspect); setExpanded(null) }}>
-          <option value="1:1">1:1</option><option value="4:3">4:3</option><option value="16:9">16:9</option><option value="9:16">9:16</option>
-        </select></label>
-        <label>{tr('新增区域')}<select aria-label={tr('新增区域')} value={expandFill} disabled={busy}
-          onChange={event => { setExpandFill(event.target.value === 'transparent' ? 'transparent' : 'mirror'); setExpanded(null) }}>
-          <option value="mirror">{tr('镜像延伸原图内容')}</option><option value="transparent">{tr('透明画布')}</option>
-        </select></label>
+        <label>{tr('目标比例')}<AppSelect ariaLabel={tr('目标比例')} value={expandAspect} disabled={busy}
+          onChange={next => { setExpandAspect(next as ExpandAspect); setExpanded(null) }} options={[
+            { value: '1:1', label: '1:1' }, { value: '4:3', label: '4:3' }, { value: '16:9', label: '16:9' }, { value: '9:16', label: '9:16' },
+          ]} /></label>
+        <label>{tr('新增区域')}<AppSelect ariaLabel={tr('新增区域')} value={expandFill} disabled={busy}
+          onChange={next => { setExpandFill(next === 'transparent' ? 'transparent' : 'mirror'); setExpanded(null) }} options={[
+            { value: 'mirror', label: tr('镜像延伸原图内容') }, { value: 'transparent', label: tr('透明画布') },
+          ]} /></label>
         <small role="status">
           {tr(`当前 ${Math.round(selectedImage.node.width)}×${Math.round(selectedImage.node.height)} · 扩展后 ${Math.round(expandPreview.width)}×${Math.round(expandPreview.height)}`)}
         </small>
@@ -373,10 +374,10 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     )}
     {mode === 'vectorize' && selectedImage && (
       <div className="design-ai-local-op" data-local-op="vectorize">
-        <label>{tr('颜色映射')}<select aria-label={tr('颜色映射')} value={traceMode} disabled={busy}
-          onChange={event => { setTraceMode(event.target.value as VectorizeMode); setTrace(null) }}>
-          <option value="color">{tr('彩色')}</option><option value="grayscale">{tr('灰度')}</option><option value="mono">{tr('黑白')}</option>
-        </select></label>
+        <label>{tr('颜色映射')}<AppSelect ariaLabel={tr('颜色映射')} value={traceMode} disabled={busy}
+          onChange={next => { setTraceMode(next as VectorizeMode); setTrace(null) }} options={[
+            { value: 'color', label: tr('彩色') }, { value: 'grayscale', label: tr('灰度') }, { value: 'mono', label: tr('黑白') },
+          ]} /></label>
         <div className="design-ai-actions">
           <button type="button" className="primary" disabled={busy} onClick={() => void previewTrace()}>{tr('生成矢量预览')}</button>
           {trace && <button type="button" disabled={busy} onClick={() => void commitTrace()}>{tr('提交为矢量路径')}</button>}
