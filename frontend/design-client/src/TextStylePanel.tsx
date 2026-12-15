@@ -873,7 +873,7 @@ export function TextStylePanel({
               </div>
             ))}
           </div>
-          <label>{tr("OpenType 特性")}<input
+          <label className="text-style-text-field"><span className="text-style-field-label">{tr("OpenType 特性")}</span><input
               aria-label={tr("OpenType 特性")}
               type="text"
               placeholder="-liga,kern,ss01"
@@ -1007,7 +1007,7 @@ export function TextStylePanel({
             </button>
           </div>
           {hint(variationsHint)}
-          <label>{tr("后备字体")}<input
+          <label className="text-style-text-field"><span className="text-style-field-label">{tr("后备字体")}</span><input
               aria-label={tr("后备字体")}
               type="text"
               placeholder={tr("逗号分隔字体资源 id")}

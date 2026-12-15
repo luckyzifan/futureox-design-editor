@@ -238,7 +238,7 @@ export function ExportPresetsManager({
             </div>
             <small style={{ color: 'var(--workspace-muted, #6b7280)' }}>
               {preset.items
-                .map(item => `${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? 'prefix ' : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`)
+                .map(item => `${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`)
                 .join(' · ')}
             </small>
           </div>

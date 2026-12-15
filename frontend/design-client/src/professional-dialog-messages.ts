@@ -282,7 +282,10 @@ export function fillHeading(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `${name} · Fill 1` : `${name} · 填充 1`
 }
 export function saveStyleButton(kind: string, locale: InterfaceLocale) {
-  return locale === 'en' ? `Save ${kind} style` : `保存 ${kind} 样式`
+  if (locale === 'en') return `Save ${kind} style`
+  const labels: Record<string, string> = { paint: '填充', text: '文字', effect: '效果', grid: '网格' }
+  const label = labels[kind] ?? kind
+  return `保存${label}样式`
 }
 export function interactionsHeading(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Interactions for ${name}` : `${name} 的交互`

@@ -80,6 +80,30 @@ test('#2910 keyboard tab navigation also resets the list scroll', async () => {
   expect(tab('编辑与选区').getAttribute('aria-selected')).toBe('true')
 })
 
+test('#3253 the Figma panel uses the rendered toolbar top and follows viewport layout', async () => {
+  const shell = document.createElement('div')
+  shell.className = 'editor-shell'
+  shell.dataset.uiMode = 'figma'
+  const toolbar = document.createElement('div')
+  toolbar.className = 'figma-workspace-tools'
+  shell.append(toolbar)
+  document.body.append(shell)
+  const originalHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')!
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 940 })
+  const rect = (top: number) => ({ x: 0, y: top, top, left: 0, right: 100, bottom: top + 40, width: 100, height: 40, toJSON: () => ({}) }) as DOMRect
+  try {
+    toolbar.getBoundingClientRect = () => rect(850)
+    const panel = await open()
+    expect(panel.style.bottom).toBe('102px')
+    toolbar.getBoundingClientRect = () => rect(800)
+    window.dispatchEvent(new Event('resize'))
+    expect(panel.style.bottom).toBe('152px')
+  } finally {
+    Object.defineProperty(window, 'innerHeight', originalHeight)
+    shell.remove()
+  }
+})
+
 test('#2910 the panel clears the toolbar and only its list scrolls', () => {
   const parse = (file: string) => postcss.parse(readFileSync(new FileURL(file, import.meta.url), 'utf8'))
   const shared = parse('./styles.css'), modal = parse('./modal-system.css'), figma = parse('./figma-editor-workspace.css')

@@ -17,7 +17,7 @@ import { SketchEditDialog } from './SketchEditDialog'
 import { SketchInspectionDialog } from './SketchInspectionDialog'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { dispatchEditorCommand } from './editor-commands'
-import { translateProfessional } from './professional-dialog-messages'
+import { saveStyleButton, translateProfessional } from './professional-dialog-messages'
 import type { DesktopSession } from './desktop-session'
 import type { SketchSessionBridge } from './desktop'
 import type { SketchInspection } from './sketch-inspection'
@@ -283,4 +283,11 @@ test('design system and native sketch dialogs switch with the interface language
   await locale('zh-CN')
   expect(text()).toContain('独立 Sketch 编辑会话（有限支持）')
   expect(editor.state.doc).toBe(unchanged)
+})
+
+test('#3258 shared style save buttons localize internal style kinds', () => {
+  for (const [kind, label] of [['paint', '填充'], ['text', '文字'], ['effect', '效果'], ['grid', '网格']] as const) {
+    expect(saveStyleButton(kind, 'zh-CN')).toBe(`保存${label}样式`)
+    expect(saveStyleButton(kind, 'en')).toBe(`Save ${kind} style`)
+  }
 })

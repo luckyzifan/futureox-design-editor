@@ -178,6 +178,8 @@
   justify-content: flex-start;
   min-width: 0;
 }
+.text-style-panel .text-style-field-label { flex: 0 0 auto; white-space: nowrap; }
+.text-style-panel .text-style-text-field > input { min-width: 0; flex: 1 1 auto; }
 .text-style-panel select {
   max-width: 150px;
 }
