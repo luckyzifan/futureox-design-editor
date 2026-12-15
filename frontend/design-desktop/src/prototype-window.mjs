@@ -37,7 +37,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, getWindow, isSketch, root, preload, mime }) {
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, getWindow, isSketch, root, preload, mime, platform = process.platform }) {
   let active, partition
   function configureSession() {
     if (partition) return partition
@@ -152,6 +152,9 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     close()
     const child = new BrowserWindow({
       width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, autoHideMenuBar: true,
+      // #3208: Preview renders its own header bar and close button; avoid
+      // stacking a system native titlebar and OS window buttons on Linux.
+      ...(platform === 'linux' ? { frame: false } : {}),
       title: input.locale === 'en' ? 'Preview' : '预览', alwaysOnTop: input.floating,
       backgroundColor: '#eeeeef', webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,

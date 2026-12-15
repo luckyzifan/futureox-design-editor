@@ -92,3 +92,43 @@ test('Preview receives one current document and tears down without closing a new
   host.close()
   assert.equal(child.isDestroyed(), true)
 })
+
+test('#3208 Linux prototype preview window opens frameless (no OS native titlebar or buttons)', async () => {
+  const seenOptions = []
+  const parent = {
+    isDestroyed: () => false, show() {},
+    webContents: { mainFrame: { url: APP_URL }, send() {} },
+  }
+  const makeHost = (platform) => createPrototypeWindow({
+    platform,
+    session: { fromPartition: () => ({
+      setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+    }) },
+    ipcMain: { handle() {} },
+    shell: { async openExternal() {} },
+    BrowserWindow: class extends EventEmitter {
+      constructor(opts) {
+        super()
+        seenOptions.push({ platform, opts })
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: {}, send() {}, setIgnoreMenuShortcuts() {}, setWindowOpenHandler() {},
+        })
+      }
+      destroyed = false
+      isDestroyed() { return this.destroyed }
+      isMinimized() { return false }
+      loadURL() {}
+      show() {}
+      destroy() { this.destroyed = true; this.emit('closed') }
+    },
+    getWindow: () => parent, isSketch: () => true,
+  })
+  const input = { owner: randomUUID(), revision: 1, page: 'p', start: 'a', selection: 'a',
+    follow: true, floating: false, locale: 'zh-CN', snapshot: '{}' }
+  const linuxHost = makeHost('linux')
+  await linuxHost.open(input)
+  linuxHost.close()
+  assert.equal(seenOptions[0].opts.frame, false)
+  assert.equal(seenOptions[0].opts.autoHideMenuBar, true)
+})

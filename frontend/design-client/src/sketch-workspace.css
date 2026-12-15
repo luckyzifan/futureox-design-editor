@@ -271,6 +271,17 @@
   .inspector .text-paragraph-fields.field-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  /* #3207: Give Sketch line-height and letter-spacing metrics full inspector
+     width and keep compact padding on the px/% unit select so `px` is never
+     squeezed down to `p` by the native dropdown arrow on Linux. */
+  .inspector .field-grid.figma-type-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .properties-content .inspector .letter-spacing-field-group > select {
+    flex: 0 0 auto;
+    min-width: 48px;
+    padding: 0 18px 0 6px;
+  }
   /* The border weight capsule shares its row with the position select. Keep the
      full 粗细 label and let the editable value take the remaining width. */
   .inspector .sketch-border-main .number-field { gap: 4px; }
