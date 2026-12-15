@@ -34,16 +34,19 @@ export class TemporaryAssetStore {
     this.bytes = 0
   }
 
-  publish({ bytes, mimeType, filename }) {
+  publish({ bytes, mimeType, filename, protectedIds } = {}) {
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error('Asset bytes are empty'), { code: 'artifact_unavailable' })
     if (bytes.length > this.maxBytes) throw Object.assign(new Error('Asset exceeds the export byte budget'), { code: 'artifact_unavailable' })
     this.prune()
-    while (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes) {
-      const oldest = this.entries.keys().next().value
-      if (oldest === undefined) break
-      this.delete(oldest)
+    const isProtected = id => protectedIds instanceof Set && protectedIds.has(id)
+    for (const id of [...this.entries.keys()]) {
+      if (this.entries.size < this.maxEntries && this.bytes + bytes.length <= this.maxBytes) break
+      if (isProtected(id)) continue
+      this.delete(id)
     }
-    if (this.bytes + bytes.length > this.maxBytes) throw Object.assign(new Error('Asset store is full'), { code: 'artifact_unavailable' })
+    if (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes) {
+      throw Object.assign(new Error('Asset store is full'), { code: 'artifact_unavailable' })
+    }
     const id = randomBytes(TOKEN_BYTES).toString('base64url')
     const expiresAt = Date.now() + this.ttlMs
     this.entries.set(id, { bytes, mimeType, filename, expiresAt })

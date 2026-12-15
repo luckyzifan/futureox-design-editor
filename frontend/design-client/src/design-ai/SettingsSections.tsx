@@ -1010,7 +1010,7 @@ export function McpExtensionsSection({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <span className="agent-saved-summary">
                         <span className={`nomi-dot ${srv.connected ? 'is-ok' : srv.error ? 'is-err' : 'is-idle'}`} />
-                        {srv.name} · <code>{srv.transport}</code> · {srv.connected ? (en ? `Connected (${srv.tools.length} tools)` : `已连接 (${srv.tools.length} 工具)`) : srv.error || tr('未连接')}
+                        {srv.name} · <code>{srv.transport}</code> · {srv.connected ? (en ? `Connected (${srv.tools.length} tools)` : `已连接 (${srv.tools.length} 工具)`) : srv.status === 'connecting' ? (en ? 'Connecting…' : '正在连接…') : srv.error || tr('未连接')}
                       </span>
                       <span className="agent-saved-actions">
                         <select
@@ -1074,7 +1074,15 @@ export function McpExtensionsSection({
                 </select>
               </label>
               {transport === 'http' ? (
-                <label className="is-wide">HTTP MCP URL<input placeholder="http://127.0.0.1:3845/mcp" value={mcpUrl} onChange={e => setMcpUrl(e.target.value)} /></label>
+                <label className="is-wide">
+                  HTTP MCP URL
+                  <input placeholder="http://127.0.0.1:3845/mcp" value={mcpUrl} onChange={e => setMcpUrl(e.target.value)} />
+                  <span className="nomi-muted-small">
+                    {en
+                      ? 'Allows public HTTP(S) or explicit local loopback (127.0.0.1 / localhost / [::1]); private LAN and metadata addresses remain blocked.'
+                      : '允许公网 HTTP(S) 或显式本机回环地址（127.0.0.1 / localhost / [::1]）；内网段与元数据地址仍会被 SSRF 拦截。'}
+                  </span>
+                </label>
               ) : (
                 <>
                   <label>{en ? 'Command' : '启动命令 (command)'}<input placeholder={en ? 'e.g. npx or node' : '如 npx 或 node'} value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} /></label>
