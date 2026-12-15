@@ -3739,6 +3739,93 @@ fn sketch_pattern_scale_changes_pixels_and_edited_period_round_trips() {
 }
 
 #[test]
+fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
+    // Native Sketch rasterizes a tiled image into a whole-pixel pattern cell:
+    // ceil(16 * 0.25) x ceil(9 * 0.25) = 4x3, anchored at the fill origin.
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 16, 9);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let row: Vec<u8> = (0..16)
+            .flat_map(|x| if x % 2 == 0 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] })
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&row.repeat(9))
+            .unwrap();
+    }
+    let encoded = gap_test_files(
+        json!([{
+            "_class":"rectangle", "do_objectID":"pattern", "frame":{"x":0,"y":0,"width":32,"height":24},
+            "style":{"fills":[{"isEnabled":true,"fillType":4,"image":{"_ref":"checker"},
+                "patternFillType":0,"patternTileScale":0.25}]}
+        }]),
+        json!({}),
+    );
+    let mut files = read_zip(&encoded).unwrap();
+    files.insert("images/checker".into(), png);
+    let doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap())
+        .unwrap()
+        .document;
+    let node = &doc.nodes["pattern"];
+    assert_eq!(node.fills[0].tile.as_ref().unwrap().size, [4., 3.]);
+    assert!(
+        !import_lossy_of(node)
+            .iter()
+            .any(|n| n.contains("pattern-tile-scale"))
+    );
+    let exported = export_sketch(&doc).unwrap();
+    let page = first_exported_page(&read_zip(&exported).unwrap());
+    assert_eq!(
+        page["layers"][0]["style"]["fills"][0]["patternTileScale"],
+        0.25
+    );
+    let reopened = import_sketch_report(&exported).unwrap().document;
+    assert_eq!(
+        reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
+        [4., 3.]
+    );
+
+    // Asset replacement must not resurrect the old 0.25 scale.
+    let mut larger = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut larger, 32, 18);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[255; 32 * 18 * 4]).unwrap();
+    }
+    let mut replaced = doc.clone();
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(larger);
+    replaced.nodes.get_mut("pattern").unwrap().fills[0].image =
+        Some(format!("data:image/png;base64,{data}").into());
+    let exported = export_sketch(&replaced).unwrap();
+    let reopened = import_sketch_report(&exported).unwrap().document;
+    assert_eq!(reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size, [4., 3.]);
+
+    // An edited cell keeps the derived scale instead of replaying a stale one.
+    let mut edited = doc.clone();
+    edited.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .size = [8., 5.];
+    let exported = export_sketch(&edited).unwrap();
+    let page = first_exported_page(&read_zip(&exported).unwrap());
+    let scale = page["layers"][0]["style"]["fills"][0]["patternTileScale"]
+        .as_f64()
+        .unwrap();
+    assert!(scale > 0.44 && scale < 0.5, "derived ceil scale {scale}");
+    let reopened = import_sketch_report(&exported).unwrap().document;
+    assert_eq!(
+        reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
+        [8., 5.]
+    );
+}
+
+#[test]
 fn old_fd_noise_receipts_do_not_duplicate_or_resurrect_supported_paints() {
     let raw = json!({"_class":"fill","isEnabled":true,"fillType":0,"noiseIndex":3,"noiseIntensity":0.5,
         "color":{"red":0.2,"green":0.4,"blue":0.7,"alpha":0.5}});
