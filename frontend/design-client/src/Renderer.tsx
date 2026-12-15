@@ -384,7 +384,11 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
     )
   }
   const hasIndividualStroke = (s: Stroke) => !!individualStrokeWeights(n, s)
-  const outlineStroke = (s: Stroke) => s !== rectBorder && (hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
+  // Hidden strokes paint nothing. A brush's hidden helper stroke carries the
+  // width profile of its open guide path, not of the generated closed brush
+  // outline, so expanding it would validate the guide profile against the
+  // wrong closed contour (#3306).
+  const outlineStroke = (s: Stroke) => s.visible && s !== rectBorder && (hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null
   const radius = nativeRect ? Math.min(n.radii[0], n.width/2, n.height/2) : 0
   const shape = (props: React.SVGAttributes<SVGElement>, key: string) =>

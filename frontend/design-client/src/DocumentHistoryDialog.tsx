@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { confirmRestoreBody, diffHeading, historyStorageIntro, historyVersionLine, previewPageLabel, readOnlyPreviewTitle, revisionActionLabel, translateChangeKind, translateDiffField, translateGeneratedDiffValue, useProfessionalDialogText } from './professional-dialog-messages'
+import { confirmRestoreBody, diffHeading, formatLocalTimestamp, historyStorageIntro, historyVersionLine, previewPageLabel, readOnlyPreviewTitle, revisionActionLabel, translateChangeKind, translateDiffField, translateGeneratedDiffValue, useProfessionalDialogText } from './professional-dialog-messages'
 import type { DesignDocument } from './model'
 import type { DesktopSession } from './desktop-session'
 import { createDocumentHistory, type HistoryEntry } from './document-history'
@@ -405,7 +405,7 @@ export function DocumentHistoryDialog({
                         {historyVersionLine(
                           entry.revision,
                           entry.milestoneTitle || entry.summary,
-                          new Date(entry.createdAt).toLocaleString(),
+                          formatLocalTimestamp(entry.createdAt, locale),
                           locale,
                         )}
                       </span>

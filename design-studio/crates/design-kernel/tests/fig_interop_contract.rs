@@ -1067,6 +1067,67 @@ fn rounded_ellipse_retains_the_imported_corner_value() {
 }
 
 #[test]
+fn uniform_legacy_radii_ellipse_arc_roundtrips_as_scalar_corner_radius() {
+    let mut doc = import(
+        json!({"type":"ELLIPSE","arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}),
+    );
+    {
+        let node = doc.nodes.get_mut("fig-1-3").unwrap();
+        node.corner_radius = 0.;
+        node.radii = [3.25; 4];
+    }
+    doc.validate().unwrap();
+    let render = |document: &Document| {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": document.pages[0].id,
+            "width": 128,
+            "height": 96,
+            "view": {"x": 0, "y": 0, "zoom": 1},
+            "transparent": true,
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    };
+    let legacy_pixels = render(&doc);
+    let mut sharp_legacy = doc.clone();
+    sharp_legacy.nodes.get_mut("fig-1-3").unwrap().radii = [0.; 4];
+    sharp_legacy.validate().unwrap();
+    assert_ne!(legacy_pixels, render(&sharp_legacy));
+    let bytes = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let (tree, _, _) = futureox_design_kernel::fig::read_fig(&bytes).unwrap();
+    let layer = tree["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["type"] == "ELLIPSE")
+        .unwrap();
+    assert_eq!(layer["cornerRadius"].as_f64(), Some(3.25));
+    let reopened = futureox_design_kernel::fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let ring_id = reopened
+        .nodes
+        .values()
+        .find(|n| n.arc.is_some())
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(reopened.nodes[&ring_id].corner_radius, 3.25);
+    let reopened_pixels = render(&reopened);
+    let mut sharp_reopened = reopened.clone();
+    {
+        let ring = sharp_reopened.nodes.get_mut(&ring_id).unwrap();
+        ring.corner_radius = 0.;
+        ring.radii = [0.; 4];
+    }
+    sharp_reopened.validate().unwrap();
+    assert_ne!(reopened_pixels, render(&sharp_reopened));
+}
+
+#[test]
 fn native_arc_data_preserves_sweep_and_donut_hole_in_actual_pixels() {
     let doc = import(
         json!({"type":"ELLIPSE","arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}),

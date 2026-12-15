@@ -46,7 +46,7 @@ export const AGENT_TASK_GROUPS: readonly AgentTaskGroup[] = Object.freeze([
         id: 'summarize-page',
         label: '页面摘要',
         labelEn: 'Summarize page',
-        detail: '本地统计当前页的画板、图层、文字与组件（不消耗模型 Token）',
+        detail: '本地统计当前页的画板、图层、文字与组件（不消耗模型用量）',
         detailEn: 'Local page inventory: frames, layers, text and components (zero tokens)',
         run: { kind: 'slash', input: '/page' },
       },

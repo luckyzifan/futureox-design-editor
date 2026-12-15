@@ -296,6 +296,49 @@ fn rounded_sectors_preserve_radius_and_affect_both_directions_but_not_whole_elli
 }
 
 #[test]
+fn uniform_legacy_radii_round_partial_ellipse_like_corner_radius() {
+    let arc = EllipseArc {
+        start_angle: 0.25,
+        sweep_angle: PI * 1.5,
+        inner_radius: 0.4,
+    };
+    let render = |arc: Option<EllipseArc>, corner: f64, radii: [f64; 4]| {
+        let mut d = fixture("ellipse");
+        let n = d.nodes.get_mut("n").unwrap();
+        n.arc = arc;
+        n.corner_radius = corner;
+        n.radii = radii;
+        d.validate().unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
+        (
+            d.nodes["n"].paths().unwrap().0,
+            engine.render(&options()).unwrap(),
+        )
+    };
+    let (rounded_path, rounded_pixels) = render(Some(arc), 6., [0.; 4]);
+    let (legacy_path, legacy_pixels) = render(Some(arc), 0., [6.; 4]);
+    assert_eq!(legacy_path, rounded_path);
+    assert_eq!(legacy_pixels, rounded_pixels);
+    let (sharp_path, sharp_pixels) = render(Some(arc), 0., [0.; 4]);
+    assert_ne!(rounded_path, sharp_path);
+    assert_ne!(rounded_pixels, sharp_pixels);
+    // Non-uniform rectangle radii are not an ellipse cut-end scalar.
+    let (mixed_path, _) = render(Some(arc), 0., [6., 6., 6., 0.]);
+    assert_eq!(mixed_path, sharp_path);
+    // A whole ellipse has no cut ends even when the legacy carrier is present.
+    let full = EllipseArc {
+        start_angle: 0.,
+        sweep_angle: TAU,
+        inner_radius: 0.,
+    };
+    let (full_plain, full_plain_pixels) = render(Some(full), 0., [0.; 4]);
+    let (full_radii, full_radii_pixels) = render(Some(full), 0., [6.; 4]);
+    assert_eq!(full_radii, full_plain);
+    assert_eq!(full_radii_pixels, full_plain_pixels);
+}
+
+#[test]
 fn arc_ring_rounding_retains_the_hole_and_painted_band() {
     // Positive: a semicircular ring paints its band and leaves the hole open.
     let mut d = fixture("ellipse");

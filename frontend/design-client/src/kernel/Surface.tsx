@@ -1,4 +1,5 @@
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
+import { isPreviewCancelledError } from './error-codes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
@@ -468,6 +469,10 @@ export function ReferenceSurface(
         )
       } catch (e) {
         if (current()) {
+          // A superseded live preview is not a render failure; the next frame
+          // or a newer request owns the canvas status. Never paint the internal
+          // cancellation code as a red error while a file opens.
+          if (isPreviewCancelledError(e)) continue
           const message = e instanceof Error ? e.message : String(e)
           if (retainedPressureError(message)) {
             if (!pending.current && (request.budgetAttempts || 0) < 1)

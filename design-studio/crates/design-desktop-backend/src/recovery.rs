@@ -1,6 +1,6 @@
 use crate::{
     BackendError, MAX_PATH_BYTES, MAX_RECOVERIES, Result, bounded_json, document_byte_limit,
-    document_bytes, hash, storage, validate_hash,
+    document_bytes, hash, hash_matches_or_legacy, storage, validate_hash,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -120,7 +120,9 @@ impl RecoveryStore {
         validate_hash(record.entry.source_hash.as_deref())?;
         // Reject a record whose id cannot name a recovery file before any rename.
         self.path(&record.entry.recovery_id)?;
-        if record.entry.hash != hash(&document)
+        // Records written by pre-fix x86 SHA-NI builds carry the legacy digest;
+        // accept it for compatibility while new writes keep the canonical hash.
+        if !hash_matches_or_legacy(&document, &record.entry.hash)
             || record.document["id"].as_str() != Some(&record.entry.document_id)
             || record.document["name"].as_str() != Some(&record.entry.name)
             || record

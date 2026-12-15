@@ -22,13 +22,13 @@ export function KeyboardProfileSettings() {
     <label htmlFor={id}>{text.shortcutProfile}</label>
     <select id={id} aria-describedby={`${id}-help`} value={mode} onChange={event => setTemporary(!shortcutPreference.setMode(event.target.value as ShortcutProfileMode))}>
       <option value="follow-layout">{followLabel}</option>
-      <option value="figma-like">Figma-like</option>
-      <option value="sketch-like">Sketch-like</option>
+      <option value="figma-like">{en ? 'Figma-like' : 'Figma 风格'}</option>
+      <option value="sketch-like">{en ? 'Sketch-like' : 'Sketch 风格'}</option>
     </select>
     {decoupled && <small className="keyboard-profile-decoupled" data-testid="shortcut-decoupled-note">
       {en
         ? `Independent shortcuts active: ${layoutName} layout with ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} shortcuts.`
-        : `已独立启用：${layoutName} 布局 + ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} 快捷键。`}
+        : `已独立启用：${layoutName} 布局 + ${profile === 'sketch-like' ? 'Sketch 风格' : 'Figma 风格'} 快捷键。`}
     </small>}
     <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, context.platform)}</small>
     <small>{text.pen} {toolShortcutLabel('pen', context)} · {text.pencil} {toolShortcutLabel('pencil', context)} · {text.slice} {toolShortcutLabel('slice', context)} · {text.fitAll} {shortcutLabel('zoom-fit', context)} · {text.rename} {shortcutLabel('rename', context)}</small>
