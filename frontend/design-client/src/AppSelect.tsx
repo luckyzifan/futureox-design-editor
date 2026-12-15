@@ -113,18 +113,23 @@ export function AppSelect<T extends string>({
     const button = trigger.current
     if (!button) return
     const rect = button.getBoundingClientRect()
-    const box = menu.current?.getBoundingClientRect()
     const viewW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
     const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
     const margin = 8
+    // The menu is never narrower than its trigger, so labels longer than
+    // minMenuWidth are not clipped (#3478, #3480); long options wrap inside
+    // this width instead of scrolling horizontally.
     const width = Math.min(
-      Math.max(box && box.width > 0 ? box.width : rect.width, minMenuWidth),
+      Math.max(rect.width, minMenuWidth),
       Math.max(120, viewW - margin * 2),
     )
+    const menuEl = menu.current
+    if (menuEl) menuEl.style.width = `${Math.round(width)}px`
     const bounds = scrollBounds(button)
     const boundTop = Math.max(margin, bounds ? bounds.top : 0)
     const boundBottom = Math.min(viewH - margin, bounds ? bounds.bottom : viewH)
-    const wanted = options.length * 30 + 10
+    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? menuEl.scrollHeight + 2 : 0
+    const wanted = Math.max(options.length * 30 + 10, contentHeight)
     const belowRoom = boundBottom - rect.bottom - 4
     const aboveRoom = rect.top - boundTop - 4
     const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
