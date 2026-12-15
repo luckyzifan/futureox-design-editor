@@ -252,3 +252,19 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
   assert.equal(recovered.structuredContent.result.pages[0].name, '画板')
   assert.deepEqual(forwarded, ['document.get', 'page.list'])
 })
+
+test('#2888 a host that blocks AF_UNIX rejects enabling local automation without creating a socket directory', { skip: process.platform === 'win32' }, async t => {
+  let directories = 0
+  const { bridge, dispatched } = await fixture(t, {
+    temporaryRoot: path.join(tmpdir(), 'blocked-af-unix-root-does-not-exist'),
+    probeUnixSockets: async () => { directories++; return { available: false, code: 'EPERM' } },
+  })
+  await assert.rejects(bridge.enable('read'), error => {
+    assert.equal(error.code, 'UNIX_SOCKET_UNAVAILABLE')
+    assert.match(error.message, /blocks Unix domain sockets \(AF_UNIX\)/)
+    return true
+  })
+  assert.equal(directories, 1)
+  assert.equal(bridge.active, null)
+  assert.equal(dispatched.length, 0)
+})

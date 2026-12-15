@@ -7,6 +7,7 @@ import { runDesktopSmoke } from './smoke-runner.mjs'
 import { configureIsolatedSession } from './isolated-session.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered } from './linux-mime.mjs'
+import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
 import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
@@ -3068,7 +3069,11 @@ async function buildWindow() {
   return window
 }
 
-if (!app.requestSingleInstanceLock()) app.quit()
+// Chromium's ProcessSingleton aborts on socket(AF_UNIX) EPERM before the window
+// opens, so probe AF_UNIX first and run without the lock where the host refuses it.
+const singleInstanceTransport = process.platform === 'linux' ? await probeUnixDomainSocket({ platform: process.platform }) : { available: true }
+if (!singleInstanceTransport.available) console.warn(`[design-desktop] Single-instance lock skipped: AF_UNIX sockets are unavailable on this host (${singleInstanceTransport.code})`)
+if (singleInstanceTransport.available && !app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     for (const value of launchFilesFromArgv(argv, process.platform)) enqueueNativeFile(value)
