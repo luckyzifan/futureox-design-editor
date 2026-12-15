@@ -1,4 +1,5 @@
-import { useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
+import { useImperativeHandle, useLayoutEffect, useMemo, useState, type Ref } from 'react'
+import { liveStretchOutline } from './freehand-stretch-preview'
 import { matrixString, worldMatrix } from './geometry'
 import { SvgShapeSurface } from './Renderer'
 import type { DesignDocument, DesignNode } from './model'
@@ -11,8 +12,9 @@ export type FreehandPreviewHandle = {
 /** A pointer sample updates one SVG shape without invalidating the page.
  * Keep each finished stroke until a frame containing that stroke arrives.
  * More than one stroke may finish before the first frame is ready. */
-export function FreehandPreview({ ref, document, presented }: {
+export function FreehandPreview({ ref, document, presented, zoom }: {
   ref: Ref<FreehandPreviewHandle>
+  zoom: number
   document: DesignDocument
   presented?: DesignDocument
 }) {
@@ -32,6 +34,7 @@ export function FreehandPreview({ ref, document, presented }: {
     if (remaining.length !== pending.length) setPending(remaining)
   }, [pending, document, presented])
 
+  const stretch = useMemo(() => draft && liveStretchOutline(draft, zoom), [draft, zoom])
   if (!draft && !pending.length) return null
   return <g aria-hidden="true" pointerEvents="none" data-testid="freehand-wet-ink">
     {pending.map(id => {
@@ -42,7 +45,7 @@ export function FreehandPreview({ ref, document, presented }: {
       </g>
     })}
     {draft && <g key={draft.id} transform={matrixString(draft.transform)} opacity={draft.opacity}>
-      <SvgShapeSurface n={draft} />
+      {stretch ? <path d={stretch} fill={draft.fills[0].color} fillRule="nonzero" /> : <SvgShapeSurface n={draft} />}
     </g>}
   </g>
 }

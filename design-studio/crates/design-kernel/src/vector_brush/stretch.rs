@@ -858,10 +858,15 @@ impl Mapper {
     }
 
     fn segment_index(&self, s: f64) -> usize {
-        self.segs
-            .iter()
-            .position(|seg| s <= seg.s1 + 1e-12)
-            .unwrap_or(self.segs.len() - 1)
+        self.segs.partition_point(|seg| seg.s1 + 1e-12 < s).min(self.segs.len() - 1)
+    }
+
+    // The certified arc intervals partition the guide in source order.
+    // Bound each query to that interval without dropping touching pieces.
+    fn overlapping(&self, s0: f64, s1: f64) -> &[SpineSeg] {
+        let first = self.segs.partition_point(|seg| seg.s1 < s0 - 1e-9);
+        let rest = &self.segs[first..];
+        &rest[..rest.partition_point(|seg| seg.s0 <= s1 + 1e-9)]
     }
 
     fn frame_on(&self, index: usize, s: f64, work: &mut usize) -> Result<Frame, String> {
@@ -1006,10 +1011,7 @@ impl Mapper {
             return self.straight_affine(s1, s0);
         }
         let mut tangent = None;
-        for seg in &self.segs {
-            if seg.s1 < s0 - 1e-9 || seg.s0 > s1 + 1e-9 {
-                continue;
-            }
+        for seg in self.overlapping(s0, s1) {
             let Piece::Line { a, b } = seg.piece else {
                 return None;
             };
@@ -1035,7 +1037,8 @@ impl Mapper {
             return None;
         }
         let tangent = tangent?;
-        let origin = self.segs.iter().find(|seg| s0 <= seg.s1 + 1e-12)?;
+        let origin = self.segs.get(self.segment_index(s0))?;
+        if s0 > origin.s1 + 1e-12 { return None; }
         let Piece::Line { a, b } = origin.piece else {
             return None;
         };
@@ -1104,26 +1107,19 @@ impl Mapper {
         {
             return f64::INFINITY;
         }
-        let mut bound = 0_f64;
-        let mut saw = false;
-        for seg in &self.segs {
-            if seg.s1 < s0 - 1e-9 || seg.s0 > s1 + 1e-9 {
-                continue;
-            }
-            saw = true;
-            bound = bound.max(self.fourth_on_segment(seg, kind, u0, u1));
-        }
-        if saw {
-            bound
-        } else {
-            0.
-        }
-    }
-
-    fn fourth_on_segment(&self, seg: &SpineSeg, kind: Src, u0: f64, u1: f64) -> f64 {
-        let jet = seg.jet;
+        // The source interval and pressure profile are invariant over every
+        // intersecting guide piece. Only the guide derivatives differ.
         let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
         let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
+        let mut bound = 0_f64;
+        for seg in self.overlapping(s0, s1) {
+            bound = bound.max(Self::fourth_on_segment(seg, &sx, &hx));
+        }
+        bound
+    }
+
+    fn fourth_on_segment(seg: &SpineSeg, sx: &[Iv; 5], hx: &[Iv; 5]) -> f64 {
+        let jet = seg.jet;
         let kappa = jet.kappa;
         let ks = jet.kappa_s;
         let kss = jet.kappa_ss;
@@ -1157,8 +1153,8 @@ impl Mapper {
                 ),
             ),
         ];
-        let p_u = chain4(&p_s, &sx);
-        let bend = product4(&compose_all(&n_s, &sx), &hx);
+        let p_u = chain4(&p_s, sx);
+        let bend = product4(&compose_all(&n_s, sx), hx);
         p_u.add(bend).hypot_upper()
     }
 }
@@ -1515,10 +1511,7 @@ impl Mapper {
         let s0 = self.s_of(x0.min(x1));
         let s1 = self.s_of(x0.max(x1));
         let mut kappa = 0_f64;
-        for seg in &self.segs {
-            if seg.s1 < s0 - 1e-9 || seg.s0 > s1 + 1e-9 {
-                continue;
-            }
+        for seg in self.overlapping(s0, s1) {
             kappa = kappa.max(seg.jet.kappa.abs_max());
         }
         let h = hx[0].abs_max();

@@ -125,6 +125,25 @@ test('successive pencil strokes remain visible until a raster-only page is prese
   expect(pending()).toBe(0)
 })
 
+test('Heist displays its filled brush outline without rebuilding the page on pointer moves', async () => {
+  const before = await render([])
+  await act(async () => editor.set({ tool: 'brush', brush: { ...editor.state.brush, style: 'heist' } }))
+  await act(async () => pointer('pointerdown', 100, 100))
+  for (const [x, y] of [[121, 104], [138, 113], [159, 101]]) {
+    await act(async () => pointer('pointermove', x, y))
+    await flushFrame()
+    expect(mount.querySelector('[data-testid="freehand-wet-ink"] path')?.getAttribute('d')).toBeTruthy()
+    expect(mount.querySelector<HTMLElement>('[data-testid="surface-boundary"]')!.dataset.nodeCount).toBe('0')
+    unchanged(before)
+  }
+  await act(async () => pointer('pointerup', 180, 110))
+  const stroke = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(stroke.vectorBrush?.mode).toBe('stretch')
+  expect(stroke.strokes[0].visible).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
 for (const tool of ['pencil', 'brush', 'marker'] as const) test(`${tool} paints live ink without submitting page revisions before release`, async () => {
   const before = await render([])
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

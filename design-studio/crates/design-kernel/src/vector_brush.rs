@@ -1229,6 +1229,37 @@ pub fn layer_paths(
     Ok(out)
 }
 
+// Validation, bounds, SVG and tile compilation can all expand the same
+// curved brush. Reuse only one successful outline on the current thread.
+// Limit both the key and retained commands, independent of document limits.
+#[derive(Default)]
+struct StretchKey(Vec<u8>);
+
+impl std::io::Write for StretchKey {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > 256 * 1024 - self.0.len() {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+thread_local! {
+    static LAST_STRETCH: std::cell::RefCell<Option<(Vec<u8>, Path)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn stretch_key(guide: &Network, brush: &VectorBrush, profile: &[WidthPoint]) -> Option<Vec<u8>> {
+    let mut key = StretchKey::default();
+    serde_json::to_writer(&mut key, &(guide, brush, profile)).ok()?;
+    Some(key.0)
+}
+
+
 pub fn node_paths(
     guide: &Network,
     brush: &VectorBrush,
@@ -1238,6 +1269,20 @@ pub fn node_paths(
 ) -> Result<Path, String> {
     brush.validate()?;
     check_network(guide)?;
+    // Dynamic stroke width participates in guide construction. Bypass reuse
+    // for dynamic and compound inputs so their independent budgets still run.
+    let key = if brush.mode == "stretch" && brush.layers.is_empty() && dynamic.is_none() {
+        stretch_key(guide, brush, width_profile)
+    } else {
+        None
+    };
+    if let Some(key) = &key
+        && let Some(hit) = LAST_STRETCH.with_borrow(|last| {
+            last.as_ref().filter(|(old, _)| old == key).map(|(_, path)| path.clone())
+        })
+    {
+        return Ok(hit);
+    }
     let mut guide_path = guide.paths()?.1;
     if let Some(dyn_stroke) = dynamic {
         let bw = if stroke_width > 0. {
@@ -1259,10 +1304,16 @@ pub fn node_paths(
             brush,
             width_profile,
         )?;
-        return Ok(Path {
+        let path = Path {
             commands,
             ..Path::default()
-        });
+        };
+        if let Some(key) = key
+            && std::mem::size_of_val(path.commands.as_slice()) <= 1024 * 1024
+        {
+            LAST_STRETCH.with_borrow_mut(|last| *last = Some((key, path.clone())));
+        }
+        return Ok(path);
     }
     let _ = oriented_closed_source(&brush.source)?;
     let shared_bounds = Some(compute_shared_layer_bounds(brush)?);

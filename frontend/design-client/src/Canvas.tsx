@@ -3715,9 +3715,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       input.append([e.nativeEvent], map)
       editor.begin(tool === 'pencil' ? '绘制铅笔路径' : '绘制画笔路径')
       const settings = tool === 'brush' && uiMode === 'figma' ? { ...s[tool] } : brushPreviewSettings({ ...s[tool] })
-      // Textured and color-managed previews need the regular material pipeline.
+      // Sample stretch ink on the fitted guide while the pointer is down.
+      // Tape's noise effect and managed pixels still need the kernel.
       const localPreview = !s.doc.colorManagement && !s.pixelPreview && !outlines && !animation &&
-        tool !== 'washi-tape' && !(tool === 'brush' && settings.style)
+        tool !== 'washi-tape'
       pencil.current = {
         actionToken: actionTrace.begin(CanvasAction.create, ActionSource.pointer, { routeSupported: true, geometrySupported: false }),
         actionRevision: s.version, input, map, id: uid(), settings, tool, uiMode, localPreview,
@@ -7107,7 +7108,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         </g>
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <FreehandPreview key={`${editor.sessionGeneration}:${state.page}`} ref={freehandPreview}
-            document={state.doc} presented={inkBacking} />
+            document={state.doc} presented={inkBacking} zoom={zoom} />
         </g>
         {creationGhost && <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>

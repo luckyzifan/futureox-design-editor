@@ -1774,7 +1774,9 @@ function geometryInput(n: DesignNode): string {
       vectorGeometry: n.vectorGeometry,
       vectorBrush: n.vectorBrush,
       dynamicStroke: n.dynamicStroke,
-      ...(n.dynamicStroke && n.strokes.length ? {
+      // The vector-brush guide stores pressure on its hidden base stroke.
+      // Bounds and hit testing must expand the same outline as SVG and tiles.
+      ...((n.dynamicStroke || n.vectorBrush) && n.strokes.length ? {
         strokes: n.strokes.map(s => ({ ...s, paint: { ...s.paint, image: undefined, stops: [] } })),
       } : {}),
       radii: n.radii,
