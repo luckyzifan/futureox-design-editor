@@ -1,5 +1,5 @@
-import { equalValue, peekChangedNodes } from '../document-patch'
-import { apply, bounds, boxPoints, intersects, multiply, unionBounds, type SceneEntry } from '../geometry'
+import { equalValue, peekChangedNodes, sameTopologyTransition } from '../document-patch'
+import { apply, bounds, intersects, unionBounds, type SceneEntry } from '../geometry'
 import { immutableDocument } from '../immutable-document'
 import { identity, supportsIndividualStrokes, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from '../model'
 import { hasSketchSmartLayout } from '../page-edit-scope'
@@ -122,6 +122,10 @@ function matrixWorldScale(wm: Matrix): number {
 }
 
 function nodeLocalHalo(node: DesignNode): number | null {
+  if (node.effects.length === 0 && node.strokes.length === 0 &&
+      !node.vectorBrush && !(node as { dynamicStroke?: unknown }).dynamicStroke && node.kind !== 'text') {
+    return BASE_HALO_PAD
+  }
   if (!effectsAreKnown(node.effects)) return null
   if (node.vectorBrush || (node as { dynamicStroke?: unknown }).dynamicStroke) return null
   const individualMax = Array.isArray(node.strokeWeights) && supportsIndividualStrokes(node) && node.strokes.some(s => s.visible)
@@ -166,60 +170,87 @@ function nodeLocalHalo(node: DesignNode): number | null {
   return effectHalo + strokeHalo + textHalo + BASE_HALO_PAD
 }
 
-function ancestorForegroundEffectHalo(doc: DesignDocument, entry: SceneEntry, matrixById: ReadonlyMap<string, Matrix>): number | null {
-  let total = 0
-  for (const ancId of entry.ancestors) {
-    const anc = doc.nodes[ancId]
-    if (!anc) continue
-    if (hasUnboundedOrDynamicEffect(anc)) return null
-    const wm = matrixById.get(ancId)
-    const scale = wm ? matrixWorldScale(wm) : 1
-    if (!Number.isFinite(scale) || scale < 0) return null
-    for (const effect of anc.effects) {
+const EMPTY_EFFECT_BASES: readonly number[] = []
+
+type NodeDamageMemo = {
+  halo: Map<DesignNode, number | null>
+  unbounded: Map<DesignNode, boolean>
+  foreground: Map<DesignNode, readonly number[]>
+}
+
+function createNodeDamageMemo(): NodeDamageMemo {
+  return { halo: new Map(), unbounded: new Map(), foreground: new Map() }
+}
+
+/** Per-call caches keyed by immutable node record; prev/next revisions share
+ * every unchanged node object, so each record is analyzed at most once. */
+function memoNodeLocalHalo(memo: NodeDamageMemo, node: DesignNode): number | null {
+  let value = memo.halo.get(node)
+  if (value === undefined) {
+    value = nodeLocalHalo(node)
+    memo.halo.set(node, value)
+  }
+  return value
+}
+
+function memoHasUnboundedOrDynamicEffect(memo: NodeDamageMemo, node: DesignNode): boolean {
+  if (node.effects.length === 0) return false
+  let value = memo.unbounded.get(node)
+  if (value === undefined) {
+    value = hasUnboundedOrDynamicEffect(node)
+    memo.unbounded.set(node, value)
+  }
+  return value
+}
+
+function memoForegroundEffectBases(memo: NodeDamageMemo, node: DesignNode): readonly number[] {
+  if (node.effects.length === 0) return EMPTY_EFFECT_BASES
+  let value = memo.foreground.get(node)
+  if (!value) {
+    const bases: number[] = []
+    for (const effect of node.effects) {
       if (!effect.visible || effect.kind === 'background-blur' || effect.kind === 'glass') continue
       const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
       const radius = Math.max(0, effect.radius || 0) * blurMult + Math.max(0, effect.zoomBlur?.amount || 0)
-      const step = (radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)) * Math.max(1, scale)
-      if (!Number.isFinite(step) || step < 0) return null
-      total += step
+      bases.push(radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0))
     }
+    value = bases
+    memo.foreground.set(node, value)
   }
-  return total
+  return value
 }
 
-type PageGraphScan = {
+type PageGraphTopology = {
   parentById: Map<string, string>
-  subtreeRoots: Set<string>
   backdropReaderIds: Set<string>
+  connectorTargets: Set<string>
+}
+
+type PageGraphScan = PageGraphTopology & {
+  subtreeRoots: Set<string>
   traverseIds: Set<string>
   affectedSubtreeIds: Set<string>
 }
 
-function scanPageGraph(
+function scanPageTopology(
   doc: DesignDocument,
   pageId: string,
+  page: DesignDocument['pages'][number],
   changedIds: ReadonlySet<string>,
-  requireLayoutResolved: boolean,
-  layoutChangedIds: ReadonlySet<string>,
-): PageGraphScan | null {
-  const page = doc.pages.find(p => p.id === pageId)
-  if (!page) return null
-
-  // Any page-root mask can clip subsequent root siblings across the page.
+  nodeLimit: number,
+): PageGraphTopology | null {
   for (const rootId of page.children) {
     const root = doc.nodes[rootId]
     if (!root || hasMaskSemantic(root)) return null
   }
 
   const parentById = new Map<string, string>()
-  const visited = new Set<string>()
   const backdropReaderIds = new Set<string>()
   const connectorTargets = new Set<string>()
-  const nodeLimit = Object.keys(doc.nodes).length + 1
 
-  const stack: { id: string; parent: string }[] = []
+  const stack: string[] = []
   for (let i = page.children.length - 1; i >= 0; i--) {
-    stack.push({ id: page.children[i], parent: page.id })
+    stack.push(page.children[i], page.id)
   }
 
   const componentBackdropMemo = new Map<string, boolean>()
@@ -239,7 +270,7 @@ function scanPageGraph(
       seen.add(cid)
       const cn = doc.nodes[cid]
       if (!cn) { found = true; break }
-      if (hasVisibleBackdropEffect(cn) || cn.spatial || cn.repeat ||
+      if ((cn.effects.length > 0 && hasVisibleBackdropEffect(cn)) || cn.spatial || cn.repeat ||
           (cn.instance && componentHasBackdropOrSpecial(cn.instance.componentId, active))) {
         found = true
         break
@@ -252,9 +283,9 @@ function scanPageGraph(
   }
 
   while (stack.length) {
-    const { id, parent } = stack.pop()!
-    if (visited.has(id) || visited.size > nodeLimit) return null
-    visited.add(id)
+    const parent = stack.pop()!
+    const id = stack.pop()!
+    if (parentById.get(id) !== undefined || parentById.size > nodeLimit) return null
     const node = doc.nodes[id]
     if (!node) return null
     parentById.set(id, parent)
@@ -269,12 +300,12 @@ function scanPageGraph(
     // Unchanged stationary masks outside changedIds/ancestors/descendants only
     // multiply pixels pointwise (`out(x,y) = child(x,y) * mask(x,y)`) and never
     // read neighboring pixels spatially, unlike `background-blur` and `glass`.
-    if (hasVisibleBackdropEffect(node)) {
+    if (node.effects.length > 0 && hasVisibleBackdropEffect(node)) {
       backdropReaderIds.add(id)
     }
 
     for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push({ id: node.children[i], parent: id })
+      stack.push(node.children[i], id)
     }
   }
 
@@ -297,10 +328,24 @@ function scanPageGraph(
     }
   }
 
+  return { parentById, backdropReaderIds, connectorTargets }
+}
+
+function validatePageGraph(
+  doc: DesignDocument,
+  pageId: string,
+  topology: PageGraphTopology,
+  changedIds: ReadonlySet<string>,
+  requireLayoutResolved: boolean,
+  layoutChangedIds: ReadonlySet<string>,
+  memo: NodeDamageMemo,
+): PageGraphScan | null {
+  const { parentById, backdropReaderIds, connectorTargets } = topology
+
   // Every changed node must live on `pageId` and pass ancestor checks.
   const subtreeRoots = new Set<string>()
   for (const id of changedIds) {
-    if (!visited.has(id)) return null
+    if (!parentById.has(id)) return null
     const node = doc.nodes[id]!
     if (
       hasMaskSemantic(node) ||
@@ -311,7 +356,7 @@ function scanPageGraph(
       node.connector != null ||
       node.textPath != null ||
       hasVisibleBackdropEffect(node) ||
-      hasUnboundedOrDynamicEffect(node)
+      memoHasUnboundedOrDynamicEffect(memo, node)
     ) {
       return null
     }
@@ -319,7 +364,7 @@ function scanPageGraph(
     let highestRetemplatingAncestor: string | undefined
     let cursor = parentById.get(id)
     let guard = 0
-    while (cursor && cursor !== page.id) {
+    while (cursor && cursor !== pageId) {
       if (++guard > 128) return null
       const anc = doc.nodes[cursor]
       if (!anc) return null
@@ -332,7 +377,7 @@ function scanPageGraph(
         anc.connector != null ||
         anc.textPath != null ||
         hasVisibleBackdropEffect(anc) ||
-        hasUnboundedOrDynamicEffect(anc)
+        memoHasUnboundedOrDynamicEffect(memo, anc)
       ) {
         return null
       }
@@ -361,7 +406,7 @@ function scanPageGraph(
     if (!rootNode) return null
     let isolatedAboveRoot = false
     let ancCursor = parentById.get(rootId)
-    while (ancCursor && ancCursor !== page.id) {
+    while (ancCursor && ancCursor !== pageId) {
       if (isIsolatedNode(doc.nodes[ancCursor])) {
         isolatedAboveRoot = true
         break
@@ -369,11 +414,11 @@ function scanPageGraph(
       ancCursor = parentById.get(ancCursor)
     }
 
-    const subStack: { id: string; isolatedAncestor: boolean }[] = [
-      { id: rootId, isolatedAncestor: isolatedAboveRoot },
-    ]
-    while (subStack.length) {
-      const { id, isolatedAncestor } = subStack.pop()!
+    const subIds: string[] = [rootId]
+    const subIsolated: boolean[] = [isolatedAboveRoot]
+    while (subIds.length) {
+      const id = subIds.pop()!
+      const isolatedAncestor = subIsolated.pop()!
       if (affectedSubtreeIds.has(id)) continue
       affectedSubtreeIds.add(id)
       const n = doc.nodes[id]
@@ -386,17 +431,18 @@ function scanPageGraph(
         n.instance != null ||
         n.connector != null ||
         n.textPath != null ||
-        hasUnboundedOrDynamicEffect(n)
+        memoHasUnboundedOrDynamicEffect(memo, n)
       ) {
         return null
       }
-      if (id !== rootId && hasVisibleBackdropKind(n, 'background-blur') && !isolatedAncestor) {
+      if (id !== rootId && (n.effects.length > 0 && hasVisibleBackdropKind(n, 'background-blur')) && !isolatedAncestor) {
         return null
       }
-      if (connectorTargets.has(id)) return null
+      if (connectorTargets.size > 0 && connectorTargets.has(id)) return null
       const childIsolated = isolatedAncestor || isIsolatedNode(n)
       for (const childId of n.children) {
-        subStack.push({ id: childId, isolatedAncestor: childIsolated })
+        subIds.push(childId)
+        subIsolated.push(childIsolated)
       }
     }
   }
@@ -406,10 +452,10 @@ function scanPageGraph(
     if (affectedSubtreeIds.has(readerId)) continue
     const reader = doc.nodes[readerId]
     if (!reader || !reader.visible) continue
-    if (hasVisibleBackdropKind(reader, 'glass')) {
+    if (reader.effects.length > 0 && hasVisibleBackdropKind(reader, 'glass')) {
       let isolated = false
       let cursor = parentById.get(readerId)
-      while (cursor && cursor !== page.id) {
+      while (cursor && cursor !== pageId) {
         if (isIsolatedNode(doc.nodes[cursor])) {
           isolated = true
           break
@@ -425,7 +471,7 @@ function scanPageGraph(
   const traverseIds = new Set<string>()
   const markAncestors = (startId: string) => {
     let cur: string | undefined = startId
-    while (cur && cur !== page.id && !traverseIds.has(cur)) {
+    while (cur && cur !== pageId && !traverseIds.has(cur)) {
       traverseIds.add(cur)
       cur = parentById.get(cur)
     }
@@ -436,42 +482,58 @@ function scanPageGraph(
     markAncestors(id)
   }
 
-  return { parentById, subtreeRoots, backdropReaderIds, traverseIds, affectedSubtreeIds }
+  return { ...topology, subtreeRoots, traverseIds, affectedSubtreeIds }
 }
 
 type CollectedEntries = {
-  affected: SceneEntry[]
+  /** Flat `[x, y, width, height, padWithoutBackdrop]` per affected entry in
+   * post-order, identical to the former `affected` array order. */
+  pads: number[]
   backdropReaders: SceneEntry[]
-  matrixById: Map<string, Matrix>
 }
 
 function collectRelevantSceneEntries(
   doc: DesignDocument,
   pageId: string,
   scan: PageGraphScan,
+  memo: NodeDamageMemo,
   includeHiddenAffected = false,
 ): CollectedEntries | null {
   const page = doc.pages.find(p => p.id === pageId)
   if (!page) return null
 
-  const affected: SceneEntry[] = []
+  const pads: number[] = []
   const backdropReaders: SceneEntry[] = []
-  const matrixById = new Map<string, Matrix>()
   let aborted = false
-
-  type Lineage = { id: string; parent: Lineage | undefined; depth: number; rootId: string }
 
   const computeNodeBounds = (n: DesignNode, wm: Matrix): Bounds | null => {
     if (!wm.every(Number.isFinite) || !Number.isFinite(n.width) || !Number.isFinite(n.height)) return null
-    let b = (n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n, wm) : null
-    if (!b && (n.vectorGeometry || n.textPath || n.pathOffset)) {
-      return null
-    }
-    if (!b) {
-      const localPoints = n.network
-        ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
-        : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-      b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+    let b: Bounds | null = null
+    if (n.network || n.vectorGeometry || n.textPath || n.pathOffset) {
+      b = kernelBounds(n, wm)
+      if (!b) {
+        if (n.vectorGeometry || n.textPath || n.pathOffset) return null
+        const localPoints = [...n.network!.vertices, ...n.network!.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
+        b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+      }
+    } else {
+      // Same four `boxPoints` corners through `apply`, without point arrays.
+      const right = 0 + n.width
+      const bottom = 0 + n.height
+      const a = wm[0], c = wm[2], e = wm[4], b1 = wm[1], d = wm[3], f = wm[5]
+      const x0 = a * 0 + c * 0 + e
+      const y0 = b1 * 0 + d * 0 + f
+      const x1 = a * right + c * 0 + e
+      const y1 = b1 * right + d * 0 + f
+      const x2 = a * right + c * bottom + e
+      const y2 = b1 * right + d * bottom + f
+      const x3 = a * 0 + c * bottom + e
+      const y3 = b1 * 0 + d * bottom + f
+      const x = Math.min(x0, x1, x2, x3)
+      const y = Math.min(y0, y1, y2, y3)
+      const maxX = Math.max(x0, x1, x2, x3)
+      const maxY = Math.max(y0, y1, y2, y3)
+      b = { x, y, width: maxX - x, height: maxY - y }
     }
     if (n.kind === 'text' && n.text) {
       const ink = kernelTextInkBounds(n, wm)
@@ -486,39 +548,64 @@ function collectRelevantSceneEntries(
 
   const visit = (
     id: string,
-    parent: string,
     m: Matrix,
-    lineage: Lineage | undefined,
     locked: boolean,
     inAffectedSubtree: boolean,
     inBackdropSubtree: boolean,
     ancestorHidden: boolean,
+    ancHalo: number,
+    ancValid: boolean,
   ): Bounds | null => {
     if (aborted) return null
+    if (!inAffectedSubtree && !inBackdropSubtree && !scan.traverseIds.has(id)) return null
     const isAffectedNow = inAffectedSubtree || scan.subtreeRoots.has(id)
     const isBackdropNow = inBackdropSubtree || (!isAffectedNow && scan.backdropReaderIds.has(id))
-    if (!isAffectedNow && !isBackdropNow && !scan.traverseIds.has(id)) return null
 
     const n = doc.nodes[id]
     if (!n) return null
     const hidden = ancestorHidden || !n.visible
     if (hidden && !(includeHiddenAffected && isAffectedNow)) return null
 
-    const wm = multiply(m, n.transform)
+    const t = n.transform
+    const wm: Matrix = [
+      m[0] * t[0] + m[2] * t[1],
+      m[1] * t[0] + m[3] * t[1],
+      m[0] * t[2] + m[2] * t[3],
+      m[1] * t[2] + m[3] * t[3],
+      m[0] * t[4] + m[2] * t[5] + m[4],
+      m[1] * t[4] + m[3] * t[5] + m[5],
+    ]
     if (!wm.every(Number.isFinite)) {
       aborted = true
       return null
     }
-    matrixById.set(id, wm)
+    const scale = matrixWorldScale(wm)
+    const nodeLocked = locked || n.locked
 
-    const depth = lineage?.depth ?? 0
-    const rootId = lineage?.rootId ?? id
+    // Fold `ancestorForegroundEffectHalo` into the traversal: validate this
+    // node as an ancestor and extend the running top-down effect total once.
+    let childHalo = ancHalo
+    let childValid = ancValid
+    if (n.children.length > 0 && ancValid) {
+      if (memoHasUnboundedOrDynamicEffect(memo, n) || !Number.isFinite(scale) || scale < 0) {
+        childValid = false
+      } else {
+        const bases = memoForegroundEffectBases(memo, n)
+        for (let i = 0; i < bases.length; i++) {
+          const step = bases[i] * Math.max(1, scale)
+          if (!Number.isFinite(step) || step < 0) {
+            childValid = false
+            break
+          }
+          childHalo += step
+        }
+      }
+    }
 
     if (!isAffectedNow && !isBackdropNow) {
       // Pure ancestor of a target subtree: propagate world transform without computing sibling bounds.
-      const childLineage: Lineage = { id, parent: lineage, depth: depth + 1, rootId }
       for (const childId of n.children) {
-        visit(childId, id, wm, childLineage, locked || n.locked, false, false, hidden)
+        visit(childId, wm, nodeLocked, false, false, hidden, childHalo, childValid)
         if (aborted) return null
       }
       return null
@@ -529,52 +616,70 @@ function collectRelevantSceneEntries(
       aborted = true
       return null
     }
-
-    let ancestorIds: string[] | undefined
-    const entry: SceneEntry = {
-      id,
-      parent,
-      matrix: wm,
-      bounds: ownBounds,
-      depth,
-      rootId,
-      get ancestors() {
-        if (!ancestorIds) {
-          ancestorIds = new Array<string>(depth)
-          let index = depth
-          for (let link = lineage; link; link = link.parent) ancestorIds[--index] = link.id
-        }
-        return ancestorIds
-      },
-      locked: locked || n.locked,
-      ...(hidden ? { hidden: true } : {}),
-    }
-
+    let entryBounds = ownBounds
     if (n.children.length) {
-      const childLineage: Lineage = { id, parent: lineage, depth: depth + 1, rootId }
-      const childBounds: Bounds[] = []
+      const groupUnion = n.kind === 'group' && !hasSketchSmartLayout(doc, n)
+      let any = false
+      let ux = Infinity, uy = Infinity, ur = -Infinity, ub = -Infinity
       for (const childId of n.children) {
-        const cb = visit(childId, id, wm, childLineage, locked || n.locked, isAffectedNow, isBackdropNow, hidden)
+        const cb = visit(childId, wm, nodeLocked, isAffectedNow, isBackdropNow, hidden, childHalo, childValid)
         if (aborted) return null
-        if (cb) childBounds.push(cb)
+        if (cb && groupUnion) {
+          any = true
+          ux = Math.min(ux, cb.x, cb.x + cb.width)
+          uy = Math.min(uy, cb.y, cb.y + cb.height)
+          ur = Math.max(ur, cb.x, cb.x + cb.width)
+          ub = Math.max(ub, cb.y, cb.y + cb.height)
+        }
       }
-      if (n.kind === 'group' && !hasSketchSmartLayout(doc, n) && childBounds.length) {
-        entry.bounds = unionBounds(childBounds)
-      }
+      if (any) entryBounds = { x: ux, y: uy, width: ur - ux, height: ub - uy }
     }
 
-    if (isAffectedNow) affected.push(entry)
-    if (scan.backdropReaderIds.has(id) && !scan.affectedSubtreeIds.has(id) && !hidden) {
-      backdropReaders.push(entry)
+    if (isAffectedNow) {
+      if (!ancValid) {
+        aborted = true
+        return null
+      }
+      const localHalo = memoNodeLocalHalo(memo, n)
+      if (localHalo === null) {
+        aborted = true
+        return null
+      }
+      if (!Number.isFinite(scale) || scale < 0) {
+        aborted = true
+        return null
+      }
+      const scaledBase = Math.max(2, BASE_HALO_PAD * scale)
+      const p0 = (localHalo - BASE_HALO_PAD) * Math.max(1e-6, scale) + scaledBase + ancHalo
+      pads.push(entryBounds.x, entryBounds.y, entryBounds.width, entryBounds.height, p0)
     }
-    return entry.bounds
+    if (scan.backdropReaderIds.size > 0 && scan.backdropReaderIds.has(id) && !scan.affectedSubtreeIds.has(id) && !hidden) {
+      const ancestors: string[] = []
+      let cursor = scan.parentById.get(id)
+      while (cursor && cursor !== pageId) {
+        ancestors.push(cursor)
+        cursor = scan.parentById.get(cursor)
+      }
+      ancestors.reverse()
+      backdropReaders.push({
+        id,
+        parent: scan.parentById.get(id) ?? pageId,
+        matrix: wm,
+        bounds: entryBounds,
+        depth: ancestors.length,
+        ancestors,
+        rootId: ancestors[0] ?? id,
+        locked: nodeLocked,
+      })
+    }
+    return entryBounds
   }
 
   for (const rootId of page.children) {
-    visit(rootId, page.id, identity(), undefined, false, false, false, false)
+    visit(rootId, identity(), false, false, false, false, 0, true)
     if (aborted) return null
   }
-  return { affected, backdropReaders, matrixById }
+  return { pads, backdropReaders }
 }
 
 /**
@@ -673,20 +778,32 @@ export function computeLocalizedDocumentDamage(
   const changedSet = new Set(changedIds)
   // Both revisions are checked symmetrically so undo/redo produces identical bounds.
   const requireLayoutResolved = !immutableDocument(prevDoc) || !immutableDocument(nextDoc)
-  const prevScan = scanPageGraph(prevDoc, pageId, changedSet, requireLayoutResolved, layoutChangedIds)
+  let nodeCount = 0
+  for (const _key in prevDoc.nodes) nodeCount++
+  const nodeLimit = nodeCount + 1
+  const memo = createNodeDamageMemo()
+  const prevTopology = scanPageTopology(prevDoc, pageId, prevPage, changedSet, nodeLimit)
+  if (!prevTopology) return null
+  // Node identity and child order are unchanged across this transition, so the
+  // second revision reuses the first revision's parent links and page scan.
+  const nextTopology = sameTopologyTransition(prevDoc, nextDoc)
+    ? prevTopology
+    : scanPageTopology(nextDoc, pageId, nextPage, changedSet, nodeLimit)
+  if (!nextTopology) return null
+  const prevScan = validatePageGraph(prevDoc, pageId, prevTopology, changedSet, requireLayoutResolved, layoutChangedIds, memo)
   if (!prevScan) return null
-  const nextScan = scanPageGraph(nextDoc, pageId, changedSet, requireLayoutResolved, layoutChangedIds)
+  const nextScan = validatePageGraph(nextDoc, pageId, nextTopology, changedSet, requireLayoutResolved, layoutChangedIds, memo)
   if (!nextScan) return null
 
-  let prevCollected = collectRelevantSceneEntries(prevDoc, pageId, prevScan, false)
-  let nextCollected = collectRelevantSceneEntries(nextDoc, pageId, nextScan, false)
+  let prevCollected = collectRelevantSceneEntries(prevDoc, pageId, prevScan, memo, false)
+  let nextCollected = collectRelevantSceneEntries(nextDoc, pageId, nextScan, memo, false)
   if (!prevCollected || !nextCollected) return null
 
-  if (prevCollected.affected.length === 0 && nextCollected.affected.length === 0) {
-    prevCollected = collectRelevantSceneEntries(prevDoc, pageId, prevScan, true)
-    nextCollected = collectRelevantSceneEntries(nextDoc, pageId, nextScan, true)
+  if (prevCollected.pads.length === 0 && nextCollected.pads.length === 0) {
+    prevCollected = collectRelevantSceneEntries(prevDoc, pageId, prevScan, memo, true)
+    nextCollected = collectRelevantSceneEntries(nextDoc, pageId, nextScan, memo, true)
     if (!prevCollected || !nextCollected) return null
-    if (prevCollected.affected.length === 0 && nextCollected.affected.length === 0) return null
+    if (prevCollected.pads.length === 0 && nextCollected.pads.length === 0) return null
   }
 
   const backdropPad = Math.max(
@@ -700,27 +817,21 @@ export function computeLocalizedDocumentDamage(
   let maxX = -Infinity
   let maxY = -Infinity
 
-  const accumulate = (doc: DesignDocument, collected: CollectedEntries): boolean => {
-    for (const entry of collected.affected) {
-      const node = doc.nodes[entry.id]
-      if (!node) return false
-      const localHalo = nodeLocalHalo(node)
-      if (localHalo === null) return false
-      const ancHalo = ancestorForegroundEffectHalo(doc, entry, collected.matrixById)
-      if (ancHalo === null) return false
-      const scale = matrixWorldScale(entry.matrix)
-      if (!Number.isFinite(scale) || scale < 0) return false
-      const scaledBase = Math.max(2, BASE_HALO_PAD * scale)
-      const pad = (localHalo - BASE_HALO_PAD) * Math.max(1e-6, scale) + scaledBase + ancHalo + backdropPad
+  const accumulatePads = (pads: readonly number[]): boolean => {
+    for (let i = 0; i < pads.length; i += 5) {
+      const x = pads[i], y = pads[i + 1], width = pads[i + 2], height = pads[i + 3]
+      const pad = pads[i + 4] + backdropPad
       if (!Number.isFinite(pad) || pad < 0) return false
 
-      const { x, y, width, height } = entry.bounds
       const left = x - pad
       const top = y - pad
       const right = x + width + pad
       const bottom = y + height + pad
       if (
-        ![left, top, right, bottom].every(v => Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_WORLD_COORD) ||
+        !Number.isFinite(left) || Math.abs(left) > MAX_SAFE_WORLD_COORD ||
+        !Number.isFinite(top) || Math.abs(top) > MAX_SAFE_WORLD_COORD ||
+        !Number.isFinite(right) || Math.abs(right) > MAX_SAFE_WORLD_COORD ||
+        !Number.isFinite(bottom) || Math.abs(bottom) > MAX_SAFE_WORLD_COORD ||
         right < left ||
         bottom < top
       ) {
@@ -734,7 +845,7 @@ export function computeLocalizedDocumentDamage(
     return true
   }
 
-  if (!accumulate(prevDoc, prevCollected) || !accumulate(nextDoc, nextCollected)) return null
+  if (!accumulatePads(prevCollected.pads) || !accumulatePads(nextCollected.pads)) return null
   if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
     return null
   }
@@ -755,7 +866,7 @@ export function computeLocalizedDocumentDamage(
     for (const readerEntry of collected.backdropReaders) {
       const reader = doc.nodes[readerEntry.id]
       if (!reader) return null
-      const readerHalo = nodeLocalHalo(reader)
+      const readerHalo = memoNodeLocalHalo(memo, reader)
       if (readerHalo === null) return null
       const scale = matrixWorldScale(readerEntry.matrix)
       if (!Number.isFinite(scale) || scale < 0) return null
