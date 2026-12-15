@@ -313,6 +313,38 @@ test('Canvas SVG selected-size label preserves fractional dimensions after rotat
 })
 
 
+test('25 nested layers commit the release angle once without a retained GPU pose (#3080)', async () => {
+  const board = node('frame', 0, 0, 400, 400)
+  const items = Array.from({ length: 25 }, (_, i) =>
+    node('rectangle', 100 + (i % 5) * 30, 100 + Math.floor(i / 5) * 30, 20, 20))
+  const ids = items.map(n => n.id)
+  board.children = ids
+  const before = await render([board, ...items], [board.id])
+  const apply = vi.fn(() => ({ x: 0, y: 0 }))
+  recordedOverlay.control = { apply, end: vi.fn(), isActive: () => true, covers: () => true, feedbackPending: () => false }
+  await act(async () => editor.select(ids))
+  const handle = mount.querySelector<HTMLElement>('[data-testid="rotate-corner-0"]')!
+  const x = Number(handle.dataset.anchorX), y = Number(handle.dataset.anchorY)
+  await act(async () => pointer('pointerdown', x, y, {}, handle))
+  await act(async () => pointer('pointermove', 170, 60))
+  await flushFrames()
+  // No pointermove at this last position. Rotate the original handle 90°
+  // about the selection center, independent of the last presented frame.
+  await act(async () => pointer('pointerup', 340 - y, x))
+  expect(apply).not.toHaveBeenCalled()
+  for (const id of ids) {
+    const original = before.nodes[id].transform
+    const m = editor.state.doc.nodes[id].transform
+    expect(m[0]).toBeCloseTo(0, 8)
+    expect(m[1]).toBeCloseTo(1, 8)
+    expect(m[4]).toBeCloseTo(340 - original[5], 8)
+    expect(m[5]).toBeCloseTo(original[4], 8)
+  }
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
 test('rotation uses affine pose preview and pointerup commits its final input before the render props catch up',async()=>{
  const rectangle=node('rectangle',100,100,100,80)
  const before=await render([rectangle]);await act(async()=>editor.select([rectangle.id]))
