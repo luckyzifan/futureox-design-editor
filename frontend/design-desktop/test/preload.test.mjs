@@ -127,6 +127,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'exportAssetsDirectory',
       'saveExportFile',
       'saveExportFolder',
+      'startExportDrag',
       'revealExport',
       'readRecovery',
       'reclaimMemory',
@@ -237,6 +238,7 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
     ['exportAssetsDirectory', 'export-assets-directory', { entries: [{ path: 'mdpi/icon.png', bytes: Uint8Array.of(137, 80, 78, 71) }] }],
     ['saveExportFile', 'save-export-file', { defaultName: 'card.png', bytes: Uint8Array.of(137, 80, 78, 71) }],
     ['saveExportFolder', 'save-export-folder', { files: [{ relativeName: 'card@1x.png', bytes: Uint8Array.of(137, 80) }] }],
+    ['startExportDrag', 'export-drag-start', { files: [{ filename: 'card.png', bytes: Uint8Array.of(137, 80, 78, 71) }] }],
     ['revealExport', 'reveal-export', { token: '10000000-0000-0000-0000-000000000003' }],
     ['readRecovery', 'recovery-read', undefined],
     [

@@ -96,6 +96,7 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: Some(Box::new(MeshGradient {
             rows: 2,
             columns: 2,
@@ -235,6 +236,7 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }];
     brush_node.vector_brush = Some(Box::new(VectorBrush {

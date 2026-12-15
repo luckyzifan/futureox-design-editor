@@ -7,7 +7,7 @@ import { useId, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
-import { definitionOwner, instanceOwner, family } from './components'
+import { definitionOwner, instanceOwner, family, effectiveComponentProperties } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -174,15 +174,28 @@ function SketchSymbolOverridesSection({
         return (
           <div key={child.id} className="sketch-override-item" data-testid={`sketch-override-${child.id}`}>
             {child.kind === 'text' && (
-              <label className="component-text">
-                <span>{child.name}</span>
-                <DraftInput
-                  aria-label={en ? `Text override ${child.name}` : `文本覆写 ${child.name}`}
-                  value={child.text}
+              <div className="sketch-override-text-row">
+                <label className="component-text">
+                  <span>{child.name}</span>
+                  <DraftInput
+                    aria-label={en ? `Text override ${child.name}` : `文本覆写 ${child.name}`}
+                    value={child.text}
+                    disabled={instance.locked}
+                    onCommit={next => editor.setSketchTextOverride(child.id, next)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="text-button"
+                  data-testid={`sketch-blank-text-${child.id}`}
+                  aria-label={en ? `Set blank text ${child.name}` : `设为显式空文本 ${child.name}`}
+                  title={en ? 'Set explicit empty text (instead of resetting to source)' : '设为显式空文本（不回退主组件源文字）'}
                   disabled={instance.locked}
-                  onCommit={next => editor.updateProperties([child.id], node => { node.text = next }, '覆盖实例文字')}
-                />
-              </label>
+                  onClick={() => editor.setSketchTextOverride(child.id, '', { explicitBlank: true })}
+                >
+                  {en ? 'Blank' : '留空'}
+                </button>
+              </div>
             )}
             {child.instance && (
               <label className="labeled-select">
@@ -359,12 +372,16 @@ export function ComponentPanel({
   const locked = isEffectivelyLocked(d, n.id, parents)
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState(''),
+    [setPropName, setSetPropName] = useState(''),
+    [setPropKind, setSetPropKind] = useState<ComponentProperty['kind']>('text'),
     [htmlStatus, setHtmlStatus] = useState(''),
     [docLinkUri, setDocLinkUri] = useState(''),
     [docLinkLabel, setDocLinkLabel] = useState('')
   const listScope = useId()
   const variants = n.component?.variants || {},
-    sourceProps = source?.component?.properties || {}
+    sourceProps = source ? effectiveComponentProperties(d, source.id) : {}
+  const ownVariantSet = n.component ? family(d, n.id) : undefined
+  const memberEffectiveProps = n.component ? effectiveComponentProperties(d, n.id) : {}
   const variantRoot = sketch ? (n.componentSet || dormantVariantSet(d,n) ? n
     : variantOwner(d, source?.id ?? n.id, editor.parentMap(d))) : undefined
   if (variantRoot && !variantRoot.componentSet) return <section className="component-panel">
@@ -451,73 +468,81 @@ export function ComponentPanel({
             </label>
           ))}
           {Object.entries(n.component.slots || {}).map(([id, slot]) => <div className="component-property" key={id}><span>{locale === 'en' ? `Content slot: ${slot.name}` : `内容插槽：${slot.name}`}</span><button onClick={() => editor.removeComponentSlot(n.id, id)}>{tr('移除插槽')}</button></div>)}
-          {Object.entries(n.component.properties).map(([id, p]) => (
-            <div className="component-property" key={id}>
-              <ValueInput
-                label={locale === 'en' ? `Default ${p.name}` : `默认 ${p.name}`}
-                kind={p.kind}
-                value={p.defaultValue}
-                components={masters}
-                preferredValues={p.preferredValues}
-                locale={locale}
-                onChange={(value) =>
-                  editor.updateProperties(
-                    [n.id],
-                    (node) => {
-                      node.component!.properties[id].defaultValue = value
-                    },
-                    '修改组件默认属性',
-                  )
-                }
-              />
-              {p.kind === 'instance-swap' && masters.length > 0 && (
-                <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
-                  <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
-                  <div className="component-preferred-list">
-                    {masters.map(m => {
-                      const checked = (p.preferredValues ?? []).includes(m.id)
-                      return (
-                        <label key={m.id} className="check-row">
-                          <input
-                            type="checkbox"
-                            aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
-                            checked={checked}
-                            onChange={event => {
-                              const nextChecked = event.currentTarget.checked
-                              editor.updateProperties([n.id], node => {
-                                const prop = node.component!.properties[id]
-                                const current = new Set(prop.preferredValues ?? [])
-                                if (nextChecked) current.add(m.id)
-                                else current.delete(m.id)
-                                if (current.size) prop.preferredValues = [...current]
-                                else delete prop.preferredValues
-                              }, '更新实例替换首选值')
-                            }}
-                          />
-                          {m.name}
-                        </label>
-                      )
-                    })}
-                  </div>
-                </details>
-              )}
-              <button
-                title={locale === 'en' ? `Delete property ${p.name}` : `删除属性 ${p.name}`}
-                onClick={() =>
-                  editor.updateProperties(
-                    [n.id],
-                    (node) => {
-                      delete node.component!.properties[id]
-                    },
-                    '删除组件属性',
-                  )
-                }
-              >
-                {tr('移除属性')}
-              </button>
-            </div>
-          ))}
-          {!Object.keys(n.component.properties).length && (
+          {Object.entries(memberEffectiveProps).map(([id, p]) => {
+            const isSetProp = !!ownVariantSet?.componentSetProperties?.[id]
+            const propOwnerId = isSetProp ? ownVariantSet!.id : n.id
+            const mutateProp = (fn: (prop: ComponentProperty) => void, label: string) =>
+              editor.updateProperties([propOwnerId], node => {
+                const map = isSetProp ? node.componentSetProperties : node.component?.properties
+                const prop = map?.[id]
+                if (prop) fn(prop)
+              }, label)
+            return (
+              <div className="component-property" key={id}>
+                <ValueInput
+                  label={locale === 'en' ? `Default ${p.name}` : `默认 ${p.name}`}
+                  kind={p.kind}
+                  value={p.defaultValue}
+                  components={masters}
+                  preferredValues={p.preferredValues}
+                  locale={locale}
+                  onChange={(value) =>
+                    mutateProp(prop => { prop.defaultValue = value }, '修改组件默认属性')
+                  }
+                />
+                {p.kind === 'instance-swap' && masters.length > 0 && (
+                  <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
+                    <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
+                    <div className="component-preferred-list">
+                      {masters.map(m => {
+                        const checked = (p.preferredValues ?? []).includes(m.id)
+                        return (
+                          <label key={m.id} className="check-row">
+                            <input
+                              type="checkbox"
+                              aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
+                              checked={checked}
+                              onChange={event => {
+                                const nextChecked = event.currentTarget.checked
+                                mutateProp(prop => {
+                                  const current = new Set(prop.preferredValues ?? [])
+                                  if (nextChecked) current.add(m.id)
+                                  else current.delete(m.id)
+                                  if (current.size) prop.preferredValues = [...current]
+                                  else delete prop.preferredValues
+                                }, '更新实例替换首选值')
+                              }}
+                            />
+                            {m.name}
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </details>
+                )}
+                <button
+                  title={locale === 'en' ? `Delete property ${p.name}` : `删除属性 ${p.name}`}
+                  onClick={() =>
+                    editor.updateProperties(
+                      [propOwnerId],
+                      (node) => {
+                        if (isSetProp && node.componentSetProperties) {
+                          delete node.componentSetProperties[id]
+                          if (!Object.keys(node.componentSetProperties).length) delete node.componentSetProperties
+                        } else if (node.component) {
+                          delete node.component.properties[id]
+                        }
+                      },
+                      '删除组件属性',
+                    )
+                  }
+                >
+                  {tr('移除属性')}
+                </button>
+              </div>
+            )
+          })}
+          {!Object.keys(memberEffectiveProps).length && (
             <p className="muted">{tr('进入组件，选择文字、图层或嵌套实例以定义公开属性。')}</p>
           )}
           {nestedMasterInstances.length > 0 && (
@@ -674,6 +699,117 @@ export function ComponentPanel({
               {tr('添加属性')}
             </button>
           </div>}
+          {!sketch && (
+            <div className="component-set-properties" data-testid="component-set-properties">
+              <h4>{locale === 'en' ? 'Component properties' : '组件集属性'}</h4>
+              {Object.entries(n.componentSetProperties ?? {}).map(([id, p]) => (
+                <div className="component-property" key={id} data-testid={`set-property-${id}`}>
+                  <DraftInput
+                    aria-label={locale === 'en' ? `Set property name ${p.name}` : `组件集属性名 ${p.name}`}
+                    value={p.name}
+                    disabled={locked}
+                    normalize={text => text.trim()}
+                    validate={text => !!text && !Object.entries(n.componentSetProperties ?? {}).some(([k, v]) => k !== id && v.name === text)}
+                    onCommit={nextName =>
+                      editor.updateProperties([n.id], node => {
+                        if (node.componentSetProperties?.[id]) node.componentSetProperties[id].name = nextName
+                      }, '重命名组件集属性')
+                    }
+                  />
+                  <ValueInput
+                    label={locale === 'en' ? `Default ${p.name}` : `默认 ${p.name}`}
+                    kind={p.kind}
+                    value={p.defaultValue}
+                    components={masters}
+                    preferredValues={p.preferredValues}
+                    locale={locale}
+                    onChange={(value) =>
+                      editor.updateProperties([n.id], node => {
+                        if (node.componentSetProperties?.[id]) node.componentSetProperties[id].defaultValue = value
+                      }, '修改组件集默认属性')
+                    }
+                  />
+                  {p.kind === 'instance-swap' && masters.length > 0 && (
+                    <details className="component-preferred-values" data-testid={`set-preferred-values-${id}`}>
+                      <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
+                      <div className="component-preferred-list">
+                        {masters.map(m => {
+                          const checked = (p.preferredValues ?? []).includes(m.id)
+                          return (
+                            <label key={m.id} className="check-row">
+                              <input
+                                type="checkbox"
+                                aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
+                                checked={checked}
+                                onChange={event => {
+                                  const nextChecked = event.currentTarget.checked
+                                  editor.updateProperties([n.id], node => {
+                                    const prop = node.componentSetProperties?.[id]
+                                    if (!prop) return
+                                    const current = new Set(prop.preferredValues ?? [])
+                                    if (nextChecked) current.add(m.id)
+                                    else current.delete(m.id)
+                                    if (current.size) prop.preferredValues = [...current]
+                                    else delete prop.preferredValues
+                                  }, '更新组件集实例替换首选值')
+                                }}
+                              />
+                              {m.name}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </details>
+                  )}
+                  <button
+                    type="button"
+                    title={locale === 'en' ? `Delete set property ${p.name}` : `删除组件集属性 ${p.name}`}
+                    disabled={locked}
+                    onClick={() =>
+                      editor.updateProperties([n.id], node => {
+                        if (node.componentSetProperties) {
+                          delete node.componentSetProperties[id]
+                          if (!Object.keys(node.componentSetProperties).length) delete node.componentSetProperties
+                        }
+                      }, '删除组件集属性')
+                    }
+                  >
+                    {tr('移除属性')}
+                  </button>
+                </div>
+              ))}
+              <div className="component-actions" data-testid="add-component-set-property">
+                <input
+                  aria-label={locale === 'en' ? 'New component property name' : '新增组件属性名'}
+                  placeholder={locale === 'en' ? 'e.g. Label' : '例如：Label'}
+                  value={setPropName}
+                  disabled={locked}
+                  onChange={e => setSetPropName(e.currentTarget.value)}
+                />
+                <select
+                  aria-label={locale === 'en' ? 'Component property kind' : '组件属性类型'}
+                  value={setPropKind}
+                  disabled={locked}
+                  onChange={e => setSetPropKind(e.currentTarget.value as ComponentProperty['kind'])}
+                >
+                  <option value="text">{locale === 'en' ? 'Text' : '文本'}</option>
+                  <option value="boolean">{locale === 'en' ? 'Boolean' : '布尔'}</option>
+                  <option value="instance-swap" disabled={!masters.length}>{locale === 'en' ? 'Instance swap' : '实例替换'}</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !masters.length)}
+                  onClick={() => {
+                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? masters[0].id : setPropName.trim()
+                    editor.defineComponentSetProperty(n.id, setPropKind, setPropName.trim(), defaultVal)
+                    setSetPropName('')
+                  }}
+                >
+                  {locale === 'en' ? 'Add set property' : '新增组件属性'}
+                </button>
+              </div>
+            </div>
+          )}
           {members.map((id) => {
             const member = d.nodes[id]
             const entries = Object.entries(member.component!.variants)
@@ -767,7 +903,7 @@ export function ComponentPanel({
                 const nestedSource = d.nodes[nested.instance!.componentId]
                 const nestedSet = nestedSource ? family(d, nestedSource.id) : undefined
                 const nestedSiblings = nestedSet ? variantMembers(d, nestedSet) : []
-                const nestedProps = nestedSource?.component?.properties ?? {}
+                const nestedProps = nestedSource ? effectiveComponentProperties(d, nestedSource.id) : {}
                 return (
                   <div key={nested.id} className="exposed-nested-instance-group" data-testid={`exposed-nested-${nested.id}`}>
                     <strong>{nested.name}</strong>

@@ -777,6 +777,7 @@ mod tests {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            source_node_id: None,
             mesh: Some(Box::new(MeshGradient {
                 rows: 2,
                 columns: 2,

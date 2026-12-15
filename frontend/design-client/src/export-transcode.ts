@@ -1,5 +1,6 @@
 import {
   kernelTranscodeExportPng,
+  kernelTranscodeExportPngFull,
   kernelTranscodeExportPngWithOptions,
   kernelTranscodeExportPngWithQuality,
 } from './kernel/picking'
@@ -11,6 +12,9 @@ export type RasterEncodeOptions = {
   jpegMatteColor?: string
   webpLossless?: boolean
   webpQuality?: number
+  saveForWeb?: boolean
+  interlacePng?: boolean
+  progressiveJpeg?: boolean
 }
 
 export function normalizeMatteHex(value: string | undefined): string {
@@ -37,16 +41,21 @@ export function clampExportQuality(value: number | undefined, fallback = 100): n
   return Math.max(1, Math.min(100, Math.round(value)))
 }
 
+export function needsCustomPngTranscode(options?: RasterEncodeOptions): boolean {
+  if (!options) return false
+  return options.saveForWeb === true || options.interlacePng === true
+}
+
 export function needsCustomJpegTranscode(options?: RasterEncodeOptions): boolean {
   if (!options) return false
   const quality = clampExportQuality(options.jpegQuality, 100)
   const matte = normalizeMatteHex(options.jpegMatteColor)
-  return quality < 100 || matte !== DEFAULT_JPEG_MATTE
+  return quality < 100 || matte !== DEFAULT_JPEG_MATTE || options.saveForWeb === true || options.progressiveJpeg === true
 }
 
 export function needsLossyWebpTranscode(options?: RasterEncodeOptions): boolean {
   if (!options) return false
-  return options.webpLossless === false && clampExportQuality(options.webpQuality, 90) < 100
+  return (options.webpLossless === false && clampExportQuality(options.webpQuality, 90) < 100) || options.saveForWeb === true
 }
 
 function hasWebpMagic(bytes: Uint8Array): boolean {
@@ -112,31 +121,54 @@ async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
 
 export async function transcodePngBlob(
   pngBlob: Blob,
-  format: 'jpeg' | 'webp',
+  format: 'png' | 'jpeg' | 'webp',
   scale: number,
   options: RasterEncodeOptions = {},
 ): Promise<{ blob: Blob; lossyApplied: boolean; usedLosslessFallback: boolean }> {
   const pngBytes = await readBlobBytes(pngBlob)
+  if (format === 'png') {
+    if (!needsCustomPngTranscode(options)) {
+      return { blob: pngBlob, lossyApplied: false, usedLosslessFallback: false }
+    }
+    const bytes = kernelTranscodeExportPngFull(pngBytes, 'png', scale, {
+      saveForWeb: options.saveForWeb,
+      interlacePng: options.interlacePng,
+    })
+    return {
+      blob: new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+      lossyApplied: false,
+      usedLosslessFallback: false,
+    }
+  }
   if (format === 'jpeg') {
     const quality = clampExportQuality(options.jpegQuality, 100)
     const matte = parseHexRgb(options.jpegMatteColor)
     const isWhiteMatte = matte[0] === 255 && matte[1] === 255 && matte[2] === 255
-    const bytes = isWhiteMatte
-      ? kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', scale, quality)
-      : kernelTranscodeExportPngWithOptions(pngBytes, 'jpeg', scale, quality, matte)
+    const bytes = options.saveForWeb || options.progressiveJpeg
+      ? kernelTranscodeExportPngFull(pngBytes, 'jpeg', scale, {
+          quality,
+          matte,
+          saveForWeb: options.saveForWeb,
+          progressiveJpeg: options.progressiveJpeg,
+        })
+      : isWhiteMatte
+        ? kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', scale, quality)
+        : kernelTranscodeExportPngWithOptions(pngBytes, 'jpeg', scale, quality, matte)
     return {
       blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }),
       lossyApplied: true,
       usedLosslessFallback: false,
     }
   }
-  const wantsLossy = needsLossyWebpTranscode(options)
+  const wantsLossy = options.webpLossless === false && clampExportQuality(options.webpQuality, 90) < 100
   if (wantsLossy) {
     const quality = clampExportQuality(options.webpQuality, 90)
     const lossy = await encodeLossyWebpFromPng(pngBlob, quality)
     if (lossy) return { blob: lossy, lossyApplied: true, usedLosslessFallback: false }
   }
-  const losslessBytes = kernelTranscodeExportPng(pngBytes, 'webp', scale)
+  const losslessBytes = options.saveForWeb
+    ? kernelTranscodeExportPngFull(pngBytes, 'webp', scale, { saveForWeb: true })
+    : kernelTranscodeExportPng(pngBytes, 'webp', scale)
   return {
     blob: new Blob([new Uint8Array(losslessBytes)], { type: 'image/webp' }),
     lossyApplied: false,

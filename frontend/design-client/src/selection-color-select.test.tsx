@@ -194,6 +194,13 @@ test('sketch color row selects referenced layers without rewriting color or hist
   const version = editor.state.version
   await renderSketchColors(layers.frame.id, layers.solid.id)
 
+  // Sketch splits different paint opacities by default (#3163): 100% (5 uses), 40% (faded), and 25% (shadow).
+  const splitRows = [...mount.querySelectorAll<HTMLElement>(`.selection-color-row[data-selection-color="${BLUE}"]`)]
+  expect(splitRows.length).toBe(3)
+  expect(splitRows[0].textContent).toContain('5 处')
+
+  // Enabling Combine Opacity merges all 7 uses of #2B74FF into one row.
+  await act(async () => { interfacePreference.set({ sketchSelectionColorsCombineOpacity: true }) })
   const row = colorRow(BLUE)
   expect(row, 'missing #2B74FF row').toBeTruthy()
   expect(row!.textContent).toContain('7 处')
@@ -326,6 +333,8 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
   expect(groups.some(group => group.uses.length > 1) || groups.length > 1).toBe(true)
   const authored = editor.state.doc
   const version = editor.state.version
+  // Enable Combine Opacity so the panel's combined rows match `selectionColors(doc, [artboard.id])`.
+  interfacePreference.set({ sketchSelectionColorsCombineOpacity: true })
   await render()
   const expandAllColors = async () => {
     const expandBtn = mount.querySelector<HTMLButtonElement>('section[aria-label="选区颜色"] h3 button[aria-expanded="false"]')
@@ -375,6 +384,7 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
 
 test('Sketch colors rank by frequency, preview all matches, and leave selection and history unchanged', async () => {
   const { frame, solid, faded, outside } = fixture()
+  interfacePreference.set({ sketchSelectionColorsCombineOpacity: true })
   await renderSketchColors(frame.id, solid.id)
   const first = () => mount.querySelector<HTMLElement>('.selection-color-row')!
   expect(first().dataset.selectionColor).toBe(BLUE)

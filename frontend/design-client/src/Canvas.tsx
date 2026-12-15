@@ -81,6 +81,7 @@ import { isSpecification } from './specifications'
 import { worldGuides } from './ruler-guides'
 import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
 import { useCanvasColorPicker } from './canvas-color-picker'
+import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
 import { boardTextEntryTarget } from './board-tools'
@@ -5998,6 +5999,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cancelQueuedMove(); start(e, 'marquee'); e.stopPropagation()
       }}
       onPointerDown={(e) => {
+        const patternPick = patternSourcePickSession()
+        if (patternPick && patternPick.editor === editor && e.button === 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          const hitId = displayedHit(world(e))
+          if (hitId && hitId !== patternPick.ownerNodeId) {
+            completePatternSourcePick(hitId)
+          } else {
+            cancelPatternSourcePick()
+          }
+          return
+        }
         // A handle that already claimed this pointer must keep its gesture.
         if (drag.current) return
         cancelQueuedMove()

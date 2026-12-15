@@ -11,17 +11,34 @@ import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
-import { selectionColors, replaceSelectionColor, selectionColorLayerIds, selectionColorOpacity, updateSelectionColorOpacity, type SelectionColor } from './selection-colors'
+import {
+  selectionColors,
+  replaceSelectionColor,
+  selectionColorLayerIds,
+  selectionColorOpacity,
+  selectionColorOpacityAverage,
+  captureSelectionColorOpacities,
+  updateSelectionColorOpacity,
+  shiftSelectionColorOpacity,
+  type SelectionColor,
+} from './selection-colors'
 
 export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
-  const { uiMode, sketchSelectionColorsAutoCollapse, sketchSelectionColorsExpanded } = useInterfacePreferences()
+  const {
+    uiMode,
+    sketchSelectionColorsAutoCollapse,
+    sketchSelectionColorsExpanded,
+    sketchSelectionColorsCombineOpacity,
+  } = useInterfacePreferences()
   const { doc, selection } = editor.state
   const sketch = uiMode === 'sketch', en = locale === 'en'
+  const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [settingsAnchor, setSettingsAnchor] = useState<{ top: number; right: number } | null>(null)
   const [sort, setSort] = useState('frequency')
   const settingsRef = useRef<HTMLDetailsElement>(null)
+  const sliderDragRef = useRef<{ rowKey: string; startSlider: number; baseline: Map<string, number> } | null>(null)
   const clearHover = () => {
     if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
   }
@@ -56,7 +73,11 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
   }
   const groups = useMemo(() => {
-    const colors = selectionColors(doc, selection, true)
+    const colors = selectionColors(doc, selection, {
+      separateVariables: true,
+      splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
+      splitVariableOpacity: sketch,
+    })
     // Sketch shows the section for one container with colors inside it, or
     // for several layers. One plain layer edits its own colors in its style list.
     if (sketch && selection.length === 1) {
@@ -73,7 +94,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       (sort === 'path' ? pathOf(a).localeCompare(pathOf(b)) :
         sort === 'hue' ? hue(a.color) - hue(b.color) : 0) ||
       b.uses.length - a.uses.length)
-  }, [doc, selection, sketch, sort])
+  }, [doc, selection, sketch, sketchSelectionColorsCombineOpacity, sort])
   if (!groups.length) return null
   const capped = groups.length > 15
   const expanded = sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped)
@@ -98,17 +119,34 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
           <summary aria-label={en ? 'Selection color settings' : '选区颜色设置'}>
             <Settings size={14} aria-hidden />
           </summary>
-          <label style={settingsAnchor ? { position: 'fixed', top: settingsAnchor.top, right: settingsAnchor.right, zIndex: 1200 } : undefined}>
-            <input type="checkbox" checked={sketchSelectionColorsAutoCollapse} onChange={event => {
-              if (!commitPendingEdits(editor)) return
-              clearHover()
-              interfacePreference.set({ sketchSelectionColorsAutoCollapse: event.currentTarget.checked,
-                sketchSelectionColorsExpanded: null })
-              const settings = event.currentTarget.closest('details')
-              if (settings) settings.open = false
-            }} />
-            {en ? 'Automatically collapse large color lists' : '自动折叠较长的颜色列表'}
-          </label>
+          <div className="sketch-selection-color-settings-menu" style={settingsAnchor ? { position: 'fixed', top: settingsAnchor.top, right: settingsAnchor.right, zIndex: 1200, display: 'flex', flexDirection: 'column', gap: 4 } : undefined}>
+            {sketch && <label>
+              <input
+                type="checkbox"
+                aria-label={en ? 'Combine Opacity' : '合并不透明度'}
+                checked={sketchSelectionColorsCombineOpacity}
+                onChange={event => {
+                  if (!commitPendingEdits(editor)) return
+                  clearHover()
+                  interfacePreference.set({ sketchSelectionColorsCombineOpacity: event.currentTarget.checked })
+                  const settings = event.currentTarget.closest('details')
+                  if (settings) settings.open = false
+                }}
+              />
+              {en ? 'Combine Opacity' : '合并不透明度'}
+            </label>}
+            <label>
+              <input type="checkbox" checked={sketchSelectionColorsAutoCollapse} onChange={event => {
+                if (!commitPendingEdits(editor)) return
+                clearHover()
+                interfacePreference.set({ sketchSelectionColorsAutoCollapse: event.currentTarget.checked,
+                  sketchSelectionColorsExpanded: null })
+                const settings = event.currentTarget.closest('details')
+                if (settings) settings.open = false
+              }} />
+              {en ? 'Automatically collapse large color lists' : '自动折叠较长的颜色列表'}
+            </label>
+          </div>
         </details>
         <button type="button" aria-label={en ? 'Show selection colors' : '显示选区颜色'} aria-expanded={expanded}
           onClick={() => {
@@ -121,7 +159,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       </span>
     </h3>
     {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
-      {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable])}
+      {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable, group.opacityKey])}
         title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />)}
     </div>}
     {expanded && shown.map((group, index) => {
@@ -135,10 +173,13 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       const editableIds = [...new Set(editableUses.map(use => use.id))]
       const allLocked = !selectionLocked && editableIds.length === 0
       const editableGroup = editableUses.length === group.uses.length ? group : { ...group, uses: editableUses }
-      const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group) : undefined
+      const includeGradients = combineOpacity
+      const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
+      const avgOpacity = !linked && opacity === 'mixed' ? selectionColorOpacityAverage(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
+      const rowKey = JSON.stringify([group.color, group.variable, group.opacityKey])
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
-      return <div className="selection-color-row" data-selection-color={group.color} key={JSON.stringify([group.color, group.variable])}
+      return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
         onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group) })}
         onPointerLeave={clearHover}>
         {linked ? <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
@@ -154,10 +195,47 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             onChange={(color, nextOpacity) => {
               if (!editableIds.length) return
               editor.updateProperties(editableIds, node => {
-                if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity)
+                if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity, includeGradients)
                 replaceSelectionColor(node, editableUses, color)
               }, '修改选区颜色')
             }} />}
+        {opacity !== undefined && combineOpacity && !allLocked && (
+          <input
+            type="range"
+            className="sketch-selection-opacity-slider"
+            aria-label={en ? 'Selection color opacity slider' : '选区颜色不透明度滑块'}
+            min={0}
+            max={100}
+            step={1}
+            value={Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)}
+            onPointerDown={event => {
+              const currentSlider = Number(event.currentTarget.value)
+              sliderDragRef.current = {
+                rowKey,
+                startSlider: currentSlider,
+                baseline: captureSelectionColorOpacities(doc, editableGroup, includeGradients),
+              }
+            }}
+            onPointerUp={() => { sliderDragRef.current = null }}
+            onBlur={() => { sliderDragRef.current = null }}
+            onChange={event => {
+              if (!editableIds.length) return
+              const nextVal = Number(event.currentTarget.value)
+              const activeDrag = sliderDragRef.current?.rowKey === rowKey ? sliderDragRef.current : null
+              const baseline = activeDrag?.baseline ?? captureSelectionColorOpacities(doc, editableGroup, includeGradients)
+              const startSlider = activeDrag?.startSlider ?? Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)
+              const delta = (nextVal - startSlider) / 100
+              if (!activeDrag) {
+                sliderDragRef.current = { rowKey, startSlider, baseline }
+              }
+              editor.updateProperties(
+                editableIds,
+                node => shiftSelectionColorOpacity(node, editableGroup, delta, baseline, includeGradients),
+                '调整选区颜色相对不透明度',
+              )
+            }}
+          />
+        )}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
           <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal" disabled={allLocked}
             placeholder={en ? 'Mixed' : '混合'} onFocus={event => event.currentTarget.select()}
@@ -166,8 +244,9 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
             validate={text => /^(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)$/.test(text) && Number(text) <= 100}
             onCommit={text => {
               if (!editableIds.length) return
+              sliderDragRef.current = null
               editor.updateProperties(editableIds,
-                node => updateSelectionColorOpacity(node, editableGroup, Number(text) / 100), '修改选区颜色不透明度')
+                node => updateSelectionColorOpacity(node, editableGroup, Number(text) / 100, includeGradients), '修改选区颜色不透明度')
             }} />
           <span aria-hidden="true">%</span>
         </label>}

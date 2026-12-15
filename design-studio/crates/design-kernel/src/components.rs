@@ -184,6 +184,10 @@ pub struct Property {
     /// Curated component IDs prioritized in Instance Swap pickers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preferred_values: Vec<String>,
+    /// Per-variant target keys for component-set-level properties
+    /// (`variantId -> [componentKey, ...]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variant_targets: BTreeMap<String, Vec<String>>,
     pub default_value: Value,
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -376,6 +380,84 @@ fn property_value(d: &Document, p: &Property, v: &Value) -> bool {
             .is_some_and(|id| d.nodes.get(id).is_some_and(|n| n.component.is_some())),
     }
 }
+/// Find the owning `componentSet` node for a variant member, if any.
+pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Option<&'a Node> {
+    d.nodes.values().find(|n| {
+        n.component_set
+            && variant_members(d, n)
+                .is_ok_and(|members| members.iter().any(|m| m.id == component_id))
+    })
+}
+
+/// Resolve all effective component properties for a main component/variant,
+/// merging set-level definitions (`componentSetProperties`) with the variant's
+/// own property table. Set-level definitions remain authoritative for shared
+/// name/kind/defaultValue/preferredValues and resolve per-variant targets via
+/// `variant_targets`, existing variant bindings, or matching template keys.
+pub(crate) fn effective_properties(
+    d: &Document,
+    component_id: &str,
+) -> Result<BTreeMap<String, Property>, String> {
+    let Some(comp_node) = d.nodes.get(component_id) else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(comp) = &comp_node.component else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = comp.properties.clone();
+    let Some(set) = component_set_of(d, component_id) else {
+        return Ok(out);
+    };
+    if set.component_set_properties.is_empty() {
+        return Ok(out);
+    }
+    let template = template_nodes(d, component_id)?;
+    for (prop_id, set_prop) in &set.component_set_properties {
+        let mut resolved = set_prop.clone();
+        if let Some(targets) = set_prop.variant_targets.get(component_id)
+            && !targets.is_empty()
+        {
+            resolved.target_key = targets[0].clone();
+            resolved.also_targets = targets[1..].to_vec();
+            resolved.unbound = false;
+        } else if let Some(existing) = out.get(prop_id)
+            && !existing.unbound
+            && !existing.target_key.is_empty()
+        {
+            resolved.target_key = existing.target_key.clone();
+            resolved.also_targets = existing.also_targets.clone();
+            resolved.unbound = false;
+        } else {
+            let matching: Vec<String> = std::iter::once(&set_prop.target_key)
+                .chain(&set_prop.also_targets)
+                .filter(|key| {
+                    !key.is_empty()
+                        && key.as_str() != "$root"
+                        && template.get(key.as_str()).and_then(|id| d.nodes.get(*id)).is_some_and(
+                            |target| match set_prop.kind {
+                                PropertyKind::Text => target.kind == "text",
+                                PropertyKind::InstanceSwap => target.instance.is_some(),
+                                PropertyKind::Boolean => true,
+                            },
+                        )
+                })
+                .cloned()
+                .collect();
+            if let Some((first, rest)) = matching.split_first() {
+                resolved.target_key = first.clone();
+                resolved.also_targets = rest.to_vec();
+                resolved.unbound = false;
+            } else {
+                resolved.target_key = String::new();
+                resolved.also_targets.clear();
+                resolved.unbound = true;
+            }
+        }
+        out.insert(prop_id.clone(), resolved);
+    }
+    Ok(out)
+}
+
 fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
     if d.nodes
         .get(&i.component_id)
@@ -435,11 +517,7 @@ fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
             }
         }
     }
-    let props = &d.nodes[&i.component_id]
-        .component
-        .as_ref()
-        .unwrap()
-        .properties;
+    let props = effective_properties(d, &i.component_id)?;
     for (k, v) in &i.property_values {
         if !valid_key(k) || props.get(k).is_some_and(|p| !property_value(d, p, v)) {
             return Err("Invalid instance property value".into());
@@ -603,10 +681,15 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
             }
             templates.insert(n.id.as_str(), keys);
         }
+        if !n.component_set && !n.component_set_properties.is_empty() {
+            return Err("Component set properties require a component set".into());
+        }
         if n.component_set {
             let mut combinations = BTreeSet::new();
             let mut axes: Option<Vec<String>> = None;
-            for member in variant_members(d, n)? {
+            let members = variant_members(d, n)?;
+            let member_ids: BTreeSet<&str> = members.iter().map(|m| m.id.as_str()).collect();
+            for member in &members {
                 let c = member.component.as_ref().expect("variant member");
                 let keys: Vec<_> = c.variants.keys().cloned().collect();
                 if keys.is_empty()
@@ -616,6 +699,43 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     return Err("Variant combinations must be unique and use the same axes".into());
                 }
                 axes = Some(keys)
+            }
+            if n.component_set_properties.len() > 128 {
+                return Err("Invalid component set properties".into());
+            }
+            let mut set_names = BTreeSet::new();
+            for (id, p) in &n.component_set_properties {
+                if !valid_key(id)
+                    || p.name.trim().is_empty()
+                    || p.name.len() > 128
+                    || !set_names.insert(&p.name)
+                    || !property_value(d, p, &p.default_value)
+                    || p.also_targets.len() > 32
+                    || p.preferred_values.len() > 128
+                    || p.preferred_values.iter().any(|v| v.is_empty() || v.len() > 256)
+                {
+                    return Err("Invalid component set property binding".into());
+                }
+                for (variant_id, target_keys) in &p.variant_targets {
+                    if !member_ids.contains(variant_id.as_str()) || target_keys.len() > 33 {
+                        return Err("Invalid component set property variant target".into());
+                    }
+                    let keys = template_nodes(d, variant_id)?;
+                    for target_key in target_keys {
+                        if target_key == "$root" {
+                            return Err("Invalid component set property binding".into());
+                        }
+                        let target = keys
+                            .get(target_key.as_str())
+                            .and_then(|id| d.nodes.get(id))
+                            .ok_or("Component set property target is missing from variant")?;
+                        if (p.kind == PropertyKind::Text && target.kind != "text")
+                            || (p.kind == PropertyKind::InstanceSwap && target.instance.is_none())
+                        {
+                            return Err("Component property type does not match its layer".into());
+                        }
+                    }
+                }
             }
         }
         if let Some(i) = &n.instance {
@@ -664,7 +784,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                 visit(d, templates, &i.component_id, visiting, done)?
             }
         }
-        for p in d.nodes[id].component.as_ref().unwrap().properties.values() {
+        for p in effective_properties(d, id)?.values() {
             if p.kind == PropertyKind::InstanceSwap {
                 visit(d, templates, p.default_value.as_str().unwrap(), visiting, done)?
             }
@@ -801,13 +921,14 @@ fn merge(into: &mut Overrides, from: &Overrides) {
 fn bound_overrides(
     d: &Document,
     component_id: &str,
-    component: &Component,
+    _component: &Component,
     values: &BTreeMap<String, Value>,
     prefix: &str,
 ) -> Result<Overrides, String> {
     let template = template_nodes(d, component_id)?;
+    let properties = effective_properties(d, component_id)?;
     let mut result = Overrides::new();
-    for (id, p) in &component.properties {
+    for (id, p) in &properties {
         let v = values.get(id).unwrap_or(&p.default_value);
         if !property_value(d, p, v) {
             return Err("Invalid component property value".into());
@@ -847,15 +968,11 @@ pub(crate) fn property_text_export_overrides(
     values: &BTreeMap<String, Value>,
     existing: &Overrides,
 ) -> Overrides {
-    let Some(component) = doc
-        .nodes
-        .get(component_id)
-        .and_then(|node| node.component.as_ref())
-    else {
+    let Ok(properties) = effective_properties(doc, component_id) else {
         return Overrides::new();
     };
     let mut chosen: BTreeMap<String, String> = BTreeMap::new();
-    for (id, property) in &component.properties {
+    for (id, property) in &properties {
         if property.kind != PropertyKind::Text || property.unbound {
             continue;
         }
@@ -1142,6 +1259,7 @@ impl Builder<'_> {
         }
         n.component = None;
         n.component_set = false;
+        n.component_set_properties.clear();
         n.component_key = if origin.is_none() {
             placement.component_key.clone()
         } else {
@@ -1238,6 +1356,7 @@ impl Builder<'_> {
         n.id = new_id;
         n.component = None;
         n.component_set = false;
+        n.component_set_properties.clear();
         n.component_key = None;
         n.instance_origin = Some((origin).into());
         n.dev_status = None;

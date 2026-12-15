@@ -439,6 +439,14 @@ pub struct Node {
     pub component: Option<Box<crate::components::Component>>,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub component_set: bool,
+    /// Component-set-level property definitions shared across all variants and
+    /// their instances (Figma `componentPropertyDefinitions` on `COMPONENT_SET`).
+    #[serde(
+        default,
+        rename = "componentSetProperties",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub component_set_properties: BTreeMap<String, crate::components::Property>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,10 +577,17 @@ pub struct Paint {
     /// identity so pre-schema-13 documents render unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjust: Option<crate::image_adjust::ImageAdjust>,
-    /// Pattern tiling on image paints; absent keeps the
+    /// Pattern tiling on image/pattern paints; absent keeps the
     /// single-placement image semantics of pre-schema-14 documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<crate::pattern_fill::PatternTile>,
+    /// Source layer node ID for Figma `pattern` fills/strokes (`kind == "pattern"`).
+    #[serde(
+        default,
+        rename = "sourceNodeId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_node_id: Option<String>,
     /// Freeform 2D mesh gradient control lattice (schema 38+).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<Box<crate::mesh_gradient::MeshGradient>>,
@@ -1288,6 +1303,7 @@ impl Node {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            source_node_id: None,
             mesh: None,
         };
         let mut node = self.clone();
@@ -2700,7 +2716,14 @@ impl Document {
                     || paint.angle.abs() > 1e7
                     || !matches!(
                         paint.kind.as_str(),
-                        "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                        "solid"
+                            | "linear"
+                            | "radial"
+                            | "angular"
+                            | "diamond"
+                            | "image"
+                            | "mesh"
+                            | "pattern"
                     )
                     || paint.transform.is_some_and(|t| {
                         t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -2728,11 +2751,22 @@ impl Document {
                     return Err("Image adjustments require an image paint and schema 13".into());
                 }
                 if paint.tile.is_some()
-                    && (paint.kind != "image"
-                        || self.schema_version < 14
+                    && (!matches!(paint.kind.as_str(), "image" | "pattern")
+                        || (paint.kind == "image" && self.schema_version < 14)
                         || paint.tile.as_ref().is_some_and(|t| !t.validate()))
                 {
-                    return Err("Pattern tiling requires an image paint and schema 14".into());
+                    return Err(
+                        "Pattern tiling requires an image or pattern paint and valid tile settings"
+                            .into(),
+                    );
+                }
+                if let Some(source_id) = paint.source_node_id.as_deref()
+                    && (paint.kind != "pattern"
+                        || source_id.is_empty()
+                        || source_id.len() > 256
+                        || source_id.chars().any(char::is_control))
+                {
+                    return Err("Pattern sourceNodeId requires a pattern paint and valid node id".into());
                 }
                 crate::color::pixel(self.color_management, &paint.color, 1.)?;
                 for stop in &paint.stops {

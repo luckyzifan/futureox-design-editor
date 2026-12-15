@@ -681,6 +681,11 @@ export interface DesktopBridge {
     files: Array<{ relativeName: string; bytes: Uint8Array }>
     title?: string
   }): Promise<DesktopResult<{ saved: true; count: number; directoryName: string; files: string[]; revealToken: string }>>
+  /** Controlled Finder/external-app drag-out export via Electron webContents.startDrag. */
+  startExportDrag?(request: {
+    files: Array<{ filename: string; bytes: Uint8Array }>
+    iconPng?: Uint8Array
+  }): Promise<DesktopResult<{ fileCount: number; names: string[] }>>
   /** Reveals a recently exported file in Finder/Explorer using an opaque host token. */
   revealExport?(request: { token: string }): Promise<DesktopResult>
   readRecovery(): Promise<DesktopResult<{ documentJson: string; displayName: string; recoveryHandle: string }>>

@@ -184,6 +184,12 @@ export type LayerExportFormatOptions = {
   svgOutlineText: boolean
   svgSimplifyStroke: boolean
   jpegQuality: number
+  /** Sketch per-preset Save for the web (strip EXIF/ICC/metadata). Default false. */
+  saveForWeb: boolean
+  /** Sketch per-preset Interlace PNG (Adam7). Default false. */
+  interlacePng: boolean
+  /** Sketch per-preset Progressive JPG (SOF2). Default false. */
+  progressiveJpeg: boolean
 }
 
 export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, index: number): LayerExportFormatOptions {
@@ -202,6 +208,9 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     svgOutlineText: fields?.svgOutlineText !== false,
     svgSimplifyStroke: fields?.svgSimplifyStroke !== false,
     jpegQuality,
+    saveForWeb: fields?.saveForWeb === true,
+    interlacePng: fields?.interlaced === true,
+    progressiveJpeg: fields?.progressive === true,
   }
 }
 
@@ -241,6 +250,18 @@ export function setLayerExportOptions(
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
     if (clamped >= 100) delete entry.fields.compression
     else entry.fields.compression = clamped / 100
+  }
+  if (patch.saveForWeb !== undefined) {
+    if (patch.saveForWeb) entry.fields.saveForWeb = true
+    else delete entry.fields.saveForWeb
+  }
+  if (patch.interlacePng !== undefined) {
+    if (patch.interlacePng) entry.fields.interlaced = true
+    else delete entry.fields.interlaced
+  }
+  if (patch.progressiveJpeg !== undefined) {
+    if (patch.progressiveJpeg) entry.fields.progressive = true
+    else delete entry.fields.progressive
   }
   commitSketchExportFormatEntries(doc, node, entries)
 }

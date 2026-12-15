@@ -222,6 +222,9 @@ export function paintSummarySwatch(paintValue: Paint | undefined, color: string,
     if (paintValue?.image) return `url("${paintValue.image}") center / cover no-repeat`
     return 'repeating-conic-gradient(#d1d5db 0% 25%, #ffffff 0% 50%) 0 / 8px 8px'
   }
+  if (kind === 'pattern') {
+    return 'repeating-conic-gradient(#6366f1 0% 25%, #e0e7ff 0% 50%) 0 / 6px 6px'
+  }
   if (kind === 'mesh') return meshCssPreviewBackground(paintValue?.mesh ?? defaultMeshGradient())
   const stops = paintValue?.stops?.length
     ? paintValue.stops
@@ -778,7 +781,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const colorSpace = editable ? parsed?.space : undefined
   const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
     [hue, colorSpace, backgroundRgb])
-  const isMedia = kind === 'image' || !!isVideo
+  const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
@@ -871,7 +874,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       {fileColors.colors.length ? <div className="property-color-swatches">{fileColors.colors.map(swatch => <button type="button" key={swatch} aria-label={swatch} onClick={() => update({ color: swatch.toLowerCase() })} style={{ background: swatch }} />)}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
-        {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+        {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
         {uiMode === 'figma' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
           disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
@@ -1524,7 +1527,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   />
 }
 
-const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片' } as const
+const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案' } as const
 
 function typeIcon(id: string) {
   const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }
@@ -1535,6 +1538,7 @@ function typeIcon(id: string) {
   if (id === 'diamond') return <svg {...common}><path d="M8 2.2 13.8 8 8 13.8 2.2 8Z" /></svg>
   if (id === 'mesh') return <svg {...common}><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M2.5 8h11M8 2.5v11" /><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none" /></svg>
   if (id === 'image') return <svg {...common}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="m4 11 2.4-2.4L9 11l1.4-1.4L13 11" /><circle cx="6" cy="6.2" r=".8" fill="currentColor" stroke="none" /></svg>
+  if (id === 'pattern') return <svg {...common}><rect x="2.5" y="2.5" width="4.5" height="4.5" rx=".8" fill="currentColor" stroke="none" /><rect x="9" y="2.5" width="4.5" height="4.5" rx=".8" /><rect x="2.5" y="9" width="4.5" height="4.5" rx=".8" /><rect x="9" y="9" width="4.5" height="4.5" rx=".8" fill="currentColor" stroke="none" /></svg>
   if (id === 'video') return <svg {...common}><rect x="2.2" y="4" width="8.2" height="8" rx="1.2" /><path d="M10.4 6.5 13.8 5v6l-3.4-1.5Z" /></svg>
   if (id === 'variables') return <svg {...common}><circle cx="8" cy="8" r="5.2" /><path d="M8 2.8v10.4" /></svg>
   return <svg {...common}><circle cx="8" cy="8" r="5.2" /><path d="m4.4 11.6 7.2-7.2" /></svg>

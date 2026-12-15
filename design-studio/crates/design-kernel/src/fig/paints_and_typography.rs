@@ -536,6 +536,7 @@ pub(super) fn blank_paint(kind: &str) -> Paint {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }
 }

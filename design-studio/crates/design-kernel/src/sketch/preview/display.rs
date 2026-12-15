@@ -159,6 +159,7 @@ fn solid(id: String, value: String) -> Paint {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
         transform: None,
     }
