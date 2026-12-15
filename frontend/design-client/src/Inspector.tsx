@@ -1,6 +1,7 @@
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
+import { MenuSelect } from './MenuSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1110,21 +1111,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </PropertyVariableSlot>
             ) : rawOpacityControl
             const blendControl = (
-              <label className="labeled-select">{tr("混合模式")}<select
-                  aria-label={tr("混合模式")}
+              <label className="labeled-select">{tr("混合模式")}<MenuSelect
+                  label={tr("混合模式")}
                   value={n.blend}
-                  onChange={(e) =>
+                  options={[
+                    { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+                    ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
+                  ]}
+                  onChange={(value) =>
                     update((n) => {
-                      n.blend = e.target.value as NodeBlend
+                      n.blend = value
                     })
                   }
-                >
-                  <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
-                  {blends.map((b) => (
-                    <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-                  ))}
-                </select>
-              </label>
+                /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
             if (uiMode === 'figma' && hasCorners) {

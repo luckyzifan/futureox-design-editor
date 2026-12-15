@@ -383,16 +383,20 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
       return <PendingEditContext.Provider value={editor}><LayoutGuidePanel editor={editor} frame={editor.state.doc.nodes[frame.id]} ids={[frame.id]} /></PendingEditContext.Provider>
     }
     await act(async () => root.render(<Host />))
-    const axisSelect = document.querySelector<HTMLSelectElement>('select[aria-label="网格方向"]')!
+    const axisTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="网格方向"]')!
+    expect(axisTrigger.classList.contains('menu-select-trigger')).toBe(true)
+    await act(async () => { axisTrigger.click() })
     await act(async () => {
-      axisSelect.value = 'uniform'
-      axisSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="网格方向"] [role="option"][data-value="uniform"]')!.click()
     })
     const updated = editor.state.doc.nodes[frame.id].layoutGrids?.[0] ?? editor.state.doc.nodes[frame.id].layoutGrid!
     expect(updated.axis).toBe('uniform')
     expect(updated.alignment).toBe('start')
     expect(updated.sectionSize).toBe(32)
-    const stretchOption = document.querySelector<HTMLOptionElement>('select[aria-label="网格对齐"] option[value="stretch"]')!
+    const alignTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="网格对齐"]')!
+    expect(alignTrigger.classList.contains('menu-select-trigger')).toBe(true)
+    await act(async () => { alignTrigger.click() })
+    const stretchOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="网格对齐"] [role="option"][data-value="stretch"]')!
     expect(stretchOption.disabled).toBe(true)
   })
 

@@ -2208,12 +2208,14 @@ footer button {
 .node-export-panel .section-title h3 { flex: none; white-space: nowrap; }
 .node-export-title-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .node-export-title-actions select { flex: 1 1 0; min-width: 0; max-width: 100%; }
+.node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 0; max-width: 100%; }
 .node-export-title-actions > button { flex: none; white-space: nowrap; }
 .node-export-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .node-export-setting > .number-field { flex: 1 1 96px; min-width: 0; }
 .node-export-setting > .number-field > .number-scrub { flex: none; min-width: max-content; overflow: visible; text-overflow: clip; }
 .node-export-setting > .number-field input { min-width: 34px; flex: 1 1 34px; }
 .node-export-setting > select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.node-export-setting > .menu-select-trigger { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .node-export-setting > input { flex: 1 1 72px; min-width: 0; }
 .node-export-setting > button { flex: none; }
 .node-export-scale-preset { display:block; width:100%; margin-top:8px; }

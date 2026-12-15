@@ -3,6 +3,7 @@ import { svgGradientOption } from './svg-perceptual'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import { ExportPresetsManager } from './ExportPresetsManager'
+import { MenuSelect } from './MenuSelect'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   applySketchExportPreset,
@@ -475,12 +476,15 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     <div className="section-title">
       <h3>{tr('导出')}</h3>
       <span className="node-export-title-actions">
-        <select
-          aria-label={en ? 'Export presets' : '导出预设'}
+        <MenuSelect
+          label={en ? 'Export presets' : '导出预设'}
           value=""
           disabled={busy || exportLocked}
-          onChange={event => {
-            const presetId = event.currentTarget.value
+          options={[
+            { value: '', label: en ? 'Presets…' : '预设…' },
+            ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
+          ]}
+          onChange={presetId => {
             if (!presetId || !commitPendingEdits(editor)) return
             const chosen = exportPresets.find(item => item.id === presetId)
             if (!chosen) return
@@ -488,12 +492,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               applyExportPresetToNode(doc, target, chosen)
             }, '应用导出预设')
           }}
-        >
-          <option value="">{en ? 'Presets…' : '预设…'}</option>
-          {exportPresets.map(preset => (
-            <option key={preset.id} value={preset.id}>{preset.name}</option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           className="text-button"
@@ -709,21 +708,30 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} disabled={busy || exportLocked} value={setting.format} onChange={event => {
-          const nextFormat = event.target.value as ExportSetting['format']
-          update((settings, target, doc) => {
-            const index = settings.findIndex(item => item.id === setting.id)
-            if (index < 0) return
-            const item = settings[index]
-            item.format = nextFormat
-            if (figmaMode && isFigmaVectorExportFormat(nextFormat)) {
-              const previous = readSketchExportSize(doc, target, index)
-              const fixed: SketchExportSize = { unit: 'x', value: 1 }
-              setSketchExportSize(doc, target, index, fixed)
-              item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed)
-            }
-          })
-        }}>{layerExportFormatOptions(figmaMode, setting.format).map(format => <option key={format} value={format} disabled={format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice)}>{layerExportFormatLabel(format, figmaMode, tr)}</option>)}</select>
+        <MenuSelect
+          label={indexed('导出格式', 'Export format', i)}
+          value={setting.format}
+          disabled={busy || exportLocked}
+          options={layerExportFormatOptions(figmaMode, setting.format).map(format => ({
+            value: format,
+            label: layerExportFormatLabel(format, figmaMode, tr),
+            disabled: format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice),
+          }))}
+          onChange={nextFormat => {
+            update((settings, target, doc) => {
+              const index = settings.findIndex(item => item.id === setting.id)
+              if (index < 0) return
+              const item = settings[index]
+              item.format = nextFormat
+              if (figmaMode && isFigmaVectorExportFormat(nextFormat)) {
+                const previous = readSketchExportSize(doc, target, index)
+                const fixed: SketchExportSize = { unit: 'x', value: 1 }
+                setSketchExportSize(doc, target, index, fixed)
+                item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed)
+              }
+            })
+          }}
+        />
         {(figmaMode || ['png', 'jpeg', 'jpg', 'webp'].includes(setting.format)) && <button
           type="button"
           className="node-export-options-trigger"

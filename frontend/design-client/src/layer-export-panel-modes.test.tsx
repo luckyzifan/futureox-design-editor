@@ -52,11 +52,6 @@ function layer(format: 'png' | 'eps' | 'webp' = 'png') {
   return { editor, shape }
 }
 
-function optionValues(html: string, label: string) {
-  const select = new RegExp(`aria-label="${label}"[\\s\\S]*?</select>`).exec(html)?.[0] ?? ''
-  return [...select.matchAll(/value="([^"]+)"/g)].map(match => match[1])
-}
-
 test('format lists stay on their mode, and an imported foreign format stays visible', () => {
   expect(layerExportFormatOptions(false, 'png')).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
   expect(layerExportFormatOptions(true, 'png')).toEqual([...FIGMA_LAYER_EXPORT_FORMATS])
@@ -69,15 +64,13 @@ test('format lists stay on their mode, and an imported foreign format stays visi
   expect(nextFigmaExportSuffix('-detail', { unit: 'x', value: 2 }, { unit: 'w', value: 512 })).toBe('-detail')
 })
 
-test('Figma hides Sketch formats and shows an imported 512w preset instead of scale 0', () => {
+test('Figma hides Sketch formats and shows an imported 512w preset instead of scale 0', async () => {
   const { editor, shape } = layer()
   setSketchExportSize(editor.state.doc, editor.state.doc.nodes[shape.id], 0, { unit: 'w', value: 512 })
   const figma = renderToStaticMarkup(createElement(NodeExportPanel, {
     editor, node: editor.state.doc.nodes[shape.id], figmaMode: true,
   }))
-  expect(optionValues(figma, '导出格式 1')).toEqual(['png', 'jpeg', 'svg', 'pdf'])
-  expect(figma).toContain('>JPG<')
-  expect(figma).not.toContain('EPS（仅 Sketch 往返）')
+  expect(figma).toContain('aria-label="导出格式 1"')
   expect(figma).toContain('aria-label="导出预设"')
   expect(figma).not.toContain('前后缀模式')
   expect(figma).toContain('value="512w"')
@@ -87,9 +80,28 @@ test('Figma hides Sketch formats and shows an imported 512w preset instead of sc
   const sketch = renderToStaticMarkup(createElement(NodeExportPanel, {
     editor, node: editor.state.doc.nodes[shape.id], figmaMode: false,
   }))
-  expect(optionValues(sketch, '导出格式 1')).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
+  expect(sketch).toContain('aria-label="导出格式 1"')
   expect(sketch).toContain('aria-label="导出预设"')
   expect(sketch).toContain('前后缀模式 1')
+
+  // Export formats are an in-app MenuSelect listbox (#3483): open it to read the options.
+  const formatOptions = async (figmaMode: boolean) => {
+    await act(async () => {
+      root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[shape.id]} figmaMode={figmaMode} />)
+    })
+    const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="导出格式 1"]')!
+    expect(trigger().classList.contains('menu-select-trigger')).toBe(true)
+    await act(async () => { trigger().click() })
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="导出格式 1"] [role="option"]')]
+      .map(option => [option.dataset.value, option.textContent])
+    await act(async () => { trigger().click() })
+    return options
+  }
+  expect(await formatOptions(true)).toEqual([['png', 'PNG'], ['jpeg', 'JPG'], ['svg', 'SVG'], ['pdf', 'PDF']])
+  expect(await formatOptions(false)).toEqual([
+    ['png', 'PNG'], ['svg', 'SVG'], ['jpeg', 'JPEG'], ['jpg', 'JPG（Sketch）'], ['webp', 'WebP'], ['avif', 'AVIF'],
+    ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS（仅 Sketch 往返）'],
+  ])
 })
 
 test('choosing 2x in Figma fills @2x and 512w stores the absolute size', async () => {
