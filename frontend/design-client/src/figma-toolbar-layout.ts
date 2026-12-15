@@ -74,6 +74,31 @@ export function figmaViewCapsuleOffset(
   }
 }
 
+export function figmaKernelStatusBottom(
+  canvas: LayoutBox,
+  statusWidth: number,
+  obstacles: ReadonlyArray<{ left: number; right: number; top: number; bottom: number }>,
+  baseBottom = 78,
+  statusRight = 14,
+  gap = 8,
+): number {
+  if (!Number.isFinite(canvas.left) || !Number.isFinite(canvas.right) || !Number.isFinite(canvas.bottom) || canvas.width <= 0) {
+    return baseBottom
+  }
+  const width = Number.isFinite(statusWidth) && statusWidth > 0 ? statusWidth : 180
+  const statusLeft = canvas.right - statusRight - width
+  const statusRightEdge = canvas.right - statusRight
+  let bottom = baseBottom
+  for (const box of obstacles) {
+    if (!Number.isFinite(box.left) || !Number.isFinite(box.right) || !Number.isFinite(box.top) || !Number.isFinite(box.bottom)) continue
+    if (box.right - box.left <= 0 || box.bottom - box.top <= 0) continue
+    if (box.right + gap <= statusLeft || box.left - gap >= statusRightEdge) continue
+    const needed = Math.ceil(canvas.bottom - box.top + gap)
+    if (needed > bottom) bottom = needed
+  }
+  return bottom
+}
+
 /** Top edge of the floating bottom chrome a fixed inspector popover must not
  * cover. The zoom/view cluster sits above the tool pill, so the lowest top of
  * the measured boxes wins. No measurable control (Sketch, collapsed chrome)

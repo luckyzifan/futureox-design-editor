@@ -707,6 +707,7 @@ export class DesktopSession {
         : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
       this.externalChangedDocuments.delete(id)
       this.externalChange = false
+      this.sourceChanged = false
       const loaded = this.load(restored, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
       this.openingPortable = false
       this.openingReadonly = undefined
@@ -1983,6 +1984,7 @@ export class DesktopSession {
     this.handle = handle ?? sourceBinding?.handle
     this.portableFile = !!handle && this.openingPortable
     this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId)
+    this.sourceChanged = false
     if (handle && this.openingReadonly) {
       this.fileReadonly = true
       this.editor.setMutationRestriction?.(this.openingReadonly, 'file-readonly')
@@ -2065,6 +2067,7 @@ export class DesktopSession {
     this.externalChangedDocuments.delete(document.id)
     if (this.currentDocument.id === document.id) {
       this.externalChange = false
+      this.sourceChanged = false
       this.conflict = false
       this.conflictSource = undefined
     }

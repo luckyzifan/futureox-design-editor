@@ -23,5 +23,5 @@
 .sketch-replacement-panel form label:not(.dialog-field) { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
 .sketch-replacement-panel form label.sketch-check-row { justify-content: flex-start; gap: 8px; }
 .sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
-.sketch-dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
+.sketch-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 8px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
 @media (max-width: 520px) { .frame-preset-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

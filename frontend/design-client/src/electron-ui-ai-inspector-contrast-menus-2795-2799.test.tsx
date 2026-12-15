@@ -837,17 +837,19 @@ describe('#2799 Topbar, tabs, inspector & context menu interactions', () => {
       details.open = true
       details.dispatchEvent(new dom.window.Event('toggle'))
     })
-    expect(menuBody.getAttribute('role')).toBe('menu')
+    expect(menuBody.getAttribute('role')).toBe('dialog')
     summary.focus()
     act(() => {
       summary.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
     expect(menuBody.contains(document.activeElement)).toBe(true)
-    const first = document.activeElement
+    const buttons = [...menuBody.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    expect(buttons.length).toBeGreaterThan(1)
+    buttons[0].focus()
     act(() => {
-      first!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      buttons[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
-    expect(document.activeElement).not.toBe(first)
+    expect(document.activeElement).not.toBe(buttons[0])
     expect(menuBody.contains(document.activeElement)).toBe(true)
 
     // LocalWindows keyboard navigation

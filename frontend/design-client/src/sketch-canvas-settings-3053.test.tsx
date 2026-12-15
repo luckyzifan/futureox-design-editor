@@ -122,10 +122,10 @@ test('#3053-2 every control persists to the interface preference and survives a 
     sketchInvertScroll: DEFAULT_INTERFACE_PREFERENCES.sketchInvertScroll,
     sketchGuideColor: DEFAULT_INTERFACE_PREFERENCES.sketchGuideColor,
   })
-  // Restoring defaults also restores the Figma layout, so the Sketch-only card
-  // leaves the page; reopen Sketch to see the default control states.
-  expect(dialog().querySelector('[data-testid="sketch-animate-zoom"]')).toBeNull()
-  await act(async () => interfacePreference.set({ uiMode: 'sketch' }))
+  // #3174 resets preferences in the current layout. Defaults must be
+  // visible immediately, without reopening Sketch or switching tabs.
+  expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
+  expect(dialog().querySelector('[data-testid="sketch-animate-zoom"]')).not.toBeNull()
   for (const [testId] of toggles) expect(control(testId).checked).toBe(false)
   expect(guideColor('参考线颜色').value.toUpperCase()).toBe(DEFAULT_INTERFACE_PREFERENCES.sketchGuideColor.toUpperCase())
 })

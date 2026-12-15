@@ -550,7 +550,7 @@ export function PrintDialog({
                   {tx('当前范围内没有可打印的画板或图层。请切换到「当前整页」或创建画板。', 'No printable artboards or layers in this scope. Switch to Current page or create an artboard.')}
                 </p>
               ) : (
-                <div className="print-sheet-list" style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                <div className="print-sheet-list" style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {plans.map((plan, index) => {
                     const rendered = previews.find(item => item.id === plan.id)
                     const previewState = rendered ? 'ready' : previewBusy ? 'rendering' : previewError ? 'failed' : 'pending'
@@ -603,10 +603,11 @@ export function PrintDialog({
             </fieldset>
           )}
 
-          {status && <p className="dialog-status-note" role="status" aria-live="polite">{status}</p>}
         </div>
 
-        <footer className="dialog-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '12px 16px', borderTop: '1px solid var(--workspace-border)' }}>
+        <footer className="dialog-footer" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 16px', borderTop: '1px solid var(--workspace-border)' }}>
+          {status && <p className="dialog-status-note" data-testid="print-dialog-status" role="status" aria-live="polite" style={{ margin: 0 }}>{status}</p>}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, width: '100%' }}>
           <button
             type="button"
             className="dialog-btn"
@@ -654,6 +655,7 @@ export function PrintDialog({
                 </button>
               </>
             )}
+          </div>
           </div>
         </footer>
       </section>

@@ -95,6 +95,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   const [webpLossless, setWebpLossless] = useState(true)
   const [webpQuality, setWebpQuality] = useState(90)
   const [savingFolder, setSavingFolder] = useState(false)
+  const folderDelivery = useRef(0)
   const [revealToken, setRevealToken] = useState<string | null>(null)
   const hasNativeSave = Boolean(desktop?.saveExportFile)
   const hasNativeFolder = Boolean(desktop?.saveExportFolder)
@@ -164,7 +165,11 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       input.indeterminate = selected > 0 && selected < executable.length
     }
   })
-  useEffect(() => () => { request.current?.abort() }, [])
+  useEffect(() => () => {
+    request.current?.abort()
+    request.current = null
+    folderDelivery.current++
+  }, [])
   useLayoutEffect(() => {
     if (!currentRun?.counts.delivered) {
       setLinks({ zip: '', files: new Map() })
@@ -270,11 +275,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   }
   async function exportToFolder() {
     if (busy || savingDir || !checked.size || !desktop?.exportAssetsDirectory) return
+    const delivery = ++folderDelivery.current
+    const session = editor.sessionGeneration
+    const current = () => delivery === folderDelivery.current && session === editor.sessionGeneration
     setSavingDir(true)
     try {
-      const session = editor.sessionGeneration
       const completed = await execute(checked, null)
-      if (!completed) return
+      if (!completed || !current()) return
       const now = editor.snapshot()
       if (editor.sessionGeneration !== session || completed.documentId !== now.doc.id ||
           completed.pageId !== now.page || completed.revision !== now.version) {
@@ -299,6 +306,9 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         return
       }
       const written = await desktop.exportAssetsDirectory({ entries })
+      if (!current()) return
+      const latest = editor.snapshot()
+      if (latest.doc.id !== now.doc.id || latest.version !== now.version || latest.page !== now.page) return
       if (written.status === 'ok') {
         setProgress(text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
       } else if (written.status === 'cancelled') {
@@ -307,9 +317,9 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         setProgress(written.message)
       }
     } catch (error) {
-      setProgress(String(error instanceof Error ? error.message : error))
+      if (current()) setProgress(String(error instanceof Error ? error.message : error))
     } finally {
-      setSavingDir(false)
+      if (delivery === folderDelivery.current) setSavingDir(false)
     }
   }
   async function execute(ids: ReadonlySet<string>, previous: AllAssetRun | null): Promise<AllAssetRun | null> {

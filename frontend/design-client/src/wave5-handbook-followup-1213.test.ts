@@ -111,10 +111,12 @@ test('#2725 Command Bar and quick insert find shared styles, variables and Sketc
   editor.dispose()
 })
 
-test('#2729 ⇧⌘D refreshes Sketch data instead of duplicating behind', () => {
+test('#3175 ⇧⌘D duplicates behind and ⌃⇧D refreshes Sketch data per Mac handbook', () => {
   const event = { key: 'D', code: 'KeyD', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true,
     repeat: false, isComposing: false, defaultPrevented: false }
   expect(resolveShortcut(event, { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' })?.command)
+    .toBe('duplicate-behind')
+  expect(resolveShortcut({ ...event, metaKey: false, ctrlKey: true }, { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' })?.command)
     .toBe('sketch-refresh-data')
   expect(resolveShortcut({ ...event, key: 't', code: 'KeyT', shiftKey: false, ctrlKey: true }, { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' })?.command)
     .toBe('sketch-transform')

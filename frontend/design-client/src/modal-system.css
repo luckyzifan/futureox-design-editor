@@ -1026,11 +1026,13 @@ fieldset.dialog-card > legend + * {
 .dialog-list {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 160px;
   border: 1px solid var(--workspace-border, #e3e6ee);
   border-radius: 8px;
   overflow: auto;
   background: var(--workspace-panel, #ffffff);
-  max-height: 40dvh;
+  max-height: none;
 }
 
 .dialog-list .local-file-row {
@@ -1462,8 +1464,10 @@ fieldset.dialog-card > legend + * {
   overflow: hidden;
 }
 
+.frame-preset-panel.sketch-replacement-panel select[size],
 .sketch-replacement-panel select[size] {
   width: 100%;
+  height: auto;
   min-height: 112px;
   padding: 4px;
   background: var(--workspace-panel, #ffffff);

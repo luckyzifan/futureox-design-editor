@@ -6,7 +6,7 @@ import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
-import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { modalTabStops } from './modal-keyboard'
@@ -75,6 +75,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
   const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
   const section = sections.some(item => item.id === tab) ? tab : sections[0].id
+  useEffect(() => {
+    if (!sections.some(item => item.id === tab)) {
+      const fallback = sections[0].id
+      setSection(fallback)
+      if (!dialog.current?.contains(document.activeElement)) {
+        dialog.current?.querySelector<HTMLButtonElement>(`[role="tab"][id="${id}-tab-${fallback}"]`)?.focus({ preventScroll: true })
+      }
+    }
+  }, [tab, uiMode, id])
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
   const nudgeGuard = useRef<(() => boolean) | null>(null)
@@ -147,9 +156,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   }
   const restoreDefaults = () => {
     canvasActions(editor).event(CanvasAction.settings, ActionSource.properties, ActionOutcome.observed, undefined, { commandCode: 349 })
+    const activeUiMode = interfacePreference.getSnapshot().uiMode
     const memorySaved = pageMemoryPreference.reset()
     const petSaved = desktopPet.configure('off')
-    const interfaceSaved = interfacePreference.reset()
+    const interfaceResetSaved = interfacePreference.reset()
+    const interfaceSaved = activeUiMode === interfacePreference.getSnapshot().uiMode
+      ? interfaceResetSaved
+      : interfacePreference.set({ uiMode: activeUiMode }) && interfaceResetSaved
     const sketchLayerSaved = sketchLayerPreference.reset()
     const canvasSaved = settingsPreference.reset()
     const keyboardSaved = shortcutPreference.reset()

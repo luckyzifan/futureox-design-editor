@@ -1918,7 +1918,8 @@ footer button {
 
 /* Native lifecycle UI keeps the same editor shell and modal treatment. */
 [data-desktop-dialog] { z-index: 1000; }
-.desktop-conflict { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 12px; padding: 12px 16px; max-width: 90vw; border: 1px solid #e5a33d; border-radius: 8px; background: #fff8e6; color: #684100; box-shadow: 0 5px 22px #0002; }
+.desktop-conflict-stack { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 90vw; pointer-events: none; }
+.desktop-conflict { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 14px; max-width: 100%; border: 1px solid #e5a33d; border-radius: 8px; background: #fff8e6; color: #684100; box-shadow: 0 5px 22px #0002; }
 .desktop-conflict button { white-space: nowrap; }
 
 /* Desktop editor workspace. Canvas controls stay inside the canvas viewport. */
@@ -2477,7 +2478,7 @@ footer button {
 .layout-field-label { color: var(--workspace-muted); font-size: 11px; }
 .layout-options { margin-top: 6px; color: var(--workspace-muted); font-size: 11px; }
 .layout-options > summary { padding: 3px 0; cursor: pointer; }
-.layout-flow { display: flex; gap: 2px; padding: 2px; background: var(--workspace-hover); border-radius: 6px; margin: 8px 0; }
+.layout-flow { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--workspace-hover); border-radius: 6px; margin: 8px 0; }
 .layout-field-label + .layout-flow { margin-top: 4px; }
 .layout-flow button { flex: 1; height: 28px; padding: 4px; color: var(--workspace-muted); transition: background-color 120ms ease, color 120ms ease; }
 .layout-flow button:not([aria-checked=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--workspace-text) 7%, transparent); color: var(--workspace-text); }
@@ -2636,6 +2637,15 @@ footer button {
 .prototype-player .kernel-status:not(.error) { display: none; }
 
 .local-reviews {padding:16px;overflow:auto}.local-reviews .review-thread{display:grid;width:100%;text-align:left;padding:12px;margin:8px 0;gap:5px;border:1px solid var(--workspace-border);border-radius:6px;white-space:normal}.local-reviews textarea{width:100%;min-height:100px;resize:vertical;margin:12px 0}.local-reviews article{padding:10px 0;border-bottom:1px solid var(--workspace-border)}
+.annotation-category-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; margin-bottom: 8px; border: 1px solid var(--workspace-border); border-radius: 999px; background: var(--workspace-field); font-size: 11px; font-weight: 500; }
+.annotation-category-badge > i { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.annotation-meta { display: grid; gap: 8px; margin: 6px 0 10px; }
+.annotation-meta > label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.annotation-pinned-properties { display: grid; gap: 6px; }
+.annotation-pin-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.annotation-pin-option { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; cursor: pointer; }
+.annotation-pin-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.annotation-pin-chip { display: inline-flex; align-items: center; padding: 2px 7px; border: 1px solid var(--workspace-border); border-radius: 999px; background: var(--workspace-field); font-size: 11px; color: var(--workspace-text); }
 .canvas-slice,.canvas-measure,.canvas-bend,.canvas-cut,.canvas-vector-lasso,.canvas-eraser,.canvas-comments,.canvas-annotate{cursor:crosshair}
 
 .local-window-control{position:relative;font-size:11px}.local-window-popover{position:absolute;right:0;top:32px;width:250px;padding:12px;background:white;border:1px solid #e5e5e5;border-radius:8px;box-shadow:0 6px 24px #0002;z-index:100}.local-window-popover button{display:block;width:100%;text-align:left;padding:8px}.local-window-popover p{font-size:11px;color:#777;line-height:1.5}
