@@ -780,6 +780,15 @@ export function createLinuxDialogFacade({
 }) {
   const nativeShowOpenDialog = dialog?.showOpenDialog
   const nativeShowSaveDialog = dialog?.showSaveDialog
+  // Electron's native dialog methods can be re-wrapped on property access
+  // (a fresh [native code] function each read), so identity alone would send
+  // every Linux save/open to the OS file picker. Only a plain JS replacement
+  // (tests or an explicit host override) delegates away from the app dialog.
+  function isNativeDialogMethod(value, nativeValue) {
+    if (value === nativeValue) return true
+    if (typeof value !== 'function') return false
+    return /\[native code\]/.test(Function.prototype.toString.call(value))
+  }
   let partition
   let active = null
   let queue = Promise.resolve()
@@ -1024,8 +1033,8 @@ export function createLinuxDialogFacade({
     if (typeof BrowserWindow !== 'function' || !session?.fromPartition || !ipcMain?.handle) return false
     if (forceAppDialog) return true
     if (!process.versions?.electron) return false
-    if (kind === 'open') return dialog?.showOpenDialog === nativeShowOpenDialog
-    return dialog?.showSaveDialog === nativeShowSaveDialog
+    if (kind === 'open') return isNativeDialogMethod(dialog?.showOpenDialog, nativeShowOpenDialog)
+    return isNativeDialogMethod(dialog?.showSaveDialog, nativeShowSaveDialog)
   }
 
   return new Proxy(dialog, {
