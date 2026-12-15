@@ -12,6 +12,7 @@ import {
 import { createPortal } from 'react-dom'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { desktopBridge } from './desktop'
+import { pickedFilesToFiles } from './host-picked-files'
 import type { Editor } from './engine'
 import {
   activeDigestSourceFontKey,
@@ -311,6 +312,7 @@ export function FigmaFontPicker({
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const pickingImportFiles = useRef(false)
   const listRef = useRef<HTMLDivElement>(null)
   const [owner] = useState(() => new ImportOwner())
   const [catalogOwner] = useState(() => new ImportOwner())
@@ -499,6 +501,36 @@ export function FigmaFontPicker({
     },
     [onRestoreFocus, owner, cancelCatalog],
   )
+
+  // Font-file import (#3430): the desktop host owns the localized picker so
+  // the popover never opens Chromium's native Open Files dialog. The hidden
+  // input remains the browser/test fallback.
+  const pickFontFiles = async () => {
+    const pick = desktopBridge()?.pickFontFiles
+    if (!pick) { fileInputRef.current?.click(); return }
+    if (busy || pickingImportFiles.current) return
+    pickingImportFiles.current = true
+    try {
+      const picked = await pick()
+      if (picked.status === 'cancelled') return
+      if (picked.status !== 'ok') { setStatus(picked.message); return }
+      if (!picked.files.length || busy) return
+      cancelCatalog()
+      setBusy(true)
+      try {
+        await onImportFiles(pickedFilesToFiles(picked.files))
+        closePopover(true)
+      } catch (err) {
+        setStatus(String(err))
+      } finally {
+        setBusy(false)
+      }
+    } catch (err) {
+      setStatus(String(err))
+    } finally {
+      pickingImportFiles.current = false
+    }
+  }
 
   const lastSignal = useRef(openSignal)
   useEffect(() => {
@@ -847,7 +879,7 @@ export function FigmaFontPicker({
           className="figma-font-import-btn"
           data-testid="figma-font-batch-import-btn"
           disabled={busy}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => void pickFontFiles()}
         >
           <span aria-hidden="true">＋</span>
           <span>{tr('导入字体文件 (.ttf / .otf / .ttc，可多选)')}</span>

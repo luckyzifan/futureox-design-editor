@@ -194,6 +194,8 @@ contextBridge.exposeInMainWorld(
   'coreDesktop',
   Object.freeze({
     version: 1,
+    // Host platform for app-owned chrome (the Linux in-app top menu bar, #3399).
+    platform: ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : undefined,
     // Sync the native window chrome (and Electron's nativeTheme) with the
     // renderer's Sketch appearance preference. The host validates the value.
     setAppearance: value => invoke('appearance-set', value),
@@ -491,6 +493,9 @@ contextBridge.exposeInMainWorld(
     openCatalogFile: (value) => invoke('catalog-open', value),
     openDocument: () => invoke('open'),
     openFileDialog: () => invoke('open-file-dialog'),
+    // Host-owned byte pickers for renderer import surfaces (#3412, #3430).
+    pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
+    pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {

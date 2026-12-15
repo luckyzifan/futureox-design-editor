@@ -155,6 +155,14 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       state.closeCalls++
       this.emit('close', { preventDefault() {} })
     }
+    setMenuBarVisibility(value) {
+      state.menuBarVisible = value
+      ;(state.menuBarVisibilityCalls ??= []).push(value)
+    }
+    setAutoHideMenuBar(value) {
+      state.autoHideMenuBarCalls ??= []
+      state.autoHideMenuBarCalls.push(value)
+    }
   }
   const isolated = new EventEmitter()
   Object.assign(isolated, {
@@ -2286,6 +2294,8 @@ test('native filter display names follow locale while extensions, defaults and c
       assert.equal(saveOptions.at(-1).title, chinese ? '保存 Futureox Design 文件' : 'Save Futureox Design file')
       assert.deepEqual(saveOptions.at(-1).filters, [{ name: chinese ? 'Futureox Design 设计文件' : 'Futureox Design file', extensions: ['fd'] }])
       assert.equal(saveOptions.at(-1).defaultPath, 'Untitled.fd')
+      assert.equal((await state.invoke('save', { documentJson: '{"name":"01有料素材"}', saveAs: true, documentName: '01有料素材' })).status, 'cancelled')
+      assert.equal(saveOptions.at(-1).defaultPath, '01有料素材-copy.fd')
       assert.deepEqual(saveOptions.at(-1).properties, ['showOverwriteConfirmation', 'createDirectory'])
       let options, blocked = 0
       const item = Object.assign(new EventEmitter(), {
@@ -2687,6 +2697,113 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
   } finally {
     await rm(outside, { recursive: true, force: true })
     await state.dispose()
+  }
+})
+
+test('pick-import-files (#3412 #3430) uses localized host dialog filters and returns bounded bytes without paths', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-pick-import-')))
+  try {
+    const pngPath = path.join(outside, 'photo.png')
+    const ttfPath = path.join(outside, 'Noto.ttf')
+    const otfPath = path.join(outside, 'Brand.otf')
+    const txtPath = path.join(outside, 'notes.txt')
+    const fontLink = path.join(outside, 'linked.ttf')
+    await writeFile(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    await writeFile(ttfPath, Buffer.from('ttf-bytes'))
+    await writeFile(otfPath, Buffer.from('otf-bytes'))
+    await writeFile(txtPath, 'plain text')
+    await symlink(ttfPath, fontLink)
+
+    const dialogCalls = []
+    let response = { canceled: false, filePaths: [pngPath] }
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return response
+    }
+
+    const images = await state.invoke('pick-import-files', { kind: 'images' })
+    assert.equal(images.status, 'ok')
+    assert.deepEqual(images.files.map(file => file.displayName), ['photo.png'])
+    assert.ok(images.files[0].bytes instanceof Uint8Array && images.files[0].bytes.byteLength === 8)
+    assert.ok(!('path' in images.files[0]))
+    assert.equal(dialogCalls.at(-1).title, '插入图片')
+    assert.equal(dialogCalls.at(-1).buttonLabel, '置入')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+    assert.deepEqual(dialogCalls.at(-1).filters, [{
+      name: '图片文件',
+      extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif'],
+    }])
+
+    response = { canceled: false, filePaths: [ttfPath, otfPath] }
+    const fonts = await state.invoke('pick-import-files', { kind: 'fonts' })
+    assert.equal(fonts.status, 'ok')
+    assert.deepEqual(fonts.files.map(file => file.displayName), ['Noto.ttf', 'Brand.otf'])
+    assert.equal(Buffer.from(fonts.files[0].bytes).toString('utf8'), 'ttf-bytes')
+    assert.equal(Buffer.from(fonts.files[1].bytes).toString('utf8'), 'otf-bytes')
+    assert.ok(fonts.files.every(file => !('path' in file)))
+    assert.equal(dialogCalls.at(-1).title, '导入字体')
+    assert.equal(dialogCalls.at(-1).buttonLabel, '导入')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+    assert.deepEqual(dialogCalls.at(-1).filters, [{
+      name: '字体文件',
+      extensions: ['ttf', 'otf', 'ttc', 'otc', 'woff', 'woff2'],
+    }])
+
+    response = { canceled: true, filePaths: [] }
+    assert.equal((await state.invoke('pick-import-files', { kind: 'fonts' })).status, 'cancelled')
+    assert.equal((await state.invoke('pick-import-files', { kind: 'images' })).status, 'cancelled')
+
+    response = { canceled: false, filePaths: [txtPath] }
+    const notFont = await state.invoke('pick-import-files', { kind: 'fonts' })
+    assert.equal(notFont.status, 'error')
+    assert.equal(notFont.code, 'UNSUPPORTED_FORMAT')
+    const notImage = await state.invoke('pick-import-files', { kind: 'images' })
+    assert.equal(notImage.status, 'error')
+    assert.equal(notImage.code, 'UNSUPPORTED_FORMAT')
+
+    response = { canceled: false, filePaths: [fontLink] }
+    const linked = await state.invoke('pick-import-files', { kind: 'fonts' })
+    assert.equal(linked.status, 'error')
+    assert.equal(linked.code, 'INVALID_PATH')
+
+    response = { canceled: false, filePaths: Array.from({ length: 33 }, () => ttfPath) }
+    const tooMany = await state.invoke('pick-import-files', { kind: 'fonts' })
+    assert.equal(tooMany.status, 'error')
+    assert.equal(tooMany.code, 'IMPORT_COUNT_LIMIT')
+
+    const invalidKind = await state.invoke('pick-import-files', { kind: 'scripts' })
+    assert.equal(invalidKind.status, 'error')
+    assert.equal(invalidKind.code, 'INVALID_REQUEST')
+
+    await state.invoke('set-interface-locale', 'en')
+    response = { canceled: false, filePaths: [ttfPath] }
+    await state.invoke('pick-import-files', { kind: 'fonts' })
+    assert.equal(dialogCalls.at(-1).title, 'Import Fonts')
+    assert.equal(dialogCalls.at(-1).buttonLabel, 'Import')
+    assert.deepEqual(dialogCalls.at(-1).filters, [{ name: 'Font files', extensions: ['ttf', 'otf', 'ttc', 'otc', 'woff', 'woff2'] }])
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
+test('#3399: Linux disables native menu auto-hide Alt reveal while keeping the application menu for accelerators', async () => {
+  for (const platform of ['linux', 'win32', 'darwin']) {
+    const state = await host({ platform })
+    try {
+      assert.equal(state.windows[0].options.autoHideMenuBar, platform === 'win32', platform)
+      if (platform === 'linux') {
+        assert.equal(state.menuBarVisible, false)
+        assert.deepEqual(state.menuBarVisibilityCalls, [false, false])
+        assert.deepEqual(state.autoHideMenuBarCalls, [false, false])
+        assert.ok(Array.isArray(state.menu) && state.menu.length > 0, 'Application menu stays installed for accelerators')
+        assert.ok(state.menu.some(item => item.label === '文件'))
+      } else {
+        assert.equal(state.menuBarVisibilityCalls, undefined)
+        assert.equal(state.autoHideMenuBarCalls, undefined)
+      }
+    } finally { await state.dispose() }
   }
 })
 

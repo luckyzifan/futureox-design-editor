@@ -17,7 +17,8 @@ import { requestCommandSearch } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
 import { localizedToolLabel } from './tool-registry'
-import { RASTER_FILE_ACCEPT } from './image-import'
+import { RASTER_FILE_ACCEPT, rasterMimeFromName } from './image-import'
+import { pickedFilesToFiles } from './host-picked-files'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
@@ -55,8 +56,27 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, getAgentDock).open
   const [open, setOpen] = useState<Menu | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
+  const pickingImages = useRef(false)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
+  // Sketch 插入 > 图片… (#3412): use the host's localized picker on Linux
+  // instead of Chromium's native Open Files dialog; the hidden input remains
+  // as the browser/test fallback.
+  const pickImageFiles = async () => {
+    const pick = desktopBridge()?.pickImageFiles
+    if (!pick) { imageInput.current?.click(); return }
+    if (pickingImages.current) return
+    pickingImages.current = true
+    try {
+      const picked = await pick()
+      if (picked.status === 'cancelled') return
+      if (picked.status !== 'ok') { editor.notify(picked.message); return }
+      if (!picked.files.length) return
+      onImages(pickedFilesToFiles(picked.files, rasterMimeFromName))
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error))
+    } finally { pickingImages.current = false }
+  }
   const selected = editor.topSelection(), node = selected.length === 1 ? s.doc.nodes[selected[0]] : undefined
   const componentAction = sketchComponentAction(s.doc, selected, editor.parentMap(s.doc))
   const componentLabel = sketchComponentActionLabel(componentAction, locale)
@@ -165,7 +185,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onInsertFrameTemplate() }}>{label('画框模板…', 'Frame Template…')}</button>}
         {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); imageInput.current?.click() }}>{label('图片…', 'Image…')}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); void pickImageFiles() }}>{label('图片…', 'Image…')}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
           {label('批量置入图片…', 'Place images…')} ({shortcutLabel('place-image', { profile: 'sketch-like', platform: shortcutPlatform() })})
         </button>

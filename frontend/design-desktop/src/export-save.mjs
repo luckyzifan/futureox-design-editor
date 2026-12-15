@@ -56,6 +56,34 @@ export function sanitizeDefaultExportName(raw) {
   return validateExportFilename(trimmed)
 }
 
+/** Default filename shown by File > Export design copy (.fd)… (#3410).
+ * A bound portable file keeps its `-copy.fd` sibling. Documents opened from
+ * another format (for example 01有料素材.fig) have no .fd target path, so the
+ * renderer-provided document name supplies the filename instead of the
+ * misleading English "Untitled.fd" placeholder. Only a document without any
+ * usable name falls back to "Untitled.fd". */
+export function designCopyDefaultName({ targetPath, documentName } = {}) {
+  if (typeof targetPath === 'string' && /\.fd$/i.test(targetPath)) {
+    const base = path.basename(targetPath)
+    if (base.length > 4 && base.length <= 200 && !base.includes('\0')) {
+      return base.replace(/\.fd$/i, '-copy.fd')
+    }
+  }
+  let name = typeof documentName === 'string' ? documentName.trim() : ''
+  if (name) {
+    name = name
+      .replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, ' ')
+      // An existing extension names the source format, not the exported copy.
+      .replace(/\.(?:fd|fig|sketch|jam|deck|pdf|svg|svgz|json)$/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.\s]+/, '')
+      .slice(0, 120)
+      .trim()
+  }
+  if (!name || name === '.' || name === '..') return 'Untitled.fd'
+  return `${name}-copy.fd`
+}
+
 export function validateExportFilters(filters, defaultExt, fallbackLabel = 'Design Export') {
   if (!ALLOWED_SET.has(defaultExt)) reject('extension')
   if (filters === undefined) {

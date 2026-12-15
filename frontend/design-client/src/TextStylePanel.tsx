@@ -23,6 +23,8 @@ import { splitFamilyAndStyle } from './font-family-groups'
 import { FigmaFontPicker, FigmaFontStyleSelect, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { resolveListedFace } from './font-catalog'
 import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
+import { pickedFilesToFiles } from './host-picked-files'
+import { desktopBridge } from './desktop'
 import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
@@ -175,8 +177,9 @@ export function TextStylePanel({
   const [detachFontStyle, setDetachFontStyle] = useState(false)
   const fontTargetsKey = ids.join('\0')
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
-  const file = useRef<HTMLInputElement>(null),
-    style = { ...defaultTextStyle(), ...node.textStyle }
+  const file = useRef<HTMLInputElement>(null)
+  const pickingFonts = useRef(false)
+  const style = { ...defaultTextStyle(), ...node.textStyle }
   const textCase = wholeTextCase(node)
   const lineHeightMode: LineHeightMode = style.lineHeightAuto ? 'auto' : style.lineHeightPixels !== undefined ? 'pixels' : 'percent'
   // Drafts for the comma-list fields stay local until blur; the effect
@@ -373,12 +376,29 @@ export function TextStylePanel({
       request.finish()
     }
   }
+  // Import TTF / OTF (#3430): desktop routes through the host's localized
+  // picker; the hidden input stays for the browser and test fallback.
+  const pickFontFiles = async () => {
+    const pick = desktopBridge()?.pickFontFiles
+    if (!pick) { file.current?.click(); return }
+    if (pickingFonts.current) return
+    pickingFonts.current = true
+    try {
+      const picked = await pick()
+      if (picked.status === 'cancelled') return
+      if (picked.status !== 'ok') { editor.notify(picked.message); return }
+      if (!picked.files.length) return
+      await importFontFiles(pickedFilesToFiles(picked.files))
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error))
+    } finally { pickingFonts.current = false }
+  }
   const hint = (text: string) =>
     text ? <p role="alert" style={{ color: '#bf3d34', margin: 0 }}>{text}</p> : null
   const fontToolsControls = <>
       <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={detachFontStyle} />
       <details><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
-      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); file.current?.click() } }}>{tr("导入 TTF / OTF 字体")}</button>
+      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
       <input
         ref={file}
         type="file"
