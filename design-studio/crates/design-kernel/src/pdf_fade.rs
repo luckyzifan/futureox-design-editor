@@ -454,7 +454,8 @@ pub(super) fn write_isolated(
     opacity: f64,
 ) -> Result<(), String> {
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
-    let source = capture(pdf, &bounds, |pdf| {
+    let in_mask = pdf.in_mask;
+    let source = capture_form(pdf, &bounds, in_mask, |pdf| {
         visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, "normal")?;
