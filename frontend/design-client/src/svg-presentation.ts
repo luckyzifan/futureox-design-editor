@@ -25,14 +25,14 @@ const inheritedProperties = [
   'fill', 'fill-opacity', 'fill-rule', 'clip-rule', 'stroke', 'stroke-width', 'stroke-opacity',
   'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
   'font-size', 'font-family', 'font-weight', 'font-style', 'letter-spacing', 'text-anchor', 'text-decoration',
-  'dominant-baseline', 'marker', 'marker-start', 'marker-mid', 'marker-end',
+  'dominant-baseline', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'paint-order',
   'visibility', 'color',
 ]
 const allowedStylesheetProperties = new Set([
   ...inheritedProperties,
   'opacity', 'display', 'mix-blend-mode',
   'isolation', 'clip-path', 'mask', 'mask-type', 'filter',
-  'white-space', 'stop-color', 'stop-opacity',
+  'white-space', 'stop-color', 'stop-opacity', 'vector-effect', 'overflow',
 ])
 const LOCAL_URL_OR_NONE_PROPS = new Set(['clip-path', 'mask', 'filter', 'marker', 'marker-start', 'marker-mid', 'marker-end'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024
@@ -89,6 +89,19 @@ function validateStylesheetDeclaration(prop: string, value: string): void {
   }
   if (prop === 'white-space' && !['normal', 'pre', 'nowrap', 'pre-wrap', 'pre-line', 'inherit'].includes(lower)) {
     throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+  }
+  if (prop === 'overflow' && !['visible', 'hidden', 'scroll', 'auto', 'inherit'].includes(lower)) {
+    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+  }
+  if (prop === 'vector-effect' && !['none', 'non-scaling-stroke', 'inherit'].includes(lower)) {
+    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+  }
+  if (prop === 'paint-order' && lower !== 'normal' && lower !== 'inherit') {
+    const tokens = lower.split(/\s+/).filter(Boolean)
+    const validTokens = new Set(['fill', 'stroke', 'markers'])
+    if (!tokens.length || tokens.length > 3 || new Set(tokens).size !== tokens.length || tokens.some(t => !validTokens.has(t))) {
+      throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    }
   }
 }
 

@@ -1389,4 +1389,385 @@ mod pdf_import {
         assert!((img.pixels[0].0[3] - 64.0 / 255.0).abs() < 0.02);
         assert!(img.pixels[1].0[3] > 0.99);
     }
+
+    fn render_page_rgba(doc: &Document, width: u32, height: u32) -> Vec<u8> {
+        use futureox_design_kernel::{Engine, RenderOptions};
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(doc).unwrap())
+            .unwrap();
+        let opts: RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": doc.pages[0].id,
+            "width": width,
+            "height": height,
+            "transparent": false,
+            "grid": false,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "rasterProfile": "analytic"
+        }))
+        .unwrap();
+        engine.render(&opts).unwrap()
+    }
+
+    fn pixel_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * width + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    }
+
+    #[test]
+    fn issue_3121_unclipped_sh_linear_and_radial_shading_uses_default_page_clip() {
+        // Linear gradient from red (x=0) to blue (x=100) with NO explicit W/W* clip.
+        let linear_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Shading << /Sh0 5 0 R >> >> >>",
+                ),
+            ),
+            (4, content_stream("/Sh0 sh")),
+            (
+                5,
+                text_object(
+                    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+                ),
+            ),
+        ];
+        let linear_report = import_pdf_report(&build_pdf(&linear_objects, 1)).unwrap();
+        linear_report.document.validate().unwrap();
+        assert!(
+            linear_report.warnings.is_empty(),
+            "unclipped linear sh must not warn: {:?}",
+            linear_report.warnings
+        );
+        let linear_rgba = render_page_rgba(&linear_report.document, 100, 100);
+        let p10 = pixel_rgb(&linear_rgba, 100, 10, 50);
+        let p50 = pixel_rgb(&linear_rgba, 100, 50, 50);
+        let p90 = pixel_rgb(&linear_rgba, 100, 90, 50);
+        assert!(
+            (p10[0] as i16 - 230).abs() <= 4 && p10[1] <= 2 && (p10[2] as i16 - 25).abs() <= 4,
+            "at (10,50) got {p10:?}"
+        );
+        assert!(
+            (p50[0] as i16 - 127).abs() <= 4 && p50[1] <= 2 && (p50[2] as i16 - 128).abs() <= 4,
+            "at (50,50) got {p50:?}"
+        );
+        assert!(
+            (p90[0] as i16 - 25).abs() <= 4 && p90[1] <= 2 && (p90[2] as i16 - 230).abs() <= 4,
+            "at (90,50) got {p90:?}"
+        );
+
+        // Radial gradient (50,50,0) -> (50,50,40) from red to blue with NO explicit clip.
+        let radial_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Shading << /Sh0 5 0 R >> >> >>",
+                ),
+            ),
+            (4, content_stream("/Sh0 sh")),
+            (
+                5,
+                text_object(
+                    "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+                ),
+            ),
+        ];
+        let radial_report = import_pdf_report(&build_pdf(&radial_objects, 1)).unwrap();
+        radial_report.document.validate().unwrap();
+        assert!(
+            radial_report.warnings.is_empty(),
+            "unclipped radial sh must not warn: {:?}",
+            radial_report.warnings
+        );
+        let radial_rgba = render_page_rgba(&radial_report.document, 100, 100);
+        let center = pixel_rgb(&radial_rgba, 100, 50, 50);
+        let mid = pixel_rgb(&radial_rgba, 100, 70, 50);
+        let outer = pixel_rgb(&radial_rgba, 100, 95, 50);
+        assert!(center[0] > 245 && center[2] < 10, "center={center:?}");
+        assert!(
+            (mid[0] as i16 - 128).abs() <= 8 && (mid[2] as i16 - 128).abs() <= 8,
+            "mid={mid:?}"
+        );
+        assert!(outer[0] < 10 && outer[2] > 245, "outer={outer:?}");
+    }
+
+    #[test]
+    fn issue_3122_extgstate_blend_modes_multiply_screen_and_unsupported_warning() {
+        let make_blend_pdf = |bm_expr: &str, clipped: bool| {
+            let blue_draw = if clipped {
+                "q 0 0 95 95 re W n /GS1 gs 0 0 1 rg 40 20 50 50 re f Q"
+            } else {
+                "q /GS1 gs 0 0 1 rg 40 20 50 50 re f Q"
+            };
+            let content = format!("1 0 0 rg 10 30 50 50 re f {blue_draw}");
+            let objects = vec![
+                (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+                (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+                (
+                    3,
+                    text_object(
+                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ExtGState << /GS1 5 0 R >> >> >>",
+                    ),
+                ),
+                (4, content_stream(&content)),
+                (
+                    5,
+                    text_object(&format!("<< /Type /ExtGState /BM {bm_expr} >>")),
+                ),
+            ];
+            build_pdf(&objects, 1)
+        };
+
+        // Multiply: red (255,0,0) × blue (0,0,255) = black (0,0,0) at overlap (48,53).
+        let mul_report = import_pdf_report(&make_blend_pdf("/Multiply", false)).unwrap();
+        mul_report.document.validate().unwrap();
+        assert!(mul_report.warnings.is_empty(), "warnings={:?}", mul_report.warnings);
+        let mul_rgba = render_page_rgba(&mul_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&mul_rgba, 100, 48, 53), [0, 0, 0]);
+        assert_eq!(pixel_rgb(&mul_rgba, 100, 20, 45), [255, 0, 0]);
+        assert_eq!(pixel_rgb(&mul_rgba, 100, 80, 60), [0, 0, 255]);
+
+        // Clipped Multiply still blends through pass-through clip group!
+        let mul_clip_report = import_pdf_report(&make_blend_pdf("/Multiply", true)).unwrap();
+        mul_clip_report.document.validate().unwrap();
+        assert!(mul_clip_report.warnings.is_empty());
+        let mul_clip_rgba = render_page_rgba(&mul_clip_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&mul_clip_rgba, 100, 48, 53), [0, 0, 0]);
+
+        // Screen: red + blue = magenta (255,0,255) at overlap (48,53).
+        let scr_report = import_pdf_report(&make_blend_pdf("/Screen", false)).unwrap();
+        scr_report.document.validate().unwrap();
+        assert!(scr_report.warnings.is_empty(), "warnings={:?}", scr_report.warnings);
+        let scr_rgba = render_page_rgba(&scr_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&scr_rgba, 100, 48, 53), [255, 0, 255]);
+
+        // Normal control: blue (0,0,255) covers red.
+        let norm_report = import_pdf_report(&make_blend_pdf("/Normal", false)).unwrap();
+        norm_report.document.validate().unwrap();
+        assert!(norm_report.warnings.is_empty());
+        assert_eq!(
+            pixel_rgb(&render_page_rgba(&norm_report.document, 100, 100), 100, 48, 53),
+            [0, 0, 255]
+        );
+
+        // ISO 32000-1 fallback array selects first recognized blend mode.
+        let arr_report = import_pdf_report(&make_blend_pdf("[/CustomUnknown /Multiply]", false)).unwrap();
+        assert!(arr_report.warnings.is_empty());
+        assert_eq!(
+            pixel_rgb(&render_page_rgba(&arr_report.document, 100, 100), 100, 48, 53),
+            [0, 0, 0]
+        );
+
+        // Truly unsupported blend mode emits explicit blend-mode warning and falls back to normal.
+        let bad_report = import_pdf_report(&make_blend_pdf("/UnsupportedMode", false)).unwrap();
+        assert!(
+            bad_report.warnings.iter().any(|w| w.contains("混合模式")),
+            "warnings={:?}",
+            bad_report.warnings
+        );
+    }
+
+    #[test]
+    fn issue_3123_visible_highlight_annotation_and_unsupported_annot_warning() {
+        // Exact repro: red rect (20,20,40,40) + yellow Highlight annotation with Z-order QuadPoints.
+        let objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>",
+                ),
+            ),
+            (4, content_stream("1 0 0 rg 20 20 40 40 re f")),
+            (
+                5,
+                text_object(
+                    "<< /Type /Annot /Subtype /Highlight /Rect [64 35 89 60] /QuadPoints [64 60 89 60 64 35 89 35] /C [1 1 0] /Contents (sample highlight) >>",
+                ),
+            ),
+        ];
+        let report = import_pdf_report(&build_pdf(&objects, 1)).unwrap();
+        report.document.validate().unwrap();
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+        let rgba = render_page_rgba(&report.document, 100, 100);
+        assert_eq!(pixel_rgb(&rgba, 100, 30, 60), [255, 0, 0]);
+        assert_eq!(pixel_rgb(&rgba, 100, 70, 45), [255, 255, 0]);
+        assert_eq!(pixel_rgb(&rgba, 100, 80, 50), [255, 255, 0]);
+        assert_eq!(pixel_rgb(&rgba, 100, 10, 10), [255, 255, 255]);
+
+        // Highlight blends with Multiply so black content underneath stays visible (not covered).
+        let overlap_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>",
+                ),
+            ),
+            (4, content_stream("0 0 0 rg 70 40 8 10 re f")),
+            (
+                5,
+                text_object(
+                    "<< /Type /Annot /Subtype /Highlight /Rect [64 35 89 60] /QuadPoints [64 60 89 60 64 35 89 35] /C [1 1 0] >>",
+                ),
+            ),
+        ];
+        let overlap_doc = import_pdf_report(&build_pdf(&overlap_objects, 1))
+            .unwrap()
+            .document;
+        let overlap_rgba = render_page_rgba(&overlap_doc, 100, 100);
+        assert_eq!(pixel_rgb(&overlap_rgba, 100, 74, 55), [0, 0, 0]);
+        assert_eq!(pixel_rgb(&overlap_rgba, 100, 84, 55), [255, 255, 0]);
+
+        // Annotation with explicit /AP /N appearance stream renders mapped into /Rect.
+        let ap_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>",
+                ),
+            ),
+            (4, content_stream("")),
+            (
+                5,
+                text_object(
+                    "<< /Type /Annot /Subtype /Stamp /Rect [20 20 60 60] /AP << /N 6 0 R >> >>",
+                ),
+            ),
+            (
+                6,
+                stream_object(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>",
+                    b"0 1 0 rg 0 0 10 10 re f",
+                ),
+            ),
+        ];
+        let ap_report = import_pdf_report(&build_pdf(&ap_objects, 1)).unwrap();
+        assert!(ap_report.warnings.is_empty(), "warnings={:?}", ap_report.warnings);
+        let ap_rgba = render_page_rgba(&ap_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&ap_rgba, 100, 40, 60), [0, 255, 0]);
+
+        // Visible unsupported annotation without /AP emits explicit annotation warning (never silent).
+        let unsupported_annot = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>",
+                ),
+            ),
+            (4, content_stream("")),
+            (
+                5,
+                text_object("<< /Type /Annot /Subtype /Stamp /Rect [10 10 40 40] >>"),
+            ),
+            // Hidden annotation (/F 2) must not trigger warning or render.
+            (
+                6,
+                text_object("<< /Type /Annot /Subtype /Highlight /F 2 /Rect [50 50 80 80] /C [1 1 0] >>"),
+            ),
+        ];
+        let unsup_report = import_pdf_report(&build_pdf(&unsupported_annot, 1)).unwrap();
+        assert!(
+            unsup_report.warnings.iter().any(|w| w.contains("批注")),
+            "warnings={:?}",
+            unsup_report.warnings
+        );
+    }
+
+    #[test]
+    fn issue_3157_tiling_pattern_type_1_colored_and_uncolored() {
+        // 1. Colored tiling pattern (/PaintType 1)
+        let colored_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>",
+                ),
+            ),
+            (4, content_stream("/Pattern cs /P1 scn 10 10 80 80 re f")),
+            (
+                5,
+                stream_object(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>",
+                    b"1 0 0 rg 0 0 10 20 re f",
+                ),
+            ),
+        ];
+        let colored_report = import_pdf_report(&build_pdf(&colored_objects, 1)).unwrap();
+        colored_report.document.validate().unwrap();
+        assert!(
+            colored_report.warnings.is_empty(),
+            "warnings={:?}",
+            colored_report.warnings
+        );
+        let colored_rgba = render_page_rgba(&colored_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&colored_rgba, 100, 25, 40), [255, 0, 0]);
+        assert_eq!(pixel_rgb(&colored_rgba, 100, 35, 40), [255, 255, 255]);
+        assert_eq!(pixel_rgb(&colored_rgba, 100, 45, 40), [255, 0, 0]);
+        assert_eq!(pixel_rgb(&colored_rgba, 100, 5, 40), [255, 255, 255]);
+
+        // 2. Uncolored tiling pattern (/PaintType 2) with [/Pattern /DeviceRGB]
+        let uncolored_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /ColorSpace << /Cs1 [/Pattern /DeviceRGB] >> /Pattern << /P1 5 0 R >> >> >>",
+                ),
+            ),
+            (4, content_stream("/Cs1 cs 1 0 0 /P1 scn 10 10 80 80 re f")),
+            (
+                5,
+                stream_object(
+                    "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>",
+                    b"0 0 10 20 re f",
+                ),
+            ),
+        ];
+        let uncolored_report = import_pdf_report(&build_pdf(&uncolored_objects, 1)).unwrap();
+        uncolored_report.document.validate().unwrap();
+        assert!(
+            uncolored_report.warnings.is_empty(),
+            "warnings={:?}",
+            uncolored_report.warnings
+        );
+        let uncolored_rgba = render_page_rgba(&uncolored_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&uncolored_rgba, 100, 25, 40), [255, 0, 0]);
+        assert_eq!(pixel_rgb(&uncolored_rgba, 100, 35, 40), [255, 255, 255]);
+        assert_eq!(pixel_rgb(&uncolored_rgba, 100, 45, 40), [255, 0, 0]);
+
+        // 3. Missing/unsupported pattern must warn explicitly and never silently fill solid black!
+        let missing_pat_objects = vec![
+            (1, text_object("<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, text_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (
+                3,
+                text_object(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> >>",
+                ),
+            ),
+            (4, content_stream("/Pattern cs /Missing scn 10 10 80 80 re f")),
+        ];
+        let missing_report = import_pdf_report(&build_pdf(&missing_pat_objects, 1)).unwrap();
+        assert!(
+            missing_report.warnings.iter().any(|w| w.contains("图案")),
+            "warnings={:?}",
+            missing_report.warnings
+        );
+        let missing_rgba = render_page_rgba(&missing_report.document, 100, 100);
+        assert_eq!(pixel_rgb(&missing_rgba, 100, 25, 40), [255, 255, 255]);
+    }
 }
