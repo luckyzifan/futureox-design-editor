@@ -69,6 +69,7 @@ import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
 import { cancelToolActivation } from './tool-activation'
 import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
+import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
 import { figmaRotationDegrees, formatFigmaAngle, panelRotationDegrees, panelRotationFromClockwise } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
@@ -143,7 +144,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, readGradientCrossRadius, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, shapeParameterCaption } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterScreenDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -1763,6 +1764,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       .some(([x, y]) => Math.hypot(local.x - x, local.y - y) <= pad * 1.25)
     return nearCorner ? { id, force: true } : null
   }
+  // The line endpoint and closed-ellipse arc dots are smaller than the layer
+  // body. Resolve their authored hit targets directly so a real pointer walk
+  // cannot clear hover and unmount the control before the press lands.
+  const selectedHandleHover = (world: Point): string | null => {
+    if (state.selection.length !== 1 || !['select', 'multiselect', 'scale'].includes(state.tool)) return null
+    const id = state.selection[0], node = state.doc.nodes[id]
+    const line = lineEndpointVertices(node)
+    if (!line && node?.kind !== 'ellipse') return null
+    const entry = getDisplayedScene()?.entry(id)
+    if (!node || !entry) return null
+    const local = apply(inverse(entry.matrix), world), radius = 11 / displayViewRef.current.zoom
+    if (lineEndpointHit(node, local, radius)) return id
+    if (node.kind === 'ellipse' &&
+        ellipseHandleHit(node.width, node.height, node.arc, ellipseArcClosed(node.arc), local, radius, 14 / displayViewRef.current.zoom)) return id
+    return null
+  }
   refreshHover.current = () => {
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
@@ -1797,6 +1814,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             const titleEl = document.elementFromPoint?.(client.x, client.y)?.closest('[data-frame-title]')
             hit = frameTitleHit(state.doc, state.page, titleEl?.getAttribute('data-frame-title')) ?? null
           }
+          const handle = selectedHandleHover(world)
+          if (handle) return handle
           const buffer = smartHandleHoverBuffer(world)
           return buffer && (buffer.force || !hit || hit === buffer.id) ? buffer.id : hit
         })() : null, 'canvas', true)
@@ -2112,8 +2131,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
   const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
-  const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot
+  // A single two-point line or arrow owns two free endpoint controls in Figma
+  // and Sketch. Its collapsed box cannot express a diagonal drag, so the 2D
+  // resize/rotate frame would swallow the vertical component and can mirror
+  // the node across its start. The endpoint handles replace that frame.
+  const lineEndpointControl = !devInspect && canTransform && state.tool !== 'scale' && chromeSelected.length === 1 &&
+    !!lineEndpointVertices(chromeDocument.nodes[chromeSelected[0].id])
+  const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !lineEndpointControl
   const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
+  const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
@@ -4602,7 +4628,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')) : null, 'canvas')
+        ? selectedHandleHover(p) ?? displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')) : null, 'canvas')
       return
     }
     d.lastInput = e
@@ -4642,6 +4668,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const { handle, plane, pivot } = d.spatial
         const pose = spatialPoseAfterDrag(d.node.spatial.pose, handle, plane, pivot, d.start, p, d.view.zoom, e.shiftKey)
         if (pose) editor.preview({ [d.node.id]: { spatial: { ...d.node.spatial, pose } } })
+        return
+      }
+      if (d.parameter === 'lineStart' || d.parameter === 'lineEnd') {
+        // Pointer capture retargets the pointer to the host, so keep the
+        // endpoint's free-direction cursor for the whole drag.
+        if (host.current?.style) host.current.style.cursor = LINE_ENDPOINT_CURSOR
+        const patch = lineEndpointDragPatch(d.node, d.matrices[d.node.id],
+          d.parameter === 'lineStart' ? 'start' : 'end', p, e.shiftKey)
+        if (patch) editor.preview({ [d.node.id]: patch })
         return
       }
       if (d.parameter?.startsWith('arc')) {
@@ -6808,6 +6843,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               </g>})()}
               <CanvasMaterialAndShapeHandlesSvg
                 showTransformHandles={showTransformHandles}
+                showLineEndpoints={showLineEndpoints}
                 canTransform={canTransform}
                 state={state}
                 chromeSelected={chromeSelected}

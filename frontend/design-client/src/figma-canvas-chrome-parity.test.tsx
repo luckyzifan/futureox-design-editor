@@ -953,9 +953,9 @@ test('a closed ellipse shows one arc point on hover and three separated points a
   const closed = [...mount.querySelectorAll('[data-testid^="shape-arc"]')]
   expect(closed.map(handle => handle.getAttribute('data-testid'))).toEqual(['shape-arcSweep-handle'])
   expect(closed[0].getAttribute('stroke')).toBe(SELECTION_BLUE)
-  expect(Number(closed[0].getAttribute('cx'))).toBeCloseTo(200, 4)
+  expect(Number(closed[0].getAttribute('cx'))).toBeCloseTo(180, 4)
   expect(Number(closed[0].getAttribute('cy'))).toBeCloseTo(100, 4)
-  await act(async () => pointer('pointerdown', 200, 100, {}, closed[0]))
+  await act(async () => pointer('pointerdown', 180, 100, {}, closed[0]))
   await act(async () => pointer('pointermove', 120, 40, {}, closed[0]))
   await flush()
   const opened = [...mount.querySelectorAll('[data-testid^="shape-arc"]')].map(handle => handle.getAttribute('data-testid'))
