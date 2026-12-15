@@ -346,6 +346,14 @@ fn polygon_corner(template: Option<&Node>) -> bool {
     template.is_some_and(|node| matches!(node.kind.as_str(), "polygon" | "star"))
 }
 
+fn ellipse_arc_corner(template: Option<&Node>) -> bool {
+    template.is_some_and(|node| node.kind == "ellipse" && node.arc.is_some())
+}
+
+fn scalar_corner(template: Option<&Node>) -> bool {
+    polygon_corner(template) || ellipse_arc_corner(template)
+}
+
 fn ready_path(ready: bool, path: &str) -> Consumption {
     if ready {
         Consumption::Paths(vec![path.to_string()])
@@ -372,7 +380,7 @@ fn consumption_paths(
     }
     match field {
         "CORNER_RADIUS" => match template {
-            Some(node) if polygon_corner(Some(node)) => {
+            Some(node) if scalar_corner(Some(node)) => {
                 Consumption::Paths(vec!["cornerRadius".into()])
             }
             Some(_) => Consumption::Paths((0..4).map(|index| format!("radii.{index}")).collect()),
@@ -419,7 +427,7 @@ fn consumption_paths(
 }
 
 fn rectangle_radius(template: Option<&Node>, index: usize) -> Consumption {
-    if template.is_some() && !polygon_corner(template) {
+    if template.is_some() && !scalar_corner(template) {
         Consumption::Paths(vec![format!("radii.{index}")])
     } else {
         Consumption::Unsupported
@@ -1127,13 +1135,15 @@ fn apply_corners(
     unsupported: &mut BTreeSet<String>,
 ) {
     let kind = template.map(|node| node.kind.as_str()).unwrap_or("");
-    let polygon = matches!(kind, "polygon" | "star");
+    let ellipse_arc = kind == "ellipse"
+        && (template.is_some_and(|node| node.arc.is_some()) || fields.contains_key("arc"));
+    let scalar = matches!(kind, "polygon" | "star") || ellipse_arc;
     if let Some(radius) = ov.get("cornerRadius") {
         match finite_in(radius, 0., 1e7) {
-            Some(radius) if polygon => {
+            Some(radius) if scalar => {
                 fields.insert("cornerRadius".into(), json!(radius));
             }
-            Some(_) if !polygon => {}
+            Some(_) if !scalar => {}
             _ => {
                 unsupported.insert("cornerRadius".into());
             }
@@ -1149,7 +1159,7 @@ fn apply_corners(
             }
         }
     }
-    if polygon {
+    if scalar {
         if CORNER_KEYS.iter().any(|(key, _)| ov.get(*key).is_some()) {
             unsupported.insert("rectangleCornerRadii".into());
         }
