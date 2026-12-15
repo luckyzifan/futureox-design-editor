@@ -44,6 +44,8 @@ import {
 import { DesignImageAssistant } from './DesignImageAssistant'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+import { platformModifierText } from '../interface-messages'
+import { shortcutPlatform } from '../shortcut-profiles'
 
 export type AgentSettingsSectionId =
   | 'models'
@@ -682,7 +684,7 @@ export function AgentSettings({
               ) : (
                 <p role="status" className="settings-help">{en ? 'Open these settings in the desktop app to connect the image service to the active canvas.' : '请在桌面版设计中打开此设置，以便把图像服务连接到当前画布。'}</p>
               )}
-              <p className="settings-help">{en ? 'API keys remain only in desktop host settings and are never saved into documents; generated layers commit atomically with ⌘Z undo.' : '密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。'}</p>
+              <p className="settings-help">{platformModifierText(en ? 'API keys remain only in desktop host settings and are never saved into documents; generated layers commit atomically with ⌘Z undo.' : '密钥只保存在桌面宿主设置中，不写入文档；生成结果以可编辑图层写入画布，可用 ⌘Z 撤销。', shortcutPlatform())}</p>
             </div>
           </div>
         )}

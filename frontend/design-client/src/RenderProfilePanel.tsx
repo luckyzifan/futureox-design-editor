@@ -97,7 +97,7 @@ export function RenderProfilePanel() {
       <button type="button" style={actionButtonStyle} onClick={exportTrace} disabled={!samples.length && !renderProfile.diagnostics().samples.length}>{tr('导出 JSON')}</button>
       <button type="button" ref={closeButtonRef} style={actionButtonStyle} aria-label={tr('关闭渲染性能火焰图')} onClick={() => setOpen(false)}>{tr('关闭')}</button>
     </div>
-    <p>{isMacSketch() ? '⌥⇧⌘P' : '⌘ / Ctrl ⇧ P'} · {tr('最多保留 512 次结果。横宽表示阶段耗时，子层包含在父层内；不是调用栈采样或时间轴。')}</p>
+    <p>{isMacSketch() ? '⌥⇧⌘P' : shortcutPlatform() === 'mac' ? '⇧⌘P' : 'Ctrl+Shift+P'} · {tr('最多保留 512 次结果。横宽表示阶段耗时，子层包含在父层内；不是调用栈采样或时间轴。')}</p>
     <p>{tr('诊断日志记录缩放、DPR、请求与发布采样密度、缓存命中和错误分类；不记录文档内容、图片地址或原始错误文本。关闭面板即停止记录。')}</p>
     <select
       aria-label={tr('渲染样本')}

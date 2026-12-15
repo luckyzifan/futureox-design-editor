@@ -2,6 +2,55 @@ import { useState, useSyncExternalStore } from 'react'
 import { localDiagnostics } from './local-diagnostics'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
+type DiagnosticDisplayRow = { time: number; severity: string; component: string; code: string }
+
+const severityZh: Readonly<Record<string, string>> = { error: '错误', warning: '警告' }
+const componentZh: Readonly<Record<string, string>> = {
+  runtime: '运行时',
+  react: '界面渲染',
+  storage: '本地存储',
+  workspace: '工作区',
+  import: '导入',
+  export: '导出',
+  render: '渲染',
+  automation: '自动化',
+  desktop: '桌面端',
+}
+const codeZh: Readonly<Record<string, string>> = {
+  UNCAUGHT_ERROR: '未捕获错误',
+  UNHANDLED_REJECTION: '未处理的异步拒绝',
+  REACT_ERROR: '界面渲染错误',
+  STORAGE_ERROR: '存储错误',
+  QUOTA_EXCEEDED: '存储空间不足',
+  NETWORK_ERROR: '网络错误',
+  TIMEOUT: '操作超时',
+  ABORTED: '操作已取消',
+  INVALID_DATA: '数据无效',
+  PERMISSION_DENIED: '权限被拒绝',
+  NOT_FOUND: '未找到',
+  OUT_OF_MEMORY: '内存不足',
+  DEVICE_LOST: '图形设备丢失',
+  OPERATION_FAILED: '操作失败',
+}
+
+/** Localized display for the bounded diagnostic row. Stored codes stay machine-readable. */
+export function diagnosticDisplay(row: DiagnosticDisplayRow, locale: 'zh-CN' | 'en') {
+  if (locale === 'en') {
+    return {
+      time: new Date(row.time).toLocaleString('en-US'),
+      severity: row.severity,
+      component: row.component,
+      code: row.code,
+    }
+  }
+  return {
+    time: new Date(row.time).toLocaleString('zh-CN'),
+    severity: severityZh[row.severity] ?? row.severity,
+    component: componentZh[row.component] ?? row.component,
+    code: codeZh[row.code] ?? row.code,
+  }
+}
+
 export function LocalDiagnosticsPanel() {
   const { locale, tr } = useProfessionalDialogText()
   const {records, dropped, status} = useSyncExternalStore(localDiagnostics.subscribe, localDiagnostics.snapshot)
@@ -25,9 +74,12 @@ export function LocalDiagnosticsPanel() {
     </div>
     <p className="settings-help" role="status">{tr(status === 'saved' ? '日志已保存到本地。' : status === 'loading' ? '正在读取本地日志。' : status === 'pending' ? '日志等待写入本地。' : '本地存储不可用，当前日志仅在本次会话保留。')} {retention}</p>
     {exportStatus && <p className="settings-help" role="status">{tr(exportStatus)}</p>}
-    {records.length > 0 ? <ol style={{ maxHeight: 220, overflow: 'auto', margin: 0, padding: '8px 12px 8px 28px', border: '1px solid var(--workspace-border)', borderRadius: 6, background: 'var(--workspace-field)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>{records.slice().reverse().map((row, index) => <li key={`${row.requestId}-${index}`} style={{ paddingBlock: 3 }}>
-      <time>{new Date(row.time).toLocaleString()}</time> · <strong>{row.severity}</strong> · {row.component} · {row.code} <span style={{ color: 'var(--workspace-muted)' }}>({row.requestId})</span>
-    </li>)}</ol> : <p className="settings-help">{tr('尚无已记录错误。')}</p>}
+    {records.length > 0 ? <ol style={{ maxHeight: 220, overflow: 'auto', margin: 0, padding: '8px 12px 8px 28px', border: '1px solid var(--workspace-border)', borderRadius: 6, background: 'var(--workspace-field)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>{records.slice().reverse().map((row, index) => {
+      const shown = diagnosticDisplay(row, locale)
+      return <li key={`${row.requestId}-${index}`} style={{ paddingBlock: 3 }} data-code={row.code}>
+        <time dateTime={new Date(row.time).toISOString()}>{shown.time}</time> · <strong>{shown.severity}</strong> · {shown.component} · <span>{shown.code}</span> <span style={{ color: 'var(--workspace-muted)', whiteSpace: 'nowrap' }}>({row.requestId})</span>
+      </li>
+    })}</ol> : <p className="settings-help">{tr('尚无已记录错误。')}</p>}
     <details className="dialog-details">
       <summary>{tr('隐私与保留说明')}</summary>
       <div className="dialog-details-body">

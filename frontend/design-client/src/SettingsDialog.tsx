@@ -245,7 +245,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">
                 {locale === 'en'
                   ? 'Keep Tab focus directly on the Actions search box and command results instead of auxiliary header controls.'
-                  : '在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。'}
+                  : platformModifierText('在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。', platform)}
               </p>
               <label className="settings-toggle">
                 <input
@@ -412,7 +412,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   aria-describedby={`${id}-${testId}-help`}
                   onChange={event => { setMessage(''); interfacePreference.set({ [key]: event.target.checked } as Partial<InterfacePreferences>) }} />
                   <span>{label}</span></label>
-                <p id={`${id}-${testId}-help`} className="settings-help">{help}</p>
+                <p id={`${id}-${testId}-help`} className="settings-help">{platformModifierText(help, platform)}</p>
               </div>)}
             </div>}
             {uiMode === 'sketch' && <div className="settings-card">
