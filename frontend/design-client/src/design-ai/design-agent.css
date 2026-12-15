@@ -1039,6 +1039,28 @@
 .nomi-privacy-row > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .nomi-privacy-row strong { font-size: 12px; color: var(--workspace-text, #141414); }
 .nomi-privacy-row select { min-height: 26px; font-size: 11px; flex: none; }
+/* In-app select menus (#3421, #3427): rounded listboxes painted by the app
+   instead of the OS-drawn native popup. The menu is positioned inside the
+   trigger's scroll container so it cannot cover the settings footer. */
+.nomi-select { position: relative; min-width: 0; width: 100%; }
+.nomi-select button.nomi-select-trigger,
+.settings-content .agent-settings .nomi-select button.nomi-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-width: 0; min-height: 30px; padding: 5px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-family: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.nomi-select button.nomi-select-trigger:hover:not(:disabled),
+.settings-content .agent-settings .nomi-select button.nomi-select-trigger:hover:not(:disabled) { background: var(--workspace-hover); }
+.nomi-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nomi-select-chevron { flex: none; color: var(--workspace-muted, #666); }
+.nomi-select-menu { position: absolute; z-index: 40; left: 0; right: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel, #ffffff); color: var(--workspace-text, #1e1e1e); box-shadow: 0 8px 24px #0002; }
+.nomi-select-menu.is-below { top: calc(100% + 4px); }
+.nomi-select-menu.is-above { bottom: calc(100% + 4px); }
+.nomi-select button.nomi-select-option,
+.settings-content .agent-settings .nomi-select button.nomi-select-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 26px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; font-size: 12px; line-height: 1.35; text-align: left; white-space: normal; cursor: pointer; }
+.nomi-select button.nomi-select-option:hover,
+.nomi-select button.nomi-select-option.is-active,
+.settings-content .agent-settings .nomi-select button.nomi-select-option:hover,
+.settings-content .agent-settings .nomi-select button.nomi-select-option.is-active { background: var(--workspace-hover); }
+.nomi-select button.nomi-select-option.is-selected,
+.settings-content .agent-settings .nomi-select button.nomi-select-option[aria-selected="true"] { background: var(--workspace-selected, #e7edfb); color: var(--workspace-text); font-weight: 600; }
+.nomi-select-option svg { flex: none; color: var(--workspace-accent, #3459d4); }
 .nomi-privacy-tester { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--workspace-border, #e6e6e6); }
 .nomi-privacy-output { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .nomi-privacy-output-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 500; }
