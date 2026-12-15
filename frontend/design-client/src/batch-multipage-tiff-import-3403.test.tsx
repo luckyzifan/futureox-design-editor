@@ -313,3 +313,13 @@ test('#3403 place-image picker with two multi-page TIFFs queues both pickers and
   await settle(() => dialog() === null)
   expectImportedLayers([...A_LAYERS, ...B_LAYERS])
 })
+
+test('reloading a document retires the old multi-page TIFF queue even if its ids are reused', async () => {
+  await enterEditor()
+  await dropFiles([tiffFile('A.tiff', A_PAGES), tiffFile('B.tiff', B_PAGES)])
+  await expectPicker('A.tiff', 2)
+  const session = editor!.sessionGeneration
+  await act(async () => { editor!.load(JSON.parse(JSON.stringify(editor!.state.doc))) })
+  expect(editor!.sessionGeneration).not.toBe(session)
+  expect(dialog()).toBeNull()
+})

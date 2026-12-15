@@ -101,11 +101,13 @@ export function TiffPagePickerDialog({
 
   const handleImport = async () => {
     if (!selected.length || busy) return
+    const session = editor.sessionGeneration, page = editor.state.page
     setBusy(true)
     setError('')
     try {
       const maxPixels = request.colorManagement ? 8_388_608 : 16_777_216
       const extracted = await extractTiffPages(request.data, selected, maxPixels, request.colorManagement)
+      if (editor.sessionGeneration !== session || editor.state.page !== page) return
       const created = commitExtractedTiffPages(editor, request.fileName, extracted, {
         anchor: request.anchor,
         importAs,

@@ -10,6 +10,7 @@ import { blank, node, paint } from './model'
 import { interfacePreference } from './interface-preference'
 import { PendingEditContext } from './pending-edit-context'
 import { ComponentPanel } from './ComponentPanel'
+import * as imageImport from './image-import'
 
 // Distinct valid 1x1 PNG data URIs; only bytes/identities matter for this UI test.
 const SOURCE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -186,4 +187,39 @@ describe('#3431 Sketch image-source override shows a readable preview instead of
     expect(mount.querySelector<HTMLImageElement>(`[data-testid="sketch-image-override-preview-${childId}"]`)!.getAttribute('src')).toBe(OVERRIDE_PNG)
     editor.dispose()
   })
+})
+
+test.each(['reload', 'newer override'])('a delayed image decode cannot overwrite a %s', async reason => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const { editor, instId, childId } = imageOverrideFixture()
+  try {
+    await renderPanel(editor, instId)
+    let finish!: () => void
+    const delayed = new Promise<void>(resolve => { finish = resolve })
+    const decode = vi.spyOn(imageImport, 'imageData').mockImplementation(async () => {
+      await delayed
+      return { data: SOURCE_PNG, width: 1, height: 1 }
+    })
+    const input = mount.querySelector<HTMLInputElement>(`[data-testid="sketch-image-override-input-${childId}"]`)!
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['test'], 'image.png')] })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(decode).toHaveBeenCalledOnce()
+    const session = editor.sessionGeneration
+    await act(async () => {
+      if (reason === 'reload') {
+        editor.load(JSON.parse(JSON.stringify(editor.state.doc)))
+        expect(editor.sessionGeneration).not.toBe(session)
+      } else {
+        editor.updateProperties([childId], node => {
+          node.fills[0].fit = 'contain'
+        }, 'Change image fit')
+      }
+    })
+    const current = editor.state.doc
+    await act(async () => { finish(); await delayed })
+    expect(imageOf(editor, childId)?.image).toBe(OVERRIDE_PNG)
+    expect(editor.state.doc).toBe(current)
+  } finally {
+    editor.dispose()
+  }
 })

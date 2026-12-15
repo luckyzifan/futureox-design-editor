@@ -861,10 +861,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
+      const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
       let tiffOffsetY = 0
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
         if (multiTiff) {
           // Cascade extra TIFF rows below earlier ones so every confirmed file
           // stays visible instead of stacking exactly on the first file.
@@ -903,10 +905,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setImporting(true)
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
+      const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
       let tiffOffsetY = 0
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
         if (multiTiff) {
           // Cascade extra TIFF rows below earlier ones so every confirmed file
           // stays visible instead of stacking exactly on the first file.
@@ -984,6 +988,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       for (const file of files) {
         assertImportInputBytes(file.size)
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) return
         if (multiTiff) {
           const canvas = document.querySelector<HTMLElement>('[data-testid=canvas]')
           const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 800, height: canvas?.clientHeight ?? 600 })
@@ -1055,6 +1060,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return session
   })
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  // Pending page choices belong to one editor session, even across same-id reloads.
+  useLayoutEffect(() => {
+    setPendingTiffImports(previous => previous.length ? [] : previous)
+  }, [editor, editor.sessionGeneration, s.page])
   // Successful operation notices clear themselves; error/blocked messages stay
   // until the user acts. Re-keying by version also replays the Sketch toast
   // transition for the same text.

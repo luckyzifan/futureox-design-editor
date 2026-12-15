@@ -141,17 +141,28 @@ function SketchImageSourceOverride({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const replace = async (picked: File | undefined) => {
-    if (!picked || busy) return
+    const fill = child.fills[fillIndex]
+    if (!picked || busy || disabled || fill?.kind !== 'image') return
+    const session = editor.sessionGeneration
+    const page = editor.state.page
+    const stillCurrent = () => {
+      const current = editor.state.doc
+      return fileInput.current !== null && editor.sessionGeneration === session && editor.state.page === page &&
+        current.nodes[child.id]?.fills[fillIndex] === fill &&
+        !isEffectivelyLocked(current, child.id, editor.parentMap(current))
+    }
     setBusy(true)
     setError('')
     try {
       const maxPixels = doc.colorManagement ? 8_388_608 : 16_777_216
       const admitted = await imageData(picked, maxPixels, doc.colorManagement)
+      if (!stillCurrent()) return
       editor.updateProperties([child.id], node => {
         const targetFill: Paint | undefined = node.fills[fillIndex]
         if (targetFill) targetFill.image = admitted.data
       }, '覆盖实例图片')
     } catch (err) {
+      if (!stillCurrent()) return
       const detail = err instanceof Error ? err.message : String(err)
       setError(detail)
       editor.notify(detail)
