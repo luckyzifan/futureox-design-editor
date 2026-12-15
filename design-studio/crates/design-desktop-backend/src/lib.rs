@@ -431,6 +431,18 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
     futureox_design_kernel::native_accel::sha256_hex(bytes)
 }
 
+/// Digest persisted by pre-fix x86 SHA-NI builds (#2907/#3272). Only used to
+/// accept existing records for read/migration; new metadata always uses `hash`.
+pub(crate) fn legacy_hash(bytes: &[u8]) -> String {
+    futureox_design_kernel::native_accel::legacy_sha256_hex(bytes)
+}
+
+/// True when `stored` matches either the canonical SHA-256 or the pre-fix x86
+/// SHA-NI digest of `bytes`. Real content changes match neither.
+pub(crate) fn hash_matches_or_legacy(bytes: &[u8], stored: &str) -> bool {
+    hash(bytes) == stored || legacy_hash(bytes) == stored
+}
+
 pub(crate) fn unique_id() -> String {
     use std::{
         collections::hash_map::RandomState,

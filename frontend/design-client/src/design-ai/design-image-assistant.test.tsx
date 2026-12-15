@@ -66,6 +66,28 @@ async function flush() {
   })
 }
 
+// Image assistant options are in-app AppSelect listboxes (#3437).
+async function openAppSelect(label: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+  expect(trigger, `Missing combobox ${label}`).not.toBeNull()
+  await act(async () => { trigger!.click() })
+  return trigger!
+}
+async function chooseAppSelect(label: string, value: string) {
+  const trigger = await openAppSelect(label)
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  expect(option, `Missing option ${value} in ${label}`).toBeTruthy()
+  await act(async () => { option!.click() })
+}
+async function appSelectValues(label: string) {
+  const trigger = await openAppSelect(label)
+  const values = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .map(item => item.dataset.value)
+  await act(async () => { trigger.click() })
+  return values
+}
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   Element.prototype.scrollTo = () => {}
@@ -118,9 +140,8 @@ test('DesignImageAssistant generates 4 variants and inserts picked or all varian
   })
   await flush()
 
-  const countSelect = document.querySelector<HTMLSelectElement>('select[aria-label="生成张数"]')!
-  expect([...countSelect.options].map(o => o.value)).toEqual(['1', '2', '4'])
-  await act(async () => setFieldValue(countSelect, '4'))
+  expect(await appSelectValues('生成张数')).toEqual(['1', '2', '4'])
+  await chooseAppSelect('生成张数', '4')
 
   const promptInput = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="设计描述"]')!
   await act(async () => setFieldValue(promptInput, '秋日咖啡品牌海报'))
@@ -188,8 +209,7 @@ test('DesignImageAssistant fails closed with structured unsupported_feature diag
   })
   await flush()
 
-  const modeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="操作"]')!
-  await act(async () => setFieldValue(modeSelect, 'object-edit'))
+  await chooseAppSelect('操作', 'object-edit')
 
   const alert = document.querySelector<HTMLElement>('[data-unsupported-feature="ai_object_select_inpaint"]')!
   expect(alert).not.toBeNull()
@@ -256,7 +276,7 @@ test('DesignAgentPanel mounts DesignImageAssistant from toolbar and rejects MP4 
   await act(async () => openImageBtn.click())
   await flush()
   expect(document.querySelector('.design-ai-image-panel')).not.toBeNull()
-  expect(document.querySelector('select[aria-label="生成张数"]')).not.toBeNull()
+  expect(document.querySelector('button[role="combobox"][aria-label="生成张数"]')).not.toBeNull()
 })
 
 test('DesignMcpBridge supports multi-image design_image_generate atomically and rejects unsupported features fail-closed', async () => {

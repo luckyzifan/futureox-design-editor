@@ -52,7 +52,16 @@ async function click(el:Element){await act(async()=>{el.dispatchEvent(new MouseE
 async function type(el:HTMLInputElement,value:string){await act(async()=>{el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))})}
 async function key(el:Element,value:string){await act(async()=>{el.dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true}))})}
 async function enter(el:HTMLInputElement,value:string){await type(el,value);await key(el,'Enter')}
-async function choose(label:string,value:string,scope:ParentNode=document){const el=scope.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);expect(el).not.toBeNull();await act(async()=>{el!.value=value;el!.dispatchEvent(new Event('change',{bubbles:true}))})}
+async function choose(label:string,value:string,scope:ParentNode=document){
+  const el=scope.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)
+  if(el){await act(async()=>{el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))});return}
+  const trigger=scope.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+  expect(trigger,`missing select ${label}`).not.toBeNull()
+  await click(trigger!)
+  const option=scope.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)??document.querySelector<HTMLButtonElement>(`.menu-select-menu [role="option"][data-value="${value}"]`)
+  expect(option,`missing option ${value}`).toBeTruthy()
+  await click(option!)
+}
 function cards(){return [...mount.querySelectorAll<HTMLElement>('.property-card')].filter(x=>x.querySelector('.paint-editor'))}
 async function history(before:DesignDocument,after:DesignDocument){await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);await act(async()=>editor.redo());expect(editor.state.doc).toEqual(after)}
 

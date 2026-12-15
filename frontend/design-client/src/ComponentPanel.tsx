@@ -1,12 +1,13 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { sketchSourcePropertyFilter } from './sketch-source-overrides'
-import { ChevronDown, Orbit, RotateCcw } from 'lucide-react'
+import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
+import { imageData, RASTER_MIME_ACCEPT } from './image-import'
 import { definitionOwner, instanceOwner, family, effectiveComponentProperties } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
@@ -115,6 +116,109 @@ function ValueInput({
   )
 }
 
+/** Image-source override control: show a thumbnail and readable label instead of
+ * the raw data URI, with a file picker to replace the instance image (#3431). */
+function SketchImageSourceOverride({
+  editor,
+  doc,
+  child,
+  fillIndex,
+  image,
+  disabled,
+  en,
+  tr,
+}: {
+  editor: Editor
+  doc: DesignDocument
+  child: DesignNode
+  fillIndex: number
+  image: string | undefined
+  disabled: boolean
+  en: boolean
+  tr: (source: string) => string
+}) {
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const replace = async (picked: File | undefined) => {
+    const fill = child.fills[fillIndex]
+    if (!picked || busy || disabled || fill?.kind !== 'image') return
+    const session = editor.sessionGeneration
+    const page = editor.state.page
+    const stillCurrent = () => {
+      const current = editor.state.doc
+      return fileInput.current !== null && editor.sessionGeneration === session && editor.state.page === page &&
+        current.nodes[child.id]?.fills[fillIndex] === fill &&
+        !isEffectivelyLocked(current, child.id, editor.parentMap(current))
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const maxPixels = doc.colorManagement ? 8_388_608 : 16_777_216
+      const admitted = await imageData(picked, maxPixels, doc.colorManagement)
+      if (!stillCurrent()) return
+      editor.updateProperties([child.id], node => {
+        const targetFill: Paint | undefined = node.fills[fillIndex]
+        if (targetFill) targetFill.image = admitted.data
+      }, '覆盖实例图片')
+    } catch (err) {
+      if (!stillCurrent()) return
+      const detail = err instanceof Error ? err.message : String(err)
+      setError(detail)
+      editor.notify(detail)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="component-text sketch-override-image-source">
+      <span>{en ? `${child.name} image` : `${child.name} 图片源`}</span>
+      <div className="sketch-image-source-control">
+        {image ? (
+          <img
+            className="sketch-image-source-preview"
+            data-testid={`sketch-image-override-preview-${child.id}`}
+            src={image}
+            alt={tr('图片预览')}
+            draggable={false}
+          />
+        ) : (
+          <span className="sketch-image-source-preview sketch-image-source-empty" aria-hidden="true">
+            <ImagePlus size={14} />
+          </span>
+        )}
+        <span className="sketch-image-source-name">{image ? tr('图片') : tr('无图片')}</span>
+        <button
+          type="button"
+          className="text-button"
+          data-testid={`sketch-image-override-replace-${child.id}`}
+          aria-label={en ? `Replace image ${child.name}` : `替换图片 ${child.name}`}
+          disabled={disabled || busy}
+          onClick={() => fileInput.current?.click()}
+        >
+          <ImagePlus size={12} aria-hidden="true" />
+          {tr('替换图片')}
+        </button>
+      </div>
+      {error && <p role="alert" className="sketch-image-source-error">{error}</p>}
+      <input
+        ref={fileInput}
+        type="file"
+        accept={RASTER_MIME_ACCEPT}
+        hidden
+        data-testid={`sketch-image-override-input-${child.id}`}
+        aria-label={en ? `Choose replacement image ${child.name}` : `选择替换图片 ${child.name}`}
+        disabled={disabled || busy}
+        onChange={event => {
+          const picked = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          void replace(picked)
+        }}
+      />
+    </div>
+  )
+}
+
 function SketchSymbolOverridesSection({
   editor,
   doc,
@@ -131,6 +235,7 @@ function SketchSymbolOverridesSection({
   preserveSize: boolean
 }) {
   const en = locale === 'en'
+  const { tr } = usePropertyText()
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
   const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
     const key = child.instanceOrigin?.key ?? child.componentKey ?? child.id
@@ -250,18 +355,16 @@ function SketchSymbolOverridesSection({
                     <option value="tile">{en ? 'Tile' : '平铺'}</option>
                   </select>
                 </label>
-                <label className="component-text">
-                  <span>{en ? `${child.name} image` : `${child.name} 图片源`}</span>
-                  <DraftInput
-                    aria-label={en ? `Image source ${child.name}` : `图片源覆写 ${child.name}`}
-                    value={imageFill.image ?? ''}
-                    disabled={instance.locked}
-                    onCommit={next => editor.updateProperties([child.id], node => {
-                      const targetFill: Paint | undefined = node.fills[imageFillIdx]
-                      if (targetFill) targetFill.image = next || undefined
-                    }, '覆盖实例图片')}
-                  />
-                </label>
+                <SketchImageSourceOverride
+                  editor={editor}
+                  doc={doc}
+                  child={child}
+                  fillIndex={imageFillIdx}
+                  image={imageFill.image}
+                  disabled={instance.locked}
+                  en={en}
+                  tr={tr}
+                />
               </div>
             )}
             {child.kind === 'text' && textStyles.length > 0 && (

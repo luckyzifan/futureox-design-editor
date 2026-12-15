@@ -23,6 +23,7 @@ import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { ColorInput } from './ColorInput'
+import { AppSelect } from './AppSelect'
 import './settings-dialog.css'
 
 export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
@@ -245,7 +246,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">
                 {locale === 'en'
                   ? 'Keep Tab focus directly on the Actions search box and command results instead of auxiliary header controls.'
-                  : '在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。'}
+                  : platformModifierText('在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。', platform)}
               </p>
               <label className="settings-toggle">
                 <input
@@ -295,11 +296,18 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Auto Link' : '自动链接'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-frame-order`}>{locale==='en' ? 'Frame Order' : '画框顺序'}</label>
-                <select id={`${id}-frame-order`} value={sketchFrameOrder} data-testid="sketch-frame-order"
-                  onChange={e=>interfacePreference.set({sketchFrameOrder:e.currentTarget.value==='rtl'?'rtl':'ltr'})}>
-                  <option value="ltr">{locale==='en'?'Left to Right':'从左往右'}</option>
-                  <option value="rtl">{locale==='en'?'Right to Left':'从右往左'}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-frame-order`}
+                  value={sketchFrameOrder}
+                  ariaLabel={locale==='en' ? 'Frame Order' : '画框顺序'}
+                  triggerTestId="sketch-frame-order"
+                  menuTestId="sketch-frame-order-menu"
+                  options={[
+                    { value: 'ltr', label: locale==='en'?'Left to Right':'从左往右' },
+                    { value: 'rtl', label: locale==='en'?'Right to Left':'从右往左' },
+                  ]}
+                  onChange={next => interfacePreference.set({ sketchFrameOrder: next === 'rtl' ? 'rtl' : 'ltr' })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Auto Link follows this order on each row, then continues on the row below.'
@@ -309,15 +317,21 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Pixel Fitting' : '像素对齐'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-distribution-policy`}>{locale==='en' ? 'When Distributing' : '分布时'}</label>
-                <select id={`${id}-distribution-policy`} value={layerPreferences.distributionPolicy}
-                  data-testid="sketch-distribution-policy"
-                  onChange={event => sketchLayerPreference.set({
-                    distributionPolicy: event.currentTarget.value as SketchDistributionPolicy,
-                  })}>
-                  <option value="ask">{locale==='en' ? 'Ask Every Time' : '每次询问'}</option>
-                  <option value="subpixels">{locale==='en' ? 'Place on Sub-pixels' : '置于亚像素上'}</option>
-                  <option value="pixels">{locale==='en' ? 'Distribute Unevenly' : '不均匀整像素分布'}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-distribution-policy`}
+                  value={layerPreferences.distributionPolicy}
+                  ariaLabel={locale==='en' ? 'When Distributing' : '分布时'}
+                  triggerTestId="sketch-distribution-policy"
+                  menuTestId="sketch-distribution-policy-menu"
+                  options={[
+                    { value: 'ask', label: locale==='en' ? 'Ask Every Time' : '每次询问' },
+                    { value: 'subpixels', label: locale==='en' ? 'Place on Sub-pixels' : '置于亚像素上' },
+                    { value: 'pixels', label: locale==='en' ? 'Distribute Unevenly' : '不均匀整像素分布' },
+                  ]}
+                  onChange={next => sketchLayerPreference.set({
+                    distributionPolicy: next as SketchDistributionPolicy,
+                  })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Applies when Snap to Pixel Grid is on and equal spacing does not land on whole pixels.'
@@ -327,15 +341,21 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{locale==='en' ? 'Flatten Bitmaps' : '拼合位图'}</h3>
               <div className="settings-select-row">
                 <label htmlFor={`${id}-flatten-scale`}>{locale==='en' ? 'Flatten to' : '拼合倍率'}</label>
-                <select id={`${id}-flatten-scale`} value={String(layerPreferences.flattenBitmapScale)}
-                  data-testid="sketch-flatten-scale"
-                  onChange={event => sketchLayerPreference.set({
-                    flattenBitmapScale: Number(event.currentTarget.value) as SketchFlattenScale,
-                  })}>
-                  <option value="1">@1x</option>
-                  <option value="2">@2x</option>
-                  <option value="3">@3x</option>
-                </select>
+                <AppSelect
+                  id={`${id}-flatten-scale`}
+                  value={String(layerPreferences.flattenBitmapScale)}
+                  ariaLabel={locale==='en' ? 'Flatten to' : '拼合倍率'}
+                  triggerTestId="sketch-flatten-scale"
+                  menuTestId="sketch-flatten-scale-menu"
+                  options={[
+                    { value: '1', label: '@1x' },
+                    { value: '2', label: '@2x' },
+                    { value: '3', label: '@3x' },
+                  ]}
+                  onChange={next => sketchLayerPreference.set({
+                    flattenBitmapScale: Number(next) as SketchFlattenScale,
+                  })}
+                />
               </div>
               <p className="settings-help">{locale==='en'
                 ? 'Raster resolution used by Flatten Selection to Bitmap.'
@@ -362,15 +382,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             <div className="settings-card">
               <div className="settings-select-row">
                 <label htmlFor={`${id}-memory-tier`}>{text.cacheMemory}</label>
-                <select id={`${id}-memory-tier`} value={memoryTier} aria-describedby={`${id}-memory-help`}
-                  onChange={event => { if (validRenderMemoryTier(event.target.value)) {
-                    const saved = pageMemoryPreference.set(event.target.value)
-                    setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
-                  } }}>
-                  <option value="conservative">{text.cacheConservative}</option>
-                  <option value="balanced">{text.cacheBalanced}</option>
-                  <option value="expanded">{text.cacheExpanded}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-memory-tier`}
+                  value={memoryTier}
+                  ariaLabel={text.cacheMemory}
+                  ariaDescribedBy={`${id}-memory-help`}
+                  triggerTestId="settings-memory-tier"
+                  menuTestId="settings-memory-tier-menu"
+                  minMenuWidth={236}
+                  options={[
+                    { value: 'conservative', label: text.cacheConservative },
+                    { value: 'balanced', label: text.cacheBalanced },
+                    { value: 'expanded', label: text.cacheExpanded },
+                  ]}
+                  onChange={next => {
+                    if (validRenderMemoryTier(next)) {
+                      const saved = pageMemoryPreference.set(next)
+                      setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
+                    }
+                  }}
+                />
               </div>
               {memoryPersistence === 'session-only' && <p role="status">{text.cacheTemporary}</p>}
               <details className="dialog-details">
@@ -412,7 +443,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   aria-describedby={`${id}-${testId}-help`}
                   onChange={event => { setMessage(''); interfacePreference.set({ [key]: event.target.checked } as Partial<InterfacePreferences>) }} />
                   <span>{label}</span></label>
-                <p id={`${id}-${testId}-help`} className="settings-help">{help}</p>
+                <p id={`${id}-${testId}-help`} className="settings-help">{platformModifierText(help, platform)}</p>
               </div>)}
             </div>}
             {uiMode === 'sketch' && <div className="settings-card">

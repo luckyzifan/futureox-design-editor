@@ -50,8 +50,11 @@ function Harness({ desktop = false }: { desktop?: boolean }) {
 }
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 const button = (text: string) => [...dialog().querySelectorAll('button')].find(button => button.textContent === text)!
-const language = () => dialog().querySelector<HTMLSelectElement>('.interface-settings select')!
-const change = async (select: HTMLSelectElement, value: string) => { await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) }) }
+const language = () => dialog().querySelector<HTMLButtonElement>('.interface-settings [role="combobox"]')!
+const change = async (trigger: HTMLButtonElement, value: string) => {
+  await act(async () => { trigger.click() })
+  await act(async () => { document.querySelector<HTMLButtonElement>(`[data-testid="interface-language-menu"] [role="option"][data-value="${value}"]`)!.click() })
+}
 const click = async (text: string) => { await act(async () => button(text).click()) }
 
 function desktopFixture() {
@@ -103,7 +106,7 @@ test.each([false, true])('mounted locale changes preserve authored/editor state,
   expect(canvasActions(editor).snapshot().rows.some(row => row.actionCode === CanvasAction.settings && row.commandCode === 342)).toBe(true)
   await click('Done'); expect(dialog()).toBeNull()
   await act(async () => mount.querySelector<HTMLButtonElement>('button')!.click())
-  expect(dialog().querySelector('h2')!.textContent).toBe('Settings'); expect(language().value).toBe('en')
+  expect(dialog().querySelector('h2')!.textContent).toBe('Settings'); expect(language().textContent).toContain('English')
   await act(async () => editor.redo()); expect(editor.state.doc.nodes[editor.state.selection[0]].opacity).toBe(0.7)
   await act(async () => editor.undo()); expect(JSON.stringify(editor.state.doc)).toBe(documentBefore)
   await act(async () => root.render(null)); expect(document.documentElement.lang).toBe('original')
@@ -123,7 +126,7 @@ test('locale storage failure stays usable and honest, live storage sync does not
   const snapshot = editor.state
   const write = vi.spyOn(dom.window.Storage.prototype, 'setItem').mockImplementation(() => { throw Error('quota') })
   await change(language(), 'en')
-  expect(dialog().textContent).toContain(interfaceText.en.temporary); expect(language().value).toBe('en'); expect(editor.state).toBe(snapshot)
+  expect(dialog().textContent).toContain(interfaceText.en.temporary); expect(language().textContent).toContain('English'); expect(editor.state).toBe(snapshot)
   write.mockRestore()
   localStorage.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify({ ...interfacePreference.getSnapshot(), locale: 'zh-CN' }))
   const externalWrite = vi.spyOn(dom.window.Storage.prototype, 'setItem')
@@ -138,7 +141,8 @@ test('locale refreshes existing validation/status text without replacing pending
   await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
   expect(dialog().querySelector('[role="alert"]')!.textContent).toBe(interfaceText['zh-CN'].nudgeError)
   await click('画布辅助')
-  await change(dialog().querySelector<HTMLSelectElement>('[id$="-memory-tier"]')!, 'expanded')
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="settings-memory-tier"]')!.click())
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="settings-memory-tier-menu"] [role="option"][data-value="expanded"]')!.click())
   await change(language(), 'en')
   expect(dialog().querySelector('[role="alert"]')!.textContent).toBe(interfaceText.en.nudgeError)
   expect(dialog().querySelector('.settings-status')!.textContent).toBe(interfaceText.en.cacheSaved)
@@ -146,7 +150,7 @@ test('locale refreshes existing validation/status text without replacing pending
   expect(nudgePreference.getSnapshot().small).toBe(1); expect(pageMemoryPreference.getSnapshot()).toBe('expanded')
   await click('Input'); expect(field.value).toBe('0')
   await click('Restore preference defaults')
-  expect(language().value).toBe('zh-CN'); expect(dialog().querySelector('.settings-status')!.textContent).toBe(interfaceText['zh-CN'].defaultsRestored)
+  expect(language().textContent).toContain('简体中文'); expect(dialog().querySelector('.settings-status')!.textContent).toBe(interfaceText['zh-CN'].defaultsRestored)
   expect(pageMemoryPreference.getSnapshot()).toBe('balanced')
 })
 

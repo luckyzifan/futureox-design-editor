@@ -1181,6 +1181,59 @@
   flex-direction: column;
   gap: 4px;
 }
+.sketch-override-image {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sketch-image-source-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--workspace-border, rgba(0, 0, 0, 0.08));
+  border-radius: 6px;
+  background: var(--workspace-field, transparent);
+}
+.sketch-image-source-preview {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  object-fit: contain;
+  border: 1px solid var(--workspace-border, rgba(0, 0, 0, 0.08));
+  border-radius: 4px;
+  background: #ffffff;
+}
+.sketch-image-source-empty {
+  display: grid;
+  place-items: center;
+  color: var(--workspace-muted, #888);
+}
+.sketch-image-source-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.sketch-image-source-control .text-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 2px;
+  white-space: nowrap;
+}
+.sketch-image-source-error {
+  margin: 0;
+  color: #dc2626;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 .component-doc-link-row,
 .component-doc-link-add {
   display: flex;
@@ -1355,6 +1408,19 @@
   max-width: none;
   overflow: visible;
   text-overflow: clip;
+}
+/* Effect fields stack the scrub label above its input instead of sharing a
+   half-width row. The 64px grid-label cap still won after the rule above
+   (`.field-grid .number-field > .number-scrub` is more specific), which can
+   clip wider localized labels such as 「随机种子」 or “Texture size X” (#3395).
+   Keep the whole label on its own full-width row instead. */
+.editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > .number-scrub {
+  flex: none;
+  min-width: max-content;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
 }
 .figma-constraints-disclosure {
   margin-top: 5px;

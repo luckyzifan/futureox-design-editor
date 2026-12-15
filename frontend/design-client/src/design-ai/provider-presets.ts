@@ -72,7 +72,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     verified: true,
     checkedAt: '2026-10-21',
     keywords: ['custom', 'openai', 'anthropic', 'compatible'],
-    hint: '手动填写请求地址和 API Key',
+    hint: '手动填写请求地址和 API 密钥',
     hintEn: 'Enter endpoint URL and API key manually',
   },
   // ------------------------------------------------------------------ Coding Plans
@@ -93,7 +93,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'zhipu',
     keywords: ['智谱', 'glm', 'coding plan', '编程套餐', '套餐'],
-    hint: '编程套餐专用 Key · Anthropic / Coding Chat',
+    hint: '编程套餐专用密钥 · Anthropic / Coding Chat',
     hintEn: 'Dedicated key for GLM Coding Plan',
     codingPlan: true,
     urls: {
@@ -122,7 +122,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'qwen',
     keywords: ['qwen', '通义', '百炼', 'coding plan', '编程套餐', '套餐'],
-    hint: '编程套餐专用 Key · Anthropic / OpenAI Chat',
+    hint: '编程套餐专用密钥 · Anthropic / OpenAI Chat',
     hintEn: 'Dedicated key for Bailian Coding Plan',
     codingPlan: true,
     urls: {
@@ -148,7 +148,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'kimi',
     keywords: ['kimi', 'moonshot', 'coding plan', '编程套餐', '套餐'],
-    hint: '编程套餐专用 Key · Anthropic 端点',
+    hint: '编程套餐专用密钥 · Anthropic 端点',
     hintEn: 'Dedicated key for Kimi Coding Plan',
     codingPlan: true,
     urls: {
@@ -178,7 +178,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'minimax',
     keywords: ['minimax', 'coding plan', '编程套餐', '套餐'],
-    hint: '编程套餐专用 Key · Anthropic / Chat',
+    hint: '编程套餐专用密钥 · Anthropic / Chat',
     hintEn: 'Dedicated key for MiniMax Coding Plan',
     codingPlan: true,
     urls: {
@@ -210,7 +210,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'doubao',
     keywords: ['doubao', 'volcengine', 'ark', '字节', '火山', 'coding plan', '编程套餐', '套餐'],
-    hint: '火山方舟编程套餐专用 Key',
+    hint: '火山方舟编程套餐专用密钥',
     hintEn: 'Dedicated key for Volcengine Ark Coding Plan',
     codingPlan: true,
     urls: {
@@ -576,7 +576,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'ollama',
     keywords: ['local', '本地', 'ollama'],
-    hint: '本地服务 · 无需 Key，点击「拉取模型」列出已下载模型',
+    hint: '本地服务 · 无需密钥，点击「拉取模型」列出已下载模型',
     hintEn: 'Local service · No key required',
   },
   {
@@ -595,7 +595,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = Object.freeze([
     checkedAt: '2026-10-21',
     icon: 'lmstudio',
     keywords: ['local', '本地', 'lmstudio'],
-    hint: '本地服务 · 无需 Key，点击「拉取模型」列出已加载模型',
+    hint: '本地服务 · 无需密钥，点击「拉取模型」列出已加载模型',
     hintEn: 'Local service · No key required',
   },
 ])

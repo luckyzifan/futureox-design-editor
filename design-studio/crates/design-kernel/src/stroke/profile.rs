@@ -74,13 +74,7 @@ impl Node {
                     }
                 }
             }
-            let path = if self.vector_brush.is_some()
-                && let Some(g) = &self.network
-            {
-                g.paths()?.1
-            } else {
-                self.paths()?.1
-            };
+            let path = self.stroke_profile_path()?;
             if path
                 .commands
                 .iter()
@@ -160,13 +154,7 @@ pub struct Handle {
 pub fn handles(n: &Node, stroke_index: usize) -> Result<Vec<Handle>, String> {
     n.validate_strokes()?;
     let s = n.strokes.get(stroke_index).ok_or("Missing stroke")?;
-    let path = if n.vector_brush.is_some()
-        && let Some(g) = &n.network
-    {
-        g.paths()?.1
-    } else {
-        n.paths()?.1
-    };
+    let path = n.stroke_profile_path()?;
     let cs = path.flatten(crate::math::Transform::default(), 0.02)?;
     let mut result = Vec::new();
     for (contour, c) in cs.iter().enumerate() {

@@ -395,7 +395,16 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       search!.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(search!.value).toBe('Frame')
-    expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('Noise image preset')
+    const fillKindTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"], button[aria-label="填充类型"]')
+    const fillKindOptionText = async (value: string) => {
+      const trigger = fillKindTrigger()
+      if (!trigger) return null
+      if (!document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
+      const text = document.querySelector(`.menu-select-menu [role="option"][data-value="${value}"]`)?.textContent ?? null
+      if (document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
+      return text
+    }
+    expect(await fillKindOptionText('noise-image')).toBe('Noise image preset')
     if (uiMode === 'sketch') {
       expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe('Layer blur')
       expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe('Motion & Zoom Blur')
@@ -434,7 +443,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(editor.state.doc).toBe(before)
     await act(async () => { interfacePreference.set({ locale: 'zh-CN', uiMode }) })
     expect(search!.value).toBe('Frame')
-    expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('噪声图片预设')
+    expect(await fillKindOptionText('noise-image')).toBe('噪声图片预设')
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('轮廓')
     if (uiMode === 'sketch') {
       const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="模糊类型"]')]

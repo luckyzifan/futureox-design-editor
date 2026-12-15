@@ -163,11 +163,12 @@ test('#1985 and #1993 non-solid fill summary chips reflect gradient/mesh/image s
   // Switch solid #D9D9D9 at 100% -> image via Fill type select
   editor.updateProperties([shape.id], n => { n.fills = [paint('#d9d9d9')] })
   await renderInspector()
-  const fillType = document.querySelector<HTMLSelectElement>('select[aria-label="Fill type"]')!
-  await act(async () => {
-    fillType.value = 'image'
-    fillType.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const fillType = document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"]')!
+  expect(fillType.getAttribute('aria-haspopup')).toBe('listbox')
+  await act(async () => { fillType.click() })
+  const imageOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Fill type"] [role="option"][data-value="image"]')!
+  expect(imageOption).toBeTruthy()
+  await act(async () => { imageOption.click() })
   await renderInspector()
   expect(editor.state.doc.nodes[shape.id].fills[0].kind).toBe('image')
   expect(editor.state.doc.nodes[shape.id].fills[0].opacity).toBe(1)

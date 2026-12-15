@@ -149,6 +149,7 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -596,7 +597,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
   const [showFramesPdf, setShowFramesPdf] = useState(false)
-  const [pendingTiffImport, setPendingTiffImport] = useState<MultiPageTiffImportRequest | null>(null)
+  // Multi-page TIFF pickers are queued so every file read from one batch gets
+  // its own visible confirm/cancel step instead of overwriting earlier files (#3403).
+  const [pendingTiffImports, setPendingTiffImports] = useState<MultiPageTiffImportRequest[]>([])
+  const tiffImportSequence = useRef(0)
+  const queueTiffImport = useCallback((request: Omit<MultiPageTiffImportRequest, 'id'>) => {
+    tiffImportSequence.current += 1
+    const id = `tiff-import-${tiffImportSequence.current}`
+    setPendingTiffImports(previous => [...previous, { ...request, id }])
+  }, [])
   const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
@@ -699,9 +708,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const message = String(error)
         const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
         const layer = slot && request.document.nodes[slot[1]]
-        editor.notify(!layer ? message : locale === 'en'
+        const localized = sketchExportFailureText(error, locale)
+        editor.notify(localized ?? (!layer ? message : locale === 'en'
           ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
-          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`)
+          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
       }
     }
     finally { exports.finish(request) }
@@ -851,11 +861,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 0, height: canvas?.clientHeight ?? 0 })
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
+      const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
+      let tiffOffsetY = 0
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
         if (multiTiff) {
-          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor, colorManagement })
+          // Cascade extra TIFF rows below earlier ones so every confirmed file
+          // stays visible instead of stacking exactly on the first file.
+          const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: anchor.x, y: anchor.y + tiffOffsetY }, colorManagement })
+          tiffOffsetY += maxHeight + 24
         } else {
           regularFiles.push(file)
         }
@@ -888,11 +905,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setImporting(true)
       const colorManagement = editor.state?.doc?.colorManagement
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
+      const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
+      let tiffOffsetY = 0
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
         if (multiTiff) {
-          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: point, colorManagement })
+          // Cascade extra TIFF rows below earlier ones so every confirmed file
+          // stays visible instead of stacking exactly on the first file.
+          const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: point.x, y: point.y + tiffOffsetY }, colorManagement })
+          tiffOffsetY += maxHeight + 24
         } else {
           regularFiles.push(file)
         }
@@ -960,13 +984,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
       assertImportInputBytes(files.reduce((total, file) => total + file.size, 0))
       const decoded: PlaceImageItem[] = []
+      let tiffOffsetY = 0
       for (const file of files) {
         assertImportInputBytes(file.size)
         const multiTiff = await inspectMultiPageTiffFile(file)
+        if (editor.sessionGeneration !== session || editor.state.page !== pageId) return
         if (multiTiff) {
           const canvas = document.querySelector<HTMLElement>('[data-testid=canvas]')
           const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 800, height: canvas?.clientHeight ?? 600 })
-          setPendingTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor, colorManagement })
+          const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: anchor.x, y: anchor.y + tiffOffsetY }, colorManagement })
+          tiffOffsetY += maxHeight + 24
           continue
         }
         const image = await imageData(file, maxPixels, colorManagement)
@@ -1032,6 +1060,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return session
   })
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  // Pending page choices belong to one editor session, even across same-id reloads.
+  useLayoutEffect(() => {
+    setPendingTiffImports(previous => previous.length ? [] : previous)
+  }, [editor, editor.sessionGeneration, s.page])
   // Successful operation notices clear themselves; error/blocked messages stay
   // until the user acts. Re-keying by version also replays the Sketch toast
   // transition for the same text.
@@ -1279,7 +1311,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (panel === 'variables') { setShowTools('variables') }
       else if (panel === 'history') { setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
-      else if (panel === 'dev-mode') { setFigmaDevMode(!figmaDevMode()) }
+      else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
       else if (panel === 'toggle-ui') {
         if (uiMode === 'figma') setUiHidden(v => !v)
         else setUiMinimized(v => !v)
@@ -3636,12 +3668,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
-      {pendingTiffImport && (
+      {pendingTiffImports.length > 0 && (
         <TiffPagePickerDialog
+          key={pendingTiffImports[0].id ?? pendingTiffImports[0].fileName}
           editor={editor}
-          request={pendingTiffImport}
+          request={pendingTiffImports[0]}
           locale={locale}
-          onClose={() => setPendingTiffImport(null)}
+          onClose={() => setPendingTiffImports(previous => previous.slice(1))}
         />
       )}
       {printDialogMode && <PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} />}

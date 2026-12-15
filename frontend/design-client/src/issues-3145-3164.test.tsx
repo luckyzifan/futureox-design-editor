@@ -832,13 +832,12 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     }
     await renderFillEditor()
 
-    // Switch fill kind to Pattern
-    const kindSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Fill type"], select[aria-label="填充类型"]')!
-    expect([...kindSelect.options].some(o => o.value === 'pattern')).toBe(true)
-    await act(async () => {
-      kindSelect.value = 'pattern'
-      kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    // Switch fill kind to Pattern through the in-app fill-type listbox (#3411)
+    const kindTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="Fill type"], button[aria-label="填充类型"]')!
+    await act(async () => { kindTrigger.click() })
+    const patternOption = mount.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="pattern"]')!
+    expect(patternOption).toBeTruthy()
+    await act(async () => { patternOption.click() })
     await renderFillEditor()
     expect(mount.querySelector('[data-testid="pattern-paint-editor"]')).not.toBeNull()
     expect(mount.querySelector('[data-testid="pattern-select-source"]')).not.toBeNull()

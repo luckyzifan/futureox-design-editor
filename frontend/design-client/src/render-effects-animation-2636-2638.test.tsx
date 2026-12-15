@@ -364,11 +364,11 @@ describe('#2638 Paint kind cleanup, progressive blur lowering, and mesh drag und
     const { host } = mountElement(
       <PaintEditor value={latest} maxImagePixels={4096} onChange={(next) => { latest = next }} />,
     )
-    const kindSelect = host.querySelector<HTMLSelectElement>('select[aria-label="填充类型"]')!
-    act(() => {
-      kindSelect.value = 'solid'
-      kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const kindTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!
+    act(() => { kindTrigger.click() })
+    const solidOption = host.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="填充类型"] [role="option"][data-value="solid"]')!
+    expect(solidOption).toBeTruthy()
+    act(() => { solidOption.click() })
     expect(latest.kind).toBe('solid')
     expect(latest.tile).toBeUndefined()
     expect(latest.adjust).toBeUndefined()

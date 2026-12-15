@@ -405,9 +405,9 @@ test('#2597 image expand and vectorize entries open the local image operations',
 
   await mount(<DesignImageAssistant editor={editor} />)
   await act(async () => { requestImageAssistant(editor, 'vectorize') })
-  expect((document.querySelector('select[aria-label="操作"]') as HTMLSelectElement).value).toBe('vectorize')
+  expect(document.querySelector('button[role="combobox"][aria-label="操作"] .app-select-label')!.textContent).toBe('位图转可编辑矢量（本机）')
   expect(document.body.textContent).toContain('位图转可编辑矢量')
   await act(async () => { requestImageAssistant(editor, 'expand') })
-  expect((document.querySelector('select[aria-label="操作"]') as HTMLSelectElement).value).toBe('expand')
+  expect(document.querySelector('button[role="combobox"][aria-label="操作"] .app-select-label')!.textContent).toBe('按比例扩图（本机）')
   expect(document.body.textContent).toContain('扩展后')
 })

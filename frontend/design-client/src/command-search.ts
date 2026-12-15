@@ -1174,6 +1174,8 @@ export function commandSearchEntries(
     ['dev-mode', '切换开发模式', 'Toggle Dev Mode', ['dev mode', 'inspect', '开发模式']],
     ['toggle-ui', '显示/隐藏界面', 'Show/Hide UI', ['toggle ui', 'hide ui', '界面']],
   ] as const) {
+    // Dev Mode is a Figma-layout inspector view; Sketch has no dev-mode surface.
+    if (panelId === 'dev-mode' && mode !== 'figma') continue
     push({
       id: `panel-${panelId}`,
       group: panelId === 'toggle-ui' ? 'view' : 'panels',

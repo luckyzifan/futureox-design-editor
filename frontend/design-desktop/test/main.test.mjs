@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare, unixDomainSockets } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -44,6 +44,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     sent: [],
     listeners: new Map(),
     platform,
+    unixDomainSocketProbe: unixDomainSockets ? async () => unixDomainSockets : undefined,
+    singleInstanceLockRequests: 0,
     windows: [],
     recent: [],
     userTasks: [],
@@ -72,7 +74,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     setUserTasks(tasks) { state.userTasks = tasks },
     enableSandbox() {},
     isPackaged: false,
-    requestSingleInstanceLock: () => true,
+    requestSingleInstanceLock: () => {
+      state.singleInstanceLockRequests++
+      return true
+    },
     whenReady: () => {
       for (const filePath of startupFiles) app.emit('open-file', { preventDefault() {} }, filePath)
       return Promise.resolve()
@@ -367,6 +372,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   source = source.replace("from './figma-mcp-host.mjs'", `from ${JSON.stringify(new URL('../src/figma-mcp-host.mjs', import.meta.url).href)}`)
   source = source.replace("import { registerAutomationBridge } from './automation-bridge.mjs'",
     `import { registerAutomationBridge as registerRealAutomationBridge } from ${JSON.stringify(new URL('../src/automation-bridge.mjs', import.meta.url).href)}; const registerAutomationBridge = options => { globalThis[${JSON.stringify(key)}].automationOptions = options; return registerRealAutomationBridge(options) }`)
+  source = source.replace("import { probeUnixDomainSocket } from './unix-domain-socket.mjs'",
+    `import { probeUnixDomainSocket as probeRealUnixDomainSocket } from ${JSON.stringify(new URL('../src/unix-domain-socket.mjs', import.meta.url).href)}; const probeUnixDomainSocket = options => { const probe = globalThis[${JSON.stringify(key)}].unixDomainSocketProbe; return probe ? probe(options) : probeRealUnixDomainSocket(options) }`)
 
   source = source.replace("from './native-locale.mjs'", `from ${JSON.stringify(new URL('../src/native-locale.mjs', import.meta.url).href)}`)
   source = source.replace("from './design-ai.mjs'", `from ${JSON.stringify(new URL('../src/design-ai.mjs', import.meta.url).href)}`)
@@ -2054,7 +2061,8 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         const exportAll = file.submenu.find(item => item.label === (chinese ? '导出图像 / 资产…' : 'Export…'))
         const exportPng = file.submenu.find(item => item.label === 'Export PNG @2x' || item.label === '导出 PNG @2x')
         assert.ok(exportAll && exportPng)
-        const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
+        const pasteLabel = chinese ? (platform === 'linux' ? '粘贴到所选图层上方\u00a0\u00a0' : '粘贴到所选图层上方') : 'Paste Over Selection'
+        const paste = edit.submenu.find(item => item.label === pasteLabel)
         const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
         const literalLinuxComma = platform === 'linux' && chinese
         const settings = settingsOwner.submenu.find(item => item.label === (literalLinuxComma ? '设置…  Ctrl+,' : (chinese ? '设置…' : 'Settings…')))
@@ -3129,6 +3137,29 @@ test('#3239 Sketch Insert > Image primes renderer user activation before place-i
     insert.find(item => item.label === 'Rectangle').click()
     assert.deepEqual(primed, [])
     assert.deepEqual(state.sent, [['design-desktop:command', 'set-tool-rectangle']])
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#2888 a Linux host that blocks AF_UNIX skips the single-instance lock and still opens the window', async () => {
+  const state = await host({ platform: 'linux', unixDomainSockets: { available: false, code: 'EPERM' } })
+  try {
+    assert.equal(state.singleInstanceLockRequests, 0)
+    assert.equal(state.quitCalls, 0)
+    assert.equal(state.windows.length, 1)
+    assert.equal((await state.invoke('renderer-ready')).status, 'ok')
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#2888 a Linux host with AF_UNIX keeps requesting the single-instance lock before opening the window', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    assert.equal(state.singleInstanceLockRequests, 1)
+    assert.equal(state.quitCalls, 0)
+    assert.equal(state.windows.length, 1)
   } finally {
     await state.dispose()
   }

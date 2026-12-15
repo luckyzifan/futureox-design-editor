@@ -84,6 +84,7 @@ import {
 } from './export-transcode'
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
 import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
+import { presentExportError } from './export-error-text'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
@@ -270,21 +271,22 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
   const present = (value: string) => {
-    const generated = /^已生成 (\d+) 个文件$/.exec(value)
+    const shown = presentExportError(value, (zh, enText) => en ? enText : zh)
+    const generated = /^已生成 (\d+) 个文件$/.exec(shown)
     if (locale === 'en' && generated) {
       const count = Number(generated[1])
       return `Generated ${count} ${count === 1 ? 'file' : 'files'}`
     }
-    const saved = /^已保存 (\d+) 个文件$/.exec(value)
+    const saved = /^已保存 (\d+) 个文件$/.exec(shown)
     if (locale === 'en' && saved) {
       const count = Number(saved[1])
       return `Saved ${count} ${count === 1 ? 'file' : 'files'}`
     }
-    if (locale !== 'en') return value
-    const wrapped = /^Error: ([\s\S]*)$/.exec(value)
-    if (!wrapped) return tr(value)
+    if (locale !== 'en') return shown
+    const wrapped = /^Error: ([\s\S]*)$/.exec(shown)
+    if (!wrapped) return tr(shown)
     const inner = tr(wrapped[1])
-    return inner === wrapped[1] ? value : inner
+    return inner === wrapped[1] ? shown : inner
   }
   const createSliceFromLayer = () => {
     if (busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return

@@ -70,8 +70,25 @@ function type(field: HTMLInputElement, value: string) {
 }
 function key(field: HTMLElement, value: string) { act(() => field.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: value, bubbles: true }))) }
 function choose(name: string, value: string) {
-  const field = label<HTMLSelectElement>(name)
-  act(() => { field.value = value; field.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+  const field = label<HTMLElement>(name)
+  if (field.tagName === 'SELECT') {
+    act(() => { (field as HTMLSelectElement).value = value; field.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+    return
+  }
+  // AppSelect listbox (#3433): open the combobox, then click the matching option.
+  act(() => { field.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  expect(option, `Missing option ${value} in ${name}`).toBeTruthy()
+  act(() => { option!.click() })
+}
+function selectOptions(name: string): string[] {
+  const trigger = label<HTMLElement>(name)
+  act(() => { trigger.click() })
+  const labels = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .map(option => option.textContent || '')
+  act(() => { trigger.click() })
+  return labels
 }
 function finish(name: string, value: string) { const field = label(name); type(field, value); key(field, 'Enter') }
 
@@ -236,7 +253,7 @@ test('multi-selection binding shows mixed state then applies one typed variable 
   layer.bindings = { width: 'v0' }; other.bindings = { width: 'v1' }
   const e = editor(doc); e.select([layer.id, other.id])
   await act(async () => root.render(<VariablesPanel editor={e} />))
-  choose('绑定属性', 'width'); expect(label<HTMLSelectElement>('绑定变量').value).toBe('__mixed__')
+  choose('绑定属性', 'width'); expect(label<HTMLButtonElement>('绑定变量').textContent).toContain('多种绑定')
   const before = e.state.doc
   choose('绑定变量', 'v0')
   expect(e.state.doc.nodes[layer.id].width).toBe(10); expect(e.state.doc.nodes[other.id].width).toBe(10)
@@ -349,7 +366,7 @@ test('text content binding lists number and string variables and follows the mod
   e.select([text.id])
   await act(async () => root.render(<VariablesPanel editor={e} />))
   choose('绑定属性', 'text')
-  const options = [...label<HTMLSelectElement>('绑定变量').options].map(option => option.textContent)
+  const options = selectOptions('绑定变量')
   expect(options.some(option => option?.includes('Gap QA 2'))).toBe(true)
   expect(options.some(option => option?.includes('Title'))).toBe(true)
   choose('绑定变量', 'gap')
@@ -391,7 +408,7 @@ test('stroke scopes stay out of fill candidates, can be edited, and timing stays
   s.variables.curve = { name: 'Curve', collection: 'theme', kind: 'easing', values: { Light: 'cubic-bezier(0.5, 0, 0.5, 1)', Dark: 'linear' } }
   const e = editor(doc); e.select([layer.id]); const before = e.state.doc
   await act(async () => root.render(<VariablesPanel editor={e} />))
-  const names = () => [...label<HTMLSelectElement>('绑定变量').options].map(option => option.textContent || '')
+  const names = () => selectOptions('绑定变量')
   choose('绑定属性', 'fills.0.color')
   expect(names().some(name => name.includes('Accent QA 4'))).toBe(false)
   expect(names().some(name => name.includes('Accent QA 2'))).toBe(true)
