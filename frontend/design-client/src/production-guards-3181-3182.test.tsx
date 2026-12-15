@@ -51,6 +51,29 @@ describe('History and export confirmation (#3181, #3182)', () => {
     vi.unstubAllGlobals()
   })
 
+  test('#3181 successful encodes still need a folder write receipt', async () => {
+    const exportAssetsDirectory = vi.fn()
+      .mockResolvedValueOnce({ status: 'cancelled' })
+      .mockResolvedValueOnce({ status: 'ok', count: 2, displayName: 'Output' })
+    ;(window as any).coreDesktop = { version: 1, exportAssetsDirectory }
+    const encode = vi.fn().mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]), width: 200, height: 160 })
+    await act(async () => { root.render(<AllAssetsExport editor={editor} encode={encode} />) })
+    const button = () => [...mount.querySelectorAll('button')].find(el => el.textContent?.includes('导出到文件夹'))!
+    const status = () => mount.querySelector('[role="status"]')?.textContent
+    const chooseFolder = async (calls: number) => {
+      await act(async () => {
+        button().click()
+        // The two SHA-256 digests may finish after React's first update.
+        await vi.waitFor(() => expect(exportAssetsDirectory).toHaveBeenCalledTimes(calls))
+      })
+    }
+    await chooseFolder(1)
+    expect(exportAssetsDirectory.mock.calls[0][0].entries).toHaveLength(2)
+    expect(status()).toContain('未写入任何文件')
+    await chooseFolder(2)
+    expect(status()).toContain('已导出 2 个文件到「Output」')
+  })
+
   test('#3181 exportToFolder reports zero files written on mixed and total failures', async () => {
     const exportAssetsDirectory = vi.fn().mockResolvedValue({ status: 'ok', count: 1, displayName: 'OutDir' })
     ;(window as any).coreDesktop = { version: 1, exportAssetsDirectory }
@@ -65,9 +88,9 @@ describe('History and export confirmation (#3181, #3182)', () => {
     expect(folderBtn).toBeTruthy()
     await act(async () => { folderBtn!.click() })
 
-    expect(exportAssetsDirectory).not.toHaveBeenCalled()
     const status = () => document.querySelector('[role="status"]')?.textContent ?? ''
-    expect(status()).toContain('未写入任何文件')
+    await vi.waitFor(() => expect(status()).toContain('未写入任何文件'))
+    expect(exportAssetsDirectory).not.toHaveBeenCalled()
     expect(status()).toContain('1 个预设失败')
     expect(status()).toContain('已生成 1 个')
 
