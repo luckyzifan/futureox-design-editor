@@ -223,11 +223,11 @@ test('#3357 #3358 #3356 #3352 #3353 #3359 #3349 settings assistant zh copy is lo
 
   // #3352 usage description.
   await mount(<AgentSettings initialSection="usage" />)
-  expect(host!.querySelector('.nomi-sec-desc')!.textContent).toBe('完全在本地统计每个套餐与模型的 Token、缓存命中率、估算费用、预算水位与外发脱敏次数。')
+  expect(host!.querySelector('.nomi-sec-desc')!.textContent).toBe('完全在本地统计每个套餐与模型的词元用量、缓存命中率、估算费用、预算水位与外发脱敏次数。')
 
   // #3353 MCP description.
   await mount(<AgentSettings initialSection="mcp" />)
-  expect(host!.querySelector('.nomi-sec-desc')!.textContent).toBe('除内置 147 项 Design API + Figma Facade 工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。')
+  expect(host!.querySelector('.nomi-sec-desc')!.textContent).toBe('除内置 147 项设计接口与 Figma 适配工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。')
 
   // #3359 custom-secret and allowlist labels keep "0 条" together with a non-breaking space.
   await mount(<AgentSettings initialSection="routing" />)
