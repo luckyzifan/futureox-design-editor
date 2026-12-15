@@ -1344,7 +1344,11 @@ footer button {
   top: auto;
   left: auto;
   z-index: 21;
-  width: 220px;
+  /* Fit translated labels and shortcut hints on one line; cap long menus so
+     they still stay inside the viewport (#3321). */
+  width: max-content;
+  min-width: 220px;
+  max-width: min(340px, calc(100vw - 16px));
   background: white;
   padding: 7px;
   border-radius: 9px;
@@ -1358,7 +1362,13 @@ footer button {
   padding: 10px;
   gap: 10px;
   font-size: 11px;
+  text-align: left;
+  /* Keep CJK words and format tokens together if a narrow viewport forces a
+     wrap; only break at explicit word spaces (#3321). */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
+.file-menu button > svg { flex: none; }
 .render-quality button[aria-pressed="true"] {
   background: var(--workspace-selected, #e5f4ff);
   color: var(--workspace-accent, #0095ff);
@@ -1369,6 +1379,8 @@ footer button {
 }
 .file-menu kbd {
   margin-left: auto;
+  flex: none;
+  white-space: nowrap;
   color: #8f899c;
   font-family: inherit;
   font-size: 11px;
@@ -4187,6 +4199,9 @@ html[data-reduced-motion=true] .animation-modal * {
 .sketch-interaction-panel { margin: 8px; padding: 8px; background: var(--workspace-field); border: 1px solid var(--workspace-border); border-radius: 6px; }
 .sketch-interaction-panel h3 { margin: 0 0 6px; font-size: 11px; color: var(--workspace-text); }
 .sketch-interaction-panel label { display: grid; gap: 4px; }
+/* Keep the Chinese interaction hint words together and wrap at the explicit
+   clause break instead of orphaning a glyph (#3327). */
+.sketch-interaction-panel p { word-break: keep-all; overflow-wrap: anywhere; }
 
 .shortcut-reference {
   position: fixed; z-index: 46; inset-inline: 0; margin-inline: auto; bottom: 25px;

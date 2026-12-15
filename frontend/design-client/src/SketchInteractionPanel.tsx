@@ -94,7 +94,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       </select>
     </section>
     return <section className="sketch-interaction-panel"><h3>{english ? 'Create Interaction' : '创建交互'}</h3>
-      <p>{english ? 'Click a layer to link it, or drag on the canvas to draw a hotspot.' : '点击图层创建交互，或在画布上拖动以绘制热点。'}</p></section>
+      <p>{english ? 'Click a layer to link it, or drag on the canvas to draw a hotspot.' : <>点击图层创建交互，<wbr />或在画布上拖动以绘制热点。</>}</p></section>
   }
   if (layer?.kind === 'section') return null
   const hotspot = layer && isSketchHotspot(doc, layer) ? layer : undefined

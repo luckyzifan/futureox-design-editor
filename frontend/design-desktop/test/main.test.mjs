@@ -2056,18 +2056,15 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         assert.ok(exportAll && exportPng)
         const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
         const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
-        const literalLinuxComma = platform === 'linux' && chinese
-        const settings = settingsOwner.submenu.find(item => item.label === (literalLinuxComma ? '设置…  Ctrl+,' : (chinese ? '设置…' : 'Settings…')))
+        const settings = settingsOwner.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
         assert.ok(settings)
         if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
-        // Chromium paints the Linux comma accelerator as the English key name
-        // "Comma", so Chinese Linux shows the literal comma beside the label and
-        // lets the renderer own the chord; other platforms/menus keep the accelerator.
-        if (literalLinuxComma) assert.equal(settings.accelerator, undefined)
-        else assert.equal(settings.accelerator, 'CmdOrCtrl+,')
+        // Settings stays in the native accelerator column right-aligned with the
+        // other Edit rows and lets the renderer keep owning the chord (#3323).
+        assert.equal(settings.accelerator, 'CmdOrCtrl+,')
         assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+W').label, chinese ? '关闭标签页' : 'Close Tab')
         assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+Shift+W').label, chinese ? '关闭窗口' : 'Close Window')
         state.sent = []; save.click(); exportAll.click(); exportPng.click(); paste.click(); settings.click()

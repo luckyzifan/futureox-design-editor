@@ -4,15 +4,13 @@ import { crossPlatformAccelerator, nativeSettingsAccelerator } from './keyboard-
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
 
-/** Chromium's Linux menu renders the comma accelerator as the English key name
- * "Comma". Settings is already routed by the renderer, so in the Chinese UI
- * show its accelerator literally beside the label instead (#3259). */
-export function settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }) {
-  const accelerator = nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout)
+/** Settings is routed by the renderer, so the native item is display-only and
+ * keeps its accelerator in the right-hand shortcut column (#3323). */
+export function settingsMenuItem({ interfaceMode, figmaKeyboardLayout, sendCommand }) {
   return {
-    ...(platform === 'linux' && interfaceLocale === 'zh-CN' && accelerator
-      ? { label: '设置…  Ctrl+,', preserveLabel: true }
-      : { label: 'Settings… / 设置', accelerator, registerAccelerator: false }),
+    label: 'Settings… / 设置',
+    accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout),
+    registerAccelerator: false,
     click: () => sendCommand('settings'),
   }
 }
@@ -75,14 +73,14 @@ export function buildApplicationMenuTemplate({
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
           { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', platform), click: () => sendCommand('sketch-open-workspace') },
-          // Linux native menus spell punctuation keys as "Comma". The renderer
-          // already owns this chord, so show the literal key in the label instead.
-          { ...(platform === 'linux' ? {
-            label: `${interfaceLocale === 'en' ? 'Document Settings…' : '文档设置…'}\tCtrl+Shift+,`,
-            preserveLabel: true, registerAccelerator: false,
-          } : {
-            label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
-          }), click: () => sendCommand('sketch-document-settings') },
+          // Keep the shortcut in the native accelerator column instead of
+          // embedding a tab in the label (Chromium paints tabs as an arrow and
+          // the row loses right alignment, #3322). The renderer still owns the
+          // chord on Linux, so the accelerator is display-only there.
+          { label: 'Document Settings…',
+            accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
+            ...(platform === 'linux' ? { registerAccelerator: false } : {}),
+            click: () => sendCommand('sketch-document-settings') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
         { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },

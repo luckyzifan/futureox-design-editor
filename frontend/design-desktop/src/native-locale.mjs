@@ -137,7 +137,7 @@ const menuLabels = {
   'Align Horizontal Centers': '水平居中对齐', 'Align Vertical Centers': '垂直居中对齐',
   'Distribute Horizontal Spacing': '水平等距分布', 'Distribute Vertical Spacing': '垂直等距分布', 'Tidy Up': '整理对齐',
   'Join Selection': '连接所选路径',
-  'Pixel Grid': '像素网格', 'Layout Grids': '布局网格', 'Rulers': '标尺', 'Outlines': '轮廓模式', 'Show/Hide UI': '显示/隐藏界面',
+  'Pixel Grid': '像素网格', 'Layout Grids': '布局网格', 'Rulers': '标尺', 'Outlines': '轮廓模式', 'Mask Outlines': '蒙版轮廓', 'Accessibility Settings…': '无障碍设置…', 'Show/Hide UI': '显示/隐藏界面',
   'Zoom to Fit': '缩放以适应画布',
   'Artboard': '画板', 'Graphic': '图形', 'Rectangle': '矩形', 'Rounded Rectangle': '圆角矩形', 'Ellipse': '椭圆', 'Triangle': '三角形', 'Polygon': '多边形', 'Star': '星形', 'Line': '直线', 'Arrow': '箭头', 'Pen': '钢笔', 'Pencil': '铅笔',
   'Hotspot': '热点', 'Slice': '切片', 'Create Symbol': '创建控件', 'Detach Symbol': '分离控件',
@@ -221,10 +221,23 @@ export function localizeNativeMenu(template, locale) {
     const copy = { ...item }
     const preserveLabel = copy.preserveLabel === true
     delete copy.preserveLabel
+    const inlineAccelerator = copy.inlineAccelerator
+    delete copy.inlineAccelerator
+    const shortcutGap = copy.shortcutGap === true
+    delete copy.shortcutGap
     const labelKey = Object.hasOwn(menuLabels, item.id) ? item.id : item.label
     if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, labelKey))
       copy.label = locale === 'zh-CN' ? menuLabels[labelKey] : item.label === 'Settings… / 设置' ? 'Settings…' : item.label
     else if (!item.label && Object.hasOwn(roles, item.role)) copy.label = roles[item.role][locale === 'zh-CN' ? 0 : 1]
+    if (locale === 'zh-CN' && typeof inlineAccelerator === 'string' && inlineAccelerator && typeof copy.label === 'string') {
+      // Chromium turns these punctuation key names into English words on Linux;
+      // keep the literal accelerator in the Chinese label instead (#3324).
+      copy.label = `${copy.label}  ${inlineAccelerator}`
+      delete copy.accelerator
+    } else if (locale === 'zh-CN' && shortcutGap && typeof copy.label === 'string') {
+      // Separate the widest label from its right-aligned accelerator (#3333).
+      copy.label = `${copy.label}\u00a0\u00a0`
+    }
     if (Array.isArray(item.submenu)) copy.submenu = localizeNativeMenu(item.submenu, locale)
     return copy
   })
