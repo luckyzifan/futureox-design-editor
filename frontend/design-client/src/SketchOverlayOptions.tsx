@@ -23,7 +23,7 @@ function Origin({ align, english, set, disabled }: {
   const point = (i: number, j: number, side: number) => ({ x: stops[i][side], y: stops[j][side] })
   const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
   const base = align.layer ? align.source : align.overlay
-  const anchor = (n: number) => align.layer ? 'calc(50% + ' + (n - .5) * 15 + 'px)'
+  const anchor = (n: number) => align.layer ? `${20 + n * 60}%`
     : 'calc(' + n * 100 + '% + ' + (0.5 - n) * 8 + 'px)'
   const x = anchor(base.x), y = anchor(base.y)
   return <div className="sketch-overlay-origin" data-layer={align.layer}

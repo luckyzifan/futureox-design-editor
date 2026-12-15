@@ -437,7 +437,7 @@ describe('#2761 Shape Builder cache isolation, edge cases, and overlay undo', ()
     expect(donutPreview.regions.length).toBeGreaterThanOrEqual(2)
   })
 
-  test('ShapeBuilderCanvasOverlay intercepts Cmd+Z / Shift+Cmd+Z for draft gestures without touching outer editor history', async () => {
+  test('ShapeBuilderCanvasOverlay commits live per gesture and intercepts Cmd+Z / Shift+Cmd+Z without touching pre-session editor history', async () => {
     const doc = blank()
     const a = node('rectangle', 0, 0, 100, 100)
     a.fills = [paint('#3b82f6')]
@@ -481,17 +481,19 @@ describe('#2761 Shape Builder cache isolation, edge cases, and overlay undo', ()
     const initialRegionCount = svg.querySelectorAll('path[data-region-id]').length
     expect(initialRegionCount).toBe(3)
 
-    // Gesture 1: merge left + center regions.
+    // Gesture 1: merge left + center regions -> commits immediately to live doc.
     await act(async () => {
       dispatchPointer(svg, 'pointerdown', 25, 50)
       dispatchPointer(svg, 'pointermove', 75, 50)
       dispatchPointer(svg, 'pointerup', 75, 50)
     })
     await flushMicrotasks()
+    const docAfterMerge = editor.state.doc
+    expect(docAfterMerge).not.toBe(docBeforeSession)
     const afterMergeCount = svg.querySelectorAll('path[data-region-id]').length
     expect(afterMergeCount).toBe(2)
 
-    // Gesture 2: Alt-erase right region.
+    // Gesture 2: Alt-erase right region -> commits immediately to live doc.
     await act(async () => {
       dispatchPointer(svg, 'pointerdown', 125, 50, { altKey: true })
       dispatchPointer(svg, 'pointerup', 125, 50, { altKey: true })
@@ -500,7 +502,23 @@ describe('#2761 Shape Builder cache isolation, edge cases, and overlay undo', ()
     const afterEraseCount = svg.querySelectorAll('path[data-region-id]').length
     expect(afterEraseCount).toBe(1)
 
-    // Press Cmd+Z: MUST undo Gesture 2 in draft stack and NOT undo outer editor opacity!
+    // Press Cmd+Z once: undoes Gesture 2 (back to merge state), staying in shape-builder.
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', {
+          key: 'z',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(editor.state.tool).toBe('shape-builder')
+    expect(editor.state.doc).toBe(docAfterMerge)
+    expect(svg.querySelectorAll('path[data-region-id]').length).toBe(afterMergeCount)
+
+    // Press Cmd+Z twice more: second undoes Gesture 1 (restores docBeforeSession), third MUST NOT touch outer opacity!
     await act(async () => {
       window.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', {
@@ -514,9 +532,34 @@ describe('#2761 Shape Builder cache isolation, edge cases, and overlay undo', ()
     await flushMicrotasks()
     expect(editor.state.doc).toBe(docBeforeSession)
     expect(editor.state.doc.nodes[a.id].opacity).toBe(0.9)
-    expect(svg.querySelectorAll('path[data-region-id]').length).toBe(afterMergeCount)
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', {
+          key: 'z',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(editor.state.doc).toBe(docBeforeSession)
+    expect(editor.state.doc.nodes[a.id].opacity).toBe(0.9)
 
-    // Press Shift+Cmd+Z: redoes Gesture 2 in draft stack.
+    // Press Shift+Cmd+Z twice: redoes Gesture 1 and Gesture 2.
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', {
+          key: 'z',
+          metaKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(svg.querySelectorAll('path[data-region-id]').length).toBe(afterMergeCount)
     await act(async () => {
       window.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', {
@@ -531,7 +574,7 @@ describe('#2761 Shape Builder cache isolation, edge cases, and overlay undo', ()
     await flushMicrotasks()
     expect(svg.querySelectorAll('path[data-region-id]').length).toBe(afterEraseCount)
 
-    // Commit with Enter: succeeds cleanly without conflict!
+    // Exit with Enter: stays cleanly committed without conflict!
     await act(async () => {
       window.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', {

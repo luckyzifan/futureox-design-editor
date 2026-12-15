@@ -2044,7 +2044,7 @@ export class Editor {
   }
   private historyTool(source: EditorEditEvent['source']): Tool {
     const { tool } = this.state
-    return source === 'user' && creationToolStaysArmed(tool, interfacePreference.getSnapshot().uiMode)
+    return source === 'user' && (tool === 'shape-builder' || creationToolStaysArmed(tool, interfacePreference.getSnapshot().uiMode))
       ? tool : 'select'
   }
   undo(source: EditorEditEvent['source'] = 'user') {

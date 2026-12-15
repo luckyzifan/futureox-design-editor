@@ -160,6 +160,15 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
     if (drop && !busy) moveFrame(active.frameId, frameAtPoint(event))
   }
 
+  const handleCancel = () => {
+    const controller = abortRef.current
+    abortRef.current = null
+    controller?.abort()
+    setBusy(false)
+    setStatus('')
+    onClose()
+  }
+
   async function runExport() {
     if (abortRef.current || !selectedCount || selectedCount > MAX_PDF_BOOK_FRAMES || !commitExportEdits(editor)) return
     const controller = new AbortController()
@@ -186,13 +195,16 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       if (output === 'book') {
         const result = await withDesktopProgress(() => exportFramesToPdfBook(doc, options), 0.2, controller.signal)
         controller.signal.throwIfAborted()
+        if (abortRef.current !== controller) return
         rasterCount = result.rasterFallbackCount
         delivered = result.name
         if (desktop) {
           if (!desktop.exportProductFile) throw new Error(tx('桌面 PDF 保存入口不可用。', 'Desktop PDF saving is unavailable.'))
           const bytes = new Uint8Array(await result.blob.arrayBuffer())
           controller.signal.throwIfAborted()
+          if (abortRef.current !== controller) return
           const saved = await desktop.exportProductFile({ kind: 'pdf', filename: result.name, bytes })
+          if (abortRef.current !== controller) return
           if (saved.status === 'cancelled') { setStatus(''); return }
           if (saved.status !== 'ok') throw new Error(saved.message)
           delivered = saved.displayName
@@ -202,10 +214,12 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       } else {
         const result = await withDesktopProgress(() => exportFramesToPdfFiles(doc, options), 0.2, controller.signal)
         controller.signal.throwIfAborted()
+        if (abortRef.current !== controller) return
         rasterCount = result.rasterFallbackCount
         if (desktop) {
           if (!desktop.exportPdfSet) throw new Error(tx('桌面 PDF 文件夹保存入口不可用。', 'Desktop PDF folder saving is unavailable.'))
           const saved = await desktop.exportPdfSet({ filename: result.filename, files: result.files })
+          if (abortRef.current !== controller) return
           if (saved.status === 'cancelled') { setStatus(''); return }
           if (saved.status !== 'ok') throw new Error(saved.message)
           delivered = saved.displayName
@@ -244,7 +258,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget) handleCancel()
       }}
     >
       <section
@@ -253,7 +267,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
         aria-modal="true"
         aria-label={tx('将画框导出为 PDF', 'Export frames to PDF')}
         tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, handleCancel)}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -263,9 +277,8 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
             ref={closeButton}
             type="button"
             className="dialog-close-btn"
-            disabled={busy}
             aria-label={tx('关闭多页 PDF 导出', 'Close multi-page PDF export')}
-            onClick={onClose}
+            onClick={handleCancel}
           >
             ×
           </button>
@@ -475,7 +488,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
               : status}
           </p>
           <div className="dialog-footer-end">
-            <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+            <button type="button" className="dialog-btn" onClick={handleCancel}>
               {tx('取消', 'Cancel')}
             </button>
             <button

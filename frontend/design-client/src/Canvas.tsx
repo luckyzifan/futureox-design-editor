@@ -6013,7 +6013,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }}
       onPointerMove={queuePointerMove}
       onPointerLeave={() => {
-        if (!drag.current) { cancelQueuedMove(); cursorPoint.current = null; setCursor(null) }
+        if (!drag.current) { cancelQueuedMove(); cursorPoint.current = null; setCursor(null); utility.leave() }
         editor.pointerLocation = null; editor.pointerScreen = null; hoverPoint.current = null; editor.hoverLayer(null, 'canvas')
       }}
       onPointerUp={end}
