@@ -137,6 +137,9 @@ impl Images {
             self.encoded_srgb = encoded;
         }
     }
+    pub(crate) fn encoded_srgb(&self) -> bool {
+        self.encoded_srgb
+    }
     /// Enable or disable mip-chain materialization. The chain is derived data
     /// from the same decode, so toggling keeps cached surfaces valid.
     pub fn set_mip_enabled(&mut self, mips: bool) {
@@ -378,6 +381,13 @@ fn decode_bytes(
         return Ok((surface, size));
     }
     let space = crate::image_color::png_space(&bytes)?;
+    // Only the explicit encoded-sRGB exception may reach the unmanaged gate
+    // below: an integer 16-bit SDR PNG (`scene::validate_embedded_image_bytes`
+    // enforces the same format and precision boundary).
+    let encoded_srgb_png = encoded_srgb
+        && crate::raster_import::detected_kind(&bytes)
+            == Some(crate::raster_import::RasterKind::Png)
+        && matches!(space, None | Some(crate::color::ColorSpace::Srgb));
     if space.is_none()
         && let Some(image) = crate::image_color::decode_cmyk_icc_jpeg(
             &bytes,
@@ -420,10 +430,10 @@ fn decode_bytes(
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let (width, height) = decoder.dimensions();
     admit_image_pixels(width, height, settings, resident)?;
+    let color_type = decoder.color_type();
     if settings.is_none()
-        && !encoded_srgb
         && matches!(
-            decoder.color_type(),
+            color_type,
             image::ColorType::L16
                 | image::ColorType::La16
                 | image::ColorType::Rgb16
@@ -431,6 +441,14 @@ fn decode_bytes(
                 | image::ColorType::Rgb32F
                 | image::ColorType::Rgba32F
         )
+        && !(encoded_srgb_png
+            && matches!(
+                color_type,
+                image::ColorType::L16
+                    | image::ColorType::La16
+                    | image::ColorType::Rgb16
+                    | image::ColorType::Rgba16
+            ))
     {
         return Err(
             "High-precision bitmap requires a color-managed document; source bytes retained".into(),
@@ -3846,6 +3864,54 @@ mod tests {
         assert_ne!(
             surface.pixels[0].0[0], surface.pixels[1].0[0],
             "encoded-sRGB admission must keep adjacent 16-bit samples distinct"
+        );
+    }
+
+    #[test]
+    fn encoded_srgb_decode_keeps_high_precision_non_png_sources_rejected() {
+        let pixels16 = [32768u16, 16384, 8192, 65535, 32769, 16384, 8192, 65535];
+        let tiff16 =
+            image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(2, 1, pixels16.to_vec()).unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba16(tiff16)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Tiff,
+            )
+            .unwrap();
+        let uri = format!(
+            "data:image/tiff;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        assert!(
+            decode(&uri, None, true, 0)
+                .err()
+                .expect("the encoded-sRGB exception is limited to PNG")
+                .contains("color-managed")
+        );
+
+        let tiff32f = image::ImageBuffer::<image::Rgba<f32>, _>::from_raw(
+            2,
+            1,
+            vec![2.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba32F(tiff32f)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Tiff,
+            )
+            .unwrap();
+        let uri = format!(
+            "data:image/tiff;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        assert!(
+            decode(&uri, None, true, 0)
+                .err()
+                .expect("float samples still require color management")
+                .contains("color-managed")
         );
     }
 

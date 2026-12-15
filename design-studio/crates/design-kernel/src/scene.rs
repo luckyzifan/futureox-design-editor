@@ -3576,9 +3576,9 @@ pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
 /// by `Document::validate` for non-stub payloads. Inspects headers only (no full
 /// pixel decode), rejecting unsupported formats, oversized encoded
 /// images, corrupt/truncated headers, oversized dimensions (>8192 or >16M px),
-/// and 16-bit/float bitmaps unless the document is color-managed or explicitly
-/// declares encoded sRGB (HDR-tagged PNGs still require management), before
-/// rendering.
+/// and 16-bit/float bitmaps unless the document is color-managed. An explicit
+/// encoded-sRGB declaration additionally admits only integer 16-bit SDR PNGs;
+/// HDR-tagged, float and non-PNG sources still require management.
 pub(crate) fn validate_embedded_image_bytes(
     bytes: &[u8],
     color_managed: bool,
@@ -3628,8 +3628,9 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
         return Err("Image exceeds maximum supported pixel budget".into());
     }
+    let color_type = decoder.color_type();
     let high_precision = matches!(
-        decoder.color_type(),
+        color_type,
         image::ColorType::L16
             | image::ColorType::La16
             | image::ColorType::Rgb16
@@ -3637,24 +3638,43 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
             | image::ColorType::Rgb32F
             | image::ColorType::Rgba32F
     );
-    if high_precision && !color_managed && !declared_encoded_srgb {
-        // An explicit encoded-sRGB declaration admits SDR high-precision
-        // sources; documents without one keep failing closed here.
-        return Err(
-            "High-precision bitmap requires a color-managed document; source bytes retained".into(),
-        );
-    }
-    if high_precision
-        && !color_managed
-        && declared_encoded_srgb
-        && matches!(
-            crate::image_color::png_space(bytes)?,
-            Some(crate::color::ColorSpace::Pq | crate::color::ColorSpace::Hlg)
-        )
-    {
-        // Encoded sRGB is an SDR compositing space. HDR-tagged PNG samples
-        // still require a managed document instead of a silent SDR clip.
-        return Err("HDR bitmap requires a color-managed document; source bytes retained".into());
+    if high_precision && !color_managed {
+        let is_png = crate::raster_import::detected_kind(bytes)
+            == Some(crate::raster_import::RasterKind::Png);
+        let png_space = if is_png {
+            crate::image_color::png_space(bytes)?
+        } else {
+            None
+        };
+        if is_png
+            && matches!(
+                png_space,
+                Some(crate::color::ColorSpace::Pq | crate::color::ColorSpace::Hlg)
+            )
+        {
+            // Encoded sRGB is an SDR compositing space. HDR-tagged PNG samples
+            // still require a managed document instead of a silent SDR clip.
+            return Err(
+                "HDR bitmap requires a color-managed document; source bytes retained".into(),
+            );
+        }
+        let integer_16_bit_sdr_png = is_png
+            && matches!(
+                color_type,
+                image::ColorType::L16
+                    | image::ColorType::La16
+                    | image::ColorType::Rgb16
+                    | image::ColorType::Rgba16
+            )
+            && matches!(png_space, None | Some(crate::color::ColorSpace::Srgb));
+        if !(declared_encoded_srgb && integer_16_bit_sdr_png) {
+            // A document without the explicit declaration, and any float or
+            // non-PNG source, keeps failing closed here.
+            return Err(
+                "High-precision bitmap requires a color-managed document; source bytes retained"
+                    .into(),
+            );
+        }
     }
     Ok(mime)
 }

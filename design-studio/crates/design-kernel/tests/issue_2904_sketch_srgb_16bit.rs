@@ -21,6 +21,54 @@ fn png16(width: u32, height: u32, pixels: &[u16]) -> Vec<u8> {
     bytes.into_inner()
 }
 
+fn png16_with_cicp(
+    width: u32,
+    height: u32,
+    pixels: &[u16],
+    primaries: u8,
+    transfer: u8,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_chunk(
+                png::chunk::ChunkType(*b"cICP"),
+                &[primaries, transfer, 0, 1],
+            )
+            .unwrap();
+        let raw: Vec<u8> = pixels
+            .iter()
+            .flat_map(|value| value.to_be_bytes())
+            .collect();
+        writer.write_image_data(&raw).unwrap();
+    }
+    bytes
+}
+
+fn tiff16(width: u32, height: u32, pixels: &[u16]) -> Vec<u8> {
+    let image = image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(width, height, pixels.to_vec())
+        .expect("16-bit RGBA source dimensions");
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba16(image)
+        .write_to(&mut bytes, image::ImageFormat::Tiff)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn tiff32f(width: u32, height: u32, pixels: &[f32]) -> Vec<u8> {
+    let image = image::ImageBuffer::<image::Rgba<f32>, _>::from_raw(width, height, pixels.to_vec())
+        .expect("32-bit float RGBA source dimensions");
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba32F(image)
+        .write_to(&mut bytes, image::ImageFormat::Tiff)
+        .unwrap();
+    bytes.into_inner()
+}
+
 fn bitmap_layer(width: f64, height: f64, reference: &str) -> Value {
     json!({"_class":"bitmap","do_objectID":"bitmap","name":"Bitmap",
         "frame":{"x":0,"y":0,"width":width,"height":height},
@@ -235,6 +283,57 @@ fn display_p3_sketch_keeps_admitting_high_precision_bitmaps() {
         .map(|uri| data_uri_bytes_public(uri).unwrap())
         .collect();
     assert_eq!(images, vec![source]);
+}
+
+#[test]
+fn hdr_tagged_16_bit_png_still_requires_a_color_managed_document() {
+    // cICP: BT.2020 primaries, PQ transfer, identity matrix, full range.
+    let source = png16_with_cicp(
+        2,
+        1,
+        &[
+            0x8000, 0x4000, 0x2000, 0xffff, 0x8001, 0x4000, 0x2000, 0xffff,
+        ],
+        9,
+        16,
+    );
+    let bytes = archive(
+        1,
+        json!([bitmap_layer(2., 1., "images/hdr.png")]),
+        &[("images/hdr.png", source)],
+    );
+    let error = import_sketch_report(&bytes)
+        .err()
+        .expect("PQ-tagged PNG must not be admitted as encoded sRGB")
+        .to_string();
+    assert!(
+        error.contains("HDR bitmap requires a color-managed document"),
+        "{error}"
+    );
+}
+
+#[test]
+fn encoded_srgb_admission_is_limited_to_integer_16_bit_pngs() {
+    let pixels = [
+        0x8000, 0x4000, 0x2000, 0xffff, 0x8001, 0x4000, 0x2000, 0xffff,
+    ];
+    for (name, source) in [
+        ("images/precision16.tiff", tiff16(2, 1, &pixels)),
+        (
+            "images/precision32f.tiff",
+            tiff32f(2, 1, &[2.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0]),
+        ),
+    ] {
+        let bytes = archive(1, json!([bitmap_layer(2., 1., name)]), &[(name, source)]);
+        let error = import_sketch_report(&bytes)
+            .err()
+            .expect("non-PNG or float sources must stay color-managed")
+            .to_string();
+        assert!(
+            error.contains("High-precision bitmap requires a color-managed document"),
+            "{name}: {error}"
+        );
+    }
 }
 
 /// The repository fixture from issue #2904 is a 239 MB archive. Only its
