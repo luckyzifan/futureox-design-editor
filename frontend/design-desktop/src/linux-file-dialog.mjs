@@ -1,0 +1,1058 @@
+// Host-owned app-styled Linux file dialog (#2961, #2966).
+// Replaces the system native GTK file chooser on Linux with a frameless,
+// localized, themed modal BrowserWindow owned exclusively by the main process.
+// The editor renderer never receives filesystem browsing IPCs.
+import { existsSync } from 'node:fs'
+import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { APP_URL } from './security.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const DIALOG_HTML_URL = new URL('linux-file-dialog.html', APP_URL).href
+const DIALOG_CSS_URL = new URL('linux-file-dialog.css', APP_URL).href
+const DIALOG_JS_URL = new URL('linux-file-dialog.js', APP_URL).href
+const DIALOG_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+const DIALOG_TEXT = {
+  'zh-CN': {
+    openTitle: '打开文件',
+    openDirTitle: '选择文件夹',
+    saveTitle: '保存文件',
+    places: '位置',
+    home: '主目录',
+    desktop: '桌面',
+    documents: '文档',
+    downloads: '下载',
+    workspace: '工作区',
+    root: '文件系统',
+    up: '上一级',
+    pathPlaceholder: '输入绝对路径后按回车',
+    searchPlaceholder: '筛选当前目录…',
+    showHidden: '显示隐藏项',
+    newFolder: '新建文件夹',
+    newFolderPrompt: '文件夹名称',
+    create: '创建',
+    colName: '名称',
+    colType: '类型',
+    colSize: '大小',
+    colModified: '修改时间',
+    folderType: '文件夹',
+    fileType: '文件',
+    fileNameLabel: '文件名',
+    fileTypeLabel: '文件类型',
+    allFiles: '所有文件',
+    cancel: '取消',
+    open: '打开',
+    selectFolder: '选择此文件夹',
+    save: '保存',
+    emptyDir: '此文件夹为空',
+    unreadableDir: '无法读取此目录',
+    invalidName: '请输入有效名称',
+    invalidPath: '路径不存在或不是文件夹',
+    overwriteTitle: '文件已存在，是否覆盖？',
+    overwriteAction: '覆盖保存',
+    back: '返回',
+    folderExists: '文件夹已存在或无法创建',
+    closeLabel: '关闭',
+  },
+  en: {
+    openTitle: 'Open File',
+    openDirTitle: 'Select Folder',
+    saveTitle: 'Save File',
+    places: 'Places',
+    home: 'Home',
+    desktop: 'Desktop',
+    documents: 'Documents',
+    downloads: 'Downloads',
+    workspace: 'Workspace',
+    root: 'File System',
+    up: 'Up',
+    pathPlaceholder: 'Enter an absolute path and press Enter',
+    searchPlaceholder: 'Filter current folder…',
+    showHidden: 'Show hidden',
+    newFolder: 'New Folder',
+    newFolderPrompt: 'Folder name',
+    create: 'Create',
+    colName: 'Name',
+    colType: 'Type',
+    colSize: 'Size',
+    colModified: 'Modified',
+    folderType: 'Folder',
+    fileType: 'File',
+    fileNameLabel: 'File name',
+    fileTypeLabel: 'Format',
+    allFiles: 'All Files',
+    cancel: 'Cancel',
+    open: 'Open',
+    selectFolder: 'Select Folder',
+    save: 'Save',
+    emptyDir: 'This folder is empty',
+    unreadableDir: 'Unable to read this directory',
+    invalidName: 'Enter a valid name',
+    invalidPath: 'Path does not exist or is not a folder',
+    overwriteTitle: 'File already exists. Replace it?',
+    overwriteAction: 'Replace',
+    back: 'Back',
+    folderExists: 'Folder already exists or could not be created',
+    closeLabel: 'Close',
+  },
+}
+
+const DIALOG_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>File Dialog</title>
+  <link rel="stylesheet" href="linux-file-dialog.css" />
+</head>
+<body>
+  <div class="shell" id="shell" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <header class="titlebar">
+      <div class="titlebar-drag">
+        <span class="titlebar-dot" aria-hidden="true"></span>
+        <h1 class="title" id="dialog-title"></h1>
+      </div>
+      <button type="button" class="icon-btn close-btn" id="close-btn" aria-label="Close">×</button>
+    </header>
+    <div class="toolbar">
+      <button type="button" class="tool-btn" id="up-btn">↑</button>
+      <div class="path-wrap" id="path-wrap">
+        <div class="breadcrumbs" id="breadcrumbs"></div>
+        <input type="text" class="path-input hidden" id="path-input" spellcheck="false" autocomplete="off" />
+      </div>
+      <input type="search" class="search-input" id="search-input" spellcheck="false" autocomplete="off" />
+      <label class="hidden-toggle"><input type="checkbox" id="show-hidden" /><span id="show-hidden-label"></span></label>
+      <button type="button" class="tool-btn hidden" id="new-folder-btn"></button>
+    </div>
+    <div class="new-folder-bar hidden" id="new-folder-bar">
+      <input type="text" class="text-input" id="new-folder-input" spellcheck="false" autocomplete="off" />
+      <button type="button" class="btn primary" id="new-folder-create"></button>
+      <button type="button" class="btn secondary" id="new-folder-cancel"></button>
+    </div>
+    <div class="main">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-heading" id="places-heading"></div>
+        <nav class="places" id="places"></nav>
+      </aside>
+      <section class="listing-wrap">
+        <div class="listing-head">
+          <span class="col-name" id="col-name"></span>
+          <span class="col-type" id="col-type"></span>
+          <span class="col-size" id="col-size"></span>
+          <span class="col-modified" id="col-modified"></span>
+        </div>
+        <div class="listing" id="listing" role="listbox" tabindex="0"></div>
+        <div class="status-banner hidden" id="status-banner" role="alert"></div>
+      </section>
+    </div>
+    <footer class="footer">
+      <div class="footer-fields">
+        <label class="field hidden" id="filename-field">
+          <span id="filename-label"></span>
+          <input type="text" class="text-input" id="filename-input" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field hidden" id="filter-field">
+          <span id="filter-label"></span>
+          <select class="select-input" id="filter-select"></select>
+        </label>
+      </div>
+      <div class="overwrite-bar hidden" id="overwrite-bar" role="alertdialog">
+        <span id="overwrite-text"></span>
+        <div class="actions">
+          <button type="button" class="btn secondary" id="overwrite-back"></button>
+          <button type="button" class="btn danger" id="overwrite-confirm"></button>
+        </div>
+      </div>
+      <div class="actions" id="footer-actions">
+        <button type="button" class="btn secondary" id="cancel-btn"></button>
+        <button type="button" class="btn primary" id="confirm-btn"></button>
+      </div>
+    </footer>
+  </div>
+  <script src="linux-file-dialog.js"></script>
+</body>
+</html>`
+
+const DIALOG_CSS = `:root{color-scheme:light;--bg:#f7f7f8;--surface:#ffffff;--subtle:#f0f1f4;--border:#dcdfe6;--text:#181a1f;--muted:#606773;--accent:#0d6efd;--accent-hover:#0b5ed7;--accent-soft:rgba(13,110,253,.12);--danger:#d93025;--danger-hover:#b8251c}
+[data-theme="dark"]{color-scheme:dark;--bg:#1c1d21;--surface:#24262b;--subtle:#2d3036;--border:#383c44;--text:#f1f3f5;--muted:#9aa1ad;--accent:#3b82f6;--accent-hover:#2563eb;--accent-soft:rgba(59,130,246,.2);--danger:#ef4444;--danger-hover:#dc2626}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Noto Sans SC","PingFang SC",sans-serif;font-size:13px;background:var(--bg);color:var(--text);user-select:none}
+.hidden{display:none!important}
+.shell{display:flex;flex-direction:column;width:100%;height:100%;border:1px solid var(--border);background:var(--bg)}
+.titlebar{display:flex;align-items:center;justify-content:space-between;height:40px;padding:0 10px 0 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.titlebar-drag{display:flex;align-items:center;gap:8px;flex:1;height:100%;-webkit-app-region:drag;min-width:0}
+.titlebar-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex-shrink:0}
+.title{margin:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.icon-btn{width:28px;height:28px;border:none;border-radius:6px;background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;-webkit-app-region:no-drag}
+.icon-btn:hover{background:var(--subtle);color:var(--text)}
+.toolbar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.tool-btn{height:28px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;white-space:nowrap}
+.tool-btn:hover{background:var(--subtle)}
+.path-wrap{flex:1;min-width:160px;height:28px;display:flex;align-items:center;border:1px solid var(--border);border-radius:6px;background:var(--bg);padding:0 6px;overflow:hidden}
+.breadcrumbs{display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none;width:100%}
+.breadcrumbs::-webkit-scrollbar{display:none}
+.crumb{border:none;background:transparent;color:var(--text);font-size:12px;padding:2px 6px;border-radius:4px;cursor:pointer;white-space:nowrap}
+.crumb:hover{background:var(--subtle)}
+.crumb-sep{color:var(--muted);font-size:11px}
+.path-input,.search-input,.text-input,.select-input{height:28px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;padding:0 8px;outline:none}
+.path-input{width:100%;border:none;background:transparent;padding:0 2px}
+.search-input{width:150px}
+.text-input:focus,.select-input:focus,.search-input:focus{border-color:var(--accent)}
+.hidden-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
+.new-folder-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--subtle);border-bottom:1px solid var(--border);flex-shrink:0}
+.new-folder-bar .text-input{flex:1}
+.main{display:flex;flex:1;min-height:0}
+.sidebar{width:168px;flex-shrink:0;background:var(--surface);border-right:1px solid var(--border);padding:10px 8px;overflow-y:auto}
+.sidebar-heading{font-size:11px;font-weight:600;color:var(--muted);padding:0 8px 6px;text-transform:uppercase;letter-spacing:.04em}
+.places{display:flex;flex-direction:column;gap:2px}
+.place-btn{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 8px;border:none;border-radius:6px;background:transparent;color:var(--text);font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.place-btn:hover{background:var(--subtle)}
+.place-btn.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.listing-wrap{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;background:var(--bg)}
+.listing-head{display:grid;grid-template-columns:1fr 90px 80px 136px;gap:8px;padding:6px 14px;font-size:11px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
+.listing{flex:1;overflow-y:auto;padding:4px 6px;outline:none}
+.row{display:grid;grid-template-columns:1fr 90px 80px 136px;gap:8px;align-items:center;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:12px}
+.row:hover{background:var(--subtle)}
+.row.selected{background:var(--accent-soft);color:var(--text)}
+.row.disabled{opacity:.45;cursor:default}
+.row-name{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;font-size:12px;flex-shrink:0}
+.row-meta{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:36px 16px;text-align:center;color:var(--muted);font-size:12px}
+.status-banner{padding:8px 12px;background:rgba(217,48,37,.12);color:var(--danger);font-size:12px;border-top:1px solid var(--border);flex-shrink:0}
+.footer{display:flex;flex-direction:column;gap:8px;padding:10px 12px;background:var(--surface);border-top:1px solid var(--border);flex-shrink:0}
+.footer-fields{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.field{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+#filename-field{flex:1;min-width:220px}
+#filename-field .text-input{flex:1}
+.overwrite-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:6px;background:rgba(217,48,37,.1);border:1px solid rgba(217,48,37,.35);font-size:12px}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.btn{height:30px;padding:0 14px;border-radius:6px;font-size:12px;font-weight:500;cursor:pointer;border:1px solid transparent}
+.btn.secondary{background:var(--surface);border-color:var(--border);color:var(--text)}
+.btn.secondary:hover{background:var(--subtle)}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.primary:disabled{opacity:.5;cursor:not-allowed}
+.btn.danger{background:var(--danger);color:#fff}
+.btn.danger:hover{background:var(--danger-hover)}`
+
+const DIALOG_JS = `(() => {
+  const api = window.linuxFileDialog
+  if (!api) return
+  const el = id => document.getElementById(id)
+  let config = null
+  let currentDir = '/'
+  let entries = []
+  let selectedPaths = new Set()
+  let activeIndex = -1
+  let pendingOverwrite = null
+
+  function formatSize(bytes) {
+    if (bytes == null || bytes < 0) return '—'
+    if (bytes < 1024) return bytes + ' B'
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
+  }
+  function formatDate(ms) {
+    if (!ms) return '—'
+    try {
+      const d = new Date(ms)
+      const p = n => String(n).padStart(2, '0')
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+    } catch { return '—' }
+  }
+  function activeFilter() {
+    if (!config || !config.filters.length) return null
+    const idx = Number(el('filter-select').value) || 0
+    return config.filters[idx] || config.filters[0]
+  }
+  function matchesFilter(entry) {
+    if (entry.isDirectory) return true
+    if (config.directoryOnly) return false
+    const filter = activeFilter()
+    if (!filter || !filter.extensions || filter.extensions.includes('*')) return true
+    const lower = entry.name.toLowerCase()
+    return filter.extensions.some(ext => lower.endsWith('.' + ext.toLowerCase()))
+  }
+  function visibleEntries() {
+    const showHidden = el('show-hidden').checked
+    const q = el('search-input').value.trim().toLowerCase()
+    return entries.filter(item => {
+      if (!showHidden && item.name.startsWith('.')) return false
+      if (q && !item.name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }
+  function setStatus(message) {
+    const banner = el('status-banner')
+    if (!message) { banner.textContent = ''; banner.classList.add('hidden'); return }
+    banner.textContent = message
+    banner.classList.remove('hidden')
+  }
+  function hideOverwrite() {
+    pendingOverwrite = null
+    el('overwrite-bar').classList.add('hidden')
+    el('footer-actions').classList.remove('hidden')
+  }
+  function renderBreadcrumbs() {
+    const box = el('breadcrumbs')
+    box.textContent = ''
+    const parts = currentDir.split('/').filter(Boolean)
+    const rootBtn = document.createElement('button')
+    rootBtn.type = 'button'
+    rootBtn.className = 'crumb'
+    rootBtn.textContent = '/'
+    rootBtn.addEventListener('click', () => loadDir('/'))
+    box.append(rootBtn)
+    let acc = ''
+    for (const part of parts) {
+      acc += '/' + part
+      const sep = document.createElement('span')
+      sep.className = 'crumb-sep'
+      sep.textContent = '/'
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'crumb'
+      btn.textContent = part
+      const target = acc
+      btn.addEventListener('click', () => loadDir(target))
+      box.append(sep, btn)
+    }
+    box.scrollLeft = box.scrollWidth
+    for (const btn of el('places').querySelectorAll('.place-btn')) {
+      btn.classList.toggle('active', btn.dataset.path === currentDir)
+    }
+  }
+  function updateConfirmEnabled() {
+    const btn = el('confirm-btn')
+    if (config.mode === 'save') {
+      btn.disabled = !el('filename-input').value.trim()
+      return
+    }
+    if (config.directoryOnly) {
+      btn.disabled = false
+      return
+    }
+    const chosen = visibleEntries().filter(e => selectedPaths.has(e.path) && !e.isDirectory && matchesFilter(e))
+    btn.disabled = chosen.length === 0
+  }
+  function renderListing() {
+    const list = el('listing')
+    list.textContent = ''
+    const rows = visibleEntries()
+    if (!rows.length) {
+      const empty = document.createElement('div')
+      empty.className = 'empty'
+      empty.textContent = config.text.emptyDir
+      list.append(empty)
+      updateConfirmEnabled()
+      return
+    }
+    rows.forEach((item, index) => {
+      const allowed = matchesFilter(item)
+      const row = document.createElement('div')
+      row.className = 'row' + (selectedPaths.has(item.path) ? ' selected' : '') + (allowed ? '' : ' disabled')
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', selectedPaths.has(item.path) ? 'true' : 'false')
+      const nameCell = document.createElement('span')
+      nameCell.className = 'row-name'
+      const icon = document.createElement('span')
+      icon.className = 'row-icon'
+      icon.textContent = item.isDirectory ? '📁' : '📄'
+      const label = document.createElement('span')
+      label.textContent = item.name
+      nameCell.append(icon, label)
+      const typeCell = document.createElement('span')
+      typeCell.className = 'row-meta'
+      typeCell.textContent = item.isDirectory ? config.text.folderType : (item.ext ? item.ext.toUpperCase() : config.text.fileType)
+      const sizeCell = document.createElement('span')
+      sizeCell.className = 'row-meta'
+      sizeCell.textContent = item.isDirectory ? '—' : formatSize(item.size)
+      const modCell = document.createElement('span')
+      modCell.className = 'row-meta'
+      modCell.textContent = formatDate(item.mtimeMs)
+      row.append(nameCell, typeCell, sizeCell, modCell)
+      row.addEventListener('click', event => {
+        if (!allowed) return
+        hideOverwrite()
+        setStatus('')
+        activeIndex = index
+        if (config.multi && (event.ctrlKey || event.metaKey) && !item.isDirectory) {
+          if (selectedPaths.has(item.path)) selectedPaths.delete(item.path)
+          else selectedPaths.add(item.path)
+        } else {
+          selectedPaths = new Set([item.path])
+        }
+        if (config.mode === 'save' && !item.isDirectory) {
+          el('filename-input').value = item.name
+        }
+        renderListing()
+      })
+      row.addEventListener('dblclick', () => {
+        if (!allowed) return
+        if (item.isDirectory) { void loadDir(item.path); return }
+        if (config.mode === 'save') {
+          el('filename-input').value = item.name
+          void submit()
+        } else if (!config.directoryOnly) {
+          selectedPaths = new Set([item.path])
+          void submit()
+        }
+      })
+      list.append(row)
+    })
+    updateConfirmEnabled()
+  }
+  async function loadDir(targetPath) {
+    hideOverwrite()
+    setStatus('')
+    const res = await api.list(targetPath)
+    if (!res || !res.ok) {
+      setStatus(res?.error || config.text.unreadableDir)
+      return
+    }
+    currentDir = res.dir
+    entries = res.entries
+    selectedPaths = new Set()
+    activeIndex = -1
+    renderBreadcrumbs()
+    renderListing()
+  }
+  function openPathEditor() {
+    el('breadcrumbs').classList.add('hidden')
+    const input = el('path-input')
+    input.value = currentDir
+    input.classList.remove('hidden')
+    input.focus()
+    input.select()
+  }
+  function closePathEditor() {
+    el('path-input').classList.add('hidden')
+    el('breadcrumbs').classList.remove('hidden')
+  }
+  async function submit(forceOverwrite = false) {
+    setStatus('')
+    if (config.mode === 'save') {
+      const name = el('filename-input').value.trim()
+      if (!name || name.includes('/') || name === '.' || name === '..') {
+        setStatus(config.text.invalidName)
+        return
+      }
+      const filter = activeFilter()
+      const res = await api.confirm({
+        mode: 'save',
+        dir: currentDir,
+        filename: name,
+        extensions: filter?.extensions || [],
+        forceOverwrite,
+      })
+      if (res?.needsOverwrite) {
+        pendingOverwrite = res.targetPath
+        el('overwrite-text').textContent = config.text.overwriteTitle + ' (' + res.displayName + ')'
+        el('footer-actions').classList.add('hidden')
+        el('overwrite-bar').classList.remove('hidden')
+        return
+      }
+      if (res && !res.ok) setStatus(res.error || config.text.invalidName)
+      return
+    }
+    if (config.directoryOnly) {
+      const chosen = visibleEntries().find(e => selectedPaths.has(e.path) && e.isDirectory)
+      const res = await api.confirm({ mode: 'open', paths: [chosen ? chosen.path : currentDir] })
+      if (res && !res.ok) setStatus(res.error || config.text.invalidPath)
+      return
+    }
+    const rows = visibleEntries()
+    const chosenDirs = rows.filter(e => selectedPaths.has(e.path) && e.isDirectory)
+    const chosenFiles = rows.filter(e => selectedPaths.has(e.path) && !e.isDirectory && matchesFilter(e))
+    if (!chosenFiles.length && chosenDirs.length === 1) {
+      await loadDir(chosenDirs[0].path)
+      return
+    }
+    if (!chosenFiles.length) return
+    const res = await api.confirm({ mode: 'open', paths: chosenFiles.map(item => item.path) })
+    if (res && !res.ok) setStatus(res.error || config.text.invalidPath)
+  }
+
+  async function boot() {
+    config = await api.init()
+    if (!config) return
+    document.documentElement.lang = config.locale === 'en' ? 'en' : 'zh-CN'
+    if (config.dark) document.documentElement.dataset.theme = 'dark'
+    el('dialog-title').textContent = config.title
+    document.title = config.title
+    el('close-btn').setAttribute('aria-label', config.text.closeLabel)
+    el('up-btn').title = config.text.up
+    el('path-input').placeholder = config.text.pathPlaceholder
+    el('search-input').placeholder = config.text.searchPlaceholder
+    el('show-hidden-label').textContent = config.text.showHidden
+    el('new-folder-btn').textContent = config.text.newFolder
+    el('new-folder-input').placeholder = config.text.newFolderPrompt
+    el('new-folder-create').textContent = config.text.create
+    el('new-folder-cancel').textContent = config.text.cancel
+    el('places-heading').textContent = config.text.places
+    el('col-name').textContent = config.text.colName
+    el('col-type').textContent = config.text.colType
+    el('col-size').textContent = config.text.colSize
+    el('col-modified').textContent = config.text.colModified
+    el('filename-label').textContent = config.text.fileNameLabel
+    el('filter-label').textContent = config.text.fileTypeLabel
+    el('overwrite-back').textContent = config.text.back
+    el('overwrite-confirm').textContent = config.text.overwriteAction
+    el('cancel-btn').textContent = config.text.cancel
+    el('confirm-btn').textContent = config.buttonLabel
+
+    if (config.allowCreateDirectory) el('new-folder-btn').classList.remove('hidden')
+    if (config.mode === 'save') {
+      el('filename-field').classList.remove('hidden')
+      el('filename-input').value = config.defaultFilename || ''
+    }
+    if (config.filters.length) {
+      el('filter-field').classList.remove('hidden')
+      const select = el('filter-select')
+      config.filters.forEach((filter, index) => {
+        const option = document.createElement('option')
+        option.value = String(index)
+        const exts = filter.extensions.includes('*') ? '*' : filter.extensions.map(e => '.' + e).join(', ')
+        option.textContent = filter.name + ' (' + exts + ')'
+        select.append(option)
+      })
+      select.addEventListener('change', () => { hideOverwrite(); renderListing() })
+    }
+    const placesBox = el('places')
+    for (const place of config.places) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'place-btn'
+      btn.dataset.path = place.path
+      btn.textContent = place.label
+      btn.addEventListener('click', () => loadDir(place.path))
+      placesBox.append(btn)
+    }
+
+    el('close-btn').addEventListener('click', () => api.cancel())
+    el('cancel-btn').addEventListener('click', () => api.cancel())
+    el('confirm-btn').addEventListener('click', () => void submit(false))
+    el('overwrite-back').addEventListener('click', () => hideOverwrite())
+    el('overwrite-confirm').addEventListener('click', () => void submit(true))
+    el('up-btn').addEventListener('click', () => {
+      const parent = currentDir === '/' ? '/' : currentDir.slice(0, currentDir.lastIndexOf('/')) || '/'
+      void loadDir(parent)
+    })
+    el('path-wrap').addEventListener('dblclick', () => openPathEditor())
+    el('path-input').addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        const target = el('path-input').value.trim()
+        closePathEditor()
+        if (target) void loadDir(target)
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closePathEditor()
+      }
+    })
+    el('path-input').addEventListener('blur', () => closePathEditor())
+    el('search-input').addEventListener('input', () => renderListing())
+    el('show-hidden').addEventListener('change', () => renderListing())
+    el('filename-input').addEventListener('input', () => { hideOverwrite(); updateConfirmEnabled() })
+    el('filename-input').addEventListener('keydown', event => {
+      if (event.key === 'Enter') { event.preventDefault(); void submit(false) }
+    })
+    el('new-folder-btn').addEventListener('click', () => {
+      el('new-folder-bar').classList.remove('hidden')
+      el('new-folder-input').value = ''
+      el('new-folder-input').focus()
+    })
+    el('new-folder-cancel').addEventListener('click', () => el('new-folder-bar').classList.add('hidden'))
+    el('new-folder-create').addEventListener('click', async () => {
+      const name = el('new-folder-input').value.trim()
+      if (!name) { setStatus(config.text.invalidName); return }
+      const res = await api.mkdir(currentDir, name)
+      if (!res?.ok) { setStatus(res?.error || config.text.folderExists); return }
+      el('new-folder-bar').classList.add('hidden')
+      await loadDir(res.path)
+    })
+    el('new-folder-input').addEventListener('keydown', event => {
+      if (event.key === 'Enter') { event.preventDefault(); el('new-folder-create').click() }
+      else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); el('new-folder-bar').classList.add('hidden') }
+    })
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        if (pendingOverwrite) hideOverwrite()
+        else void api.cancel()
+        return
+      }
+      if (pendingOverwrite) {
+        // Arrow keys must not silently change the file behind the prompt.
+        if (['ArrowDown', 'ArrowUp', 'Backspace'].includes(event.key)) event.preventDefault()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
+        event.preventDefault()
+        openPathEditor()
+        return
+      }
+      if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
+      const rows = visibleEntries()
+      if (event.key === 'ArrowDown' && rows.length) {
+        event.preventDefault()
+        activeIndex = Math.min(rows.length - 1, activeIndex + 1)
+        const item = rows[activeIndex]
+        if (matchesFilter(item)) {
+          selectedPaths = new Set([item.path])
+          if (config.mode === 'save' && !item.isDirectory) el('filename-input').value = item.name
+          renderListing()
+        }
+      } else if (event.key === 'ArrowUp' && rows.length) {
+        event.preventDefault()
+        activeIndex = Math.max(0, activeIndex - 1)
+        const item = rows[activeIndex]
+        if (matchesFilter(item)) {
+          selectedPaths = new Set([item.path])
+          if (config.mode === 'save' && !item.isDirectory) el('filename-input').value = item.name
+          renderListing()
+        }
+      } else if (event.key === 'Enter') {
+        event.preventDefault()
+        void submit(false)
+      } else if (event.key === 'Backspace') {
+        event.preventDefault()
+        el('up-btn').click()
+      }
+    })
+
+    await loadDir(config.initialDir)
+    if (config.mode === 'save') {
+      el('filename-input').focus()
+      const val = el('filename-input').value
+      const dot = val.lastIndexOf('.')
+      el('filename-input').setSelectionRange(0, dot > 0 ? dot : val.length)
+    } else {
+      el('listing').focus()
+    }
+  }
+  void boot()
+})()`
+
+function textFor(locale) {
+  return DIALOG_TEXT[locale === 'en' ? 'en' : 'zh-CN']
+}
+
+function normalizeDialogArgs(winOrOptions, maybeOptions) {
+  if (maybeOptions !== undefined) return { parent: winOrOptions, options: maybeOptions || {} }
+  if (winOrOptions && typeof winOrOptions === 'object' && typeof winOrOptions.webContents !== 'object') {
+    return { parent: undefined, options: winOrOptions }
+  }
+  return { parent: winOrOptions, options: {} }
+}
+
+function normalizeFilters(rawFilters, locale) {
+  if (!Array.isArray(rawFilters) || !rawFilters.length) return []
+  const cleaned = []
+  for (const item of rawFilters) {
+    if (!item || typeof item !== 'object') continue
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : textFor(locale).allFiles
+    const extensions = Array.isArray(item.extensions)
+      ? item.extensions.filter(ext => typeof ext === 'string' && ext.trim()).map(ext => ext.trim().replace(/^\./, ''))
+      : []
+    if (extensions.length) cleaned.push({ name, extensions })
+  }
+  return cleaned
+}
+
+export function resolveInitialDialogLocation({ mode, defaultPath, homeDir = os.homedir(), exists = existsSync }) {
+  const safeHome = typeof homeDir === 'string' && homeDir && exists(homeDir) ? homeDir : '/'
+  if (typeof defaultPath === 'string' && defaultPath.trim()) {
+    const trimmed = defaultPath.trim()
+    if (path.isAbsolute(trimmed)) {
+      if (mode === 'save') {
+        const dir = path.dirname(trimmed)
+        return {
+          initialDir: exists(dir) ? dir : safeHome,
+          defaultFilename: path.basename(trimmed),
+        }
+      }
+      return {
+        initialDir: exists(trimmed) ? trimmed : (exists(path.dirname(trimmed)) ? path.dirname(trimmed) : safeHome),
+        defaultFilename: '',
+      }
+    }
+    if (mode === 'save') {
+      return { initialDir: safeHome, defaultFilename: path.basename(trimmed) }
+    }
+  }
+  return { initialDir: safeHome, defaultFilename: '' }
+}
+
+export function buildSidebarPlaces({ homeDir = os.homedir(), locale = 'zh-CN', exists = existsSync }) {
+  const t = textFor(locale)
+  const seen = new Set()
+  const places = []
+  const push = (label, target) => {
+    if (!target || seen.has(target) || !exists(target)) return
+    seen.add(target)
+    places.push({ label, path: target })
+  }
+  push(t.home, homeDir)
+  if (homeDir) {
+    push(t.desktop, path.join(homeDir, 'Desktop'))
+    push(t.documents, path.join(homeDir, 'Documents'))
+    push(t.downloads, path.join(homeDir, 'Downloads'))
+  }
+  push(t.workspace, '/workspace')
+  push(t.root, '/')
+  return places
+}
+
+export async function listDialogDirectory(targetPath) {
+  if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) {
+    return { ok: false, error: 'INVALID_PATH' }
+  }
+  let dir
+  try {
+    dir = await realpath(targetPath)
+    const dirStat = await stat(dir)
+    if (!dirStat.isDirectory()) return { ok: false, error: 'NOT_A_DIRECTORY' }
+  } catch {
+    return { ok: false, error: 'UNREADABLE' }
+  }
+  let names
+  try {
+    names = await readdir(dir)
+  } catch {
+    return { ok: false, error: 'UNREADABLE' }
+  }
+  const entries = []
+  for (const name of names) {
+    const full = path.join(dir, name)
+    try {
+      const info = await stat(full)
+      const isDirectory = info.isDirectory()
+      if (!isDirectory && !info.isFile()) continue
+      entries.push({
+        name,
+        path: full,
+        isDirectory,
+        size: isDirectory ? -1 : info.size,
+        mtimeMs: info.mtimeMs,
+        ext: isDirectory ? '' : path.extname(name).replace(/^\./, ''),
+      })
+    } catch {
+      // Skip broken symlinks or unreadable entries without failing the whole folder.
+    }
+  }
+  entries.sort((left, right) => {
+    if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
+    return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' })
+  })
+  return { ok: true, dir, entries }
+}
+
+export function resolveSaveTargetFilename(filename, extensions = []) {
+  const cleaned = typeof filename === 'string' ? filename.trim() : ''
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('/') || cleaned.includes('\0')) return null
+  const usable = Array.isArray(extensions)
+    ? extensions.filter(ext => typeof ext === 'string' && ext && ext !== '*')
+    : []
+  if (!usable.length) return cleaned
+  const lower = cleaned.toLowerCase()
+  if (usable.some(ext => lower.endsWith(`.${ext.toLowerCase()}`))) return cleaned
+  return `${cleaned}.${usable[0]}`
+}
+
+export function createLinuxDialogFacade({
+  dialog,
+  BrowserWindow,
+  session,
+  ipcMain,
+  nativeTheme,
+  getLocale = () => 'zh-CN',
+  getHomeDir = () => os.homedir(),
+  platform = process.platform,
+  preload = path.join(here, 'linux-file-dialog-preload.cjs'),
+  forceAppDialog = false,
+}) {
+  const nativeShowOpenDialog = dialog?.showOpenDialog
+  const nativeShowSaveDialog = dialog?.showSaveDialog
+  let partition
+  let active = null
+  let queue = Promise.resolve()
+  let ipcRegistered = false
+
+  function configureSession() {
+    if (partition) return partition
+    const isolated = session.fromPartition('design-linux-dialog')
+    isolated.setPermissionCheckHandler?.(() => false)
+    isolated.setPermissionRequestHandler?.((_contents, _permission, callback) => callback(false))
+    isolated.on?.('will-download', event => event.preventDefault())
+    isolated.webRequest?.onBeforeRequest?.((request, callback) => {
+      const allowed = request.url === DIALOG_HTML_URL || request.url === DIALOG_CSS_URL || request.url === DIALOG_JS_URL
+      callback({ cancel: !allowed })
+    })
+    isolated.protocol?.handle?.('design-app', async request => {
+      if (request.method !== 'GET') return new Response(null, { status: 403 })
+      let body
+      let contentType
+      if (request.url === DIALOG_HTML_URL) { body = DIALOG_HTML; contentType = 'text/html; charset=utf-8' }
+      else if (request.url === DIALOG_CSS_URL) { body = DIALOG_CSS; contentType = 'text/css; charset=utf-8' }
+      else if (request.url === DIALOG_JS_URL) { body = DIALOG_JS; contentType = 'text/javascript; charset=utf-8' }
+      else return new Response(null, { status: 403 })
+      const bytes = Buffer.from(body, 'utf8')
+      return new Response(bytes, {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': String(bytes.byteLength),
+          'Content-Security-Policy': DIALOG_CSP,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    })
+    partition = isolated
+    return isolated
+  }
+
+  function assertDialogSender(event) {
+    const state = active
+    if (!state || state.child.isDestroyed?.() || event.sender !== state.child.webContents ||
+        !event.senderFrame || event.senderFrame !== state.child.webContents.mainFrame ||
+        event.senderFrame.url !== DIALOG_HTML_URL) {
+      throw new Error('Unauthorized dialog sender')
+    }
+    return state
+  }
+
+  function finishActive(result) {
+    const state = active
+    if (!state) return
+    active = null
+    if (!state.child.isDestroyed?.()) state.child.destroy()
+    state.resolve(result)
+  }
+
+  function ensureIpcRegistered() {
+    if (ipcRegistered) return
+    ipcRegistered = true
+    ipcMain.handle('design-linux-dialog:init', event => {
+      const state = assertDialogSender(event)
+      return state.initPayload
+    })
+    ipcMain.handle('design-linux-dialog:list', async (event, targetPath) => {
+      const state = assertDialogSender(event)
+      const res = await listDialogDirectory(targetPath)
+      if (!res.ok) return { ok: false, error: state.text.unreadableDir }
+      return res
+    })
+    ipcMain.handle('design-linux-dialog:mkdir', async (event, payload) => {
+      const state = assertDialogSender(event)
+      if (!state.initPayload.allowCreateDirectory) return { ok: false, error: state.text.folderExists }
+      const parentPath = payload?.parentPath
+      const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
+      if (typeof parentPath !== 'string' || !path.isAbsolute(parentPath) || !name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+        return { ok: false, error: state.text.invalidName }
+      }
+      try {
+        const resolvedParent = await realpath(parentPath)
+        const target = path.join(resolvedParent, name)
+        await mkdir(target, { recursive: false })
+        return { ok: true, path: target }
+      } catch {
+        return { ok: false, error: state.text.folderExists }
+      }
+    })
+    ipcMain.handle('design-linux-dialog:confirm', async (event, payload) => {
+      const state = assertDialogSender(event)
+      if (state.mode === 'save') {
+        const previous = state.overwrite
+        state.overwrite = undefined
+        const attempt = ++state.attempt
+        const dir = payload?.dir
+        if (typeof dir !== 'string' || !path.isAbsolute(dir) || dir.includes('\0')) {
+          return { ok: false, error: state.text.invalidPath }
+        }
+        const finalName = resolveSaveTargetFilename(payload?.filename, payload?.extensions)
+        if (!finalName) return { ok: false, error: state.text.invalidName }
+        let resolvedDir
+        try {
+          resolvedDir = await realpath(dir)
+          if (!(await stat(resolvedDir)).isDirectory()) return { ok: false, error: state.text.invalidPath }
+        } catch {
+          return { ok: false, error: state.text.invalidPath }
+        }
+        const targetPath = path.join(resolvedDir, finalName)
+        let existing
+        try {
+          existing = await lstat(targetPath, { bigint: true })
+          if (!existing.isFile() || existing.isSymbolicLink()) return { ok: false, error: state.text.invalidPath }
+        } catch (error) {
+          if (error?.code !== 'ENOENT') return { ok: false, error: state.text.invalidPath }
+        }
+        // The user can close the dialog while realpath/stat are pending.
+        // A reply from the retired window must never resolve a later picker.
+        if (active !== state || state.attempt !== attempt) return { ok: false, error: state.text.invalidPath }
+        if (existing) {
+          const confirmed = payload.forceOverwrite === true && previous?.path === targetPath &&
+            previous.dev === existing.dev && previous.ino === existing.ino && previous.ctimeNs === existing.ctimeNs
+          if (!confirmed) {
+            state.overwrite = { path: targetPath, dev: existing.dev, ino: existing.ino, ctimeNs: existing.ctimeNs }
+            return { ok: false, needsOverwrite: true, targetPath, displayName: finalName }
+          }
+        } else if (payload.forceOverwrite) {
+          return { ok: false, error: state.text.invalidPath }
+        }
+        finishActive({ canceled: false, filePath: targetPath })
+        return { ok: true }
+      }
+      const rawPaths = Array.isArray(payload?.paths) ? payload.paths : []
+      const paths = rawPaths.filter(item => typeof item === 'string' && path.isAbsolute(item) && !item.includes('\0'))
+      if (!paths.length || paths.length !== rawPaths.length) return { ok: false, error: state.text.invalidPath }
+      const chosen = state.initPayload.multi ? paths : [paths[0]]
+      finishActive({ canceled: false, filePaths: chosen })
+      return { ok: true }
+    })
+    ipcMain.handle('design-linux-dialog:cancel', event => {
+      const state = assertDialogSender(event)
+      finishActive(state.mode === 'save' ? { canceled: true } : { canceled: true, filePaths: [] })
+      return { ok: true }
+    })
+  }
+
+  function runAppDialog(mode, parent, options) {
+    const task = () => new Promise(resolve => {
+      ensureIpcRegistered()
+      const locale = getLocale() === 'en' ? 'en' : 'zh-CN'
+      const text = textFor(locale)
+      const properties = Array.isArray(options?.properties) ? options.properties : []
+      const directoryOnly = mode === 'open' && properties.includes('openDirectory') && !properties.includes('openFile')
+      const multi = mode === 'open' && properties.includes('multiSelections')
+      const allowCreateDirectory = mode === 'save' || properties.includes('createDirectory')
+      const homeDir = getHomeDir()
+      const { initialDir, defaultFilename } = resolveInitialDialogLocation({
+        mode,
+        defaultPath: options?.defaultPath,
+        homeDir,
+      })
+      const filters = normalizeFilters(options?.filters, locale)
+      const title = typeof options?.title === 'string' && options.title.trim()
+        ? options.title.trim()
+        : mode === 'save'
+          ? text.saveTitle
+          : directoryOnly ? text.openDirTitle : text.openTitle
+      const buttonLabel = typeof options?.buttonLabel === 'string' && options.buttonLabel.trim()
+        ? options.buttonLabel.trim()
+        : mode === 'save'
+          ? text.save
+          : directoryOnly ? text.selectFolder : text.open
+      const dark = nativeTheme?.shouldUseDarkColors === true
+      const child = new BrowserWindow({
+        width: 780,
+        height: 540,
+        minWidth: 560,
+        minHeight: 400,
+        show: false,
+        frame: false,
+        autoHideMenuBar: true,
+        modal: !!parent && !parent.isDestroyed?.(),
+        ...(parent && !parent.isDestroyed?.() ? { parent } : {}),
+        title,
+        backgroundColor: dark ? '#1c1d21' : '#f7f7f8',
+        webPreferences: {
+          session: configureSession(),
+          preload,
+          sandbox: true,
+          contextIsolation: true,
+          webSecurity: true,
+          nodeIntegration: false,
+          nodeIntegrationInWorker: false,
+          nodeIntegrationInSubFrames: false,
+          webviewTag: false,
+          navigateOnDragDrop: false,
+          devTools: false,
+        },
+      })
+      child.setMenuBarVisibility?.(false)
+      const state = {
+        attempt: 0,
+        mode,
+        child,
+        text,
+        resolve,
+        initPayload: {
+          mode,
+          locale,
+          dark,
+          title,
+          buttonLabel,
+          directoryOnly,
+          multi,
+          allowCreateDirectory,
+          initialDir,
+          defaultFilename,
+          filters,
+          places: buildSidebarPlaces({ homeDir, locale }),
+          text,
+        },
+      }
+      active = state
+      const contents = child.webContents
+      contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+      contents.setIgnoreMenuShortcuts?.(true)
+      for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
+        contents.on?.(name, event => event.preventDefault())
+      }
+      const cancelResult = mode === 'save' ? { canceled: true } : { canceled: true, filePaths: [] }
+      child.on?.('closed', () => { if (active === state) finishActive(cancelResult) })
+      contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
+      Promise.resolve(child.loadURL(DIALOG_HTML_URL)).then(() => {
+        if (active === state && !child.isDestroyed?.()) child.show?.()
+      }).catch(() => {
+        if (active === state) finishActive(cancelResult)
+      })
+    })
+    const next = queue.then(task, task)
+    queue = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  function shouldUseAppDialog(kind) {
+    if (platform !== 'linux') return false
+    if (typeof BrowserWindow !== 'function' || !session?.fromPartition || !ipcMain?.handle) return false
+    if (forceAppDialog) return true
+    if (!process.versions?.electron) return false
+    if (kind === 'open') return dialog?.showOpenDialog === nativeShowOpenDialog
+    return dialog?.showSaveDialog === nativeShowSaveDialog
+  }
+
+  return new Proxy(dialog, {
+    get(target, prop, receiver) {
+      if (prop === 'isAppDialogActive') {
+        return (kind = 'save') => shouldUseAppDialog(kind)
+      }
+      if (prop === 'showOpenDialog') {
+        return (winOrOptions, maybeOptions) => {
+          if (!shouldUseAppDialog('open')) {
+            return maybeOptions === undefined ? target.showOpenDialog(winOrOptions) : target.showOpenDialog(winOrOptions, maybeOptions)
+          }
+          const { parent, options } = normalizeDialogArgs(winOrOptions, maybeOptions)
+          return runAppDialog('open', parent, options)
+        }
+      }
+      if (prop === 'showSaveDialog') {
+        return (winOrOptions, maybeOptions) => {
+          if (!shouldUseAppDialog('save')) {
+            return maybeOptions === undefined ? target.showSaveDialog(winOrOptions) : target.showSaveDialog(winOrOptions, maybeOptions)
+          }
+          const { parent, options } = normalizeDialogArgs(winOrOptions, maybeOptions)
+          return runAppDialog('save', parent, options)
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}

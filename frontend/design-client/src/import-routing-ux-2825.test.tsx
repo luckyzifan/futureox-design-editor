@@ -237,6 +237,7 @@ describe('#2825-6: Bidirectional ImportNotice and import-failure-text localizati
       ['Selected image exceeds the 8 MB import limit', 'image-too-large'],
       ['Unsupported native file format', 'unsupported-native-format'],
       ['Application profile files cannot be opened directly', 'native-path-invalid'],
+      ['The selected file path is invalid or cannot be opened. The current canvas has been preserved.', 'native-path-invalid'],
       ['Selected file exceeds the current working-memory allowance', 'file-too-large'],
     ]
     for (const [raw, expectedKind] of cases) {

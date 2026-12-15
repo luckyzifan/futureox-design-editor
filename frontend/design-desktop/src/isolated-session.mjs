@@ -1,6 +1,7 @@
 // Isolated Electron session security, download bounds, and design-app:// protocol handler.
-import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { createReadStream, mkdirSync } from 'node:fs'
+import { copyFile, lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
@@ -79,17 +80,73 @@ export async function configureIsolatedSession({
       void dialog.showMessageBox(currentWindow, { type: 'error', message: text.exportUnknownSize })
       return
     }
-    // Existing React export buttons use Blob downloads. Retain them behind a native Save
-    // dialog, without exposing paths, arbitrary MIME writes, network downloads or shell APIs.
-    item.setSaveDialogOptions({
+    // Existing React export buttons use Blob downloads. Retain them behind a Save
+    // dialog without exposing paths, arbitrary MIME writes, network downloads or shell APIs.
+    const saveDialogOptions = {
       title: text.exportDesign,
       defaultPath: name,
       filters: [{ name: text.exportFileFilter, extensions: [path.extname(name).slice(1)] }],
       properties: ['showOverwriteConfirmation'],
-    })
+    }
+    item.setSaveDialogOptions(saveDialogOptions)
     let sizeFailed = false
     const sketchURL = extension === '.sketch' ? item.getURL() : null
-    item.once('done', (_event, state) => {
+    const useLinuxAppSaveDialog = typeof dialog?.isAppDialogActive === 'function' && dialog.isAppDialogActive('save') && typeof item.setSavePath === 'function'
+    let stagingPath = null
+    if (useLinuxAppSaveDialog) {
+      const stagingDir = path.join(recoveryDir(), 'pending-downloads')
+      stagingPath = path.join(stagingDir, `${randomUUID()}${extension}`)
+      try { mkdirSync(stagingDir, { recursive: true, mode: 0o700 }) } catch {}
+      item.setSavePath(stagingPath)
+    }
+    item.once('done', async (_event, state) => {
+      if (stagingPath) {
+        const tempFile = stagingPath
+        stagingPath = null
+        let completed = false
+        try {
+          if (state === 'completed' && !sizeFailed) {
+            const liveWindow = getWindow()
+            const selection = await dialog.showSaveDialog(liveWindow, saveDialogOptions)
+            if (!selection.canceled && selection.filePath) {
+              let dest = selection.filePath
+              if (!path.extname(dest)) dest += extension
+              const existing = await lstat(dest).catch(() => null)
+              if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+                throw new Error('Refusing symlink or non-regular destination')
+              }
+              try {
+                await rename(tempFile, dest)
+              } catch (err) {
+                if (err?.code === 'EXDEV') {
+                  await copyFile(tempFile, dest)
+                } else {
+                  throw err
+                }
+              }
+              completed = true
+            }
+          } else if (state === 'interrupted') {
+            const liveWindow = getWindow()
+            if (liveWindow && !liveWindow.isDestroyed()) {
+              void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+            }
+          }
+        } catch {
+          const liveWindow = getWindow()
+          if (liveWindow && !liveWindow.isDestroyed()) {
+            void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+          }
+        } finally {
+          await rm(tempFile, { force: true }).catch(() => {})
+        }
+        if (sketchURL && !contents.isDestroyed() && contents.mainFrame.url === appUrl) {
+          contents.send('design-desktop:sketch-download', {
+            url: sketchURL, completed,
+          })
+        }
+        return
+      }
       if (sketchURL && !contents.isDestroyed() && contents.mainFrame.url === appUrl) {
         contents.send('design-desktop:sketch-download', {
           url: sketchURL, completed: state === 'completed' && !sizeFailed,

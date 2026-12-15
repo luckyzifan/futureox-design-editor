@@ -38,12 +38,13 @@ import {
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
 import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
+import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import module from 'node:module'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { lstat, readFile, writeFile, mkdir, open, realpath } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -130,6 +131,15 @@ import { createAssistantWindow } from './assistant-window.mjs'
 try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 
 let interfaceLocale = detectSystemLocale(app)
+const fileDialog = createLinuxDialogFacade({
+  dialog,
+  BrowserWindow,
+  session,
+  ipcMain,
+  nativeTheme,
+  getLocale: () => interfaceLocale,
+  getHomeDir: () => { try { return app.getPath('home') } catch { return homedir() } },
+})
 let explicitInterfaceLocale = false
 let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
@@ -438,7 +448,7 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   return sidecar
 }
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog, getWindow: () => window,
+  profileRoot: app.getPath('userData'), dialog: fileDialog, getWindow: () => window,
   getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
@@ -460,7 +470,7 @@ const automationBridge = registerAutomationBridge({
     select: useDefault => workspaceRootTask(() => stageWorkspaceRoot(useDefault)),
     activate: selectionId => workspaceRootTask(() => activateWorkspaceRoot(selectionId)),
   },
-  ipcMain, getWindow: () => window, assertSender, dialog, clipboard,
+  ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, clipboard,
   getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
   figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
@@ -477,8 +487,8 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), dialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), dialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath))
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath))
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
   getWindow: () => window,
@@ -1159,7 +1169,7 @@ register('clear-represented-file', value => {
 }, false)
 register('print-document', async value => runHostPrint({
   BrowserWindow,
-  dialog,
+  dialog: fileDialog,
   parentWindow: window,
   session: session.fromPartition('persist:forma-desktop'),
   text: desktopText[interfaceLocale],
@@ -1216,7 +1226,7 @@ register('power-state', () => getPowerHost().snapshot(), false)
 const pluginHost = createDesktopPluginHost({
   app,
   BrowserWindow,
-  dialog,
+  dialog: fileDialog,
   ipcMain,
   session,
   here,
@@ -1243,7 +1253,7 @@ async function openFromFileMenu() {
   // Queue the native picker result with Finder items before creating a window.
   detachedOpenDialog = true
   try {
-    const selected = await dialog.showOpenDialog({
+    const selected = await fileDialog.showOpenDialog({
       title: desktopText[interfaceLocale].openDesign,
       properties: ['openFile'],
       filters: openDesignFileFilters(),
@@ -1712,7 +1722,7 @@ register('catalog-list', async (value) => {
 }, false)
 register('catalog-select', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await dialog.showOpenDialog(window, {
+  const selection = await fileDialog.showOpenDialog(window, {
     title: desktopText[interfaceLocale].chooseProjectFolder, properties: ['openDirectory'],
   })
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
@@ -1768,7 +1778,7 @@ function isInsideDirectory(candidate, dir) {
   const rel = path.relative(dir, candidate)
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
 }
-async function admitPickedFilePath(rawPath, allowedExtensions) {
+async function admitPickedFilePath(rawPath, allowedExtensions, { allowAncestorSymlinks = false } = {}) {
   if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
     throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
   }
@@ -1776,17 +1786,26 @@ async function admitPickedFilePath(rawPath, allowedExtensions) {
   if (!allowedExtensions.has(ext)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
   }
-  const leafInfo = await lstat(rawPath).catch(error => {
+  const leafInfo = await lstat(rawPath, { bigint: true }).catch(error => {
     if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
     throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
   })
   if (leafInfo.isSymbolicLink() || !leafInfo.isFile()) {
     throw Object.assign(new Error('Symbolic links and non-regular files are not supported'), { code: 'INVALID_PATH' })
   }
-  await assertNoAncestorSymlinks(path.dirname(rawPath))
-  const resolvedParent = await realpath(path.dirname(rawPath))
+  if (!allowAncestorSymlinks) {
+    await assertNoAncestorSymlinks(path.dirname(rawPath))
+  }
+  const resolvedParent = await realpath(path.dirname(rawPath)).catch(error => {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
+    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
+  })
+  const parentInfo = await lstat(resolvedParent).catch(() => null)
+  if (!parentInfo || parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) {
+    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
+  }
   const resolved = path.join(resolvedParent, path.basename(rawPath))
-  const recheck = await lstat(resolved)
+  const recheck = await lstat(resolved, { bigint: true })
   if (recheck.isSymbolicLink() || !recheck.isFile() || recheck.dev !== leafInfo.dev || recheck.ino !== leafInfo.ino) {
     throw Object.assign(new Error('Selected file changed during admission'), { code: 'INVALID_PATH' })
   }
@@ -1836,7 +1855,7 @@ register('sketch-inspect', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   if (sketchInspectionEpoch >= Number.MAX_SAFE_INTEGER) throw new Error('Sketch inspection epoch exhausted')
   const epoch = ++sketchInspectionEpoch, requester = window
-  const selection = await dialog.showOpenDialog(requester, {
+  const selection = await fileDialog.showOpenDialog(requester, {
     title: desktopText[interfaceLocale].inspectSketch,
     properties: ['openFile'], filters: [{ name: desktopText[interfaceLocale].sketchFileFilter, extensions: ['sketch'] }],
   })
@@ -1873,7 +1892,7 @@ async function readPortableDesign(selected, { readOnly = false } = {}) {
 
 register('open', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await dialog.showOpenDialog(window, {
+  const selection = await fileDialog.showOpenDialog(window, {
     title: desktopText[interfaceLocale].openDesign,
     properties: ['openFile'],
     filters: fileFilters(),
@@ -1883,7 +1902,7 @@ register('open', async (value) => {
 })
 register('open-file-dialog', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await dialog.showOpenDialog(window, {
+  const selection = await fileDialog.showOpenDialog(window, {
     title: desktopText[interfaceLocale].openDesign,
     properties: ['openFile'],
     filters: openFileFilters(),
@@ -1898,22 +1917,23 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
-  const opened = await readNativeImport(selected)
+  const opened = await readNativeImport(selected, { allowAncestorSymlinks: true })
   if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
     noteRecent(selected)
   }
   return opened
 })
-async function readNativeImport(selected) {
+async function readNativeImport(selected, { allowAncestorSymlinks = false } = {}) {
   const extension = path.extname(typeof selected === 'string' ? selected : '').toLowerCase()
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
   const allowedExtensions = isImage ? IMPORT_IMAGE_EXTENSIONS : IMPORT_DESIGN_EXTENSIONS
-  const verified = await admitPickedFilePath(selected, allowedExtensions)
-  const info = await lstat(verified)
+  const verified = await admitPickedFilePath(selected, allowedExtensions, { allowAncestorSymlinks })
+  const info = await lstat(verified, { bigint: true })
   if (info.isSymbolicLink() || !info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
   }
-  if (useFileBackedSource(extension, info.size)) {
+  const fileSize = Number(info.size)
+  if (useFileBackedSource(extension, fileSize)) {
     const opened = await largeDocuments.open(undefined, verified)
     if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened }
     return opened
@@ -1925,7 +1945,7 @@ async function readNativeImport(selected) {
       : extension === '.fig' || extension === '.jam' || extension === '.deck' || extension === '.pdf'
         ? Math.min(IMPORT_INPUT_MAX_BYTES, DOCUMENT_MEMORY_BYTES)
         : DOCUMENT_BYTE_LIMIT
-  if (info.size > limit) {
+  if (fileSize > limit) {
     if (isImage) {
       throw Object.assign(new Error('Selected image exceeds the 8 MB import limit'), { code: 'IMAGE_TOO_LARGE' })
     }
@@ -1934,17 +1954,17 @@ async function readNativeImport(selected) {
   const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
   const file = await open(verified, openFlags).catch(error => {
     if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
-    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected file is not readable'), { code: 'INVALID_PATH' })
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected file is not readable'), { code: 'EACCES' })
     throw error
   })
   const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
-  const trackProgress = info.size >= 1024 * 1024
+  const trackProgress = fileSize >= 1024 * 1024
   if (trackProgress) applyWindowProgress(window, 0.05)
   try {
     const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
-      current.size === info.size && current.mtimeMs === info.mtimeMs
-    if (!sameFile(await file.stat())) throw changed()
-    const bytes = new Uint8Array(info.size)
+      current.size === info.size && current.mtimeNs === info.mtimeNs
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
+    const bytes = new Uint8Array(fileSize)
     let offset = 0
     while (offset < bytes.byteLength) {
       const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
@@ -1954,7 +1974,7 @@ async function readNativeImport(selected) {
         applyWindowProgress(window, Math.min(1, offset / bytes.byteLength))
       }
     }
-    if (!sameFile(await file.stat())) throw changed()
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
     return {
       status: 'ok',
       kind: isImage ? 'image' : 'import',
@@ -2071,7 +2091,7 @@ register('save', async (value) => {
     throw error
   }
   if (params.saveAs || !target || target.readOnly) {
-    const selection = await dialog.showSaveDialog(window, {
+    const selection = await fileDialog.showSaveDialog(window, {
       title: desktopText[interfaceLocale].saveDesign,
       defaultPath: target?.path ? target.path.replace(/\.fd$/i,'-copy.fd') : 'Untitled.fd',
       filters: fileFilters(),
@@ -2198,7 +2218,7 @@ registerProductExport('export-assets-directory', async (value, text) => {
     }
     throw error
   }
-  const selection = await dialog.showOpenDialog(window, {
+  const selection = await fileDialog.showOpenDialog(window, {
     title: text.chooseExportFolder,
     properties: ['openDirectory', 'createDirectory'],
   })
@@ -2221,7 +2241,7 @@ registerProductExport('export-product-file', async (value, text) => {
   const expected = path.extname(suggested).toLowerCase()
   try {
     const admitted = validateProductExport(kind, params.bytes, limit)
-    const selection = await dialog.showSaveDialog(window, {
+    const selection = await fileDialog.showSaveDialog(window, {
       title: text.exportDesign,
       defaultPath: suggested,
       filters: [{ name: text.exportFileFilter, extensions: [expected.slice(1)] }],
@@ -2250,7 +2270,7 @@ registerProductExport('export-pdf-set', async (value, text) => {
   const params = record(value, ['filename', 'files'])
   try {
     const files = validatePdfSet(params.files)
-    const selection = await dialog.showOpenDialog(window, {
+    const selection = await fileDialog.showOpenDialog(window, {
       title: text.choosePdfExportFolder,
       properties: ['openDirectory', 'createDirectory'],
     })
@@ -2266,7 +2286,7 @@ registerProductExport('export-asset-folder', async (value, text) => {
   const params = record(value, ['filename', 'bytes'])
   try {
     const files = readAssetExportFolder(params.bytes)
-    const selection = await dialog.showOpenDialog(window, {
+    const selection = await fileDialog.showOpenDialog(window, {
       title: text.chooseAssetExportFolder,
       properties: ['openDirectory', 'createDirectory'],
     })
@@ -2296,7 +2316,7 @@ register('save-export-file', async value => {
     }
     throw error
   }
-  const selection = await dialog.showSaveDialog(window, {
+  const selection = await fileDialog.showSaveDialog(window, {
     title: text.exportDesign,
     defaultPath: safeName.name,
     filters: safeFilters.filters,
@@ -2353,7 +2373,7 @@ register('save-export-folder', async value => {
   const customTitle = typeof params.title === 'string'
     ? params.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
     : ''
-  const selection = await dialog.showOpenDialog(window, {
+  const selection = await fileDialog.showOpenDialog(window, {
     title: customTitle || text.exportFolderTitle,
     properties: ['openDirectory', 'createDirectory'],
   })
@@ -2681,7 +2701,7 @@ async function buildWindow() {
       getWindow: () => window,
       getLocale: () => interfaceLocale,
       desktopText,
-      dialog,
+      dialog: fileDialog,
       renderCheck,
       serveRenderCheck,
       serveSourceBitmap,
@@ -2701,9 +2721,10 @@ async function buildWindow() {
     title: applicationName,
     show: false,
     backgroundColor: windowBackgroundColor(nativeTheme),
-    // The editor draws its own top bar; keep the native menu reachable with Alt
-    // on Windows instead of a permanent second menu row.
-    autoHideMenuBar: process.platform === 'win32',
+    // The editor draws its own top bar; hide the OS native menu bar on Windows
+    // and Linux (#2962) instead of rendering a permanent second menu row above
+    // the app-owned Figma/Sketch chrome.
+    autoHideMenuBar: process.platform !== 'darwin',
     // macOS only. hiddenInset draws the traffic lights in the web content, so
     // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
     // system title bar plus a second 48–64px header. Linux and Windows skip
@@ -3007,7 +3028,16 @@ async function buildWindow() {
     installedSketchPathAction = sketchPathAction
     editorMenuItems = indexEditorMenuItems(menu)
     refreshEditorMenu(focused)
-    return Menu.setApplicationMenu(menu)
+    const applied = Menu.setApplicationMenu(menu)
+    if (process.platform === 'linux' && window && !window.isDestroyed()) {
+      window.setAutoHideMenuBar?.(true)
+      window.setMenuBarVisibility?.(false)
+    }
+    return applied
+  }
+  if (process.platform === 'linux') {
+    window.setAutoHideMenuBar?.(true)
+    window.setMenuBarVisibility?.(false)
   }
   rebuildApplicationMenu()
   await window.loadURL(renderCheck?.url || APP_URL)

@@ -27,10 +27,10 @@ const RASTER_MULTIPAGE_TIFF = /Multi-page TIFF/i
 const RASTER_BIGTIFF = /BigTIFF is not a supported/i
 const RASTER_TYPE_MISMATCH = /(?:GIF|TIFF|Image) bytes do not match the declared/i
 const RASTER_EXIF_INVALID = /(?:Invalid|Truncated|Conflicting) EXIF|Image EXIF metadata/i
-const IMAGE_TOO_LARGE = /^Selected image exceeds the 8 MB import limit$/i
-const UNSUPPORTED_NATIVE_FORMAT = /^Unsupported native file format$/i
-const NATIVE_PATH_INVALID = /^(?:Selected path traverses a symbolic link|Symbolic links and non-regular files are not supported|Hidden files and directories cannot be opened directly|Application profile files cannot be opened directly|Selected file changed during admission|Selected path is not a regular file|Selected file is not readable)$/i
-const FILE_TOO_LARGE = /^Selected file exceeds the current working-memory allowance$/i
+const IMAGE_TOO_LARGE = /^(?:Selected image exceeds the 8 MB import limit|The selected image exceeds the 8 MB import limit(?:\. The current canvas has been preserved\.)?)$/i
+const UNSUPPORTED_NATIVE_FORMAT = /^(?:Unsupported native file format|Unsupported file format\. Choose a \.fd, \.sketch, \.fig, \.svg, \.pdf, \.json, or image file\.)$/i
+const NATIVE_PATH_INVALID = /^(?:Selected path traverses a symbolic link|Symbolic links and non-regular files are not supported|Hidden files and directories cannot be opened directly|Application profile files cannot be opened directly|Selected file changed during admission|Selected path is not a regular file|Selected file is not readable|The selected file path is invalid or cannot be opened(?:\. The current canvas has been preserved\.)?)$/i
+const FILE_TOO_LARGE = /^(?:Selected file exceeds the current working-memory allowance|This document exceeds the current working-memory allowance(?:\. Stored bytes and the current canvas are preserved\.)?)$/i
 
 /** Classify only stable kernel/host error surfaces. Arbitrary errors keep
  * their existing handling and are never reworded or interpreted as corruption. */

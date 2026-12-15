@@ -2180,8 +2180,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
-        else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
-        else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
+        else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+        else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
         return
       }
       if (!ready || !desktopSession) return
@@ -2230,8 +2230,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (keyboardNudgeActive(editor) && !commitPendingEdits(editor)) return
       if (name === 'open' || name === 'openPending' || name === 'new' || name === 'recover') fileImports.invalidate()
       setMenu(false)
-      if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))
-      else if (name === 'openPending') void openPendingDesign().catch(error => editor.notify(String(error)))
+      if (name === 'open') void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+      else if (name === 'openPending') void openPendingDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'revert') void desktopSession.revert()
@@ -3365,7 +3365,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
                 <FolderOpen size={15} />{menuText.projectFolder}
               </button>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(String(error))) }}>
+              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
                 <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
               </button>
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>
