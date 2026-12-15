@@ -802,10 +802,10 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   color: inherit;
   background: var(--workspace-hover);
 }
-.dev-export ul { margin: 0 0 8px; padding-inline-start: 0; list-style: none; display: grid; gap: 4px; }
-.dev-export-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
-.dev-export-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dev-export-btn { flex: none; padding: 2px 8px; font-size: 11px; border-radius: 5px; }
+.dev-export ul { margin: 0 0 8px; padding-inline-start: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.dev-export-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 11px; }
+.dev-export-row > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-inspector .dev-export-btn { flex: none; padding: 2px 8px; font-size: 11px; border-radius: 5px; }
 .prototype-inline {
   position: fixed;
   z-index: 92;

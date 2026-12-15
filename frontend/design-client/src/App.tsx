@@ -1302,7 +1302,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (panel === 'variables') { setShowTools('variables') }
       else if (panel === 'history') { setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
-      else if (panel === 'dev-mode') { setFigmaDevMode(!figmaDevMode()) }
+      else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
       else if (panel === 'toggle-ui') {
         if (uiMode === 'figma') setUiHidden(v => !v)
         else setUiMinimized(v => !v)

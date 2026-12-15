@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
 import { generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
@@ -7,6 +7,7 @@ import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
+import { saveSingleExport } from './export-delivery'
 import { allParents, type ParentMap } from './geometry'
 import {
   APPROXIMATE_HTML_NOTICE_EN,
@@ -24,6 +25,20 @@ import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUni
 import { useInterfacePreferences } from './interface-preference'
 
 type CodeTab = 'css' | 'scss' | 'html'
+
+const CODE_BREAK_AFTER = /([{};:,()])/
+
+/** Split handoff code at syntax punctuation so wrapping prefers declaration
+ * boundaries instead of splitting identifiers mid-word. */
+function breakableCode(code: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  code.split(CODE_BREAK_AFTER).forEach((part, index) => {
+    if (!part) return
+    nodes.push(part)
+    if (index % 2 === 1) nodes.push(<wbr key={`wbr-${index}`} />)
+  })
+  return nodes
+}
 
 const LANG_LABELS: Record<DevCodePlatform, string> = {
   css: 'CSS',
@@ -429,6 +444,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const syntaxLabel = { css: 'CSS', swiftui: 'SwiftUI', compose: 'Compose' }[syntax]
   const en = locale === 'en'
   const parents = useMemo(() => allParents(document), [document])
+  const codeDisplay = useMemo(() => (syntax === 'css' ? breakableCode(code) : code), [code, syntax])
   const formatNumber = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
   const formatLength = (px: number) => {
     const converted = convertDevLength(px, devUnit)
@@ -499,12 +515,11 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setExportingKey(row.key)
     setExportStatus(null)
     try {
-      const [{ exportImage, filename }, { formatLayerExportStem, layerPresetTarget, readSketchExportAffixMode, SKETCH_EPS_REASON }, { layerExportEncoder }, { download }] =
+      const [{ exportImage, filename }, { formatLayerExportStem, layerPresetTarget, readSketchExportAffixMode, SKETCH_EPS_REASON }, { layerExportEncoder }] =
         await Promise.all([
           import('./export'),
           import('./export-metadata'),
           import('./layer-export-choices'),
-          import('./persistence'),
         ])
       const encoder = layerExportEncoder(row.setting.format, true)
       if (encoder === 'eps') throw new Error(SKETCH_EPS_REASON)
@@ -515,9 +530,15 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const naming = encoder === 'svg' || encoder === 'pdf-vector' ? { ...row.setting, scale: 1 } : row.setting
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
       const outName = `${filename(formatLayerExportStem(row.layer.name, naming, affixMode))}.${ext}`
-      download(outName, asset.blob)
+      const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {
-        setExportStatus({ kind: 'status', text: en ? `Exported ${outName}` : `已导出 ${outName}` })
+        if (saved.status === 'cancelled') {
+          setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })
+        } else if (saved.status === 'ok') {
+          setExportStatus({ kind: 'status', text: en ? `Exported ${saved.displayName}` : `已导出 ${saved.displayName}` })
+        } else {
+          setExportStatus({ kind: 'alert', text: en ? `Export failed: ${saved.message}` : `导出失败：${saved.message}` })
+        }
       }
     } catch (error) {
       if (mounted.current) {
@@ -781,7 +802,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
           : syntax === 'css'
             ? (tab === 'html' ? (en ? 'Generated HTML' : '生成的 HTML') : tab === 'scss' ? (en ? 'Generated SCSS' : '生成的 SCSS') : (en ? 'Generated CSS' : '生成的 CSS'))
-            : syntax === 'swiftui' ? 'SwiftUI' : 'Compose'}>{code}</pre>
+            : syntax === 'swiftui' ? 'SwiftUI' : 'Compose'}>{codeDisplay}</pre>
         <button type="button" onClick={async () => {
           const clipboard = desktopBridge()?.clipboard
           if (clipboard) {
