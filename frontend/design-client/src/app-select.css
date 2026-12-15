@@ -34,6 +34,7 @@
   box-sizing: border-box;
   padding: 4px;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   border: 1px solid var(--workspace-border, #d5d8df);
   border-radius: 8px;
@@ -54,7 +55,9 @@
   color: inherit;
   font: inherit;
   text-align: start;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
   cursor: pointer;
 }
 .app-select-menu > button.app-select-option:hover:not(:disabled),
@@ -77,5 +80,10 @@
 .nomi-fallback-adder > .app-select { flex: none; max-width: 100%; }
 .agent-settings-grid .app-select { width: 100%; }
 .agent-settings-grid .app-select > .app-select-trigger { width: 100%; }
-.nomi-privacy-row > .app-select { flex: none; width: auto; }
+.nomi-privacy-row > .app-select { flex: none; width: auto; max-width: 100%; margin-left: auto; }
 .nomi-privacy-row > .app-select > .app-select-trigger { min-height: 26px; padding: 2px 8px; font-size: 11px; }
+/* `.agent-settings .app-select { width: 100% }` lives in design-agent.css, which
+   loads after this sheet; match its specificity plus the privacy row so the
+   action select stays content-sized and the label column keeps its width (#3477, #3479). */
+.agent-settings .nomi-privacy-row > .app-select { flex: none; width: auto; }
+.agent-settings .nomi-privacy-row > .app-select > .app-select-trigger { width: auto; min-height: 26px; padding: 2px 8px; font-size: 11px; }
