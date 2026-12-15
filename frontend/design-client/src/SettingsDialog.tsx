@@ -23,6 +23,7 @@ import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { ColorInput } from './ColorInput'
+import { AppSelect } from './AppSelect'
 import './settings-dialog.css'
 
 export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
@@ -362,15 +363,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             <div className="settings-card">
               <div className="settings-select-row">
                 <label htmlFor={`${id}-memory-tier`}>{text.cacheMemory}</label>
-                <select id={`${id}-memory-tier`} value={memoryTier} aria-describedby={`${id}-memory-help`}
-                  onChange={event => { if (validRenderMemoryTier(event.target.value)) {
-                    const saved = pageMemoryPreference.set(event.target.value)
-                    setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
-                  } }}>
-                  <option value="conservative">{text.cacheConservative}</option>
-                  <option value="balanced">{text.cacheBalanced}</option>
-                  <option value="expanded">{text.cacheExpanded}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-memory-tier`}
+                  value={memoryTier}
+                  ariaLabel={text.cacheMemory}
+                  ariaDescribedBy={`${id}-memory-help`}
+                  triggerTestId="settings-memory-tier"
+                  menuTestId="settings-memory-tier-menu"
+                  minMenuWidth={236}
+                  options={[
+                    { value: 'conservative', label: text.cacheConservative },
+                    { value: 'balanced', label: text.cacheBalanced },
+                    { value: 'expanded', label: text.cacheExpanded },
+                  ]}
+                  onChange={next => {
+                    if (validRenderMemoryTier(next)) {
+                      const saved = pageMemoryPreference.set(next)
+                      setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
+                    }
+                  }}
+                />
               </div>
               {memoryPersistence === 'session-only' && <p role="status">{text.cacheTemporary}</p>}
               <details className="dialog-details">

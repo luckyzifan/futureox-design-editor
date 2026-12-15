@@ -10,6 +10,7 @@ import {
   type ExportPresetItem,
 } from './export-presets'
 import { useInterfacePreferences } from './interface-preference'
+import './export-presets-manager.css'
 
 const EMPTY_ITEM = (): ExportPresetItem => ({ scale: 1, suffix: '', format: 'png', mode: 'suffix' })
 
@@ -248,10 +249,13 @@ export function ExportPresetsManager({
                 </button>
               </div>
             </div>
-            <small style={{ color: 'var(--workspace-muted, #6b7280)' }}>
-              {preset.items
-                .map(item => `${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`)
-                .join(' · ')}
+            <small className="export-preset-description">
+              {preset.items.map((item, index) => (
+                <span key={index} className="export-preset-description-item" style={{ whiteSpace: 'nowrap' }}>
+                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`}
+                  {index < preset.items.length - 1 ? ' · ' : ''}
+                </span>
+              ))}
             </small>
           </div>
         ))}
