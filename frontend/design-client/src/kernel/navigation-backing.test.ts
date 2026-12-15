@@ -142,6 +142,23 @@ test('redundantActiveZoomComposite skips identical coarse GPU composites within 
   expect(redundantActiveZoomComposite(backing, zoomedInCovered, [{ gpuTile: 10, zoom: 3 }])).toBe(false)
 })
 
+test('only uncovered outward zoom asks the history atlas for coverage', () => {
+  const backing = {
+    presentationId: 'zoom', view: { x: 0, y: 0, zoom: 1 },
+    width: 640, height: 480, dpr: 2, interaction: false, ids: [7], preview: false,
+  }
+  const target = (zoom: number) => ({ ...backing, view: { x: 0, y: 0, zoom } })
+  const history = vi.fn(() => false)
+  const tiles = [{ gpuTile: 7, zoom: 2 }]
+  expect(canDeferActiveZoomComposite(backing, target(1.25), tiles, history)).toBe(true)
+  expect(canDeferActiveZoomComposite(backing, target(1.25), [{ gpuTile: 8, zoom: 4 }], history)).toBe(false)
+  expect(history).not.toHaveBeenCalled()
+  expect(canDeferActiveZoomComposite(backing, target(.8), tiles, history)).toBe(false)
+  expect(history).toHaveBeenCalledOnce()
+  history.mockReturnValue(true)
+  expect(canDeferActiveZoomComposite(backing, target(.8), tiles, history)).toBe(true)
+})
+
 test('canProjectCoalescedZoom projects covered zoom-in and warm outward reversal without bypassing cold zoom-out pin', () => {
   const backing = {
     presentationId: 'ack:1',

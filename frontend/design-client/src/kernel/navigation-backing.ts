@@ -139,7 +139,7 @@ export function canDeferActiveZoomComposite(
   backing: ResidentAcknowledgement | undefined,
   target: CameraWindow & { dpr: number },
   activeGpuTiles: readonly { gpuTile: number; zoom: number }[],
-  hasOutwardHistory: boolean,
+  hasOutwardHistory: boolean | (() => boolean),
 ) {
   if (!backing || backing.interaction || !activeGpuTiles.length ||
       backing.dpr !== target.dpr ||
@@ -156,13 +156,9 @@ export function canDeferActiveZoomComposite(
     const hasNewSharperTile = activeGpuTiles.some(tile =>
       !accepted.has(tile.gpuTile) && tile.zoom > backingDensity * (1 + 1e-6))
     if (hasNewSharperTile) return false
-    if (previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom)) {
-      return frameMargins(backing, target).length === 0 &&
-        activeGpuTiles.every(tile => accepted.has(tile.gpuTile) || tile.zoom <= backingDensity * (1 + 1e-6))
-    }
-    // Past 2× during active zoom-in without any new sharper focal tile: CSS
-    // reprojection already holds the best available backing/underlay.
-    return activeGpuTiles.every(tile => accepted.has(tile.gpuTile) || tile.zoom <= backingDensity * (1 + 1e-6))
+    // Past 2× the current projection still owns the best available pixels.
+    return !previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom) ||
+      frameMargins(backing, target).length === 0
   }
   // Reverse / zoom-out during active wheel input:
   // Only defer when either `backing` itself covers `target` without gaps, OR
@@ -172,7 +168,9 @@ export function canDeferActiveZoomComposite(
   if (holes.length === 0) {
     return activeGpuTiles.every(tile => accepted.has(tile.gpuTile))
   }
-  if (!hasOutwardHistory) return false
+  // History coverage can walk many saved regions. It is relevant only for
+  // zoom-out margins that the accepted frame cannot cover by itself.
+  if (!(typeof hasOutwardHistory === 'function' ? hasOutwardHistory() : hasOutwardHistory)) return false
   const minNearDensity = target.view.zoom * target.dpr * 0.5
   const hasNewNearTile = activeGpuTiles.some(tile => !accepted.has(tile.gpuTile) && tile.zoom >= minNearDensity - 1e-6)
   return !hasNewNearTile

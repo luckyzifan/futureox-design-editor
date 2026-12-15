@@ -139,7 +139,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     projection.history.bind(currentHistoryScope.current)
     if (!sameZoom && !canProjectCoalescedZoom(
       backing.actual, live, committed, p.width, p.height,
-      !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
+      live.zoom < backing.actual.view.zoom && !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
     )) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
@@ -218,7 +218,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (followed && projection && backing && allowed &&
         (coalescedSameZoomPan(followed, p.view) ||
           canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
-            !!p.overview && projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
+            followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
+            projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
       const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
       projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump)
     }
@@ -348,28 +349,24 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const activeCompositeItems = !moved ? items.filter(item => item.active) : []
     const activePlainItems = activeCompositeItems.length > 0 &&
       activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend)
-    const hasOutwardHistory = !!camera && !!p.overview &&
-      !!cameraProjection.current?.history.canProject(camera.actual, { view: p.view, width: p.width, height: p.height }, p.overview)
     const exceedsSafeCssScale = !moved && !!camera && !camera.actual.interaction &&
       p.view.zoom > camera.actual.view.zoom * 16
-    const deferZoomComposite = !moved && !exceedsSafeCssScale && p.zoomInputActive && projected?.active && projected.allowed &&
+    const canReuseZoomBacking = !moved && !exceedsSafeCssScale && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.client === p.client &&
       camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
       camera.source.epoch === p.presentation?.epoch &&
       Boolean(camera.actual.gpuOverlay) === Boolean(overlay) &&
       camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
-      activePlainItems &&
-      (redundantActiveZoomComposite(
-        camera.actual,
-        { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
-        activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
-      ) || canDeferActiveZoomComposite(
-        camera.actual,
-        { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
-        activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
-        hasOutwardHistory,
-      ))
+      activePlainItems
+    let deferZoomComposite = false
+    if (canReuseZoomBacking && camera) {
+      const target = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
+      const tiles = activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom }))
+      deferZoomComposite = redundantActiveZoomComposite(camera.actual, target, tiles) ||
+        canDeferActiveZoomComposite(camera.actual, target, tiles, () =>
+          !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview))
+    }
     const narrowCandidate: ResidentAcknowledgement = {
       view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],
     }
