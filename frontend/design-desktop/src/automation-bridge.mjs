@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomationMethod, validAutomationGrants } from './workspace-automation.mjs'
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
 import { desktopText } from './native-locale.mjs'
+import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
 
 export const AUTOMATION_PROTOCOL_VERSION = 1
 export const MAX_AUTOMATION_FRAME_BYTES = 32 * 1024 * 1024
@@ -75,8 +76,9 @@ function validateEditor(value) {
 
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
 export class LocalAutomationBridge {
-  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }) }) {
+  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }), probeUnixSockets = probeUnixDomainSocket }) {
     this.dispatch = dispatch
+    this.probeUnixSockets = probeUnixSockets
     this.workspaceHost = workspaceHost
     this.onChange = onChange
     this.onAudit = onAudit
@@ -128,9 +130,21 @@ export class LocalAutomationBridge {
     if (!validAutomationGrants(grants) || (Object.keys(grants).length && !this.workspaceHost)) throw fail('INVALID_SCOPE', 'Workspace/settings automation is unavailable')
     if (!['read', 'write'].includes(scope)) throw fail('INVALID_SCOPE', 'Choose read or write access')
     if (!expectedEditor || expectedEditor !== this.editor) throw fail('NO_EDITOR', 'Select a live editor first')
-    await this.close()
-    if (expectedEditor !== this.editor) throw fail('STALE_SESSION', 'The editor changed while enabling automation')
+    // Revoke the previous scope synchronously. A failed or slow host probe
+    // must not leave write access live, or outlast an explicit close.
+    const closing = this.close()
     const generation = this.generation
+    const ensureCurrent = () => {
+      if (generation !== this.generation || expectedEditor !== this.editor)
+        throw fail('STALE_SESSION', 'The editor changed while enabling automation')
+    }
+    await closing
+    ensureCurrent()
+    if (process.platform !== 'win32') {
+      const sockets = await this.probeUnixSockets()
+      ensureCurrent()
+      if (!sockets.available) throw fail('UNIX_SOCKET_UNAVAILABLE', 'Local automation is unavailable because this environment blocks Unix domain sockets (AF_UNIX)')
+    }
     const sessionId = randomUUID(), token = randomBytes(32).toString('hex')
     let directory
     let endpoint
