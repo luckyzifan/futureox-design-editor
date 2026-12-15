@@ -17,7 +17,6 @@ use super::{Curve, Point, Segment, Track, ARC_ERROR, LIMIT, WORK_LIMIT};
 use crate::{path::Command, stroke::WidthPoint};
 
 const FIT_ERROR: f64 = ARC_ERROR;
-const T_ORDER: usize = 7;
 
 #[derive(Clone, Copy, Debug)]
 struct Iv {
@@ -227,6 +226,8 @@ fn poly_range_depth(c: &[f64], a: f64, b: f64, depth: u32) -> Iv {
             power *= scale;
         }
         Iv::new(-magnitude, magnitude)
+    } else if c.len() == 2 {
+        Iv::pt(c[1])
     } else {
         poly_range_depth(&poly_deriv(c), a, b, depth + 1)
     };
@@ -252,39 +253,34 @@ fn poly_range_depth(c: &[f64], a: f64, b: f64, depth: u32) -> Iv {
     bound
 }
 
-fn deriv_ranges(poly: &[f64], t0: f64, t1: f64, order: usize) -> Vec<Iv> {
-    let mut current = poly.to_vec();
-    let mut out = Vec::with_capacity(order);
-    for _ in 0..order {
-        out.push(poly_range(&current, t0, t1));
-        current = poly_deriv(&current);
-        if current.is_empty() {
-            current = vec![0.];
+// Only quadratic velocities and cubic source coordinates enter here.
+// Derivatives above the polynomial degree are identically zero.
+fn deriv_ranges<const D: usize>(poly: &[f64; D], t0: f64, t1: f64) -> [Iv; 5] {
+    let mut current = *poly;
+    let mut out = [Iv::zero(); 5];
+    for (k, dst) in out.iter_mut().take(D).enumerate() {
+        *dst = poly_range(&current[..D - k], t0, t1);
+        for i in 1..D - k {
+            current[i - 1] = current[i] * i as f64;
         }
     }
     out
 }
 
-fn mul_derivs(a: &[Iv], b: &[Iv]) -> Vec<Iv> {
-    let n = a.len().min(b.len());
-    (0..n)
-        .map(|k| {
-            let mut sum = Iv::zero();
-            for i in 0..=k {
-                sum = sum.add(a[i].mul(b[k - i]).scale(binom(k, i)));
-            }
-            sum
-        })
-        .collect()
+fn mul_derivs<const N: usize>(a: &[Iv], b: &[Iv]) -> [Iv; N] {
+    std::array::from_fn(|k| {
+        let mut sum = Iv::zero();
+        for i in 0..=k {
+            sum = sum.add(a[i].mul(b[k - i]).scale(binom(k, i)));
+        }
+        sum
+    })
 }
-fn div_derivs(a: &[Iv], b: &[Iv]) -> Vec<Iv> {
-    let n = a.len().min(b.len());
-    let mut result = vec![Iv::zero(); n];
-    if n == 0 {
-        return result;
-    }
+
+fn div_derivs<const N: usize>(a: &[Iv], b: &[Iv]) -> [Iv; N] {
+    let mut result = [Iv::zero(); N];
     result[0] = a[0].div(b[0]);
-    for k in 1..n {
+    for k in 1..N {
         let mut middle = Iv::zero();
         for i in 0..k {
             middle = middle.add(result[i].mul(b[k - i]).scale(binom(k, i)));
@@ -293,14 +289,11 @@ fn div_derivs(a: &[Iv], b: &[Iv]) -> Vec<Iv> {
     }
     result
 }
-fn sqrt_derivs(q: &[Iv]) -> Vec<Iv> {
-    let n = q.len();
-    let mut s = vec![Iv::zero(); n];
-    if n == 0 {
-        return s;
-    }
+
+fn sqrt_derivs(q: &[Iv; 4]) -> [Iv; 4] {
+    let mut s = [Iv::zero(); 4];
     s[0] = q[0].sqrt();
-    for k in 1..n {
+    for k in 1..s.len() {
         let mut middle = Iv::zero();
         for i in 1..k {
             middle = middle.add(s[i].mul(s[k - i]).scale(binom(k, i)));
@@ -308,12 +301,6 @@ fn sqrt_derivs(q: &[Iv]) -> Vec<Iv> {
         s[k] = q[k].sub(middle).div(s[0].scale(2.));
     }
     s
-}
-fn shift(d: &[Iv]) -> Vec<Iv> {
-    if d.len() <= 1 {
-        return vec![Iv::zero()];
-    }
-    d[1..].to_vec()
 }
 
 #[derive(Clone, Copy)]
@@ -331,41 +318,34 @@ fn guide_jet(points: [Point; 4], t0: f64, t1: f64) -> GuideJet {
     let c = points[3] - points[2];
     let dx = [3. * a.x, 6. * (b.x - a.x), 3. * (a.x - 2. * b.x + c.x)];
     let dy = [3. * a.y, 6. * (b.y - a.y), 3. * (a.y - 2. * b.y + c.y)];
-    let dx_d = deriv_ranges(&dx, t0, t1, T_ORDER);
-    let dy_d = deriv_ranges(&dy, t0, t1, T_ORDER);
-    let speed_sq = mul_derivs(&dx_d, &dx_d)
-        .iter()
-        .zip(mul_derivs(&dy_d, &dy_d))
-        .map(|(x, y)| (*x).add(y))
-        .collect::<Vec<_>>();
+    // The fourth-order fit consumes curvature through its third derivative.
+    // Each conversion from t to arc length consumes one derivative. Higher
+    // orders never contribute to a lower one in these triangular recurrences.
+    let dx_d = deriv_ranges(&dx, t0, t1);
+    let dy_d = deriv_ranges(&dy, t0, t1);
+    let x_sq = mul_derivs::<4>(&dx_d, &dx_d);
+    let y_sq = mul_derivs::<4>(&dy_d, &dy_d);
+    let speed_sq = std::array::from_fn(|i| x_sq[i].add(y_sq[i]));
     let sigma = sqrt_derivs(&speed_sq);
     let gx = dx_d[0];
     let gy = dy_d[0];
     let tangent = Iv2::new(gx.div(sigma[0]), gy.div(sigma[0]));
     let normal = Iv2::new(tangent.y.neg(), tangent.x);
-    // G'' is the t-derivative of G'. cross(G', G'') and G'·G'' use order-0.. boxes.
-    let gxx = shift(&dx_d);
-    let gyy = shift(&dy_d);
-    let cross = {
-        let left = mul_derivs(&dx_d, &gyy);
-        let right = mul_derivs(&dy_d, &gxx);
-        left.iter()
-            .zip(right)
-            .map(|(a, b)| a.sub(b))
-            .collect::<Vec<_>>()
-    };
-    let sigma3 = mul_derivs(&speed_sq, &sigma);
-    let kappa_t = div_derivs(&cross, &sigma3);
-    let kappa_s_t = div_derivs(&shift(&kappa_t), &sigma);
-    let kappa_ss_t = div_derivs(&shift(&kappa_s_t), &sigma);
-    let kappa_sss_t = div_derivs(&shift(&kappa_ss_t), &sigma);
+    let left = mul_derivs::<4>(&dx_d, &dy_d[1..]);
+    let right = mul_derivs::<4>(&dy_d, &dx_d[1..]);
+    let cross: [Iv; 4] = std::array::from_fn(|i| left[i].sub(right[i]));
+    let sigma3 = mul_derivs::<4>(&speed_sq, &sigma);
+    let kappa_t = div_derivs::<4>(&cross, &sigma3);
+    let kappa_s_t = div_derivs::<3>(&kappa_t[1..], &sigma);
+    let kappa_ss_t = div_derivs::<2>(&kappa_s_t[1..], &sigma);
+    let kappa_sss_t = div_derivs::<1>(&kappa_ss_t[1..], &sigma);
     GuideJet {
         tangent,
         normal,
-        kappa: kappa_t.first().copied().unwrap_or_else(Iv::unbounded),
-        kappa_s: kappa_s_t.first().copied().unwrap_or_else(Iv::unbounded),
-        kappa_ss: kappa_ss_t.first().copied().unwrap_or_else(Iv::unbounded),
-        kappa_sss: kappa_sss_t.first().copied().unwrap_or_else(Iv::unbounded),
+        kappa: kappa_t[0],
+        kappa_s: kappa_s_t[0],
+        kappa_ss: kappa_ss_t[0],
+        kappa_sss: kappa_sss_t[0],
     }
 }
 
@@ -1087,7 +1067,7 @@ impl Mapper {
             sx[3].scale(cs),
             sx[4].scale(cs),
         ];
-        let prod = mul_derivs(&m_jet, &hx);
+        let prod = mul_derivs::<5>(&m_jet, &hx);
         std::array::from_fn(|k| c_jet[k].add(prod[k]))
     }
 
@@ -1240,8 +1220,8 @@ impl Src {
                 let sub = sub_bezier(p, u0, u1);
                 let xs = bernstein_to_power([sub[0].x, sub[1].x, sub[2].x, sub[3].x]);
                 let ys = bernstein_to_power([sub[0].y, sub[1].y, sub[2].y, sub[3].y]);
-                let x_ranges = deriv_ranges(&xs, 0., 1., 5);
-                let y_ranges = deriv_ranges(&ys, 0., 1., 5);
+                let x_ranges = deriv_ranges(&xs, 0., 1.);
+                let y_ranges = deriv_ranges(&ys, 0., 1.);
                 // Subcurve parameter v in [0,1] corresponds to u in [u0,u1], v=(u-u0)/du.
                 // Derivatives above were taken wrt v. Convert to u by the chain du factor.
                 let du = (u1 - u0).max(1e-15);
