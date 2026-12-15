@@ -20,6 +20,11 @@ pub struct Images {
     cache: HashMap<Arc<str>, CachedImage>,
     pixels: usize,
     settings: Option<crate::color::ColorSettings>,
+    /// The document explicitly declares encoded-sRGB compositing without a
+    /// managed working space (Sketch colorSpace 1). High-precision bitmaps keep
+    /// their source bytes and their decoded samples; only the unmanaged sampler
+    /// quantizes at the established display byte boundary.
+    encoded_srgb: bool,
     mips: bool,
     pub(crate) sketch_png_footprint: bool,
 }
@@ -122,6 +127,19 @@ impl Images {
             self.settings = settings;
         }
     }
+    /// Admit high-precision source bitmaps whose document explicitly declares
+    /// encoded-sRGB compositing. Decoding keeps the source bytes, authored
+    /// dimensions and encoded sample precision; the unmanaged display sampler
+    /// keeps its established byte-exact boundary.
+    pub fn set_encoded_srgb(&mut self, encoded: bool) {
+        if self.encoded_srgb != encoded {
+            self.clear();
+            self.encoded_srgb = encoded;
+        }
+    }
+    pub(crate) fn encoded_srgb(&self) -> bool {
+        self.encoded_srgb
+    }
     /// Enable or disable mip-chain materialization. The chain is derived data
     /// from the same decode, so toggling keeps cached surfaces valid.
     pub fn set_mip_enabled(&mut self, mips: bool) {
@@ -207,12 +225,13 @@ impl Images {
         };
         if !self.cache.contains_key(data) {
             let settings = self.settings;
+            let encoded_srgb = self.encoded_srgb;
             let decode_owned = |resident| {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(asset) = &asset {
-                    return decode_bytes(asset.png()?, settings, resident);
+                    return decode_bytes(asset.png()?, settings, encoded_srgb, resident);
                 }
-                decode(data, settings, resident)
+                decode(data, settings, encoded_srgb, resident)
             };
             let decoded = decode_owned(self.pixels);
             let (surface, count) = match decoded {
@@ -274,6 +293,7 @@ impl Images {
 fn decode(
     data: &str,
     settings: Option<crate::color::ColorSettings>,
+    encoded_srgb: bool,
     resident: usize,
 ) -> Result<(Surface, usize), String> {
     if data.len() > crate::scene::embedded_image_uri_limit(data) {
@@ -285,11 +305,12 @@ fn decode(
         .decode(b64)
         .map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
-    decode_bytes(bytes, settings, resident)
+    decode_bytes(bytes, settings, encoded_srgb, resident)
 }
 fn decode_bytes(
     bytes: Vec<u8>,
     settings: Option<crate::color::ColorSettings>,
+    encoded_srgb: bool,
     resident: usize,
 ) -> Result<(Surface, usize), String> {
     let container = crate::raster_import::inspect_container(&bytes)?;
@@ -360,6 +381,13 @@ fn decode_bytes(
         return Ok((surface, size));
     }
     let space = crate::image_color::png_space(&bytes)?;
+    // Only the explicit encoded-sRGB exception may reach the unmanaged gate
+    // below: an integer 16-bit SDR PNG (`scene::validate_embedded_image_bytes`
+    // enforces the same format and precision boundary).
+    let encoded_srgb_png = encoded_srgb
+        && crate::raster_import::detected_kind(&bytes)
+            == Some(crate::raster_import::RasterKind::Png)
+        && matches!(space, None | Some(crate::color::ColorSpace::Srgb));
     if space.is_none()
         && let Some(image) = crate::image_color::decode_cmyk_icc_jpeg(
             &bytes,
@@ -402,9 +430,10 @@ fn decode_bytes(
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let (width, height) = decoder.dimensions();
     admit_image_pixels(width, height, settings, resident)?;
+    let color_type = decoder.color_type();
     if settings.is_none()
         && matches!(
-            decoder.color_type(),
+            color_type,
             image::ColorType::L16
                 | image::ColorType::La16
                 | image::ColorType::Rgb16
@@ -412,6 +441,14 @@ fn decode_bytes(
                 | image::ColorType::Rgb32F
                 | image::ColorType::Rgba32F
         )
+        && !(encoded_srgb_png
+            && matches!(
+                color_type,
+                image::ColorType::L16
+                    | image::ColorType::La16
+                    | image::ColorType::Rgb16
+                    | image::ColorType::Rgba16
+            ))
     {
         return Err(
             "High-precision bitmap requires a color-managed document; source bytes retained".into(),
@@ -470,10 +507,18 @@ fn decode_bytes(
         return Ok((surface, size));
     }
     let mut image = decoded.into_rgba32f();
+    // An explicitly encoded-sRGB document keeps working-space samples in that
+    // same encoded space. Untagged and sRGB-tagged sources can therefore retain
+    // their full source precision; only the unmanaged surface sampler quantizes
+    // at its established byte boundary.
+    let keep_encoded_precision = encoded_srgb
+        && settings.is_none()
+        && profile.is_none()
+        && matches!(space, None | Some(crate::color::ColorSpace::Srgb));
     let sdr_storage = if let Some(settings) = settings {
         crate::image_color::to_working(&mut image, settings, space, profile.as_deref())?;
         None
-    } else if space.is_some() || profile.is_some() {
+    } else if (space.is_some() || profile.is_some()) && !keep_encoded_precision {
         crate::image_color::to_sdr_working(&mut image, space, profile.as_deref())?;
         Some(crate::image_color::SdrStorage::shared())
     } else {
@@ -491,7 +536,7 @@ fn decode_bytes(
             storage.pixel(p.0)
         } else {
             let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-            if settings.is_none() {
+            if settings.is_none() && !encoded_srgb {
                 pixel.rgba8_quantized()
             } else {
                 pixel
@@ -3798,19 +3843,76 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(buffer)
         );
         assert!(
-            decode(&uri, None, 0)
+            decode(&uri, None, false, 0)
                 .err()
                 .expect("SDR cannot silently discard source precision")
                 .contains("color-managed")
         );
         let (surface, count) =
-            decode(&uri, Some(crate::color::ColorSettings::default()), 0).unwrap();
+            decode(&uri, Some(crate::color::ColorSettings::default()), false, 0).unwrap();
         assert_eq!((surface.rect.w, surface.rect.h, count), (2, 1, 2));
         assert!(
             surface.pixels[1].0[0] > surface.pixels[0].0[0],
             "adjacent 16-bit samples must not collapse to RGBA8"
         );
         assert_eq!(surface.pixels[0].0[3], 1.);
+        // An explicitly encoded-sRGB document retains its 16-bit source and
+        // resolves it at the established unmanaged RGBA8 display boundary.
+        let (surface, count) = decode(&uri, None, true, 0).unwrap();
+        assert_eq!((surface.rect.w, surface.rect.h, count), (2, 1, 2));
+        assert_eq!(surface.pixels[0].0[3], 1.);
+        assert_ne!(
+            surface.pixels[0].0[0], surface.pixels[1].0[0],
+            "encoded-sRGB admission must keep adjacent 16-bit samples distinct"
+        );
+    }
+
+    #[test]
+    fn encoded_srgb_decode_keeps_high_precision_non_png_sources_rejected() {
+        let pixels16 = [32768u16, 16384, 8192, 65535, 32769, 16384, 8192, 65535];
+        let tiff16 =
+            image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(2, 1, pixels16.to_vec()).unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba16(tiff16)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Tiff,
+            )
+            .unwrap();
+        let uri = format!(
+            "data:image/tiff;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        assert!(
+            decode(&uri, None, true, 0)
+                .err()
+                .expect("the encoded-sRGB exception is limited to PNG")
+                .contains("color-managed")
+        );
+
+        let tiff32f = image::ImageBuffer::<image::Rgba<f32>, _>::from_raw(
+            2,
+            1,
+            vec![2.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba32F(tiff32f)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Tiff,
+            )
+            .unwrap();
+        let uri = format!(
+            "data:image/tiff;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        assert!(
+            decode(&uri, None, true, 0)
+                .err()
+                .expect("float samples still require color management")
+                .contains("color-managed")
+        );
     }
 
     #[test]

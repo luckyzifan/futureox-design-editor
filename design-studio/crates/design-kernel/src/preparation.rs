@@ -630,7 +630,7 @@ impl Preparation {
                 if let Some(document) = document {
                     engine.load_source_document(document)?;
                 } else {
-                    *engine = engine.cold_source_shell(access.settings())?;
+                    *engine = engine.cold_source_shell(access.settings(), access.encoded_srgb())?;
                 }
                 engine.invalidate_frame_scene_request();
                 engine.frame_scene.limit_retention(None);
@@ -869,6 +869,14 @@ impl Preparation {
         let mut metadata = json!({"value":value,"encoding":encoding,"documentFork":fork});
         if let Some(settings) = settings {
             metadata["settings"] = json!(settings);
+        }
+        if source_load
+            || matches!(
+                method,
+                "initialize" | "load_document" | "apply_document_patch_with_damage"
+            )
+        {
+            metadata["encodedSrgb"] = json!(engine.encoded_srgb_declaration());
         }
         if method.starts_with("compile_gpu") {
             metadata["compileStats"] = engine.gpu_compile_cache_stats();
@@ -1222,6 +1230,7 @@ mod tests {
             .unwrap();
         let settings = reply.metadata["settings"].as_str().unwrap().to_string();
         assert_eq!(settings, "null");
+        assert_eq!(reply.metadata["encodedSrgb"], true);
         let rejected = serde_json::from_str::<crate::color::ColorSettings>(&settings)
             .unwrap_err()
             .to_string();

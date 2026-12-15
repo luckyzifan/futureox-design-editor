@@ -10,6 +10,7 @@ vi.mock('../generated/design-kernel/design_kernel',()=>({default:async()=>{},con
   set_image_mips(value:boolean){this.mips=value}
   bind_frame_scene_scope(_scope:string){}
   color_settings(){return 'null'}
+  encoded_srgb_declaration(){try{return JSON.parse(this.doc)?.designSystem?.sketchContainers?.sketchDocumentColorSpace===1}catch{return false}}
   load_document(value:string){counts.loads++;if(value==='invalid')throw Error('Invalid document');this.doc=value}
   apply_document_patch_with_damage(){this.doc='patched';return '{}'}
   fork_static_render_engine(){counts.forks++;const next=new (this.constructor as any)();next.doc=this.doc;next.mips=this.mips;return next}
@@ -50,6 +51,16 @@ test('different resource policy and a failed source load cannot certify a fork',
   await expect(client.request('canvas','load_document',['invalid'])).rejects.toThrow('Invalid document')
   expect((await client.request('interaction','load_document',[doc])).documentFork).toBe(false)
   expect(counts.forks).toBe(0)
+})
+
+test('loading a document reports its encoded-sRGB image-admission declaration',async()=>{
+  const client=await setup(),plain=JSON.stringify(blank())
+  const sketch=JSON.stringify({...blank(),schemaVersion:4,
+    designSystem:{sketchContainers:{sketchDocumentColorSpace:1}}})
+  const first=await client.request('canvas','load_document',[sketch])
+  expect(first.settings).toBe('null');expect(first.encodedSrgb).toBe(true)
+  const second=await client.request('canvas','load_document',[plain])
+  expect(second.settings).toBe('null');expect(second.encodedSrgb).toBe(false)
 })
 
 test('a successful canvas patch renews exact-source fork without another font/load', async () => {

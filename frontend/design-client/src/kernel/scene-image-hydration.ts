@@ -47,7 +47,7 @@ export function imageLoaderResidencyOwner(loader: unknown): ImageResidencyOwner 
   return typeof loader === 'function' ? loaderResidency.get(loader)?.() : undefined
 }
 
-const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared/i
+const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared|High-precision bitmap requires a color-managed document/i
 function isPngRowFallbackError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
   return message !== 'PREVIEW_CANCELLED' && PNG_ROW_FALLBACK_RE.test(message)

@@ -3362,6 +3362,9 @@ mod wasm {
         pub fn color_settings(&self) -> String {
             serde_json::to_string(&self.inner.color_settings()).expect("validated color settings")
         }
+        pub fn encoded_srgb_declaration(&self) -> bool {
+            self.inner.encoded_srgb_declaration()
+        }
         pub fn glyph_cache_stats(&self) -> String {
             self.inner.fonts.glyph_cache_stats().to_string()
         }

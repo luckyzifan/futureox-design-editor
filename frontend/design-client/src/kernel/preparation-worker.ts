@@ -135,13 +135,15 @@ self.onmessage = event => {
         if (method === 'load_document') snapshots.loaded(lane, args[0] as string)
         const settings = method === 'initialize' || method === 'load_document' || method === 'apply_document_patch_with_damage'
           ? kernel.color_settings() : undefined
+        const encodedSrgb = method === 'initialize' || method === 'load_document' || method === 'apply_document_patch_with_damage'
+          ? kernel.encoded_srgb_declaration() : undefined
         const transfer = value instanceof Uint8Array || value instanceof Float32Array ? [value.buffer] : []
         const compileStats=import.meta.env.DEV&&method==='compile_gpu_packet'
           ?JSON.parse(kernel.gpu_compile_cache_stats()):undefined
         const stateReceipt = mutation ? (method === 'load_document' || previousReceipt
           ? states.mint(lane, previousReceipt, method === 'load_document') : null) : undefined
         if(stateReceipt)kernel.bind_frame_scene_scope(JSON.stringify(stateReceipt))
-        port.postMessage({ id, value, settings, documentFork, compileStats, ...(mutation ? { stateReceipt } : {}) }, transfer)
+        port.postMessage({ id, value, settings, encodedSrgb, documentFork, compileStats, ...(mutation ? { stateReceipt } : {}) }, transfer)
       } catch (error) { port.postMessage({ id, error: error instanceof Error ? error.message : String(error) }) }
     })
   }
