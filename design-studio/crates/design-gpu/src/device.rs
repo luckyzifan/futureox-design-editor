@@ -1783,8 +1783,8 @@ impl NativeGpu {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let bytes = floats(words);
-            self.queue.write_buffer(&buffer, 0, &bytes);
+            let bytes = upload_float_bytes(words);
+            self.queue.write_buffer(&buffer, 0, bytes.as_ref());
             let mut mirror = vec![0_u32; words.len()];
             futureox_design_kernel::native_accel::copy_f32_bits_to_u32(words, &mut mirror);
             *resident = Some(ResidentWords {
@@ -1796,8 +1796,8 @@ impl NativeGpu {
         }
         let entry = resident.as_mut().unwrap();
         if full_buffer_upload() {
-            let bytes = floats(words);
-            self.queue.write_buffer(&entry.buffer, 0, &bytes);
+            let bytes = upload_float_bytes(words);
+            self.queue.write_buffer(&entry.buffer, 0, bytes.as_ref());
             entry.words.resize(words.len(), 0);
             futureox_design_kernel::native_accel::copy_f32_bits_to_u32(words, &mut entry.words);
             return (entry.buffer.clone(), entry.capacity, logical);
@@ -1808,9 +1808,9 @@ impl NativeGpu {
         }
         let mut uploaded = 0usize;
         for (first, end) in spans {
-            let bytes = floats(&words[first..end]);
+            let bytes = upload_float_bytes(&words[first..end]);
             self.queue
-                .write_buffer(&entry.buffer, (first * 4) as u64, &bytes);
+                .write_buffer(&entry.buffer, (first * 4) as u64, bytes.as_ref());
             if entry.words.len() < end {
                 entry.words.resize(end, 0);
             }
@@ -2171,6 +2171,25 @@ pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
     out
 }
 
+/// Bytes for a synchronous float upload. Little-endian hosts borrow the exact
+/// IEEE-754 bytes already held by `data`; big-endian hosts keep the explicit
+/// `to_le_bytes` conversion. The queue copies upload bytes during the call, so
+/// callers must not reuse `data` until that write returns.
+#[inline]
+fn upload_float_bytes(data: &[f32]) -> Cow<'_, [u8]> {
+    upload_float_bytes_for(data, cfg!(target_endian = "little"))
+}
+
+#[inline]
+fn upload_float_bytes_for(data: &[f32], little_endian: bool) -> Cow<'_, [u8]> {
+    if little_endian {
+        if let Some(bytes) = futureox_design_kernel::native_accel::f32_le_bytes(data) {
+            return Cow::Borrowed(bytes);
+        }
+    }
+    Cow::Owned(floats(data))
+}
+
 /// Bytes that must be copied so the device image of `gpu` matches `next` on
 /// `0..next.len()`. A matching prefix or suffix stays where it is. Lengths are
 /// multiples of 4; the returned range is too. `None` means every index the
@@ -2225,8 +2244,8 @@ fn upload_f32(
         return 0;
     }
     if full_buffer_upload() {
-        let bytes = floats(next);
-        queue.write_buffer(buffer, 0, &bytes);
+        let bytes = upload_float_bytes(next);
+        queue.write_buffer(buffer, 0, bytes.as_ref());
         mirror.resize(next.len(), 0);
         futureox_design_kernel::native_accel::copy_f32_bits_to_u32(next, mirror);
         return bytes.len();
@@ -2235,8 +2254,8 @@ fn upload_f32(
     else {
         return 0;
     };
-    let bytes = floats(&next[first..end]);
-    queue.write_buffer(buffer, (first * 4) as u64, &bytes);
+    let bytes = upload_float_bytes(&next[first..end]);
+    queue.write_buffer(buffer, (first * 4) as u64, bytes.as_ref());
     if mirror.len() < end {
         mirror.resize(end, 0);
     }
@@ -2702,7 +2721,7 @@ impl<'a> Frame<'a> {
         if values.len() != rect.pixels() * 4 || values.iter().any(|v| !v.is_finite()) {
             return Err("Invalid material parameter upload".into());
         }
-        let bytes = floats(values);
+        let bytes = upload_float_bytes(values);
         let out = self.acquire_impl(rect, false, true)?;
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -2711,7 +2730,7 @@ impl<'a> Frame<'a> {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &bytes,
+            bytes.as_ref(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(rect.w * 16),
@@ -2737,6 +2756,7 @@ impl<'a> Frame<'a> {
             return Err("Invalid reusable image coordinate field".into());
         }
         self.submit();
+        let bytes = upload_float_bytes(values);
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.textures[target.id].texture,
@@ -2744,7 +2764,7 @@ impl<'a> Frame<'a> {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &floats(values),
+            bytes.as_ref(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(rect.w * 16),
@@ -2783,6 +2803,7 @@ impl<'a> Frame<'a> {
             self.replay_parameters = Some(storage.id);
             storage.id
         };
+        let bytes = upload_float_bytes(values);
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.textures[id].texture,
@@ -2790,7 +2811,7 @@ impl<'a> Frame<'a> {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &floats(values),
+            bytes.as_ref(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(rect.w * 16),
@@ -4325,6 +4346,50 @@ mod tests {
         }
         // Unset names are the normal case: the switches are off.
         assert!(!env_switch("FUTUREOX_NO_SUCH_DIAGNOSTIC_SWITCH"));
+    }
+
+    #[test]
+    fn upload_float_bytes_borrows_little_endian_and_keeps_explicit_fallback_bytes() {
+        let values = [
+            0.0_f32,
+            -0.0,
+            f32::from_bits(0x0000_0001), // smallest positive subnormal
+            f32::from_bits(0x7fc0_0001), // NaN payload
+            1.5,
+        ];
+        let mut expected = Vec::new();
+        extend_floats(&mut expected, &values);
+        let reference: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(expected, reference);
+        assert_eq!(floats(&values), reference);
+
+        let default = upload_float_bytes(&values);
+        #[cfg(target_endian = "little")]
+        match &default {
+            Cow::Borrowed(bytes) => {
+                assert_eq!(bytes.as_ptr(), values.as_ptr().cast::<u8>());
+                assert_eq!(*bytes, expected.as_slice());
+            }
+            Cow::Owned(_) => panic!("little-endian upload must borrow"),
+        }
+        #[cfg(not(target_endian = "little"))]
+        assert!(matches!(&default, Cow::Owned(_)));
+        assert_eq!(&*default, expected.as_slice());
+
+        // Force the explicit big-endian conversion path on a little-endian host.
+        let converted = upload_float_bytes_for(&values, false);
+        assert!(matches!(&converted, Cow::Owned(_)));
+        assert_eq!(&*converted, expected.as_slice());
+        assert_ne!(converted.as_ptr(), values.as_ptr().cast::<u8>());
+
+        // Edge lengths use the same exact bytes, including empty and odd counts.
+        for len in [0usize, 1, 2, 3, 5] {
+            let data: Vec<f32> = values.iter().copied().cycle().take(len).collect();
+            let bytes = upload_float_bytes(&data);
+            let mut expected = Vec::new();
+            extend_floats(&mut expected, &data);
+            assert_eq!(&*bytes, expected.as_slice());
+        }
     }
 
     /// Compare the two readers using a real, explicitly initialized texture.

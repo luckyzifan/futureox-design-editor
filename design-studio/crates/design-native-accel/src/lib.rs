@@ -26,7 +26,8 @@ pub use gpu_frame_slots::LinuxDmaBufSlot;
 pub use gpu_frame_slots::WinDxgiSharedSlot;
 pub use gpu_buffer_simd::{
     append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
-    scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice, unorm8_to_f32_vec,
+    f32_le_bytes, scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice,
+    unorm8_to_f32_vec,
 };
 pub use pixel_simd::{
     color_matrix_3x3_f32x4, color_matrix_pixels_3x3, composite_over_normal_f32x4,

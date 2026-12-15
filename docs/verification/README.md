@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-15 原生 GPU 浮点上传借用字节视图](GPU_FLOAT_UPLOAD_BORROW_20261215.zh-CN.md)（小端跳过临时 `Vec<u8>` 分配与复制、大端保留显式转换；Rust 单测范围，未测真实 GPU / 帧时）
 - [2026-12-15 WebGPU 上传视图复用](WEBGPU_UPLOAD_VIEW_20261215.zh-CN.md)（非托管上传跳过整图复制、共享缓冲保留快照；JS 单测范围，未测实窗帧时）
 - [2026-12-12 文件内设计助手验收跟踪（#2566–#2599）](AI_ASSISTANT_ACCEPTANCE_20261212.zh-CN.md)（自动化覆盖、本机扩图/矢量化边界与未运行的实窗范围）
 - [2026-12-12 Figma Desktop 渲染、文件往返与 Agent 对照](FIGMA_DESKTOP_PARITY_20261212.zh-CN.md)
