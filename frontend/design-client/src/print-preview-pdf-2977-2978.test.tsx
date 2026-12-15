@@ -50,6 +50,7 @@ function button(label: string): HTMLButtonElement {
 function stubDesktop(
   printDocument: (request: DesktopPrintRequest) => Promise<unknown>,
   cancelPrintDocument: (requestId: string) => Promise<unknown> = async () => ({ status: 'ok' }),
+  setProgressBar: (value: number) => Promise<unknown> = async () => ({ status: 'ok' }),
 ) {
   Object.defineProperty(window, 'coreDesktop', {
     configurable: true,
@@ -57,7 +58,7 @@ function stubDesktop(
       version: 1,
       printDocument,
       cancelPrintDocument,
-      setProgressBar: async () => ({ status: 'ok' }),
+      setProgressBar,
     },
   })
 }
@@ -179,4 +180,59 @@ test('#2978 the close button and Escape still dismiss the dialog during PDF gene
   await act(async () => { close.click() })
   expect(onClose).toHaveBeenCalledTimes(1)
   expect(cancelPrintDocument).toHaveBeenCalledWith(printDocument.mock.calls[0][0].requestId)
+})
+
+test('#2978 cancelling releases native progress immediately and late completion cannot clear a subsequent print job progress', async () => {
+  const editor = makeEditor()
+  const progressCalls: number[] = []
+  const setProgressBar = vi.fn(async (value: number) => {
+    progressCalls.push(value)
+    return { status: 'ok' }
+  })
+  const resolvers: Array<(value: { status: 'ok' | 'cancelled' }) => void> = []
+  const printDocument = vi.fn((_request: DesktopPrintRequest) => new Promise<{ status: 'ok' | 'cancelled' }>(resolve => {
+    resolvers.push(resolve)
+  }))
+  const cancelPrintDocument = vi.fn(async (_requestId: string) => ({ status: 'ok' as const }))
+  stubDesktop(printDocument, cancelPrintDocument, setProgressBar)
+  const renderSheet = vi.fn(async (plan: ReturnType<typeof collectPrintableSheets>[number]) => sheetFor(plan))
+
+  // Job 1: reaches 0.85 while awaiting desktop.printDocument
+  await act(async () => {
+    root.render(<PrintDialog editor={editor} initialMode="print" onClose={() => {}} renderSheet={renderSheet} />)
+  })
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="print-sheet-card"] img')).toHaveLength(2))
+  await act(async () => { button('存储为 PDF…').click() })
+  await vi.waitFor(() => expect(printDocument).toHaveBeenCalledTimes(1))
+  expect(progressCalls.at(-1)).toBe(0.85)
+
+  // Cancel job 1: progress MUST reset to -1 immediately (not stay at 0.85)
+  await act(async () => { button('取消').click() })
+  expect(progressCalls.at(-1)).toBe(-1)
+
+  // Reopen dialog and start job 2 while job 1's host promise is still unsettled
+  await act(async () => {
+    root.render(<PrintDialog key="second" editor={editor} initialMode="print" onClose={() => {}} renderSheet={renderSheet} />)
+  })
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="print-sheet-card"] img')).toHaveLength(2))
+  await act(async () => { button('存储为 PDF…').click() })
+  await vi.waitFor(() => expect(printDocument).toHaveBeenCalledTimes(2))
+  expect(progressCalls.at(-1)).toBe(0.85)
+  const callsBeforeStaleResolve = progressCalls.length
+
+  // Job 1 settles late: MUST NOT overwrite job 2's progress with -1
+  await act(async () => {
+    resolvers[0]({ status: 'cancelled' })
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(progressCalls.slice(callsBeforeStaleResolve)).toEqual([])
+
+  // Job 2 completes normally: now progress resets cleanly to -1
+  await act(async () => {
+    resolvers[1]({ status: 'ok' })
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(progressCalls.at(-1)).toBe(-1)
 })

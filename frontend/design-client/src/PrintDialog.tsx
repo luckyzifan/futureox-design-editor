@@ -288,6 +288,7 @@ export function PrintDialog({
             requestId,
           })
           const result = await desktop.printDocument(request)
+          if (controller.signal.aborted) return rendered
           if (result.status === 'cancelled') {
             setStatus(tx('已取消打印', 'Print cancelled.'))
           } else if (result.status === 'ok') {
@@ -306,7 +307,7 @@ export function PrintDialog({
         webCleanupRef.current = runWebPrintFallback(rendered, setup)
         setStatus(tx(`已调用浏览器打印（共 ${rendered.length} 页）`, `Opened browser print dialog (${rendered.length} sheet(s)).`))
         return rendered
-      }, 0.1)
+      }, 0.1, controller.signal)
       if (!controller.signal.aborted && !sheets.length) {
         setStatus(tx('没有可打印内容', 'Nothing to print.'))
       }
