@@ -106,6 +106,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && figmaDraw) {
     tools.set('set-tool-shape-builder', 'M')
+    // Figma Draw's Width tool edits a variable-width stroke profile on
+    // the canvas. It stays out of the Design layout, which has no such tool.
+    tools.set('set-tool-width', 'Shift+W')
   }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]
@@ -548,4 +551,10 @@ export function toolShortcutLabel(tool: string, context: ShortcutContext): strin
   if (tool === 'frame') return shortcutBindings(context).filter(binding => binding.command === command)
     .map(binding => formatShortcutCombo(binding.combo, context.platform)).join(' / ')
   return command ? shortcutLabel(command as EditorCommand, context) || '' : ''
+}
+/** Machine-readable `aria-keyshortcuts` value for a mapped tool; empty when unbound. */
+export function toolAriaShortcut(tool: string, context: ShortcutContext): string {
+  const command = TOOL_COMMANDS.find(entry => entry.tool === tool)?.id
+  const combo = command ? shortcutBindings(context).find(binding => binding.command === command)?.combo : undefined
+  return combo ? formatAriaKeyShortcuts(combo, context.platform) : ''
 }

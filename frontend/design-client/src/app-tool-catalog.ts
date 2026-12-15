@@ -42,7 +42,7 @@ export const figmaToolbarTools = new Set<Tool>([
   ...figmaCommandTools,
   ...(Object.keys(boardToolNames) as BoardTool[]),
 ])
-export const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawUtilityTools, 'vector'])
+export const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawUtilityTools, 'vector', 'width'])
 
 // Secondary panels load on the user's first open instead of at startup; the
 // loaders stay module-level so App re-renders never restart an in-flight

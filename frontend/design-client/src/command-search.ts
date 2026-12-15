@@ -407,9 +407,12 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'text-align-right', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
 ])
 
-function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile']) {
+function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
   if (command.startsWith('set-tool-')) {
     const tool = toolForCommand(command) as Tool | null
+    // The variable-width stroke tool belongs to Figma Draw; Design and
+    // Sketch keep their current catalogs and flows.
+    if (tool === 'width' && !(mode === 'figma' && figmaDraw)) return false
     return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee')
   }
   const spec = catalog.find(entry => entry.command === command)
@@ -1030,7 +1033,7 @@ export function commandSearchEntries(
     entries.push({ ...entry, ...state, order: entries.length })
   }
   for (const spec of catalog) {
-    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile)) continue
+    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
     const presented = forms(spec, locale, mode, multiple, lockedParent)
     if (spec.command==='sketch-auto-link-right' && mode==='sketch') {
       presented.label=autoLinkLabel(locale)
@@ -1051,7 +1054,7 @@ export function commandSearchEntries(
   const tools = localizedToolCommands(locale)
   const otherTools = localizedToolCommands(locale === 'en' ? 'zh-CN' : 'en')
   for (const tool of tools) {
-    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile)) continue
+    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
     seen.add(tool.id)
     const other = otherTools.find(item => item.id === tool.id)?.label
     const aliases = other && other !== tool.label ? [other] : []
@@ -1555,7 +1558,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.action.kind === 'command') {
     const { uiMode } = interfacePreference.getSnapshot()
     const layout = shortcutContextForLayout({ ...context, uiMode })
-    if (!supportsCatalogCommand(entry.action.command, uiMode, layout.profile)) return
+    if (!supportsCatalogCommand(entry.action.command, uiMode, layout.profile, layout.figmaDraw === true)) return
     // Shell chrome commands are owned by the mounted App, not the document.
     if (isChromeCommand(entry.action.command)) { runChromeCommand(entry.action.command); return }
     await dispatchEditorCommand(editor, entry.action.command, { shortcutProfile: layout.profile, actionSource: ActionSource.menu })
