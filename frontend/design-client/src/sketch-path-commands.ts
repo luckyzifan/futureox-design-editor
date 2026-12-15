@@ -1,4 +1,5 @@
 import { commitPendingEdits } from './pending-edits'
+import { editablePointNetwork } from './editable-network'
 import { deleteAndHealVertex } from './pen-geometry'
 import { splitEdge } from './vector'
 import type { Editor } from './engine'
@@ -341,34 +342,76 @@ function directedChain(network: Network) {
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
 }
 
-/** Backspace reconnects a single interior anchor in an open Sketch path and
- * leaves the next anchor selected along the authored path direction. */
+function directedLoop(network: Network) {
+  if (network.vertices.length < 3 || network.edges.length !== network.vertices.length || network.filledFaces?.length)
+    return
+  const outgoing = new Map(network.edges.map(edge => [edge.from, edge]))
+  const incoming = new Set(network.edges.map(edge => edge.to))
+  if (outgoing.size !== network.edges.length || incoming.size !== network.edges.length) return
+  const start = network.vertices[0], edges: Edge[] = []
+  let id = start.id
+  const visited = new Set<string>()
+  while (outgoing.has(id) && !visited.has(id)) {
+    visited.add(id)
+    const edge = outgoing.get(id)!
+    edges.push(edge)
+    id = edge.to
+  }
+  if (edges.length === network.edges.length && id === start.id) return { edges }
+}
+
+/** Backspace reconnects a single interior anchor in an open Sketch path, or
+ * heals any anchor in a closed Sketch path/primitive so closed shapes stay
+ * closed (e.g. 4-point rectangle -> 3-point closed triangle). */
 export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const { doc, selection, editingVertex, editingVertices } = editor.state
   const vertex = editingVertices?.[0] ?? editingVertex
   if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
   const layer = doc.nodes[selection[0]]
-  if (layer?.kind !== 'vector' || !layer.network || layer.vectorGeometry) return false
-  const chain = directedChain(layer.network)
-  if (!chain) return false
-  const outgoing = chain.edges.findIndex(edge => edge.from === vertex)
-  if (outgoing <= 0) return false
+  if (!layer || layer.vectorGeometry) return false
+  const editableKind = layer.kind === 'vector' ||
+    ['rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(layer.kind)
+  if (!editableKind) return false
+  let sourceNetwork: Network
+  if (layer.network) sourceNetwork = layer.network
+  else {
+    try { sourceNetwork = editablePointNetwork(layer, true) }
+    catch { return false }
+  }
+  const chain = directedChain(sourceNetwork)
+  const loop = chain ? undefined : directedLoop(sourceNetwork)
+  if (!chain && !loop) return false
+  const orderedEdges = chain ? chain.edges : loop!.edges
+  const outgoing = orderedEdges.findIndex(edge => edge.from === vertex)
+  if (chain ? outgoing <= 0 : outgoing < 0) return false
 
   // The eligible point owns Backspace even if a live edit blocks the commit.
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
   if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
       editor.state.editingVertices !== editingVertices) return true
-  const deletedIndex = layer.network.vertices.findIndex(v => v.id === vertex)
+  const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
   const existingRadii = readPointCornerRadii(doc, layer)
-  const healed = deleteAndHealVertex({ ...layer.network, edges: chain.edges }, vertex)
-  // The shared editor appends the bridge. Keep its position in the ordered
-  // contour so the original path direction and surviving handles are retained.
-  const bridge = healed.edges.pop()!
-  healed.edges.splice(outgoing - 1, 0, bridge)
+  let healed: Network
+  if (loop && loop.edges.length === 3) {
+    // Removing one point from a 3-point closed triangle leaves a 2-point segment
+    // connected by its single surviving edge (avoiding duplicate antiparallel edges).
+    healed = {
+      ...structuredClone(sourceNetwork),
+      vertices: sourceNetwork.vertices.filter(v => v.id !== vertex).map(v => ({ ...v })),
+      edges: loop.edges.filter(edge => edge.from !== vertex && edge.to !== vertex).map(e => ({ ...e })),
+    }
+  } else {
+    healed = deleteAndHealVertex({ ...sourceNetwork, edges: orderedEdges }, vertex)
+    // The shared editor appends the bridge. Keep its position in the ordered
+    // contour so the original path direction and surviving handles are retained.
+    const bridge = healed.edges.pop()!
+    const insertAt = chain ? outgoing - 1 : Math.min((outgoing - 1 + orderedEdges.length) % orderedEdges.length, healed.edges.length)
+    healed.edges.splice(insertAt, 0, bridge)
+  }
   const nextRadii = existingRadii !== undefined && deletedIndex >= 0
     ? existingRadii.filter((_, index) => index !== deletedIndex)
     : undefined
-  editor.updatePointNetwork(layer.id, healed, [chain.edges[outgoing].to], '删除矢量节点',
+  editor.updatePointNetwork(layer.id, healed, [orderedEdges[outgoing].to], '删除矢量节点',
     nextRadii !== undefined
       ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
       : undefined)

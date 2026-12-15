@@ -1799,6 +1799,12 @@ export function kernelTextInkBounds(
   }
 }
 
+// Only retain compact geometry. Count and key size together bound the
+// additional cache even when a stroke contains thousands of control points.
+const MAX_GEOMETRY_BOUNDS_LRU = 256
+const MAX_GEOMETRY_KEY_UNITS = 8192
+const geometryBoundsLru = new Map<string, Bounds | null>()
+
 export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0]): Bounds | null {
   if (!ready) return null
   // Translation commutes with exact path extrema. Reusing the linear part
@@ -1812,8 +1818,26 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   if (n.textPath && layoutEngine) return positioned(textGeometryBounds(layoutEngine, n, basis, key))
   const cached = boundsCache.get(n)
   if (cached?.key === key) return positioned(cached.value)
-  const value = JSON.parse(geometry_bounds_json(geometryInput(n), JSON.stringify(basis))) as Bounds | null
+  const geomJson = geometryInput(n)
+  if (geomJson.length + key.length + 1 > MAX_GEOMETRY_KEY_UNITS) {
+    const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+    boundsCache.set(n, { key, value })
+    return positioned(value)
+  }
+  const lruKey = `${key}\0${geomJson}`
+  if (geometryBoundsLru.has(lruKey)) {
+    const value = geometryBoundsLru.get(lruKey)!
+    geometryBoundsLru.delete(lruKey)
+    geometryBoundsLru.set(lruKey, value)
+    boundsCache.set(n, { key, value })
+    return positioned(value)
+  }
+  const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
   boundsCache.set(n, { key, value })
+  geometryBoundsLru.set(lruKey, value)
+  if (geometryBoundsLru.size > MAX_GEOMETRY_BOUNDS_LRU) {
+    geometryBoundsLru.delete(geometryBoundsLru.keys().next().value!)
+  }
   return positioned(value)
 }
 

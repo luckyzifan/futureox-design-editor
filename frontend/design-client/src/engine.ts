@@ -1,3 +1,4 @@
+import { pointNetworkPatch } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
@@ -2571,8 +2572,10 @@ export class Editor {
     after?: (draft: DesignDocument, node: DesignNode) => void,
   ) {
     const state = this.state
+    const existing = state.doc.nodes[id]
     if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
-        state.doc.nodes[id]?.kind !== 'vector' || state.busy || this.interactionActive ||
+        !existing || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(existing.kind) ||
+        state.busy || this.interactionActive ||
         isEffectivelyLocked(state.doc, id, this.parentMap())) return false
     const primary = state.editingVertex && selected.includes(state.editingVertex) ? state.editingVertex : selected[0] ?? null
     const pointEdit: PointEditHistory = {
@@ -2581,8 +2584,10 @@ export class Editor {
       after: { editingVertex: primary, editingVertices: [...selected] },
     }
     return this.change(label, doc => {
-      doc.nodes[id].network = network
-      after?.(doc, doc.nodes[id])
+      const target = doc.nodes[id]
+      if (target.kind !== 'vector') Object.assign(target, pointNetworkPatch(target, network))
+      else target.network = network
+      after?.(doc, target)
     },
       undefined, [id], 'user', patchCategory({ network }), undefined, false, undefined, pointEdit).status === 'committed'
   }
