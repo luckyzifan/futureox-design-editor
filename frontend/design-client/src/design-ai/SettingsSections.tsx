@@ -51,6 +51,7 @@ import {
   type UsageSummary,
 } from '../desktop'
 import { formatTokenCount } from './provider-presets'
+import { AppSelect } from '../AppSelect'
 import {
   addDesignKnowledge,
   addDesignMemory,
@@ -118,7 +119,7 @@ const PRIVACY_KINDS: ReadonlyArray<{ key: string; label: string; example: string
   { key: 'TOKEN', label: '访问令牌 / JWT', example: 'ghp_… / xoxb-… / eyJ…' },
   { key: 'PASSWORD', label: '密码赋值', example: 'password=… / *_SECRET=…' },
   { key: 'CONNECTION_STRING', label: '数据库连接串', example: 'postgres://user:pass@…' },
-  { key: 'CUSTOM', label: '自定义敏感词', example: '手工登记的内部代号 / Token', exampleEn: 'Registered internal codename / Token' },
+  { key: 'CUSTOM', label: '自定义敏感词', example: '手工登记的内部代号 / 令牌', exampleEn: 'Registered internal codename / Token' },
 ]
 
 const MEMORY_CATEGORIES: ReadonlyArray<{ key: DesignMemoryCategory; label: string }> = [
@@ -488,17 +489,16 @@ export function RoutingPrivacySection({
                 {en ? `Add all cloud connections (${availableToAdd.length})` : `一键填入全部云端 (${availableToAdd.length})`}
               </button>
             )}
-            <select
-              aria-label={tr("添加备用连接")}
+            <AppSelect
+              ariaLabel={tr("添加备用连接")}
               value=""
               disabled={!availableToAdd.length}
-              onChange={e => addFallback(e.target.value)}
-            >
-              <option value="">{availableToAdd.length ? tr('+ 添加备用连接…') : tr('已全部加入')}</option>
-              {availableToAdd.map(p => (
-                <option key={p.id} value={p.id}>{p.name} ({p.model || p.kind})</option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: availableToAdd.length ? tr('+ 添加备用连接…') : tr('已全部加入') },
+                ...availableToAdd.map(p => ({ value: p.id, label: `${p.name} (${p.model || p.kind})` })),
+              ]}
+              onChange={addFallback}
+            />
           </div>
         </div>
 
@@ -538,7 +538,7 @@ export function RoutingPrivacySection({
             />
           </label>
           <label>
-            {tr("上下文自动压缩阈值（Token）")}
+            {tr("上下文自动压缩阈值（词元）")}
             <input
               type="number"
               min={4000}
@@ -551,15 +551,16 @@ export function RoutingPrivacySection({
           </label>
           <label className="is-wide">
             {tr("默认画布写入权限模式")}
-            <select
-              aria-label={tr("默认写入权限模式")}
+            <AppSelect
+              ariaLabel={tr("默认写入权限模式")}
               value={config.defaultPermissionMode}
-              onChange={e => setConfig(prev => ({ ...prev, defaultPermissionMode: e.target.value as 'auto' | 'ask' | 'plan' }))}
-            >
-              <option value="auto">{tr("自动执行（Auto）— 自动读写画布，保留单步撤销")}</option>
-              <option value="ask">{tr("写入前确认（Ask）— 读取自动执行，画布修改前弹窗确认")}</option>
-              <option value="plan">{tr("只读规划（Plan）— 仅分析与审计，拦截一切画布写入")}</option>
-            </select>
+              options={[
+                { value: 'auto', label: tr("自动执行 — 自动读写画布，保留单步撤销") },
+                { value: 'ask', label: tr("写入前确认 — 读取自动执行，画布修改前弹窗确认") },
+                { value: 'plan', label: tr("只读规划 — 仅分析与审计，拦截一切画布写入") },
+              ]}
+              onChange={mode => setConfig(prev => ({ ...prev, defaultPermissionMode: mode }))}
+            />
           </label>
         </div>
       </div>
@@ -575,7 +576,7 @@ export function RoutingPrivacySection({
               {en ? (
                 <>Replaces API keys, private keys, and tokens with deterministic placeholders <code>{'{{KIND_tag8}}'}</code> in the local Rust gateway before sending to cloud LLMs, preserving KV cache.</>
               ) : (
-                <>发送至云端大模型前在 Rust 网关层将密钥/私钥/Token 替换为确定性占位符 <code>{'{{KIND_tag8}}'}</code>，不破坏 KV 缓存。</>
+                <>发送至云端大模型前在 Rust 网关层将密钥/私钥/令牌替换为确定性占位符 <code>{'{{KIND_tag8}}'}</code>，不破坏 KV 缓存。</>
               )}
             </span>
           </div>
@@ -648,15 +649,16 @@ export function RoutingPrivacySection({
                 <strong>{tr(item.label)}</strong>
                 <span className="nomi-muted-small">{en && item.exampleEn ? item.exampleEn : item.example}</span>
               </div>
-              <select
-                aria-label={en ? `${tr(item.label)} action` : `${tr(item.label)}处理方式`}
+              <AppSelect
+                ariaLabel={en ? `${tr(item.label)} action` : `${tr(item.label)}处理方式`}
                 value={config.privacy.kindActions[item.key] || 'mask'}
-                onChange={e => setKindAction(item.key, e.target.value as PrivacyAction)}
-              >
-                <option value="mask">{tr("脱敏替换")}</option>
-                <option value="warn">{tr("仅记录告警")}</option>
-                <option value="block">{tr("阻止外发")}</option>
-              </select>
+                options={[
+                  { value: 'mask', label: tr("脱敏替换") },
+                  { value: 'warn', label: tr("仅记录告警") },
+                  { value: 'block', label: tr("阻止外发") },
+                ]}
+                onChange={action => setKindAction(item.key, action)}
+              />
             </div>
           ))}
         </div>
@@ -668,7 +670,7 @@ export function RoutingPrivacySection({
               : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount}\u00a0条，不回显原文）`}
             <textarea
               aria-label={tr("自定义敏感词")}
-              placeholder={tr("例如：内部项目代号或私有 Token")}
+              placeholder={tr("例如：内部项目代号或私有令牌")}
               value={customSecretsInput}
               onChange={e => setCustomSecretsInput(e.target.value)}
             />
@@ -688,7 +690,7 @@ export function RoutingPrivacySection({
 
         <div className="nomi-privacy-tester">
           <label>
-            {tr("脱敏效果实时试跑（纯本地校验，不消耗模型 Token）")}
+            {tr("脱敏效果实时试跑（纯本地校验，不消耗模型词元）")}
             <textarea
               aria-label={tr("脱敏测试文本")}
               value={testInput}

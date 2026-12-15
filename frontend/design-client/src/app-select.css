@@ -70,3 +70,12 @@
 /* Dialog field rows stretch the trigger like the native control it replaces. */
 .dialog-field > .app-select { width: 100%; }
 .dialog-field > .app-select > .app-select-trigger { width: 100%; }
+
+/* Routing & privacy selects (#3459, #3460): the fallback adder and permission
+   mode fill their form track; sensitive-type actions stay compact on the right
+   of the privacy row, overriding `.nomi-privacy-row > div { flex: 1 1 auto }`. */
+.nomi-fallback-adder > .app-select { flex: none; max-width: 100%; }
+.agent-settings-grid .app-select { width: 100%; }
+.agent-settings-grid .app-select > .app-select-trigger { width: 100%; }
+.nomi-privacy-row > .app-select { flex: none; width: auto; }
+.nomi-privacy-row > .app-select > .app-select-trigger { min-height: 26px; padding: 2px 8px; font-size: 11px; }
