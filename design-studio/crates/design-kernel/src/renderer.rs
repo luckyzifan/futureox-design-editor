@@ -788,6 +788,98 @@ pub struct View {
     pub y: f64,
     pub zoom: f64,
 }
+/// Top-level document `id` from a serialized document, read without
+/// materializing nodes. Tracks container depth and string escapes so nested
+/// `"id"` keys (reviews, design system records) never answer for the document.
+/// Returns `None` when no plain top-level string id is present.
+fn document_json_id(json: &str) -> Option<&str> {
+    let bytes = json.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut depth = 1usize;
+    let mut expect_key = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i + 1;
+                let mut end = start;
+                let mut escaped = false;
+                while end < bytes.len() {
+                    if escaped {
+                        escaped = false;
+                    } else if bytes[end] == b'\\' {
+                        escaped = true;
+                    } else if bytes[end] == b'"' {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end >= bytes.len() {
+                    return None;
+                }
+                let mut after = end + 1;
+                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                    after += 1;
+                }
+                if depth == 1 && expect_key && &json[start..end] == "id" && bytes.get(after) == Some(&b':') {
+                    let mut value = after + 1;
+                    while value < bytes.len() && bytes[value].is_ascii_whitespace() {
+                        value += 1;
+                    }
+                    if bytes.get(value) != Some(&b'"') {
+                        return None;
+                    }
+                    let value_start = value + 1;
+                    let mut value_end = value_start;
+                    let mut value_escaped = false;
+                    while value_end < bytes.len() {
+                        if value_escaped {
+                            value_escaped = false;
+                        } else if bytes[value_end] == b'\\' {
+                            value_escaped = true;
+                        } else if bytes[value_end] == b'"' {
+                            return Some(&json[value_start..value_end]);
+                        }
+                        value_end += 1;
+                    }
+                    return None;
+                }
+                if depth == 1 {
+                    expect_key = !expect_key;
+                }
+                i = end + 1;
+            }
+            b'{' | b'[' => {
+                if depth == 1 {
+                    expect_key = false;
+                }
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b',' => {
+                if depth == 1 {
+                    expect_key = true;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
 std::thread_local! {
     static ACTIVE_PATTERN_SOURCES: std::cell::RefCell<std::collections::BTreeSet<String>> =
         const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
@@ -1565,8 +1657,63 @@ impl Engine {
     pub fn clear_degraded_scopes(&mut self) {}
     pub fn load_document(&mut self, json: &str) -> Result<(), String> {
         crate::capacity::check_document_bytes(json.len())?;
+        if self.doc.as_ref().is_some_and(|current| {
+            document_json_id(json).is_some_and(|incoming| !incoming.is_empty() && incoming != current.id)
+        }) {
+            // A different document replaces the scene. Release the previous
+            // document's derived state before parsing so two scenes and their
+            // caches never share the parse peak in the grow-only WASM heap.
+            self.release_document_scene_state();
+        }
         let doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
         self.install_document(doc)
+    }
+    /// Release all state derived from the installed document while keeping the
+    /// engine's fonts, decoded images, GPU ledger and revision counter. Only a
+    /// full load of a different document calls this; patches and same-document
+    /// reloads keep their reusable camera, path and tile state.
+    fn release_document_scene_state(&mut self) {
+        self.doc = None;
+        self.source_doc = None;
+        self.source_doc_bytes = None;
+        self.retained_source_size = None;
+        self.text_base = None;
+        self.animation_base = None;
+        self.animation_sample = None;
+        self.pending_layout = None;
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.paths.clear();
+        self.local_strokes.clear();
+        self.pending_camera = None;
+        self.pending_cpu_geometry = None;
+        self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.line_basis.clear();
+        self.world_support = None;
+        self.page_support = None;
+        self.camera_residency.clear();
+        self.source_compile_context = None;
+        self.render_index = None;
+        self.tiled = None;
+        self.exact_viewports.clear();
+        self.pan_tiles.clear();
+        self.settled_off_bucket_exact = None;
+        self.linear_tiles.clear();
+        self.linear_tiles_order.clear();
+        self.linear_tiles_options = None;
+        self.pose_prefix = None;
+        self.clear_settled_cuts();
+        self.degrade_frame = None;
+        self.degrade_prepared = None;
+        self.display_budget_cache = None;
+        self.analytic_backdrop_page = None;
+        self.scene_features = None;
+        self.plain_root_cache = None;
+        self.image_planes = crate::image_plane::ImagePlaneCache::default();
+        self.interaction_transform_revision = None;
+        self.false_half_fixes.clear();
+        self.invalidate_frame_scene_request();
     }
     /// Native source storage supplies an already parsed complete model. Its
     /// logical byte size is independent of a JS/WASM transfer allowance; all
@@ -13238,5 +13385,83 @@ mod r10_effects_rendering_tests {
             plain_edge >= 120 && (faded_edge as i32 - plain_edge as i32).abs() <= 2,
             "SketchFade halved unrotated subpixel edge coverage: plain={plain_edge} faded={faded_edge}"
         );
+    }
+}
+
+#[cfg(test)]
+mod document_load_release_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn render(engine: &mut Engine, page: &str, profile: &str) -> Vec<u8> {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": page, "width": 64, "height": 64,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+            "transparent": false, "grid": false, "rasterProfile": profile
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    }
+
+    fn doc(id: &str, node: &str) -> String {
+        json!({
+            "schemaVersion": 21, "id": id, "name": id,
+            "pages": [{ "id": "p", "name": "p", "children": [node], "background": "#ffffff" }],
+            "nodes": {
+                node: {
+                    "id": node, "kind": "rectangle", "width": 20.0, "height": 12.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 4.0, 6.0],
+                    "fills": [{ "kind": "solid", "color": "#336699" }]
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn document_json_id_ignores_nested_ids_and_reads_the_top_level_string() {
+        let nested = r#"{"reviews":[{"id":"review"}],"design_system":{"id":"style"},"id":"top","pages":[]}"#;
+        assert_eq!(document_json_id(nested), Some("top"));
+        assert_eq!(
+            document_json_id(r#" { "id" : "top" , "pages" : [ ] } "#),
+            Some("top")
+        );
+        assert_eq!(document_json_id(r#"{"nodes":{}}"#), None);
+        assert_eq!(document_json_id(r#"{"id":7}"#), None);
+        assert_eq!(document_json_id("[]"), None);
+    }
+
+    #[test]
+    fn loading_a_different_document_releases_previous_scene_caches_and_keeps_frames_identical() {
+        let a = doc("doc-a", "a-node");
+        let b = doc("doc-b", "b-node");
+        let mut engine = Engine::new();
+        engine.load_document(&a).unwrap();
+        let frame_a = render(&mut engine, "p", "analytic");
+        assert!(!engine.exact_viewports.is_empty());
+        assert!(!engine.paths.is_empty());
+        assert!(engine.render_index.is_some());
+
+        // The same document id keeps the existing reusable state.
+        engine.load_document(&a).unwrap();
+        assert!(!engine.exact_viewports.is_empty());
+
+        // A different top-level id releases the old scene's caches.
+        engine.load_document(&b).unwrap();
+        assert!(engine.exact_viewports.is_empty());
+        assert!(engine.pan_tiles.is_empty());
+        assert!(engine.tiled.is_none());
+        assert!(engine.paths.is_empty());
+        assert!(engine.pending_camera.is_none());
+        assert!(engine.render_index.is_some());
+        assert_eq!(engine.doc.as_ref().unwrap().id, "doc-b");
+        let switched = render(&mut engine, "p", "analytic");
+
+        let mut cold = Engine::new();
+        cold.load_document(&b).unwrap();
+        assert_eq!(switched, render(&mut cold, "p", "analytic"));
+        let mut direct = Engine::new();
+        direct.load_document(&a).unwrap();
+        assert_eq!(frame_a, render(&mut direct, "p", "analytic"));
     }
 }
