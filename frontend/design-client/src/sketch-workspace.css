@@ -992,7 +992,8 @@
     display: none;
   }
   .font-management-panel {
-    display: grid; gap: 6px;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+    > * { min-width: 0; }
     button {
       display: inline-flex; align-items: center; justify-content: center;
       min-height: 25px; padding: 0 10px; border-radius: 7px;
