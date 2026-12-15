@@ -1934,12 +1934,19 @@ test('Sketch stack percentage modes persist, reflow with the parent and undo wit
   doc.nodes = Object.fromEntries([frame, fixed, child, fill].map(layer => [layer.id, layer]))
   doc.pages[0].children = [frame.id]
   const patch = () => editor!.authoredDocument.nodes[child.id]
-  const choose = (label: string, value: string) => act(async () => {
-    const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
-    expect(select.querySelector(`option[value="${value}"]`)).not.toBeNull()
-    select.value = value
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const choose = async (label: string, value: string) => {
+    await act(async () => {
+      const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
+      trigger.click()
+    })
+    await act(async () => {
+      const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
+      expect(option).not.toBeNull()
+      expect(option.disabled).toBe(false)
+      option.click()
+    })
+  }
   const enter = (label: string, value: string) => act(async () => {
     const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
     input.focus()

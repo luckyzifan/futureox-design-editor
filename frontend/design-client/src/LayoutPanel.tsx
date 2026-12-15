@@ -12,6 +12,7 @@ import { stackOrder } from './layer-order'
 import type { UiMode } from './interface-preference'
 import { useInterfacePreferences } from './interface-preference'
 import { DraftInput } from './DraftInput'
+import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import type { Editor } from './engine'
 import {
   type DesignDocument,
@@ -237,19 +238,20 @@ export function LayoutPanel({
         const frameRatio = n[axis] / (parent?.[axis] ?? 0)
         const relativeDisabled = !relativeItem || (frameRelativeItem && sizing[axis] !== 'relative'
           && !(frameRatio > 0 && frameRatio <= 1))
+        const modeOptions: MenuSelectOption<Sizing['width']>[] = [
+          { value: 'fixed', label: sketchMode && locale !== "en" ? "已固定" : tr("固定") },
+          { value: 'hug', label: sketchMode ? (locale === 'en' ? 'Fit' : '适应') : tr("内容自适应"), disabled: !active && n.kind !== 'text' },
+          { value: 'fill', label: sketchMode ? (locale === 'en' ? 'Fill' : '填充') : tr("填满容器"), disabled: !flow || sizing.absolute },
+        ]
+        if (uiMode === 'sketch' && relativeItem || sizing[axis] === 'relative') {
+          modeOptions.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: relativeDisabled })
+        }
         return <Fragment key={axis}>
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
-            <select aria-label={tr(modeLabel)} value={sizing[axis]} onChange={e => {
-              const mode = e.currentTarget.value as Sizing['width']
+            <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
               if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
-            }}>
-              <option value="fixed">{sketchMode && locale !== "en" ? "已固定" : tr("固定")}</option>
-              <option value="hug" disabled={!active && n.kind !== 'text'}>{sketchMode ? (locale === 'en' ? 'Fit' : '适应') : tr("内容自适应")}</option>
-              <option value="fill" disabled={!flow || sizing.absolute}>{sketchMode ? (locale === 'en' ? 'Fill' : '填充') : tr("填满容器")}</option>
-              {(uiMode === 'sketch' && relativeItem || sizing[axis] === 'relative') &&
-                <option value="relative" disabled={relativeDisabled}>{tr('相对尺寸 (%)')}</option>}
-            </select>
+            }} />
           </label>
           {relativeItem && sizing[axis] === 'relative' &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
