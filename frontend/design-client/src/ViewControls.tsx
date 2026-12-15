@@ -2,6 +2,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { platformModifierText } from './interface-messages'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
@@ -314,7 +315,7 @@ export function ViewControls({
             onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
           <label><input type="checkbox" aria-label={text.wheelZoom} checked={s.scrollWheelZoom}
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
-          <small>{text.viewNavigationHelp}</small>
+          <small>{platformModifierText(text.viewNavigationHelp, shortcut.platform)}</small>
           {sketch ? <label>
             {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
             <select

@@ -20,19 +20,15 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
-    let mut w = [0_u32; 64];
-    for i in 0..16 {
-        w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
-    }
-    for i in 16..64 {
-        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16]
-            .wrapping_add(s0)
-            .wrapping_add(w[i - 7])
-            .wrapping_add(s1);
-    }
+fn sigma0(x: u32) -> u32 {
+    x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+}
+
+fn sigma1(x: u32) -> u32 {
+    x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+}
+
+fn sha256_compress(state: &mut [u32; 8], w: &[u32; 64]) {
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
     for i in 0..64 {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
@@ -59,8 +55,63 @@ fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
     }
 }
 
-/// Pure-Rust FIPS 180-4 SHA-256 reference oracle (also used on `wasm32`).
-pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
+fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
+    let mut w = [0_u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
+    }
+    for i in 16..64 {
+        w[i] = w[i - 16]
+            .wrapping_add(sigma0(w[i - 15]))
+            .wrapping_add(w[i - 7])
+            .wrapping_add(sigma1(w[i - 2]));
+    }
+    sha256_compress(state, &w);
+}
+
+/// Message schedule of the pre-fix x86 SHA-NI path (#2907). The old round
+/// macro advanced `MSGPREV` with SHA256MSG1 before ALIGNR consumed it, so the
+/// `W[t-7..t-5]` lanes gained an extra `sigma0` term. Reproduced only to verify
+/// records persisted by affected builds; new digests never use this schedule.
+fn legacy_shani_block(state: &mut [u32; 8], blk: &[u8; 64]) {
+    let mut w = [0_u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
+    }
+    for n in (16..56).step_by(4) {
+        let p0 = w[n - 16].wrapping_add(sigma0(w[n - 15]));
+        let p1 = w[n - 15].wrapping_add(sigma0(w[n - 14]));
+        let p2 = w[n - 14].wrapping_add(sigma0(w[n - 13]));
+        let p3 = w[n - 13].wrapping_add(sigma0(w[n - 12]));
+        w[n] = p0
+            .wrapping_add(w[n - 7])
+            .wrapping_add(sigma0(w[n - 6]))
+            .wrapping_add(sigma1(w[n - 2]));
+        w[n + 1] = p1
+            .wrapping_add(w[n - 6])
+            .wrapping_add(sigma0(w[n - 5]))
+            .wrapping_add(sigma1(w[n - 1]));
+        w[n + 2] = p2
+            .wrapping_add(w[n - 5])
+            .wrapping_add(sigma0(w[n - 4]))
+            .wrapping_add(sigma1(w[n]));
+        w[n + 3] = p3
+            .wrapping_add(w[n - 4])
+            .wrapping_add(sigma1(w[n + 1]));
+    }
+    for i in 56..64 {
+        w[i] = w[i - 16]
+            .wrapping_add(sigma0(w[i - 15]))
+            .wrapping_add(w[i - 7])
+            .wrapping_add(sigma1(w[i - 2]));
+    }
+    sha256_compress(state, &w);
+}
+
+fn rust_sha256_digest_with(
+    bytes: &[u8],
+    compress_block: fn(&mut [u32; 8], &[u8; 64]),
+) -> [u8; 32] {
     let mut state: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -68,7 +119,7 @@ pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
     let mut chunks = bytes.chunks_exact(64);
     for chunk in &mut chunks {
         let blk: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
-        rust_sha256_block(&mut state, blk);
+        compress_block(&mut state, blk);
     }
     let rem = chunks.remainder();
     let mut tail = [0_u8; 128];
@@ -78,16 +129,28 @@ pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     tail[total_blocks * 64 - 8..total_blocks * 64].copy_from_slice(&bit_len.to_be_bytes());
     let first_blk: &[u8; 64] = tail[..64].try_into().expect("first tail block");
-    rust_sha256_block(&mut state, first_blk);
+    compress_block(&mut state, first_blk);
     if total_blocks == 2 {
         let second_blk: &[u8; 64] = tail[64..128].try_into().expect("second tail block");
-        rust_sha256_block(&mut state, second_blk);
+        compress_block(&mut state, second_blk);
     }
     let mut out = [0_u8; 32];
     for (i, word) in state.into_iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 reference oracle (also used on `wasm32`).
+pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    rust_sha256_digest_with(bytes, rust_sha256_block)
+}
+
+/// Digest produced by the pre-fix x86 SHA-NI build (#2907), for verifying and
+/// migrating records persisted by affected x86 installations. Never write new
+/// metadata with this digest; use [`sha256_digest`] instead.
+pub fn legacy_sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    rust_sha256_digest_with(bytes, legacy_shani_block)
 }
 
 /// Returns `true` when native ARMv8 Crypto or x86_64 SHA-NI instructions are active.
@@ -157,6 +220,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     digest32_to_hex(&sha256_digest(bytes))
 }
 
+/// Lowercase hex for the pre-fix x86 SHA-NI digest (#2907). Legacy verification only.
+pub fn legacy_sha256_hex(bytes: &[u8]) -> String {
+    digest32_to_hex(&legacy_sha256_digest(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +270,31 @@ mod tests {
 
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert!(sha256_hw_supported(), "Apple Silicon must report ARMv8 SHA-256 active");
+    }
+
+    #[test]
+    fn legacy_shani_digest_reproduces_pre_fix_x86_vectors() {
+        // Pre-fix x86 SHA-NI output recorded in #2907.
+        assert_eq!(
+            legacy_sha256_hex(b"abc"),
+            "cc0955dcd66c73f6cd7b721504b8eab9095baf6f793a4aaca38342fc2d200e77"
+        );
+        assert_eq!(
+            legacy_sha256_hex(b""),
+            "649dbe81e3694806f8bccc52e702d4997980fbd2b8c1eedb9ca32227b01c2582"
+        );
+        assert_ne!(legacy_sha256_digest(b"abc"), rust_scalar_sha256_digest(b"abc"));
+
+        // Multi-block tracked fixture: #2907 reported these prefixes for the
+        // buggy hardware digest and the standard digest of the same bytes.
+        let branded = include_bytes!("../../../../docs/branding/futureox-desgin.fd");
+        assert_eq!(
+            legacy_sha256_hex(branded),
+            "97676271037ddad1b265ab6d6c49a0f3594572d56e865867b03ae2ed2bcf2932"
+        );
+        assert_eq!(
+            sha256_hex(branded),
+            "19c5306e4eb304e20288eb13d6caba11be4e63dc6e24f0d084da93d82bdbf66d"
+        );
     }
 }

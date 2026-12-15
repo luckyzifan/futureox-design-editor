@@ -1685,16 +1685,22 @@ impl WorkspaceStore {
         tx: &mut Transaction<'_, Sqlite>,
         mutation: &str,
         request_hash: &str,
+        request_payload: &[u8],
     ) -> Result<Option<Opened>> {
         let row = sqlx::query("SELECT m.request_hash,r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM mutations m JOIN revisions r ON r.document_id=m.document_id AND r.revision=m.revision WHERE m.mutation_id=?").bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(mutation).fetch_optional(&mut **tx).await.map_err(db)?;
         match row {
-            Some(row) if row.try_get::<String, _>("request_hash").map_err(db)? != request_hash => {
-                Err(BackendError::new(
-                    "WORKSPACE_MUTATION_CONFLICT",
-                    "mutationId was already used for different content; retry the identical request or choose a new mutationId",
-                ))
+            Some(row) => {
+                let stored: String = row.try_get("request_hash").map_err(db)?;
+                // Receipts written by pre-fix x86 SHA-NI builds carry the legacy
+                // digest of the same request; changed content matches neither.
+                if stored != request_hash && stored != crate::legacy_hash(request_payload) {
+                    return Err(BackendError::new(
+                        "WORKSPACE_MUTATION_CONFLICT",
+                        "mutationId was already used for different content; retry the identical request or choose a new mutationId",
+                    ));
+                }
+                opened(tx, &row).await.map(Some)
             }
-            Some(row) => opened(tx, &row).await.map(Some),
             None => Ok(None),
         }
     }
@@ -1885,15 +1891,14 @@ impl WorkspaceStore {
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?
             .to_owned();
-        let request_hash = hash(
-            serde_json::to_string(&json!(["commit", expected, &digest]))
-                .unwrap()
-                .as_bytes(),
-        );
+        let request_payload =
+            serde_json::to_vec(&json!(["commit", expected, &digest])).unwrap();
+        let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -1931,6 +1936,7 @@ impl WorkspaceStore {
             expected,
             mutation,
             &request_hash,
+            &request_payload,
             &verified_assets,
         )
         .await
@@ -1946,14 +1952,15 @@ impl WorkspaceStore {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
-        let request_hash = hash(
-            &serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
-                .map_err(|error| invalid(&error.to_string()))?,
-        );
+        let request_payload =
+            serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
+                .map_err(|error| invalid(&error.to_string()))?;
+        let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
         let cached_head = self.delta_head.lock().await.take();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -2040,6 +2047,7 @@ impl WorkspaceStore {
                 Some(expected),
                 mutation,
                 &request_hash,
+                &request_payload,
                 &verified_assets,
             )
             .await?;
@@ -2067,10 +2075,12 @@ impl WorkspaceStore {
         expected: Option<i64>,
         mutation: &str,
         request_hash: &str,
+        request_payload: &[u8],
         verified_assets: &BTreeSet<(String, AssetKind)>,
     ) -> Result<Entry> {
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, request_hash, request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -2205,21 +2215,20 @@ impl WorkspaceStore {
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?;
-        let request_hash = hash(
-            serde_json::to_string(&json!([
-                "milestone",
-                expected,
-                &digest,
-                &clean_title,
-                &clean_note
-            ]))
-            .unwrap()
-            .as_bytes(),
-        );
+        let request_payload = serde_json::to_vec(&json!([
+            "milestone",
+            expected,
+            &digest,
+            &clean_title,
+            &clean_note
+        ]))
+        .unwrap();
+        let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -2236,7 +2245,8 @@ impl WorkspaceStore {
         let staged = StagedRevision::new(document, digest)?;
         let policy = self.retention_policy();
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -2310,19 +2320,18 @@ impl WorkspaceStore {
             return Err(invalid("Duplicate document name must be 1–200 characters"));
         }
         self.require_reopen_reserve().await?;
-        let request_hash = hash(
-            serde_json::to_string(&json!([
-                "duplicate-revision",
-                source_id,
-                revision,
-                new_id,
-                trimmed_name
-            ]))
-            .unwrap()
-            .as_bytes(),
-        );
+        let request_payload = serde_json::to_vec(&json!([
+            "duplicate-revision",
+            source_id,
+            revision,
+            new_id,
+            trimmed_name
+        ]))
+        .unwrap();
+        let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
         }
@@ -2368,13 +2377,11 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
-            serde_json::to_string(&json!(["trash", id, expected, deleted]))
-                .unwrap()
-                .as_bytes(),
-        );
+        let request_payload = serde_json::to_vec(&json!(["trash", id, expected, deleted])).unwrap();
+        let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
@@ -2417,13 +2424,12 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
-            serde_json::to_string(&json!(["purge", id, expected]))
-                .unwrap()
-                .as_bytes(),
-        );
+        let request_payload = serde_json::to_vec(&json!(["purge", id, expected])).unwrap();
+        let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(entry) = Self::replay_purge(&mut tx, mutation, &request_hash).await? {
+        if let Some(entry) =
+            Self::replay_purge(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(entry);
         }
@@ -2535,6 +2541,7 @@ impl WorkspaceStore {
         tx: &mut Transaction<'_, Sqlite>,
         mutation: &str,
         request_hash: &str,
+        request_payload: &[u8],
     ) -> Result<Option<Entry>> {
         let row = sqlx::query("SELECT request_hash,document_id,revision,name,hash,updated_at FROM purge_receipts WHERE mutation_id=?")
             .bind(mutation)
@@ -2543,7 +2550,7 @@ impl WorkspaceStore {
             .map_err(db)?;
         let Some(row) = row else { return Ok(None) };
         let stored: String = row.try_get("request_hash").map_err(db)?;
-        if stored != request_hash {
+        if stored != request_hash && stored != crate::legacy_hash(request_payload) {
             return Err(BackendError::new(
                 "WORKSPACE_MUTATION_CONFLICT",
                 "mutationId was already used for different content; retry the identical request or choose a new mutationId",
@@ -2572,13 +2579,12 @@ impl WorkspaceStore {
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
-        let request_hash = hash(
-            serde_json::to_string(&json!(["restore", id, revision, expected]))
-                .unwrap()
-                .as_bytes(),
-        );
+        let request_payload =
+            serde_json::to_vec(&json!(["restore", id, revision, expected])).unwrap();
+        let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
         }

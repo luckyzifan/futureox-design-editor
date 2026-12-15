@@ -2770,11 +2770,20 @@ impl<'a> FigExporter<'a> {
             if n.smoothing > 0. {
                 m.insert("cornerSmoothing".into(), json!(n.smoothing));
             }
-        } else if (matches!(fig_type, "STAR" | "REGULAR_POLYGON")
-            || fig_type == "ELLIPSE" && n.arc.is_some()) && n.corner_radius > 0. {
-            m.insert("cornerRadius".into(), json!(n.corner_radius));
-            if n.smoothing > 0. {
-                m.insert("cornerSmoothing".into(), json!(n.smoothing));
+        } else {
+            let ellipse_arc = fig_type == "ELLIPSE" && n.arc.is_some();
+            let radius = if ellipse_arc {
+                n.ellipse_corner_radius()
+            } else if matches!(fig_type, "STAR" | "REGULAR_POLYGON") {
+                n.corner_radius
+            } else {
+                0.
+            };
+            if radius > 0. {
+                m.insert("cornerRadius".into(), json!(radius));
+                if n.smoothing > 0. {
+                    m.insert("cornerSmoothing".into(), json!(n.smoothing));
+                }
             }
         }
 

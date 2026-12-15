@@ -114,7 +114,7 @@ const zhCN = {
   "fitAll": "适合全部",
   "rename": "重命名",
   "nudge": "键盘微移",
-  "nudgeHelp": "方向键使用小步长，Shift＋方向键使用大步长。位置、矢量节点与 Sketch-like 尺寸快捷键共用设置；相机平移不受影响。长按为一次撤销，松键或移开焦点完成，Esc 取消。",
+  "nudgeHelp": "方向键使用小步长，Shift＋方向键使用大步长。位置、矢量节点与 Sketch 风格的尺寸快捷键共用设置；相机平移不受影响。长按为一次撤销，松键或移开焦点完成，Esc 取消。",
   "smallStep": "小步长",
   "bigStep": "大步长",
   "nudgeError": "请输入 0.01 至 1,000,000 的数值，大步长不能小于小步长。",
@@ -564,5 +564,11 @@ const en: Record<InterfaceMessageKey, string> = {
 }
 export const interfaceText = { 'zh-CN': zhCN, en } as const
 export function platformModifierText(source: string, platform: 'mac' | 'windows' | 'linux') {
-  return source.replaceAll('Ctrl / ⌘', platform === 'mac' ? '⌘' : 'Ctrl')
+  if (platform === 'mac') return source.replaceAll('Ctrl / ⌘', '⌘')
+  return source
+    .replaceAll('Ctrl / ⌘', 'Ctrl')
+    .replaceAll('⌘+', 'Ctrl+')
+    .replaceAll('⌘＋', 'Ctrl＋')
+    .replaceAll('⌘ +', 'Ctrl +')
+    .replace(/⌘([A-Za-z0-9])/g, 'Ctrl+$1')
 }

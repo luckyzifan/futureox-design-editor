@@ -12,7 +12,7 @@
  *  - MemorySection: Local-first Design Memory with secret-leak guard, pin & search
  *  - KnowledgeSection: Local-first Design Knowledge Base with Markdown upload & BM25 search
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -132,6 +132,189 @@ const MEMORY_CATEGORIES: ReadonlyArray<{ key: DesignMemoryCategory; label: strin
 
 function categoryLabel(cat: DesignMemoryCategory): string {
   return MEMORY_CATEGORIES.find(c => c.key === cat)?.label || '偏好'
+}
+
+/**
+ * App-styled select: keeps a native-looking form value while opening a rounded
+ * listbox inside the settings surface instead of the OS-drawn native popup
+ * (#3421, #3427). The menu stays inside the scroll container that owns the
+ * trigger so it cannot cover the dialog footer, and opens above when the lower
+ * edge has no room.
+ */
+function SettingsSelect<T extends string>({
+  ariaLabel,
+  value,
+  options,
+  onChange,
+}: {
+  ariaLabel: string
+  value: T
+  options: ReadonlyArray<{ value: T; label: string }>
+  onChange: (value: T) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const [placement, setPlacement] = useState<'below' | 'above'>('below')
+  const [maxHeight, setMaxHeight] = useState(160)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const listboxId = useId()
+  const selected = options.find(option => option.value === value) || options[0]
+
+  const show = (direction: 1 | -1 = 1) => {
+    const trigger = triggerRef.current
+    const wanted = options.length * 28 + 8
+    let nextPlacement: 'below' | 'above' = 'below'
+    let nextMaxHeight = wanted
+    const rect = trigger?.getBoundingClientRect()
+    if (trigger && rect && (rect.width > 0 || rect.height > 0)) {
+      const boundary = trigger.closest<HTMLElement>('.settings-content, .nomi-settings-modal-body')?.getBoundingClientRect()
+      const viewTop = boundary && boundary.height > 0 ? Math.max(0, boundary.top) : 0
+      const viewBottom = boundary && boundary.height > 0
+        ? Math.min(window.innerHeight || boundary.bottom, boundary.bottom)
+        : (window.innerHeight || 0)
+      const below = Math.max(0, viewBottom - rect.bottom - 10)
+      const above = Math.max(0, rect.top - viewTop - 10)
+      if (below >= wanted) {
+        nextPlacement = 'below'
+        nextMaxHeight = wanted
+      } else if (above >= wanted) {
+        nextPlacement = 'above'
+        nextMaxHeight = wanted
+      } else if (above > below) {
+        nextPlacement = 'above'
+        nextMaxHeight = Math.max(60, above)
+      } else {
+        nextPlacement = 'below'
+        nextMaxHeight = Math.max(60, below)
+      }
+    }
+    const currentIndex = Math.max(0, options.findIndex(option => option.value === value))
+    setPlacement(nextPlacement)
+    setMaxHeight(nextMaxHeight)
+    setActive(direction === 1 ? currentIndex : Math.max(0, options.length - 1))
+    setOpen(true)
+  }
+
+  const close = (restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }
+
+  const choose = (next: T) => {
+    onChange(next)
+    close(true)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const target = menuRef.current?.querySelector<HTMLButtonElement>(`[data-option-index="${active}"]`)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, active])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && wrapRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('mousedown', onDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('mousedown', onDown, true)
+    }
+  }, [open])
+
+  return (
+    <div ref={wrapRef} className={`nomi-select${open ? ' is-open' : ''}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="nomi-select-trigger"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        onClick={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (open) close(true)
+          else show()
+        }}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            if (open) {
+              setActive(index => Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+            } else {
+              show(event.key === 'ArrowDown' ? 1 : -1)
+            }
+          } else if (event.key === 'Escape' && open) {
+            event.preventDefault()
+            event.stopPropagation()
+            close(true)
+          }
+        }}
+      >
+        <span className="nomi-select-value">{selected?.label ?? ''}</span>
+        <ChevronDown size={12} aria-hidden="true" className="nomi-select-chevron" />
+      </button>
+      {open && (
+        <div
+          ref={menuRef}
+          id={listboxId}
+          className={`nomi-select-menu is-${placement}`}
+          role="listbox"
+          aria-label={ariaLabel}
+          style={{ maxHeight }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              close(true)
+            } else if (event.key === 'Tab') {
+              close()
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+              event.preventDefault()
+              setActive(index => event.key === 'Home' ? 0
+                : event.key === 'End' ? options.length - 1
+                  : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length)
+            } else if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              const option = options[active]
+              if (option) choose(option.value)
+            }
+          }}
+        >
+          {options.map((option, index) => (
+            <button
+              key={option.value}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              data-option-index={index}
+              data-option-value={option.value}
+              tabIndex={index === active ? 0 : -1}
+              className={`nomi-select-option${option.value === value ? ' is-selected' : ''}${index === active ? ' is-active' : ''}`}
+              onMouseEnter={() => setActive(index)}
+              onClick={event => {
+                event.preventDefault()
+                event.stopPropagation()
+                choose(option.value)
+              }}
+            >
+              <span>{option.label}</span>
+              {option.value === value && <Check size={12} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 // ============================================================================
@@ -273,7 +456,7 @@ export function RoutingPrivacySection({
 
         <div className="nomi-setting-row">
           <div className="nomi-setting-meta">
-            <strong>{tr("自动故障转移（Auto Fallback）")}</strong>
+            <strong>{tr("自动故障转移")}</strong>
             <span>{tr("主连接在首字节前触发 401/402/429/5xx 或网络超时时，自动冷却并静默切换至备用连接。")}</span>
           </div>
           <label className="nomi-switch">
@@ -470,9 +653,9 @@ export function RoutingPrivacySection({
                 value={config.privacy.kindActions[item.key] || 'mask'}
                 onChange={e => setKindAction(item.key, e.target.value as PrivacyAction)}
               >
-                <option value="mask">{tr("脱敏替换 (Mask)")}</option>
-                <option value="warn">{tr("仅记录告警 (Warn)")}</option>
-                <option value="block">{tr("阻止外发 (Block)")}</option>
+                <option value="mask">{tr("脱敏替换")}</option>
+                <option value="warn">{tr("仅记录告警")}</option>
+                <option value="block">{tr("阻止外发")}</option>
               </select>
             </div>
           ))}
@@ -482,7 +665,7 @@ export function RoutingPrivacySection({
           <label>
             {en
               ? `Add custom secrets (one per line · ${config.privacy.customSecretCount} saved, never echoed)`
-              : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount} 条，不回显原文）`}
+              : `新增自定义敏感词（每行一个 · 已登记 ${config.privacy.customSecretCount}\u00a0条，不回显原文）`}
             <textarea
               aria-label={tr("自定义敏感词")}
               placeholder={tr("例如：内部项目代号或私有 Token")}
@@ -493,7 +676,7 @@ export function RoutingPrivacySection({
           <label>
             {en
               ? `Redaction allowlist (one per line · ${config.privacy.allowlistCount} saved)`
-              : `放行白名单（每行一个 · 已登记 ${config.privacy.allowlistCount} 条）`}
+              : `放行白名单（每行一个 · 已登记 ${config.privacy.allowlistCount}\u00a0条）`}
             <textarea
               aria-label={tr("脱敏白名单")}
               placeholder={tr("永远不脱敏的示例字符串")}
@@ -680,7 +863,7 @@ export function UsageSection({
       <div className="nomi-sec-header">
         <div>
           <h3>{tr("用量统计与套餐额度账本")}</h3>
-          <p className="nomi-sec-desc">{tr("完全在本地统计每个套餐与模型的 Token、缓存命中率、估算费用、预算水位与外发脱敏次数。")}</p>
+          <p className="nomi-sec-desc">{tr("完全在本地统计每个套餐与模型的词元用量、缓存命中率、估算费用、预算水位与外发脱敏次数。")}</p>
         </div>
         <div className="nomi-header-actions">
           <button type="button" className="agent-connection-action" disabled={loading} onClick={() => void reload()}>
@@ -710,7 +893,7 @@ export function UsageSection({
       {/* Nomi 4-Card KPI Grid */}
       <div className="nomi-usage-cards">
         <div className="nomi-usage-card">
-          <span className="nomi-usage-label">{tr("总 Token 消耗")}</span>
+          <span className="nomi-usage-label">{tr("总用量消耗")}</span>
           <strong className="nomi-usage-value">{formatTokenCount(scopedSummary.totalTokens)}</strong>
           <span className="nomi-usage-sub">
             {en
@@ -719,12 +902,12 @@ export function UsageSection({
           </span>
         </div>
         <div className="nomi-usage-card">
-          <span className="nomi-usage-label">{tr("Prompt 缓存命中率")}</span>
+          <span className="nomi-usage-label">{tr("提示词缓存命中率")}</span>
           <strong className="nomi-usage-value">{Math.round((scopedSummary.cacheHitRate || 0) * 100)}%</strong>
           <span className="nomi-usage-sub">
             {en
               ? `Cache read ${formatTokenCount(scopedSummary.cacheReadTokens)} tok`
-              : `命中读取 ${formatTokenCount(scopedSummary.cacheReadTokens)} tok`}
+              : `命中读取 ${formatTokenCount(scopedSummary.cacheReadTokens)} 词元`}
           </span>
         </div>
         <div className="nomi-usage-card">
@@ -786,7 +969,7 @@ export function UsageSection({
                         ? `${formatTokenCount(card.totalTokens)} / ${formatTokenCount(tokenLimit)} (${pct}%)`
                         : usdLimit > 0
                           ? `$${card.costUsd.toFixed(3)} / $${usdLimit.toFixed(2)} (${pct}%)`
-                          : `${formatTokenCount(card.totalTokens)} tok · $${card.costUsd.toFixed(4)}`}
+                          : `${formatTokenCount(card.totalTokens)} ${en ? 'tok' : '词元'} · $${card.costUsd.toFixed(4)}`}
                     </span>
                   </div>
                   {(tokenLimit > 0 || usdLimit > 0) && (
@@ -797,7 +980,7 @@ export function UsageSection({
                   {isEditing && (
                     <div className="nomi-quota-editor">
                       <label>{en ? 'Period' : '周期'}<input value={quotaWindowDraft} onChange={e => setQuotaWindowDraft(e.target.value)} /></label>
-                      <label>{en ? 'Token limit' : 'Token 上限'}<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
+                      <label>{en ? 'Token limit' : '词元上限'}<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
                       <label>{en ? 'USD budget' : 'USD 预算'}<input type="number" min={0} step="0.5" value={quotaUsdDraft} onChange={e => setQuotaUsdDraft(e.target.value)} /></label>
                       <button type="button" className="nomi-btn-primary" style={{ minHeight: 26, padding: '2px 10px' }} onClick={() => saveQuotaEditor(card.id)}>
                         {en ? 'Save limit' : '保存额度'}
@@ -858,7 +1041,7 @@ export function UsageSection({
           <p className="nomi-empty-note">
             {en
               ? 'No local model calls recorded in this time range. Send a chat message to record token and cost details here.'
-              : '当前时间范围内暂无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录 Token 与费用明细。'}
+              : '当前时间范围内暂无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录词元与费用明细。'}
           </p>
         ) : (
           <ul className="nomi-recent-calls">
@@ -979,13 +1162,13 @@ export function McpExtensionsSection({
           <p className="nomi-sec-desc">
             {en
               ? 'Alongside the 147 built-in Design API + Figma Facade tools, mount local stdio or HTTP MCP servers with per-server trust levels.'
-              : '除内置 147 项 Design API + Figma Facade 工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。'}
+              : '除内置 147 项设计接口与 Figma 适配工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。'}
           </p>
         </div>
       </div>
 
       <div className="nomi-stats-bar">
-        <div className="nomi-stat-cell"><span>{en ? 'Built-in Design MCP' : '内置 Design MCP'}</span><strong>{en ? '147+ tools' : '147+ 工具'}</strong></div>
+        <div className="nomi-stat-cell"><span>{en ? 'Built-in Design MCP' : '内置设计 MCP'}</span><strong>{en ? '147+ tools' : '147+ 工具'}</strong></div>
         <div className="nomi-stat-cell"><span>{en ? 'External servers' : '外部服务器'}</span><strong>{servers.length}</strong></div>
         <div className="nomi-stat-cell"><span>{tr("已连接")}</span><strong>{connectedCount}</strong></div>
         <div className="nomi-stat-cell"><span>{en ? 'Active external tools' : '外部活跃工具'}</span><strong>{totalTools}</strong></div>
@@ -996,7 +1179,7 @@ export function McpExtensionsSection({
           <p className="nomi-empty-note">
             {en
               ? 'External stdio / HTTP MCP servers run in the Electron desktop host. Manage external MCP servers in the desktop app; the 147 built-in Design API tools are ready in all modes.'
-              : '外部 stdio / HTTP MCP 托管运行在 Electron 桌面主进程中，请在桌面端管理外部 MCP 服务器；内置 147 项 Design API 工具已在所有模式就绪。'}
+              : '外部 stdio / HTTP MCP 托管运行在 Electron 桌面主进程中，请在桌面端管理外部 MCP 服务器；内置 147 项设计接口工具已在所有模式就绪。'}
           </p>
         </div>
       ) : (
@@ -1067,11 +1250,16 @@ export function McpExtensionsSection({
               <label>{en ? 'Server name' : '服务器名称'}<input placeholder={tr("如 brand-tokens")} value={mcpName} onChange={e => setMcpName(e.target.value)} /></label>
               <label>
                 {en ? 'Default trust level' : '默认信任级别'}
-                <select value={mcpTrust} onChange={e => setMcpTrust(e.target.value as 'ask' | 'read-auto' | 'auto')}>
-                  <option value="read-auto">{en ? 'Read auto, confirm writes (recommended)' : '只读自动，写入确认 (推荐)'}</option>
-                  <option value="ask">{en ? 'Ask on every call' : '每次调用都确认'}</option>
-                  <option value="auto">{en ? 'Trust all automatically' : '完全信任自动执行'}</option>
-                </select>
+                <SettingsSelect
+                  ariaLabel={en ? 'Default trust level' : '默认信任级别'}
+                  value={mcpTrust}
+                  options={[
+                    { value: 'read-auto', label: en ? 'Read auto, confirm writes (recommended)' : '只读自动，写入确认 (推荐)' },
+                    { value: 'ask', label: en ? 'Ask on every call' : '每次调用都确认' },
+                    { value: 'auto', label: en ? 'Trust all automatically' : '完全信任自动执行' },
+                  ]}
+                  onChange={setMcpTrust}
+                />
               </label>
               {transport === 'http' ? (
                 <label className="is-wide">
@@ -1085,8 +1273,8 @@ export function McpExtensionsSection({
                 </label>
               ) : (
                 <>
-                  <label>{en ? 'Command' : '启动命令 (command)'}<input placeholder={en ? 'e.g. npx or node' : '如 npx 或 node'} value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} /></label>
-                  <label>{en ? 'Args (space-separated)' : '参数 (args，空格分隔)'}<input placeholder="-y @modelcontextprotocol/server-filesystem ." value={mcpArgs} onChange={e => setMcpArgs(e.target.value)} /></label>
+                  <label className="is-wide">{en ? 'Command' : '启动命令'}<input placeholder={en ? 'e.g. npx or node' : '如 npx 或 node'} value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} /></label>
+                  <label className="is-wide">{en ? 'Args (space-separated)' : '参数'}<input placeholder="-y @modelcontextprotocol/server-filesystem ." title="-y @modelcontextprotocol/server-filesystem ." value={mcpArgs} onChange={e => setMcpArgs(e.target.value)} /></label>
                 </>
               )}
             </div>
@@ -1199,7 +1387,7 @@ export function SkillsSection({
             {en ? (
               <>Standardized workflow playbooks loaded on demand via <code>design_skill_load</code> or activated in chat with <code>/skills</code>.</>
             ) : (
-              <>标准化工作流指令：助手按需通过 <code>design_skill_load</code> 加载，或用 <code>/skills</code> 在对话中一键激活。</>
+              <>标准化工作流指令：助手会在需要时自动加载对应技能，也可在对话中输入技能指令一键激活。</>
             )}
           </p>
         </div>
@@ -1385,7 +1573,7 @@ export function MemorySection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计记忆管理")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>{en ? 'Local Design Memory' : '本地设计记忆（Design Memory）'}</h3>
+          <h3>{en ? 'Local Design Memory' : '本地设计记忆'}</h3>
           <p className="nomi-sec-desc">
             {en
               ? 'Remembers your brand colors, corner radii, type scale, and interaction preferences locally. Automatically rejects API keys and private keys.'
@@ -1433,9 +1621,12 @@ export function MemorySection({
           </label>
           <label>
             {en ? 'Category' : '分类'}
-            <select aria-label={tr("设计记忆分类")} value={draftCat} onChange={e => setDraftCat(e.target.value as DesignMemoryCategory)}>
-              {MEMORY_CATEGORIES.map(c => <option key={c.key} value={c.key}>{tr(c.label)}</option>)}
-            </select>
+            <SettingsSelect
+              ariaLabel={tr("设计记忆分类")}
+              value={draftCat}
+              options={MEMORY_CATEGORIES.map(c => ({ value: c.key, label: tr(c.label) }))}
+              onChange={setDraftCat}
+            />
           </label>
           <label className="nomi-inline-check" style={{ alignSelf: 'end', paddingBottom: 6 }}>
             <input type="checkbox" checked={draftPinned} onChange={e => setDraftPinned(e.target.checked)} />
@@ -1588,11 +1779,11 @@ export function KnowledgeSection({
     <div className="nomi-sec-stack" aria-label={tr("本地设计规范知识库")}>
       <div className="nomi-sec-header">
         <div>
-          <h3>{en ? 'Local Design Knowledge Base' : '本地设计规范知识库（Knowledge Base）'}</h3>
+          <h3>{en ? 'Local Design Knowledge Base' : '本地设计规范知识库'}</h3>
           <p className="nomi-sec-desc">
             {en
               ? 'Import Design System, brand manual, and component spec Markdown documents with zero cloud dependencies, offline chunking, and BM25 search.'
-              : '导入团队 Design System、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。'}
+              : '导入团队设计系统、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。'}
           </p>
         </div>
         <div className="nomi-header-actions">

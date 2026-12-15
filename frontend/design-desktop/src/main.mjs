@@ -950,6 +950,7 @@ registerMethods('external-mcp', externalMcp, [
 ])
 const designSkills = createDesignSkillsHost({
   skillsDir: () => path.join(app.getPath('userData'), 'design-skills'),
+  locale: () => interfaceLocale,
 })
 registerMethods('design-skills', designSkills, [['list', 'list', true], 'load', 'save', 'remove', 'toggle'])
 const designMemory = createDesignMemoryHost({

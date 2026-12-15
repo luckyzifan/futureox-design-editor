@@ -296,7 +296,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     {!bridge && <p role="status">{tr('请使用桌面版连接图片服务。当前浏览器不会发送生成请求。')}</p>}
     {bridge && <details open={!configured}>
       <summary>{tr(configured ? '图片服务已连接 · 更换密钥' : '连接火山方舟')}</summary>
-      <div className="design-ai-key-row"><input type="password" aria-label={tr('火山方舟 API Key')} placeholder="API Key" value={key}
+      <div className="design-ai-key-row"><input type="password" aria-label={tr('火山方舟 API Key')} placeholder={tr('API 密钥')} value={key}
         autoComplete="off" onChange={event => setKey(event.target.value)} disabled={busy || savingKey}/>
         <button type="button" onClick={() => void configure()} disabled={!key.trim() || busy || savingKey}>{tr('连接')}</button></div>
       <small>{tr('密钥仅保留在本次桌面会话。提示词和选中的原图会发送给火山方舟。')}</small>

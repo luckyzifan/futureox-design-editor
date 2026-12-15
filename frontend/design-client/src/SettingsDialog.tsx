@@ -23,6 +23,7 @@ import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { ColorInput } from './ColorInput'
+import { AppSelect } from './AppSelect'
 import './settings-dialog.css'
 
 export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
@@ -245,7 +246,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">
                 {locale === 'en'
                   ? 'Keep Tab focus directly on the Actions search box and command results instead of auxiliary header controls.'
-                  : '在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。'}
+                  : platformModifierText('在操作菜单（⌘K）中跳过辅助筛选按钮，使 Tab 焦点集中在搜索框和命令列表。', platform)}
               </p>
               <label className="settings-toggle">
                 <input
@@ -362,15 +363,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             <div className="settings-card">
               <div className="settings-select-row">
                 <label htmlFor={`${id}-memory-tier`}>{text.cacheMemory}</label>
-                <select id={`${id}-memory-tier`} value={memoryTier} aria-describedby={`${id}-memory-help`}
-                  onChange={event => { if (validRenderMemoryTier(event.target.value)) {
-                    const saved = pageMemoryPreference.set(event.target.value)
-                    setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
-                  } }}>
-                  <option value="conservative">{text.cacheConservative}</option>
-                  <option value="balanced">{text.cacheBalanced}</option>
-                  <option value="expanded">{text.cacheExpanded}</option>
-                </select>
+                <AppSelect
+                  id={`${id}-memory-tier`}
+                  value={memoryTier}
+                  ariaLabel={text.cacheMemory}
+                  ariaDescribedBy={`${id}-memory-help`}
+                  triggerTestId="settings-memory-tier"
+                  menuTestId="settings-memory-tier-menu"
+                  minMenuWidth={236}
+                  options={[
+                    { value: 'conservative', label: text.cacheConservative },
+                    { value: 'balanced', label: text.cacheBalanced },
+                    { value: 'expanded', label: text.cacheExpanded },
+                  ]}
+                  onChange={next => {
+                    if (validRenderMemoryTier(next)) {
+                      const saved = pageMemoryPreference.set(next)
+                      setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
+                    }
+                  }}
+                />
               </div>
               {memoryPersistence === 'session-only' && <p role="status">{text.cacheTemporary}</p>}
               <details className="dialog-details">
@@ -412,7 +424,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   aria-describedby={`${id}-${testId}-help`}
                   onChange={event => { setMessage(''); interfacePreference.set({ [key]: event.target.checked } as Partial<InterfacePreferences>) }} />
                   <span>{label}</span></label>
-                <p id={`${id}-${testId}-help`} className="settings-help">{help}</p>
+                <p id={`${id}-${testId}-help`} className="settings-help">{platformModifierText(help, platform)}</p>
               </div>)}
             </div>}
             {uiMode === 'sketch' && <div className="settings-card">

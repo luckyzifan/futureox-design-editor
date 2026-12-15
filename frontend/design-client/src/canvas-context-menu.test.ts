@@ -722,6 +722,45 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
   }
 })
 
+test('#3366 Sketch 拷贝为 submenu uses consistent 拷贝 wording in Chinese and keeps English labels', () => {
+  const previous = interfacePreference.getSnapshot()
+  const doc = blank('Sketch copy labels'), rect = node('rectangle', 0, 0, 40, 40)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children.push(rect.id)
+  const editor = new Editor(doc)
+  const keys = { profile: 'sketch-like', platform: 'linux', desktop: true } as const
+  const copyAsCommands = ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-svg', 'copy-as-png']
+  try {
+    editor.select([rect.id])
+    const labels = () => Object.fromEntries(canvasContextItems(editor, keys, 'sketch', 'layers')
+      .filter(item => item.group === 'copy-as' && copyAsCommands.includes(item.command))
+      .map(item => [item.command, item.label]))
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    expect(labels()).toEqual({
+      'copy-properties': '拷贝属性',
+      'sketch-copy-css': '拷贝 CSS 代码',
+      'copy-as-html': '拷贝为 HTML',
+      'copy-as-svg': '拷贝 SVG 代码',
+      'copy-as-png': '拷贝为 PNG',
+    })
+    for (const label of Object.values(labels())) {
+      expect(label.startsWith('拷贝')).toBe(true)
+      expect(label).not.toContain('复制')
+    }
+    interfacePreference.set({ locale: 'en' })
+    expect(labels()).toEqual({
+      'copy-properties': 'Copy Properties',
+      'sketch-copy-css': 'Copy CSS Code',
+      'copy-as-html': 'Copy as HTML',
+      'copy-as-svg': 'Copy SVG Code',
+      'copy-as-png': 'Copy as PNG',
+    })
+  } finally {
+    editor.dispose()
+    interfacePreference.set(previous)
+  }
+})
+
 test('Figma right-click keeps the ancestor unlock label for a child of a locked parent', () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const doc = blank('ancestor lock menu'), parent = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 40, 40)

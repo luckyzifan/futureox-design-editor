@@ -85,7 +85,7 @@ test('#3261 rendered font-management panel keeps the checkbox inside its labelle
 test('#3263 the version line stays whole and the action row wraps instead', () => {
   const modal = css('./modal-system.css')
   expect(declarations(modal, '.local-file-row.history-version-entry')).toMatchObject({ 'flex-wrap': 'wrap', gap: '6px' })
-  expect(declarations(modal, '.history-version-entry .history-version-main')).toMatchObject({ flex: '1 1 auto' })
+  expect(declarations(modal, '.history-version-entry .history-version-main')).toMatchObject({ flex: '1 1 180px', 'min-width': '180px' })
   expect(declarations(modal, '.history-version-entry .history-version-line')).toMatchObject({
     'min-width': '0',
     overflow: 'hidden',

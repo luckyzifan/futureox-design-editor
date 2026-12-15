@@ -14,7 +14,9 @@ test('shortcut command names never break between CJK characters (#3030)', () => 
   const styles = css('./styles.css')
   expect(declaration(styles, '.shortcut-reference dt', 'word-break')).toBe('keep-all')
   expect(declaration(styles, '.shortcut-reference dl > div', 'display')).toBe('flex')
-  expect(declaration(styles, '.shortcut-reference dl > div', 'flex-wrap')).toBe('wrap')
+  // #3260 keeps the label and the three-chord key group on one aligned row;
+  // only the key column (`dd`) wraps its own keycaps when a row is too narrow.
+  expect(declaration(styles, '.shortcut-reference dl > div', 'flex-wrap')).toBe('nowrap')
   expect(declaration(styles, '.shortcut-reference dd', 'flex-wrap')).toBe('wrap')
 })
 
