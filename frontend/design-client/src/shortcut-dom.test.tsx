@@ -40,20 +40,24 @@ function listen() {
 }
 test('accessible profile select switches shortcuts independently of layout and updates real DOM keyboard dispatch', async () => {
   listen(); await act(async () => root.render(<KeyboardProfileSettings />))
-  const select = mount.querySelector('select')!
+  const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"]')!
   expect([...mount.querySelectorAll('label')].find(label => label.htmlFor === select.id)?.textContent).toBe('快捷键方案')
   expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent).toContain('非完整兼容')
-  expect(select.value).toBe('follow-layout')
+  expect(select.textContent).toContain('跟随界面布局（Figma）')
   await act(async () => { key(canvas, 'p') }); expect(editor.state.tool).toBe('pen')
-  await act(async () => { select.value = 'sketch-like'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => { select.click() })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="shortcut-profile-menu"] [role="option"][data-value="sketch-like"]')!.click() })
   expect(localStorage.getItem(SHORTCUT_PROFILE_KEY)).toBe('sketch-like')
   expect(localStorage.getItem(SHORTCUT_PROFILE_MODE_KEY)).toBe('sketch-like')
   expect(interfacePreference.getSnapshot().uiMode).toBe('figma')
+  // AppSelect keeps focus on the combobox trigger, which owns keyboard input;
+  // returning focus to the canvas resumes editor shortcuts like closing settings.
+  canvas.focus()
   await act(async () => { key(canvas, 'p') }); expect(editor.state.tool).toBe('pencil')
   await act(async () => { key(canvas, 'e') }); expect(editor.state.tool).toBe('slice')
   await act(async () => root.unmount()); root = createRoot(mount)
   await act(async () => root.render(<KeyboardProfileSettings />))
-  expect(mount.querySelector('select')?.value).toBe('sketch-like')
+  expect(mount.querySelector('button[role="combobox"]')?.textContent).toContain('Sketch 风格')
 })
 test('real input, contenteditable children, IME, menus and held chords cannot mutate the graph', async () => {
   listen(); const before = editor.state.doc
@@ -96,19 +100,19 @@ test('context Escape restores focus and cross-window layout/profile changes upda
   const menu = document.querySelector<HTMLElement>('[role="menu"]')!
   await act(async () => { key(menu, 'Escape') }); expect(document.querySelector('[role="menu"]')).toBeNull(); expect(document.activeElement).toBe(canvas)
   await act(async () => root.render(<KeyboardProfileSettings />))
-  expect(mount.querySelector('select')?.value).toBe('follow-layout')
+  expect(mount.querySelector('button[role="combobox"]')?.textContent).toContain('跟随界面布局（Figma）')
   await act(async () => {
     const next = JSON.stringify({ ...interfacePreference.getSnapshot(), uiMode: 'sketch' })
     localStorage.setItem(INTERFACE_PREFERENCE_KEY, next)
     window.dispatchEvent(new StorageEvent('storage', { key: INTERFACE_PREFERENCE_KEY, newValue: next }))
   })
-  expect(mount.querySelector('select')?.value).toBe('follow-layout')
+  expect(mount.querySelector('button[role="combobox"]')?.textContent).toContain('跟随界面布局（Sketch）')
   expect(getShortcutProfile()).toBe('sketch-like')
   await act(async () => {
     localStorage.setItem(SHORTCUT_PROFILE_MODE_KEY, 'figma-like')
     window.dispatchEvent(new StorageEvent('storage', { key: SHORTCUT_PROFILE_MODE_KEY, newValue: 'figma-like' }))
   })
-  expect(mount.querySelector('select')?.value).toBe('figma-like')
+  expect(mount.querySelector('button[role="combobox"]')?.textContent).toContain('Figma 风格')
   expect(getShortcutProfile()).toBe('figma-like')
 })
 

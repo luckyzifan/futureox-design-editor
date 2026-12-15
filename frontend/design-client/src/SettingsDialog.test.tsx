@@ -96,8 +96,9 @@ test('existing ViewControls and unified dialog share values bidirectionally and 
 
 test('existing keyboard component changes real shortcut dispatch after close; restore resets all preference owners', async () => {
   await act(async () => root.render(<Harness />))
-  const select = dialog().querySelector('select')!
-  await act(async () => { select.value = 'sketch-like'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const select = dialog().querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!
+  await act(async () => { select.click() })
+  await act(async () => { dialog().querySelector<HTMLButtonElement>('[data-testid="shortcut-profile-menu"] [role="option"][data-value="sketch-like"]')!.click() })
   expect(localStorage.getItem(SHORTCUT_PROFILE_KEY)).toBe('sketch-like')
   await act(async () => checkbox('滚轮围绕鼠标缩放').click()); await tab('画布辅助')
   await act(async () => checkbox('像素网格').click())
@@ -110,7 +111,7 @@ test('existing keyboard component changes real shortcut dispatch after close; re
   expect(editor.state).toMatchObject(DEFAULT_CANVAS_SETTINGS)
   expect(editor.state.scrollWheelZoom).toBe(false); expect(shortcutPreference.getSnapshot()).toBe('figma-like')
   expect(shortcutPreference.getMode()).toBe('follow-layout')
-  expect(dialog().querySelector('select')!.value).toBe('follow-layout')
+  expect(dialog().querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!.textContent).toContain('跟随界面布局')
   expect(dialog().textContent).toContain('已恢复当前配置的偏好默认值')
 })
 
@@ -222,8 +223,11 @@ test('non-canvas preference families emit only bounded family identifiers after 
   await act(async () => root.render(<Harness />))
   await act(async () => checkbox('滚轮围绕鼠标缩放').click())
   await act(async () => {
-    const profile = document.querySelector<HTMLSelectElement>('.keyboard-profile-settings select')!
-    profile.value = 'sketch-like'; profile.dispatchEvent(new Event('change', { bubbles: true }))
+    const profile = document.querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!
+    profile.click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="shortcut-profile-menu"] [role="option"][data-value="sketch-like"]')!.click()
   })
   await act(async () => { nudgePreference.set({ small: 2, big: 20 }); interfacePreference.set({ reducedMotion: true }) })
   const rows = canvasActions(editor).snapshot().rows.filter(row => row.actionCode === CanvasAction.settings && row.actionPhase === 2)

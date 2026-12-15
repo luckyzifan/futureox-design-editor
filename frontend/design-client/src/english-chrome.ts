@@ -970,7 +970,7 @@ const phrases: Record<string, string> = {
   "上游协议": "Upstream protocol",
   "探测协议": "Probe protocol",
   "拉取模型": "Fetch models",
-  "支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。": "Supports OpenAI Chat / Responses, Anthropic Messages, and Google Gemini, plus major coding plans. Secrets stay in the local desktop app, with automatic failover across keys.",
+  "支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多密钥自动故障转移。": "Supports OpenAI Chat / Responses, Anthropic Messages, and Google Gemini, plus major coding plans. Secrets stay in the local desktop app, with automatic failover across keys.",
   "添加描边": "Add stroke",
   "一次最多展平 64 个形状": "Flatten at most 64 shapes at a time",
   "没有可展平的形状": "There are no shapes to flatten",

@@ -185,14 +185,16 @@ describe('#2159 — Decoupled shortcut profile & dual-layout consistency in sour
       root.render(<KeyboardProfileSettings />)
     })
 
-    const select = mount.querySelector<HTMLSelectElement>('select')!
-    expect(select.value).toBe('follow-layout')
+    const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"]')!
+    const chooseProfile = async (value: string) => {
+      await act(async () => { select.click() })
+      await act(async () => { document.querySelector<HTMLButtonElement>(`[data-testid="shortcut-profile-menu"] [role="option"][data-value="${value}"]`)!.click() })
+    }
+    expect(select.textContent).toContain('跟随界面布局（Figma）')
     expect(mount.querySelector('[data-testid="shortcut-decoupled-note"]')).toBeNull()
 
     // Explicitly pick Sketch shortcuts while keeping Figma UI layout
-    await act(async () => {
-      setInputValue(select, 'sketch-like')
-    })
+    await chooseProfile('sketch-like')
 
     expect(interfacePreference.getSnapshot().uiMode).toBe('figma')
     expect(shortcutPreference.getMode()).toBe('sketch-like')
@@ -220,9 +222,7 @@ describe('#2159 — Decoupled shortcut profile & dual-layout consistency in sour
     expect(resolveShortcut({ key: 'O', code: 'KeyO', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBe('outline-stroke')
 
     // Returning to Follow Layout re-links to Figma layout
-    await act(async () => {
-      setInputValue(select, 'follow-layout')
-    })
+    await chooseProfile('follow-layout')
     expect(shortcutPreference.getMode()).toBe('follow-layout')
     expect(getShortcutProfile()).toBe('figma-like')
   })

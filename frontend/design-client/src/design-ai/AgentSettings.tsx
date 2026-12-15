@@ -43,6 +43,7 @@ import {
 } from './SettingsSections'
 import { DesignImageAssistant } from './DesignImageAssistant'
 import './design-agent.css'
+import { AppSelect } from '../AppSelect'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 import { platformModifierText } from '../interface-messages'
 import { shortcutPlatform } from '../shortcut-profiles'
@@ -544,11 +545,19 @@ export function AgentSettings({
 
               <div className="agent-settings-grid">
                 <label>{tr('类型')}
-                  <select aria-label={tr('连接类型')} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-                    <option value="api">API</option>
-                    <option value="token_plan">Token plan / Coding Plan</option>
-                    <option value="ccswitch">CC Switch</option>
-                  </select>
+                  <AppSelect<'api' | 'token_plan' | 'ccswitch'>
+                    value={kind}
+                    ariaLabel={tr('连接类型')}
+                    triggerTestId="agent-kind"
+                    menuTestId="agent-kind-menu"
+                    minMenuWidth={200}
+                    options={[
+                      { value: 'api', label: 'API' },
+                      { value: 'token_plan', label: 'Token plan / Coding Plan' },
+                      { value: 'ccswitch', label: 'CC Switch' },
+                    ]}
+                    onChange={next => setKind(next)}
+                  />
                 </label>
                 <label>{tr('名称')}
                   <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
@@ -558,11 +567,15 @@ export function AgentSettings({
                     lists three ids. Both clipped mid-glyph when they owned
                     half of the ~120px column (#3029). */}
                 <label className="is-wide">{tr('上游协议')}
-                  <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
-                    {PROTOCOL_OPTIONS.map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                  <AppSelect<ProviderWire>
+                    value={wire}
+                    ariaLabel={tr('上游协议')}
+                    triggerTestId="agent-wire"
+                    menuTestId="agent-wire-menu"
+                    minMenuWidth={340}
+                    options={PROTOCOL_OPTIONS.map(opt => ({ value: opt.value, label: opt.label }))}
+                    onChange={next => setWire(next)}
+                  />
                 </label>
                 <label className="is-wide">{tr('模型')}
                   <input aria-label={tr('模型名')} placeholder={en ? 'e.g. glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5' : '如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5'} value={model} onChange={event => setModel(event.target.value)} />
@@ -637,7 +650,7 @@ export function AgentSettings({
               </div>
 
               {probeDetail && <p role="status" className="settings-help">{probeDetail}</p>}
-              <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。')}</p>
+              <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多密钥自动故障转移。')}</p>
             </div>
 
             {ccswitch && (
