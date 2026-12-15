@@ -151,3 +151,17 @@ test('freehandNode closes the ring geometry without inventing a fill', () => {
   expect(closingEdge(sketch)).toBeDefined()
   expect(sketch.fills).toEqual([])
 })
+
+test('closed Marker, Washi Tape and Brush strokes keep their existing paint', () => {
+  const samples: FreehandSample[] = RING.map(([x, y]) => ({ x, y, pressure: 0.5 }))
+  const cases = [
+    { tool: 'marker' as const, color: '#f6c944', width: 24, uiMode: 'figma' as const },
+    { tool: 'washi-tape' as const, color: '#9d8bd9', width: 32, uiMode: 'sketch' as const },
+    { tool: 'brush' as const, color: '#7451ca', width: 12, uiMode: 'sketch' as const },
+  ]
+  for (const { tool, color, width, uiMode } of cases) {
+    const node = freehandNode(uid(), samples, { width, color, smoothing: 0.8, pressure: false }, 1, tool, uiMode)
+    expect(closingEdge(node), tool).toBeDefined()
+    expect(node.fills.filter(fill => fill.visible).map(fill => fill.color), tool).toEqual([color])
+  }
+})

@@ -175,9 +175,9 @@ export function freehandNode(
   n.name = locale === 'en' ? (tool === 'pencil' ? 'Pencil path' : pressure ? 'Pressure path' : 'Freehand path') : tool === 'pencil' ? '铅笔路径' : pressure ? '压感手绘' : '手绘路径'
   n.network = fitted.network
   n.fills = []
-  // A stroke that returns to its first sample closes into a loop. Closing the
-  // geometry never adds paint: new Pencil paths keep only the authored stroke,
-  // matching the Pen fix in #3041. A fill appears only when the user adds one.
+  // A stroke that returns to its first sample closes into a loop. Pencil paths
+  // stay stroke-only, matching the Pen fix in #3041; Marker and Washi Tape keep
+  // their existing closed-loop paint. A fill appears only when the user adds one.
   // The tolerance follows the brush width in world units and never affects the
   // fitted curve geometry itself.
   const first = fitted.network.vertices[0]
@@ -186,6 +186,7 @@ export function freehandNode(
     Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y) <= Math.max(width * 1.5, 4 / zoom)
   if (closesLoop) {
     fitted.network.edges.push({ id: uid(), from: lastVertex!.id, to: first!.id })
+    if (tool !== 'pencil') n.fills = [paint(settings.color)]
   }
   n.opacity = Math.max(0, Math.min(1, settings.opacity ?? 1))
   if(tool==='marker'){n.name=locale === 'en' ? 'Marker path' : '马克笔路径';n.opacity=.4}

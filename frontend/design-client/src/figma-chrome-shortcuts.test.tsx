@@ -238,8 +238,15 @@ test('Figma Option-1/2/3 select the left panels and Option-3 no longer opens the
   expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
   expect(sidebarHeading()).toBe('组件')
   expect(document.querySelector('.assets-library-entry')).not.toBeNull()
-  expect(document.activeElement?.classList.contains('assets-library-entry')).toBe(true)
+  expect(document.activeElement).toBe(canvas())
   expect(opened.defaultPrevented).toBe(true)
+  // Switching away and back through the panel chords must not refocus the
+  // Libraries entry (it remounts while Assets is selected).
+  await press(canvas(), '¡', { code: 'Digit1', altKey: true })
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  await press(canvas(), '™', { code: 'Digit2', altKey: true })
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
+  expect(document.activeElement).toBe(canvas())
 
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
   await press(canvas(), '1', { code: 'Digit1', altKey: true })
@@ -302,6 +309,16 @@ test('Figma Option-Shift-Command =/-/0 step and reset the interface scale', asyn
   await chord('0', 'Digit0')
   expect(interfacePreference.getSnapshot().interfaceScale).toBe(1)
   expect(document.documentElement.getAttribute('data-interface-scale')).toBeNull()
+})
+
+test('Figma panel chords stay inert in the Sketch layout', async () => {
+  await render()
+  await act(async () => { applyInterfaceLayout('sketch'); canvas().focus() })
+  const optionOne = await press(canvas(), '¡', { code: 'Digit1', altKey: true })
+  expect(optionOne.defaultPrevented).toBe(false)
+  const optionThree = await press(canvas(), '£', { code: 'Digit3', altKey: true })
+  expect(optionThree.defaultPrevented).toBe(false)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 test('Settings lists the Figma interface-scale chords', async () => {

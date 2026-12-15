@@ -303,8 +303,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
   const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
-  // Figma Option+3 selects the Libraries entry inside the assets panel.
-  const [librariesPanelRequest, setLibrariesPanelRequest] = useState(0)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
   const [showPresentationMenu, setShowPresentationMenu] = useState(false)
   const [variableWorkspace, setVariableWorkspace] = useState<'expanded' | 'floating' | null>(null)
@@ -1273,7 +1271,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       shortcutTargetOwnsKeyboard(document.activeElement) ||
       document.querySelector('.file-menu, .workspace-actions[open], .view-menu[open]') !== null ||
       [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])'))
-    const showLeftPanel = (section: WorkspaceSection, libraries = false) => {
+    const showLeftPanel = (section: WorkspaceSection) => {
       if (panelShortcutBlocked()) return false
       setShowToolPanel(false)
       setVariableWorkspace(null)
@@ -1281,7 +1279,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setShowLayers(true)
       setUiMinimized(false)
       setUiHidden(false)
-      if (libraries) setLibrariesPanelRequest(request => request + 1)
       return true
     }
     // Option+8/9/0 select the right panel. Inspect is this product's Dev Mode
@@ -1299,7 +1296,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const panelCommands: Readonly<Record<string, () => boolean>> = {
       '1': () => showLeftPanel('layers'),
       '2': () => showLeftPanel('assets'),
-      '3': () => showLeftPanel('assets', true),
+      '3': () => showLeftPanel('assets'),
       '8': () => showRightPanel('design'),
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
@@ -1309,7 +1306,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'minimize-ui': () => toggleUi(),
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
-      'show-libraries-panel': () => showLeftPanel('assets', true),
+      'show-libraries-panel': () => showLeftPanel('assets'),
       'show-design-panel': () => showRightPanel('design'),
       'show-prototype-panel': () => showRightPanel('prototype'),
       'show-inspect-panel': () => showRightPanel('inspect'),
@@ -1318,6 +1315,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
     })
     const onKey = (event: KeyboardEvent) => {
+      // The panel and interface-scale chords are Figma-only. Sketch keeps its
+      // existing Option-Command sidebars and hide/minimize handling.
+      if (uiMode !== 'figma') return
       const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       const altPanel = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey ? /^Digit([012389])$/.exec(event.code) : null
       const backslash = event.code === 'Backslash' && (event.key === '\\' || event.key === '\u001c')
@@ -3700,7 +3700,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
-            focusLibrariesRequest={librariesPanelRequest}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
