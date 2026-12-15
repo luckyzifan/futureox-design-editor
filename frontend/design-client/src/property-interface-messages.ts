@@ -335,7 +335,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "由字重字段控制": "Controlled by font weight",
   "添加变体轴": "Add variation axis",
   "后备字体": "Fallback fonts",
-  "逗号分隔字体资源 id": "Comma-separated font resource IDs",
+  "逗号分隔字体资源编号": "Comma-separated font resource IDs",
   "模式": "Mode",
   "不平铺": "No tiling",
   "规则平铺": "Regular tiling",

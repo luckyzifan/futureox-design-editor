@@ -184,7 +184,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       <button type="button" onClick={() => void confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
     </details>}
     <details data-testid="embedded-fonts-audit" open={auditOpen}>
-      <summary onClick={event => { event.preventDefault(); setAuditOpen(value => !value) }}>
+      <summary className="embedded-fonts-audit-summary" onClick={event => { event.preventDefault(); setAuditOpen(value => !value) }}>
         {locale === 'en'
           ? `Document & embedded fonts (${fontAudit.totalEmbeddedCount} embedded · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)})`
           : `文档与嵌入字体审计（${fontAudit.totalEmbeddedCount} 已嵌入 · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)}）`}
@@ -239,8 +239,8 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', border: '1px solid var(--workspace-border, #e2e4ea)', borderRadius: 6 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
-                  <strong>{entry.family}{entry.postscript && entry.postscript !== entry.family ? ` (${entry.postscript})` : ''}</strong>
-                  <small>{statusText}</small>
+                  <strong className="font-audit-family">{entry.family}{entry.postscript && entry.postscript !== entry.family ? ` (${entry.postscript})` : ''}</strong>
+                  <small className="font-audit-status">{statusText}</small>
                 </div>
                 <small>
                   {locale === 'en'

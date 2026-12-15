@@ -3446,9 +3446,30 @@ html[data-reduced-motion=true] .animation-modal * {
 .font-management-panel label.font-management-search input { width: 100%; min-width: 0; }
 /* A document-settings modal styles bare labels as blocks with a full-width
    input. The detach checkbox keeps its caption on the same baseline instead
-   of taking a line of its own (#3261). */
-.font-management-panel > label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 6px; }
+   of taking a line of its own (#3261). In the inspector the text-style panel
+   otherwise spaces a label's checkbox and caption to opposite ends and the
+   nested fallback row has no direct-child rule, so both checkbox rows pin
+   their caption beside the box (#3337 #3348). */
+.font-management-panel > label:has(> input[type="checkbox"]) { display: flex; align-items: center; justify-content: flex-start; gap: 6px; }
+.font-management-panel label:has(> input[type="checkbox"]) { display: flex; align-items: center; justify-content: flex-start; gap: 6px; }
 .font-management-panel > label > input[type="checkbox"] { width: auto; margin: 0; flex: none; }
+.font-management-panel label > input[type="checkbox"] { width: auto; margin: 0; flex: none; }
+/* The font panel is a section nested inside the inspector's typography
+   section, so the generic section inset repeated inside it and took 28px off
+   every row. Align it with the rest of the inspector so the audit summary
+   fits on one line and the source-font select shows its full value (#3338
+   #3339 #3345). */
+.properties-content .inspector .font-management-panel { padding-inline: 0; }
+/* CJK hints keep words together and wrap at punctuation instead of splitting
+   a word across lines (#3340 #3341 #3344 #3346 #3347). */
+.font-management-panel small { word-break: keep-all; overflow-wrap: anywhere; }
+/* The zh-CN audit summary carries the count and size on one line at the 240px
+   inspector width (#3338 #3339). */
+:root:lang(zh-CN) .editor-shell .properties-content .inspector .font-management-panel .embedded-fonts-audit-summary { white-space: nowrap; font-size: 9.5px; }
+/* The embedded badge stays on one line while the family name yields width
+   (#3342 #3343). */
+.font-management-panel .font-audit-family { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.font-management-panel .font-audit-status { flex: none; white-space: nowrap; }
 .canvas-outlines-banner {
   position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 16;
   display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 999px;
