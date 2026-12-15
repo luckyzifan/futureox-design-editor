@@ -191,7 +191,8 @@
 }
 .text-style-panel .text-style-field-label { flex: 0 0 auto; white-space: nowrap; }
 .text-style-panel .text-style-text-field > input { min-width: 0; flex: 1 1 auto; width: 100%; }
-.text-style-panel select {
+.text-style-panel select,
+.text-style-panel .menu-select-trigger {
   max-width: 150px;
 }
 .canvas-text-error {
@@ -2804,7 +2805,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .inspector .geometry-dimensions.geometry-multiple-dimensions { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
 .text-sizing-axes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .text-sizing-axes label { display: grid; gap: 4px; }
-.text-sizing-axes select { width: 100%; min-width: 0; }
+.text-sizing-axes :is(select, .menu-select-trigger) { width: 100%; min-width: 0; }
 .calculated-dimension input:disabled { color: var(--workspace-muted); cursor: default; }
 .properties-content .geometry-position .number-field,
 .properties-content .geometry-rotation .number-field,
@@ -2826,7 +2827,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .number-field-with-slider .number-field input { min-width: 0; flex: 1; }
 .sketch-layer-style { display: grid; gap: 6px; margin: 0 0 10px; }
 .sketch-layer-style > label { display: grid; gap: 4px; color: var(--workspace-muted); font-size: 12px; }
-.sketch-layer-style select { width: 100%; }
+.sketch-layer-style :is(select, .menu-select-trigger) { width: 100%; }
 .sketch-layer-style-actions { display: flex; justify-content: space-between; gap: 3px; }
 .sketch-layer-style-actions button { min-width: 0; padding: 3px; font-size: 11px; white-space: nowrap; }
 .sketch-layer-style form { display: flex; flex-wrap: wrap; gap: 4px; }

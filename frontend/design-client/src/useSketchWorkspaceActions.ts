@@ -90,7 +90,7 @@ export function useSketchWorkspaceActions({
     if (command === 'text-change-typeface') {
       return openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))
     }
-    const list = document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-list-type]')
+    const list = document.querySelector<HTMLElement>('.properties-content [data-testid="data-layer-list-type"]')
     if (!list) return false
     for (let ancestor = list.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (ancestor instanceof HTMLDetailsElement) ancestor.open = true

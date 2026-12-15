@@ -282,6 +282,25 @@
     min-width: 48px;
     padding: 0 18px 0 6px;
   }
+  .properties-content .inspector .letter-spacing-field-group > .menu-select-trigger {
+    flex: 0 0 auto;
+    min-width: 48px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+  /* The line-height, letter-spacing, vertical-align and text-sizing controls
+     are in-app listboxes now (#3488 #3489 #3491); match the 25px Sketch field
+     row that the native selects used. */
+  .inspector .figma-line-height-cell > .menu-select-trigger,
+  .inspector .letter-spacing-field-group > .menu-select-trigger,
+  .inspector .figma-type-align-row > .menu-select-trigger,
+  .inspector .text-sizing-axes .menu-select-trigger {
+    height: var(--sketch-row);
+    min-height: var(--sketch-row);
+    border-radius: 8px;
+    background: var(--workspace-field);
+    font-size: 11px;
+  }
   /* The border weight capsule shares its row with the position select. Keep the
      full 粗细 label and let the editable value take the remaining width. */
   .inspector .sketch-border-main .number-field { gap: 4px; }
@@ -290,7 +309,7 @@
   }
   .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
   /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
-  .inspector .sketch-smart-layout-editor select {
+  .inspector .sketch-smart-layout-editor :is(select, .menu-select-trigger) {
     height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
   }
   .inspector-scroll > section:has(.sketch-position-fields) {
@@ -367,7 +386,8 @@
   .layout-panel details.layout-options { margin-block: 5px; color: var(--workspace-muted); }
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
-  .sketch-layer-style select { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
+  .sketch-layer-style select,
+  .sketch-layer-style .menu-select-trigger { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
   .sketch-layer-style-actions { position: static; display: flex; align-items: center; gap: 2px; margin-left: auto; }
   .sketch-layer-style-actions button { font-size: 0; width: 22px; height: 22px; padding: 3px; }
   .sketch-style-mix { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; }
@@ -1054,7 +1074,7 @@
     border: 1px solid currentColor; border-radius: 50%; height: 15px; width: 15px; padding: 1px;
   }
   .sketch-layer-style-actions > button:disabled:not(:first-child) { display: none; }
-  .sketch-layer-style:has(.sketch-layer-style-actions) > label select { padding-inline-start: 29px; }
+  .sketch-layer-style:has(.sketch-layer-style-actions) > label :is(select, .menu-select-trigger) { padding-inline-start: 29px; }
   .sketch-layer-style > label { position: relative; }
   .sketch-layer-style > label .style-icon {
     color: var(--workspace-muted); position: absolute; left: 9px; top: 50%;
