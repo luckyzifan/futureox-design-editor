@@ -246,19 +246,20 @@ export function regularShapeCountHandlePoint(
   return vertices[index] ?? { x: width / 2, y: 0 }
 }
 
-/** Largest authored polygon/star corner radius that still reaches every
- * vertex. Mirrors `authoring_shapes::rounded_polygon_with`: a fillet's tangent
- * runs `radius * (1 + smoothing) / tan(halfAngle)` along each edge, capped at
- * half the shorter incident edge. Past that limit the drawn radius stops
- * growing, so an authored value above it would make a drag back to the shape
- * pass through a dead zone. */
+/** Largest authored polygon/star corner radius that still changes at least one
+ * vertex in `authoring_shapes::rounded_polygon_with`: each vertex's fillet
+ * tangent runs `radius * (1 + smoothing) / tan(halfAngle)` along each incident
+ * edge, capped independently at half its shorter incident edge. On non-uniform
+ * shapes (e.g., a 240×65 triangle), sharper corners saturate earlier while
+ * wider corners keep rounding up to the largest vertex limit; past that maximum
+ * every vertex is saturated and further drag would create a dead zone. */
 export function regularShapeCornerRadiusLimit(
   width: number, height: number, points: number, kind: 'polygon' | 'star', innerRadius = 0, smoothing = 0,
 ): number {
   const vertices = regularShapePoints(width, height, points, kind === 'star' ? innerRadius : undefined)
   if (vertices.length < 3) return 0
   const spread = 1 + Math.max(0, Math.min(1, Number.isFinite(smoothing) ? smoothing : 0))
-  let limit = Number.POSITIVE_INFINITY
+  let limit = 0
   for (let index = 0; index < vertices.length; index++) {
     const at = vertices[index]
     const before = vertices[(index + vertices.length - 1) % vertices.length]
@@ -273,9 +274,9 @@ export function regularShapeCornerRadiusLimit(
     const tangent = Math.tan(half)
     if (!(half > 1e-9) || !Number.isFinite(tangent) || !(tangent > 1e-12)) continue
     const reach = tangent * Math.min(l1, l2) / 2 / spread
-    if (Number.isFinite(reach)) limit = Math.min(limit, reach)
+    if (Number.isFinite(reach) && reach > limit) limit = reach
   }
-  return Number.isFinite(limit) ? Math.max(0, limit) : 0
+  return limit
 }
 function ellipseArcPoints(n: DesignNode): Point[] | undefined {
   const arc = n.arc

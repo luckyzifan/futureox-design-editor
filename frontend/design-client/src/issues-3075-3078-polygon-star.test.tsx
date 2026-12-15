@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { regularShapeCornerRadiusLimit, regularShapeCountHandlePoint, regularShapePoints } from './geometry'
+import { kernelSvgPaths } from './kernel/picking'
 import { isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { Inspector } from './Inspector'
 import { PendingEditContext } from './pending-edit-context'
@@ -190,17 +191,48 @@ for (const [name, transform] of rotatedTransforms) {
   })
 }
 
-test('#3077 the corner-radius limit follows the kernel fillet geometry', () => {
-  // The 100x80 triangle is not equilateral after the box scaling: its right
-  // vertex is the sharper one, so it sets the tangent cap
-  // tan(halfAngle) * shortestEdge / 2.
-  const limit = regularShapeCornerRadiusLimit(100, 80, 3, 'polygon')
-  expect(limit).toBeCloseTo(18.924988295882716, 9)
+test('#3077 the corner-radius limit matches where WASM fillet geometry actually stops changing on non-uniform shapes', () => {
+  // On a non-uniform 240×65 triangle, the two sharp base corners saturate at
+  // ~12.79 while the wider top apex keeps rounding up to ~122.35. Clamping at
+  // the minimum vertex cap (12.79) stopped the drag prematurely while real WASM
+  // geometry still visibly changed at 15.99 and beyond.
+  const wideLimit = regularShapeCornerRadiusLimit(240, 65, 3, 'polygon')
+  expect(wideLimit).toBeGreaterThan(15.99)
+  expect(wideLimit).toBeCloseTo(122.35122592441442, 6)
+
+  const pathAt = (radius: number) => {
+    const tri = polygonAt(0, 0, 240, 65, 3)
+    tri.cornerRadius = radius
+    return kernelSvgPaths(tri)?.fill
+  }
+  const atBaseCap = pathAt(12.79)
+  const at1599 = pathAt(15.99)
+  const atLimit = pathAt(wideLimit)
+  const pastLimit = pathAt(wideLimit + 50)
+  expect(atBaseCap).toBeTruthy()
+  expect(at1599).not.toBe(atBaseCap)
+  expect(atLimit).not.toBe(at1599)
+  // Past the maximum vertex saturation limit every corner is clamped and WASM
+  // output stops changing.
+  expect(pastLimit).toBe(atLimit)
+
   // Smoothing spreads the fillet, so the same edge cap consumes half the radius.
+  const limit = regularShapeCornerRadiusLimit(100, 80, 3, 'polygon')
+  expect(limit).toBeGreaterThan(18.92)
   expect(regularShapeCornerRadiusLimit(100, 80, 3, 'polygon', 0, 1)).toBeCloseTo(limit / 2, 9)
   expect(regularShapeCornerRadiusLimit(100, 80, 3, 'polygon', 0, 2)).toBeCloseTo(limit / 2, 9)
-  // A five-point star is capped by its sharp outer points, not the inner ones.
-  expect(regularShapeCornerRadiusLimit(100, 100, 5, 'star', 0.382)).toBeCloseTo(5.902297180780654, 9)
+  // A five-point star keeps rounding its inner valleys after outer tips cap.
+  const starLimit = regularShapeCornerRadiusLimit(100, 100, 5, 'star', 0.382)
+  expect(starLimit).toBeGreaterThan(5.902297180780654)
+  const starAt = (radius: number) => {
+    const star = node('star', 0, 0, 100, 100)
+    star.points = 5
+    star.innerRadius = 0.382
+    star.cornerRadius = radius
+    return kernelSvgPaths(star)?.fill
+  }
+  expect(starAt(starLimit)).not.toBe(starAt(5.902297180780654))
+  expect(starAt(starLimit + 40)).toBe(starAt(starLimit))
   expect(regularShapeCornerRadiusLimit(0, 0, 3, 'polygon')).toBe(0)
 })
 
