@@ -7,6 +7,7 @@ import { equalValue } from '../document-patch'
 import {regionalGaussianDisplay,regionalGaussianAllocationFailure,scaleSpaceBlurDisplay,blurBudgetRetryFailure} from './regional-gaussian-display'
 import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule, offerKernelModuleShare } from './module'
@@ -1255,7 +1256,7 @@ function schedulePose(){
         const started=performance.now()
         selectLane('interaction')
         const ids=Object.keys(pose.transforms)
-        if(!ids.length||ids.length>16||ids.some(id=>!session.scene.nodes[id]||!session.document.nodes[id]||!Array.isArray(pose.transforms[id])||
+        if(!ids.length||ids.length>MAX_LIVE_SELECTION||ids.some(id=>!session.scene.nodes[id]||!session.document.nodes[id]||!Array.isArray(pose.transforms[id])||
           pose.transforms[id].length!==6||!Array.from(pose.transforms[id]).every(Number.isFinite))){rebasePose(pose);break}
         const documentStarted=performance.now()
         const authoredPose = () => ({
@@ -2741,7 +2742,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           let pose:Record<string,import('../model').Matrix>|undefined
           if(request.derivedTransforms!==undefined){
             const rows=Object.entries(request.derivedTransforms)
-            if(!request.derivedTransforms||Array.isArray(request.derivedTransforms)||rows.length===0||rows.length>16||
+            if(!request.derivedTransforms||Array.isArray(request.derivedTransforms)||rows.length===0||rows.length>MAX_LIVE_SELECTION||
               rows.some(([id,m])=>!Object.hasOwn(proof.document.nodes,id)||!Array.isArray(m)||m.length!==6||!m.every(Number.isFinite)))
               throw Error('DERIVATION_INVALID_POSE')
             pose=request.derivedTransforms
@@ -4381,7 +4382,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           // worker is busy. Do not initialize/encode its superseded graph.
           if ((livePreview || tileViewport) && !previewCurrent()) throw Error('PREVIEW_CANCELLED')
           if (retainInteraction && interactionSelection !== undefined) {
-            if (!Array.isArray(interactionSelection) || interactionSelection.length > 16 ||
+            if (!Array.isArray(interactionSelection) || interactionSelection.length > MAX_LIVE_SELECTION ||
                 interactionSelection.some(id => typeof id !== 'string')) throw Error('Invalid interaction selection')
             scene = { ...preparePreviewSelection(scene!, interactionSelection), interactionSelection: [...interactionSelection] }
             if (cacheScene) laneState.compiledScene = { revision: laneState.loadedRevision, options, scene }

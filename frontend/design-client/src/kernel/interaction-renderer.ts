@@ -13,6 +13,7 @@ import type { CanvasCamera } from '../canvas-camera'
 import { allowsReducedSampling } from './render-quality'
 import { interactionAdaptiveScale } from './interaction-adaptive-density'
 import { renderFailureFields } from './render-failure-telemetry'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 import { interactionCaptureTiles, recoverableInteractionBudget } from './interaction-capture-tiles'
 import { isZoomSourceHaloAdmission, zoomSourcePreviewExceedsDeviceHalo, type WorldRect } from './zoom-source-preview'
 import { canvasRasterPlan } from './canvas-raster-plan'
@@ -1523,7 +1524,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       this.pendingDensity = undefined
       this.livePending = undefined; this.liveRequested = undefined; this.liveDeferred = false
       this.error = ''
-      if (props.active && props.selection.length && props.selection.length <= 16 && props.selection.every(id => props.document.nodes[id])) {
+      if (props.active && props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => props.document.nodes[id])) {
         const livePlan = { document: props.document, pageId, ids: [...props.selection], layers: [] }
         const offsets = interactionOffsets(livePlan, props.document)
         if (offsets) {
@@ -1538,7 +1539,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       // Dependency-sensitive/nested selections keep the complete kernel scene.
       // Coalesce input, but present every completed interaction sample instead
       // of cancelling it on the next pointer move and starving the display.
-      if (props.selection.length && props.selection.length <= 16 && props.selection.every(id => props.document.nodes[id])) {
+      if (props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => props.document.nodes[id])) {
         // Live captures use liveRunning/livePending, not the independent-layer
         // marker. A stale marker here blocked a fresh scope after undo. Keep
         // the no-selection marker below to deduplicate idle notifications.

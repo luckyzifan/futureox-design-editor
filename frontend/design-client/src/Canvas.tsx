@@ -119,6 +119,7 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
+import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
@@ -5236,7 +5237,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // Keep one final authored mutation, using the same snapping/placement math.
     // During rapid cross-frame drags, keep feeding gpuMove in the starting parent
     // and commit the exact drop-target reparenting on release via pendingBoardMove.
-    if (!outlines && !d.cropFrame && (d.kind === 'move' && (retainsParents || deferReparent) && !d.duplicating && !duplicateMove ||
+    if (!outlines && !d.cropFrame && !needsDocumentRotation(d.kind, d.ids.length) &&
+        (d.kind === 'move' && (retainsParents || deferReparent) && !d.duplicating && !duplicateMove ||
         d.kind === 'rotate' || d.kind === 'scale') && patches) {
       // Own paint is already on the pointer. A native capture here would
       // convert, upload and redraw the same image on every sample.
@@ -6737,7 +6739,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
         overlay={overlay}
         // Nudges present the edited document through the canvas tile path.
-        interaction={canvasFilterEdit || keyboardNudgeActive(editor) ? undefined : gpuInteraction}
+        interaction={canvasFilterEdit || keyboardNudgeActive(editor) ||
+          needsDocumentRotation(activeTransformKind ?? undefined, state.selection.length) ? undefined : gpuInteraction}
         onPresentation={recordPresentation}
         onRenderFailure={onOpeningStatus ? openingRenderFailed : undefined}
         overview={refineOverview} overviewNodes={entries.length}

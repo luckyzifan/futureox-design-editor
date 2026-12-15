@@ -9,6 +9,7 @@ import type { RefObject } from 'react'
 import type { CanvasSceneBorrow } from '../canvas-scene-snapshots'
 import { documentTransitionNodeIds } from '../document-patch'
 import { TranslationPreviewPlan } from './translation-preview'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 
 /** Render-only slice of one page-root parent. Indices are into that parent's
  * authored child list. The moving slice is unclipped so a later pointer sample
@@ -165,7 +166,7 @@ function interactionLayers(document: DesignDocument, pageId: string, ids: readon
 function buildInteractionLayers(document: DesignDocument, pageId: string, ids: readonly string[],
   options?: InteractionPlanOptions, publishedEntries?: readonly SceneEntry[]): InteractionPlan | null {
   const page = document.pages.find(page => page.id === pageId)
-  if (!page || !ids.length || ids.length > 16 || new Set(ids).size !== ids.length) return null
+  if (!page || !ids.length || ids.length > MAX_LIVE_SELECTION || new Set(ids).size !== ids.length) return null
   const selectedIds = new Set(ids), ancestors = new Set<string>(), pageRoots = new Set(page.children)
   const parents = new Map<string, string>()
   // Root selections need no parent table. Nested published selections borrow

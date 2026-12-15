@@ -2581,3 +2581,27 @@ test('deferredRetained idle lease re-plans retained layers when an active drag b
     shared.dispose()
   }
 })
+
+test('25 selected layers enter the live interaction path instead of falling back at sixteen', () => {
+  const doc = blank(), ids: string[] = []
+  for (let i = 0; i < 25; i++) {
+    const shape = node('rectangle', 20 + (i % 5) * 70, 30 + Math.floor(i / 5) * 62, 34, 28)
+    doc.nodes[shape.id] = shape
+    ids.push(shape.id)
+  }
+  const board = node('frame', 10, 20, 500, 400)
+  board.children = ids
+  board.clip = false
+  board.blend = 'normal'
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient(), true)
+  owners.push(owner)
+  const props: InteractionProps = { document: doc, selection: ids, active: true, gestureKind: 'rotate',
+    epoch: 1, control: { current: null }, onReady: vi.fn() }
+  owner.prepare(props, doc.pages[0].id, { x: 0, y: 0, zoom: 1 }, 1, 'analytic', 'webgpu', undefined, { width: 800, height: 600 })
+  expect((owner as any).resident?.plan.ids).toEqual(ids)
+  expect(owner.control.apply(doc, Object.fromEntries(ids.map((id, i) => [id, {
+    transform: [0, 1, -1, 0, 40 + i, 25 - i] as [number, number, number, number, number, number],
+  }])))).not.toBeNull()
+})

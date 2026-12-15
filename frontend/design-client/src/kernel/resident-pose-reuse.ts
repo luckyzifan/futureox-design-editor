@@ -1,10 +1,11 @@
 import type { Matrix } from '../model'
 import type { Rect } from './gpu/types'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 
 type Input = { scene: object; driver: object; texture: object | undefined; window: Rect; transforms: Record<string, Matrix> }
 export function samePoseTransforms(a:Record<string,Matrix>,b:Record<string,Matrix>) {
   const ids=Object.keys(a)
-  return ids.length>0&&ids.length<=16&&ids.length===Object.keys(b).length&&ids.every(id=>Object.hasOwn(b,id)&&
+  return ids.length>0&&ids.length<=MAX_LIVE_SELECTION&&ids.length===Object.keys(b).length&&ids.every(id=>Object.hasOwn(b,id)&&
     Array.isArray(a[id])&&Array.isArray(b[id])&&a[id].length===6&&b[id].length===6&&
     Array.from(a[id]).every((value,i)=>Number.isFinite(value)&&Object.is(value,b[id][i])))
 }
@@ -25,7 +26,7 @@ export class ResidentPoseReuse {
   private value?: Input
   record(input: Input) {
     const ids = Object.keys(input.transforms)
-    if (!input.texture || ![input.window.x,input.window.y,input.window.w,input.window.h].every(Number.isFinite) || input.window.w<=0 || input.window.h<=0 || !ids.length || ids.length > 16 || ids.some(id =>
+    if (!input.texture || ![input.window.x,input.window.y,input.window.w,input.window.h].every(Number.isFinite) || input.window.w<=0 || input.window.h<=0 || !ids.length || ids.length > MAX_LIVE_SELECTION || ids.some(id =>
       !Array.isArray(input.transforms[id]) || input.transforms[id].length !== 6 || !Array.from(input.transforms[id]).every(Number.isFinite))) {
       this.value = undefined; return
     }

@@ -1,6 +1,7 @@
 import type { DesignDocument,Matrix } from '../model'
 import { captureImmutableTransforms, immutableDocument } from '../immutable-document'
 import { scenePoseSource } from '../pose-document'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 
 type PoseSource = Readonly<{ document: DesignDocument; transforms: Readonly<Record<string, Matrix>> }>
 const sources=new WeakMap<DesignDocument,PoseSource & {readonly immutableBase: boolean}>()
@@ -8,7 +9,7 @@ const sources=new WeakMap<DesignDocument,PoseSource & {readonly immutableBase: b
  * may request derivation from an acknowledged authored document. */
 export function interactionPatchedDocument(document:DesignDocument,patches:Record<string,{transform?:Matrix}>):DesignDocument {
   const immutableBase = immutableDocument(document)
-  const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=16&&entries.every(([id,p])=>
+  const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=MAX_LIVE_SELECTION&&entries.every(([id,p])=>
     Object.hasOwn(document.nodes,id)&&Object.keys(p).every(key=>key==='transform')&&p.transform?.length===6&&p.transform.every(Number.isFinite))
   const transforms:Record<string,Matrix>={}
   if (eligible && immutableBase && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') {

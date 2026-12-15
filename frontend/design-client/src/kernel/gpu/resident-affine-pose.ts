@@ -3,6 +3,7 @@ import { inverse, multiply } from '../../geometry'
 import type { GpuScene } from './types'
 import { sceneIndex } from './scene-index'
 import type { ResidentFrame } from './resident-presenter'
+import { MAX_LIVE_SELECTION } from '../interaction-limit'
 
 export type RenderedRootPose = { id: string; matrix: Matrix }
 
@@ -21,7 +22,7 @@ export class FrozenResidentOverlayPoses {
     this.bind(owner);this.release([slot])
     const ids=scene.interactionSelection||[],parents=sceneIndex(scene).parents
     const camera:Matrix=[scene.view.zoom,0,0,scene.view.zoom,scene.view.x,scene.view.y]
-    if(!Number.isSafeInteger(slot)||slot<=0||!ids.length||ids.length>16||new Set(ids).size!==ids.length||
+    if(!Number.isSafeInteger(slot)||slot<=0||!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||
         !camera.every(Number.isFinite)||camera[0]<=0)return false
     const nodes:FrozenBasis['nodes']=new Map();let bytes=128
     for(const id of ids){
