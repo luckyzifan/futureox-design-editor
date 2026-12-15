@@ -193,22 +193,86 @@ function sliceExportScope(document: DesignDocument, nodeIds: readonly string[] |
   }
 }
 
-/** Page-level roots whose visible subtree overlaps the slice region. Roots stay
- * in their authored page coordinates so nested transforms, clipping and layout
- * keep working; the slice region becomes the scene viewport instead of a node. */
-function sliceContentRoots(document: DesignDocument, pageId: string, region: Bounds): string[] {
+/** Page-level roots and intersecting node IDs for a slice capture.
+ * Roots stay in their authored page coordinates so nested transforms, clipping
+ * and paint survive, while non-intersecting sibling subtrees (such as text
+ * outside the slice bounds) are pruned before HTML/CSS/manifest serialization
+ * instead of merely hidden by overflow clipping (#3049). */
+function sliceContentSelection(document: DesignDocument, pageId: string, region: Bounds): {
+  roots: string[]
+  includedIds: Set<string>
+  prunedParents: Set<string>
+} {
   const page = document.pages.find(item => item.id === pageId)
-  if (!page) return []
-  const extents = new Map<string, Bounds>()
-  for (const entry of scene(document, pageId)) {
-    const rootId = entry.rootId ?? entry.id
-    const current = extents.get(rootId)
-    extents.set(rootId, current ? unionBounds([current, entry.bounds]) : entry.bounds)
+  if (!page) return { roots: [], includedIds: new Set(), prunedParents: new Set() }
+  const sceneEntries = scene(document, pageId)
+  const boundsById = new Map<string, Bounds>()
+  const ancestorsById = new Map<string, readonly string[]>()
+  for (const entry of sceneEntries) {
+    boundsById.set(entry.id, entry.bounds)
+    ancestorsById.set(entry.id, entry.ancestors)
   }
-  return page.children.filter(id => {
-    const node = document.nodes[id], box = extents.get(id)
-    return !!node && node.visible && node.kind !== 'slice' && !!box && intersectBounds(box, region) !== null
-  })
+  const includedIds = new Set<string>()
+  const keepSubtree = (id: string) => {
+    if (includedIds.has(id)) return
+    const n = document.nodes[id]
+    if (!n || !n.visible || n.kind === 'slice') return
+    includedIds.add(id)
+    for (const childId of n.children) keepSubtree(childId)
+  }
+  const keepAncestors = (id: string) => {
+    const ancestors = ancestorsById.get(id) ?? []
+    for (const ancestorId of ancestors) {
+      const ancestor = document.nodes[ancestorId]
+      if (ancestor && ancestor.visible && ancestor.kind !== 'slice') {
+        includedIds.add(ancestorId)
+      }
+    }
+  }
+  for (const entry of sceneEntries) {
+    const node = document.nodes[entry.id]
+    if (!node || !node.visible || node.kind === 'slice') continue
+    // Pad slightly for visible strokes/shadows/blurs that extend past nominal
+    // geometry bounds without pulling in unrelated siblings outside the slice.
+    let pad = 0
+    for (const s of node.strokes) {
+      if (s.visible && s.paint.visible && Number.isFinite(s.width)) pad = Math.max(pad, s.width)
+    }
+    for (const e of node.effects) {
+      if (!e.visible) continue
+      const r = Number.isFinite(e.radius) ? Math.abs(e.radius) : 0
+      const spread = Number.isFinite(e.spread) ? Math.abs(e.spread) : 0
+      const ox = Number.isFinite(e.x) ? Math.abs(e.x) : 0
+      const oy = Number.isFinite(e.y) ? Math.abs(e.y) : 0
+      pad = Math.max(pad, r + spread + Math.max(ox, oy))
+    }
+    const paintedBox: Bounds = pad > 0
+      ? { x: entry.bounds.x - pad, y: entry.bounds.y - pad, width: entry.bounds.width + pad * 2, height: entry.bounds.height + pad * 2 }
+      : entry.bounds
+    if (intersectBounds(paintedBox, region) === null) continue
+    // Include this intersecting node and its ancestor chain. If it is a boolean
+    // composite, also keep its operands so SVG boolean geometry still computes.
+    // Ordinary containers (frame/group/section) do NOT automatically pull in
+    // non-intersecting children; each child must intersect the slice itself.
+    includedIds.add(entry.id)
+    keepAncestors(entry.id)
+    if (node.booleanOperation) {
+      for (const childId of node.children) keepSubtree(childId)
+    }
+  }
+  const roots = page.children.filter(id => includedIds.has(id))
+  const prunedParents = new Set<string>()
+  for (const id of includedIds) {
+    const node = document.nodes[id]
+    if (!node || !node.children.length) continue
+    if (node.children.some(childId => {
+      const child = document.nodes[childId]
+      return !!child && child.visible && child.kind !== 'slice' && !child.mask && !includedIds.has(childId)
+    })) {
+      prunedParents.add(id)
+    }
+  }
+  return { roots, includedIds, prunedParents }
 }
 
 /** The menu and the automation export share the same resolved properties.
@@ -227,14 +291,20 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // node itself. Keep page-level roots so every authored coordinate space and
   // clip survives; an empty region falls back to the marker so the bounded
   // context walk still reports a valid (empty) scope.
-  const scopedIds = sliceScope && scopePage ? sliceContentRoots(resolved, scopePage.id, sliceScope.region) : undefined
+  const sliceSelection = sliceScope && scopePage ? sliceContentSelection(resolved, scopePage.id, sliceScope.region) : undefined
+  const scopedIds = sliceSelection?.roots
   const resolvedContext = contextEntries(resolved, {
     ...options,
     ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
     maxDepth: 64, limit: 500,
   })
-  const entries = sliceScope ? resolvedContext.entries.filter(entry => entry.node.kind !== 'slice') : resolvedContext.entries
-  const roots = sliceScope ? resolvedContext.roots.filter(id => resolved.nodes[id]?.kind !== 'slice') : resolvedContext.roots
+  const entries = sliceScope
+    ? resolvedContext.entries.filter(entry => entry.node.kind !== 'slice' && (sliceSelection?.includedIds.has(entry.node.id) ?? false))
+    : resolvedContext.entries
+  const roots = sliceScope
+    ? resolvedContext.roots.filter(id => resolved.nodes[id]?.kind !== 'slice' && (sliceSelection?.includedIds.has(id) ?? false))
+    : resolvedContext.roots
+  const slicePrunedParents = sliceSelection?.prunedParents ?? new Set<string>()
   const { page, omittedByDepth } = resolvedContext
   if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
@@ -616,7 +686,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const decl = (...css: string[]) => { declarations.push(...css); if (scssSession) scssDeclarations.push(...css) }
     const declPair = (css: string, scss: string) => { declarations.push(css); if (scssSession) scssDeclarations.push(scss) }
     const parent = parentId && !rootSet.has(n.id) ? resolved.nodes[parentId] : undefined
-    const flow = !!parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute
+    // If a slice export pruned non-intersecting siblings inside a flex/grid
+    // container, emit the remaining children at their exact resolved local
+    // coordinates instead of collapsing them in CSS flow.
+    const flow = !!parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute &&
+      !(parentId && slicePrunedParents.has(parentId))
     if (flow) flowIds.add(n.id)
     const parentWrapsInReverse = parent?.layout?.wrap && reversesFlex(parent.layout)
     const lengthToken = (path: string, value: number, unit: 'px' | 'none') => {

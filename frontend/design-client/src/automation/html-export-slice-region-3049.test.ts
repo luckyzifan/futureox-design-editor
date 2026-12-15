@@ -18,20 +18,25 @@ function issueDocument() {
   const block = node('rectangle', 120, 100, 200, 120)
   block.name = 'Blue block'
   block.fills = [paint('#1f6feb')]
-  // This sibling is inside the artboard but outside the slice region; the
-  // slice viewport must clip it rather than inflate the scene bounds.
+  // This sibling is inside the artboard but outside the slice region; it must
+  // be pruned before HTML/CSS/manifest serialization, not merely clipped by CSS.
   const outside = node('rectangle', 360, 240, 120, 100)
   outside.name = 'Outside block'
   outside.fills = [paint('#9aa0a6')]
-  artboard.children = [slice.id, block.id, outside.id]
+  const outsideText = node('text', 10, 10, 80, 24)
+  outsideText.name = 'Outside sibling text'
+  outsideText.text = 'Confidential sibling text outside slice'
+  outsideText.fills = [paint('#111827')]
+  artboard.children = [slice.id, block.id, outside.id, outsideText.id]
   document.nodes = {
     [artboard.id]: artboard,
     [slice.id]: slice,
     [block.id]: block,
     [outside.id]: outside,
+    [outsideText.id]: outsideText,
   }
   document.pages[0].children = [artboard.id]
-  return { document, artboard, slice, block, outside }
+  return { document, artboard, slice, block, outside, outsideText }
 }
 
 function ruleFor(css: string, selector: string) {
@@ -49,7 +54,7 @@ function matrixTranslation(rule: string) {
 
 describe('HTML export of a Sketch slice emits the captured content (#3049)', () => {
   it('exports the blue block inside the slice region instead of a hidden empty marker', () => {
-    const { document, slice, block, outside } = issueDocument()
+    const { document, slice, block, outside, outsideText } = issueDocument()
     const result = exportDesignCode(document, { pageId: document.pages[0].id, nodeIds: [slice.id] })
 
     // The slice region is the scene viewport, in slice-local coordinates.
@@ -79,23 +84,33 @@ describe('HTML export of a Sketch slice emits the captured content (#3049)', () 
     expect(blockOrigin.x + sceneOffset.x + block.width).toBeLessThanOrEqual(result.bounds.width)
     expect(blockOrigin.y + sceneOffset.y + block.height).toBeLessThanOrEqual(result.bounds.height)
 
-    // Content outside the slice stays out of the viewport even though the full
-    // intersecting artboard subtree is present for correct composition.
-    const outsideOrigin = matrixTranslation(ruleFor(result.css, result.nodeIdMap[outside.id].selector))
-    expect(outsideOrigin.x + sceneOffset.x).toBeGreaterThanOrEqual(result.bounds.width)
+    // Non-intersecting siblings inside an overlapping parent container are
+    // pruned before serialization so outside text/nodes never leak into HTML/CSS/manifest.
+    expect(result.nodeIdMap[outside.id]).toBeUndefined()
+    expect(result.nodeIdMap[outsideText.id]).toBeUndefined()
+    expect(result.html).not.toContain(`data-node-id="${outside.id}"`)
+    expect(result.html).not.toContain(`data-node-id="${outsideText.id}"`)
+    expect(result.html).not.toContain('Confidential sibling text outside slice')
+    expect(result.css).not.toContain('#9aa0a6')
   })
 
-  it('ships the slice region and captured paint in the HTML package', () => {
-    const { document, slice, block } = issueDocument()
+  it('ships the slice region and captured paint in the HTML package without leaking outside sibling text', () => {
+    const { document, slice, block, outside, outsideText } = issueDocument()
     const result = exportDesignCode(document, { pageId: document.pages[0].id, nodeIds: [slice.id] })
     const files = unzipSync(codeExportZip(result))
     const html = strFromU8(files['index.html'])
     const css = strFromU8(files['styles.css'])
-    const manifest = JSON.parse(strFromU8(files['design-manifest.json']))
+    const manifestRaw = strFromU8(files['design-manifest.json'])
+    const manifest = JSON.parse(manifestRaw)
 
     expect(html).toContain(`data-export-slice="${slice.id}"`)
     expect(html).toContain(`data-node-id="${block.id}"`)
     expect(html).not.toContain('data-node-kind="slice"')
+    expect(html).not.toContain('Confidential sibling text outside slice')
+    expect(html).not.toContain(outside.id)
+    expect(html).not.toContain(outsideText.id)
+    expect(manifestRaw).not.toContain(outside.id)
+    expect(manifestRaw).not.toContain(outsideText.id)
     expect(css).toContain('#1f6feb')
     expect(css).toContain('.design-scene{width:240px;height:160px;background:transparent;overflow:hidden}')
     expect(manifest.bounds).toEqual({ x: 100, y: 80, width: 240, height: 160 })
