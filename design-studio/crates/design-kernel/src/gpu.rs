@@ -1349,6 +1349,7 @@ impl GpuPaint {
     }
 
     fn new(
+        doc: &Document,
         paint: &Paint,
         inverse: Transform,
         size: [f64; 2],
@@ -1356,6 +1357,27 @@ impl GpuPaint {
         measured: bool,
         color_settings: Option<crate::color::ColorSettings>,
     ) -> Result<Self, String> {
+        let resolved_pattern;
+        let paint = if paint.kind == "pattern" {
+            match crate::renderer::resolve_pattern_paint(doc, paint)? {
+                Some(resolved) => {
+                    resolved_pattern = resolved;
+                    &resolved_pattern
+                }
+                None => {
+                    let mut empty = paint.clone();
+                    empty.kind = "solid".into();
+                    empty.opacity = 0.0;
+                    empty.visible = false;
+                    empty.source_node_id = None;
+                    empty.tile = None;
+                    resolved_pattern = empty;
+                    &resolved_pattern
+                }
+            }
+        } else {
+            paint
+        };
         let gradient_plane = (paint.kind == "linear").then(|| {
             let (s, c) = paint.angle.to_radians().sin_cos();
             let denominator = (c.abs() + s.abs()).max(1e-12);
@@ -4275,6 +4297,7 @@ impl Compiler<'_> {
                 strokes.push(GpuStroke {
                     path,
                     paint: GpuPaint::new(
+                        self.doc,
                         &s.paint,
                         inverse,
                         [n.width, n.height],
@@ -4302,6 +4325,7 @@ impl Compiler<'_> {
                 strokes.push(GpuStroke {
                     path,
                     paint: GpuPaint::new(
+                        self.doc,
                         &s.paint,
                         inverse,
                         [n.width, n.height],
@@ -4326,6 +4350,7 @@ impl Compiler<'_> {
             .tint_paints()
             .map(|paint| {
                 GpuPaint::new(
+                    self.doc,
                     paint,
                     inverse,
                     [n.width, n.height],
@@ -4493,6 +4518,7 @@ impl Compiler<'_> {
                     .filter(|p| p.visible)
                     .map(|p| {
                         GpuPaint::new(
+                            self.doc,
                             p,
                             inverse,
                             [n.width, n.height],

@@ -50,6 +50,7 @@ fn mesh_paint() -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        source_node_id: None,
         mesh: Some(Box::new(MeshGradient {
             rows: 2,
             columns: 2,

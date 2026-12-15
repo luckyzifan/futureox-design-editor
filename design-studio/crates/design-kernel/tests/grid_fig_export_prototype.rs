@@ -357,6 +357,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }];
     comp.bindings
@@ -373,6 +374,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
                 also_targets: Vec::new(),
                 unbound: false,
                 preferred_values: Vec::new(),
+                variant_targets: Default::default(),
                 default_value: json!("Submit"),
             },
         )]),
@@ -433,6 +435,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            source_node_id: None,
             mesh: None,
         },
         width: 2.0,
@@ -514,6 +517,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }];
     avatar.sizing = Some(Sizing {
@@ -554,6 +558,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }];
     grad_card.sizing = Some(Sizing {
@@ -634,6 +639,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }];
 

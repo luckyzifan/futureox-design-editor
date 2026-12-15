@@ -984,11 +984,31 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const forma = editor.exportClipboard(command === 'cut')
       if (!forma) return
       assertSize(forma)
+      const plainText = editor.state.selection.map(id => { const n = editor.state.doc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
+      let sketchAssets: { svg?: string; image?: string } = {}
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
+        sketchAssets = await renderSketchClipboardRepresentations(editor.state.doc, editor.state.page, editor.state.selection)
+        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+        // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
+        const encoder = new TextEncoder()
+        const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
+        const svgBytes = sketchAssets.svg ? encoder.encode(sketchAssets.svg).byteLength : 0
+        const imgBytes = sketchAssets.image ? encoder.encode(sketchAssets.image).byteLength : 0
+        if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
+          sketchAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: sketchAssets.svg } : {}
+        }
+      }
       const native = desktopBridge()?.clipboard
       if (native) {
-        const result = await native.write({ forma, text: editor.state.selection.map(id => { const n=editor.state.doc.nodes[id]; return n?.kind==='text'?n.text:n?.name||'' }).join('\n') })
+        const result = await native.write({
+          forma,
+          text: plainText,
+          ...(sketchAssets.svg ? { svg: sketchAssets.svg } : {}),
+          ...(sketchAssets.image ? { image: sketchAssets.image } : {}),
+        })
         if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
-      } else await writeWebGraphClipboard(forma)
+      } else await writeWebGraphClipboard(forma, sketchAssets.svg || sketchAssets.image ? { text: plainText, ...sketchAssets } : undefined)
       action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
       copiedPackets.set(editor, forma)
       if (command === 'cut') {

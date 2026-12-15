@@ -355,8 +355,17 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         return true
       })
       const propName = uniquePropName(def.name, key)
+      const parentNodeId = parentRecord && (parentRecord.type === 'COMPONENT_SET' || parentRecord.isStateGroup === true)
+        ? ids.get(guid(r.parentIndex?.guid))
+        : undefined
+      const parentSetNode = parentNodeId ? doc.nodes[parentNodeId] : undefined
+      const fromParentSet = !!parentSetNode?.componentSet && parentDefById.has(key)
       if (!validTargets.length) {
         n.component.properties[key] = { name: propName, kind, targetKey: '', unbound: true, defaultValue }
+        if (fromParentSet) {
+          const setProps = (parentSetNode!.componentSetProperties ??= {})
+          setProps[key] ??= { name: propName, kind, targetKey: '', unbound: true, defaultValue }
+        }
         continue
       }
       const depths = getDepth()
@@ -379,6 +388,20 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         if (extras.length) property.alsoTargets = extras
       }
       n.component.properties[key] = property
+      if (fromParentSet) {
+        const setProps = (parentSetNode!.componentSetProperties ??= {})
+        const existing = setProps[key] ?? {
+          name: propName,
+          kind,
+          targetKey: primaryKey,
+          variantTargets: {},
+          defaultValue,
+        }
+        delete existing.unbound
+        existing.variantTargets ??= {}
+        existing.variantTargets[n.id] = [primaryKey, ...(property.alsoTargets ?? [])]
+        setProps[key] = existing
+      }
     }
     // Also discover Figma 2026 implicit slots (`isSlot: true` or `type === 'SLOT'`) on SYMBOL descendants.
     for (const descId of descendants) {

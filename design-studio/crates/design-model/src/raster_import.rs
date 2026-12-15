@@ -172,6 +172,173 @@ fn is_bigtiff(bytes: &[u8]) -> bool {
     bytes.starts_with(b"II+\x00") || bytes.starts_with(b"MM\x00+")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TiffPageHeader {
+    pub index: usize,
+    pub width: u32,
+    pub height: u32,
+    pub orientation: Orientation,
+    pub ifd_offset: usize,
+    pub next_ifd_field_offset: usize,
+}
+
+/// Walk every classic TIFF IFD without allocating pixel buffers.
+/// Rejects BigTIFF, cyclic IFDs, oversized directories, and invalid orientation tags.
+pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
+    if is_bigtiff(bytes) {
+        return Err("BigTIFF is not a supported single-page TIFF".into());
+    }
+    if !is_classic_tiff(bytes) {
+        return Err("TIFF bytes do not match the declared image type".into());
+    }
+    let little = bytes.starts_with(b"II*\x00");
+    let u16_at = |at: usize| -> Result<u16, String> {
+        let raw: [u8; 2] = bytes
+            .get(at..at + 2)
+            .ok_or("Truncated TIFF directory")?
+            .try_into()
+            .unwrap();
+        Ok(if little {
+            u16::from_le_bytes(raw)
+        } else {
+            u16::from_be_bytes(raw)
+        })
+    };
+    let u32_at = |at: usize| -> Result<u32, String> {
+        let raw: [u8; 4] = bytes
+            .get(at..at + 4)
+            .ok_or("Truncated TIFF directory")?
+            .try_into()
+            .unwrap();
+        Ok(if little {
+            u32::from_le_bytes(raw)
+        } else {
+            u32::from_be_bytes(raw)
+        })
+    };
+    let read_dim = |at: usize| -> Result<u32, String> {
+        let field_type = u16_at(at + 2)?;
+        let count = u32_at(at + 4)?;
+        if count != 1 {
+            return Err("Invalid TIFF dimension count".into());
+        }
+        match field_type {
+            3 => Ok(u32::from(u16_at(at + 8)?)),
+            4 => u32_at(at + 8),
+            _ => Err("Invalid TIFF dimension type".into()),
+        }
+    };
+    let mut offset = u32_at(4)? as usize;
+    if offset < 8 {
+        return Err("TIFF image has no readable page".into());
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut pages = Vec::new();
+    while offset != 0 {
+        // Each supported IFD has at least width and height (two 12-byte
+        // entries), the entry count and a next pointer. Bound work by the
+        // actual input rather than refusing long stacks of small pages.
+        if pages.len() >= bytes.len() / 30 {
+            return Err("TIFF directories exceed the source extent".into());
+        }
+        pages.try_reserve(1).map_err(|_| "Not enough memory for TIFF directory")?;
+        if offset < 8 || !visited.insert(offset) {
+            return Err("Invalid or cyclic TIFF directory offset".into());
+        }
+        let count = usize::from(u16_at(offset)?);
+        if count > 1024 {
+            return Err("TIFF directory is not a supported single page".into());
+        }
+        let entries = offset
+            .checked_add(2)
+            .and_then(|start| start.checked_add(count.checked_mul(12)?))
+            .ok_or("Truncated TIFF directory")?;
+        let next = u32_at(entries)? as usize;
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        let mut orientation = None;
+        for index in 0..count {
+            let at = offset + 2 + index * 12;
+            match u16_at(at)? {
+                256 => width = Some(read_dim(at)?),
+                257 => height = Some(read_dim(at)?),
+                274 => {
+                    if u16_at(at + 2)? != 3 || u32_at(at + 4)? != 1 {
+                        return Err("Invalid TIFF orientation type or count".into());
+                    }
+                    let value = u16_at(at + 8)?;
+                    let current = u8::try_from(value)
+                        .ok()
+                        .and_then(Orientation::from_exif)
+                        .ok_or("Invalid TIFF orientation value (expected 1 through 8)")?;
+                    if orientation.is_some_and(|previous| previous != current) {
+                        return Err("Conflicting TIFF orientation values".into());
+                    }
+                    orientation = Some(current);
+                }
+                _ => {}
+            }
+        }
+        let (Some(raw_w), Some(raw_h)) = (width, height) else {
+            return Err("TIFF page is missing image dimensions".into());
+        };
+        if raw_w == 0 || raw_h == 0 {
+            return Err("TIFF page has zero dimensions".into());
+        }
+        let resolved_orientation = orientation.unwrap_or(Orientation::NoTransforms);
+        let (w, h) = match resolved_orientation {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => (raw_h, raw_w),
+            _ => (raw_w, raw_h),
+        };
+        pages.push(TiffPageHeader {
+            index: pages.len(),
+            width: w,
+            height: h,
+            orientation: resolved_orientation,
+            ifd_offset: offset,
+            next_ifd_field_offset: entries,
+        });
+        offset = next;
+    }
+    if pages.is_empty() {
+        return Err("TIFF image has no readable page".into());
+    }
+    Ok(pages)
+}
+
+/// Produce a standalone single-page classic TIFF buffer selecting one IFD
+/// from a classic (possibly multi-page) TIFF by rewriting only the header
+/// first-IFD offset and clearing that IFD's next-IFD pointer.
+pub fn extract_tiff_single_page_bytes(
+    bytes: &[u8],
+    page_index: usize,
+) -> Result<(Vec<u8>, TiffPageHeader), String> {
+    let pages = tiff_pages(bytes)?;
+    let page = *pages
+        .get(page_index)
+        .ok_or_else(|| format!("TIFF page index {page_index} out of range ({} pages)", pages.len()))?;
+    let little = bytes.starts_with(b"II*\x00");
+    let mut out = bytes.to_vec();
+    let ifd_offset_u32 = u32::try_from(page.ifd_offset)
+        .map_err(|_| "TIFF directory offset exceeds classic 32-bit range".to_string())?;
+    let encoded_offset = if little {
+        ifd_offset_u32.to_le_bytes()
+    } else {
+        ifd_offset_u32.to_be_bytes()
+    };
+    out[4..8].copy_from_slice(&encoded_offset);
+    let next_end = page
+        .next_ifd_field_offset
+        .checked_add(4)
+        .filter(|end| *end <= out.len())
+        .ok_or("Truncated TIFF directory")?;
+    out[page.next_ifd_field_offset..next_end].copy_from_slice(&[0, 0, 0, 0]);
+    Ok((out, page))
+}
+
 /// Walk only the primary IFD. A non-zero next-IFD pointer is a further page
 /// and is rejected before any pixel buffer is allocated.
 pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {

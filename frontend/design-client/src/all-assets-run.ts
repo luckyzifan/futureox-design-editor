@@ -16,6 +16,7 @@ import { createExportSession, exportImage, layerExportTarget, type ExportSession
 import { fitSketchExport, layerExportColorOutput, layerPresetTarget, readLayerExportOptions } from './export-metadata'
 import {
   needsCustomJpegTranscode,
+  needsCustomPngTranscode,
   needsLossyWebpTranscode,
   transcodePngBlob,
   type RasterEncodeOptions,
@@ -127,18 +128,31 @@ export async function encodeAllAssetTask(
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
   const colorOutput = layerExportColorOutput(document, node.id, effectiveEncoding)
-  const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOptions)
-  const lossyWebp = format === 'webp' && needsLossyWebpTranscode(rasterOptions)
+  const mergedRasterOptions: RasterEncodeOptions = {
+    ...rasterOptions,
+    ...(rowOptions && {
+      jpegQuality: rasterOptions?.jpegQuality !== undefined && rasterOptions.jpegQuality < 100
+        ? rasterOptions.jpegQuality : rowOptions.jpegQuality,
+      saveForWeb: rasterOptions?.saveForWeb || rowOptions.saveForWeb,
+      interlacePng: rasterOptions?.interlacePng || rowOptions.interlacePng,
+      progressiveJpeg: rasterOptions?.progressiveJpeg || rowOptions.progressiveJpeg,
+    }),
+  }
+  const customPng = format === 'png' && needsCustomPngTranscode(mergedRasterOptions)
+  const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(mergedRasterOptions)
+  const lossyWebp = format === 'webp' && needsLossyWebpTranscode(mergedRasterOptions)
   const renderFormat = customJpeg || lossyWebp ? 'png' : format
   const asset = session
     ? await session.exportImage(task.pageId, renderFormat, exportScale, colorOutput, target, runOptions)
     : await exportImage(document, task.pageId, renderFormat, exportScale, colorOutput, signal, target, runOptions)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
-  const finalBlob = customJpeg
-    ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, rasterOptions)).blob
-    : lossyWebp
-      ? (await transcodePngBlob(asset.blob, 'webp', task.scale, rasterOptions)).blob
-      : asset.blob
+  const finalBlob = customPng
+    ? (await transcodePngBlob(asset.blob, 'png', task.scale, mergedRasterOptions)).blob
+    : customJpeg
+      ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, mergedRasterOptions)).blob
+      : lossyWebp
+        ? (await transcodePngBlob(asset.blob, 'webp', task.scale, mergedRasterOptions)).blob
+        : asset.blob
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await finalBlob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }

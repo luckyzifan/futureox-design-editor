@@ -133,7 +133,7 @@ export type VideoPlaybackSettings = {
 export type Paint = {
   colorInterpolation?: 'rgb' | 'oklab' | 'oklch'
   id: string
-  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh'
+  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh' | 'pattern'
   transform?: Matrix
   color: string
   opacity: number
@@ -149,9 +149,11 @@ export type Paint = {
   blend: Blend
   /** Image adjustments (schema 13, image paints only); absent = identity. */
   adjust?: ImageAdjust
-  /** Pattern tiling (schema 14, image paints only); absent = single
+  /** Pattern tiling (schema 14, image/pattern paints); absent = single
    * placement, `mode: 'none'` renders the same way. */
   tile?: PatternTile
+  /** Source layer node ID for Figma `pattern` fills/strokes (`kind === 'pattern'`). */
+  sourceNodeId?: string
   /** Freeform 2D mesh gradient control lattice (schema 38+). */
   mesh?: MeshGradient
 }
@@ -605,6 +607,8 @@ export type DesignNode = {
     disabledOverrides?: string[]
   }
   componentSet?: boolean
+  /** Set-level component property definitions shared across all variants and instances. */
+  componentSetProperties?: Record<string, ComponentProperty>
   componentKey?: string
   instance?: ComponentInstance
   instanceOrigin?: { owner: string; key: string; source: string }
@@ -727,6 +731,8 @@ export type ComponentProperty = {
   unbound?: boolean
   /** Curated component IDs prioritized in Instance Swap pickers. */
   preferredValues?: string[]
+  /** Per-variant target keys for component-set-level properties (`variantId -> [componentKey, ...]`). */
+  variantTargets?: Record<string, string[]>
   defaultValue: string | boolean
 }
 export type ComponentInstance = {
@@ -786,6 +792,7 @@ export const paint = (color = '#818cf8', kind: Paint['kind'] = 'solid'): Paint =
   fit: 'cover',
   blend: 'normal',
   ...(kind === 'mesh' ? { mesh: defaultMeshGradient() } : {}),
+  ...(kind === 'pattern' ? { tile: defaultPatternTile() } : {}),
 })
 export const stroke = (color = '#303344', width = 2): Stroke => ({
   id: uid(),
@@ -1383,7 +1390,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (t.spacing === undefined || (Array.isArray(t.spacing) && t.spacing.length === 2 && t.spacing.every(value => finite(value, 0, 1e7))))
   const validPaint = (p: Paint) =>
     p &&
-    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'].includes(p.kind) &&
+    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'].includes(p.kind) &&
     color.test(p.color) &&
     (p.colorInterpolation == null || p.colorInterpolation === 'rgb' || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
     blendModes.includes(p.blend ?? 'normal') &&
@@ -1391,7 +1398,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     finite(p.angle) &&
     (p.fit === undefined || ['cover', 'contain', 'stretch'].includes(p.fit)) &&
     (p.adjust === undefined || (p.kind === 'image' && validAdjust(p.adjust))) &&
-    (p.tile === undefined || (p.kind === 'image' && validTile(p.tile))) &&
+    (p.tile === undefined || ((p.kind === 'image' || p.kind === 'pattern') && validTile(p.tile))) &&
+    (p.sourceNodeId === undefined || (p.kind === 'pattern' && typeof p.sourceNodeId === 'string' && p.sourceNodeId.length > 0 && p.sourceNodeId.length <= 256)) &&
     (p.kind === 'mesh' ? validMeshGradient(p.mesh, c => color.test(c)) : p.mesh === undefined) &&
     (p.transform == null || (
       Array.isArray(p.transform) && p.transform.length === 6 &&
@@ -1919,6 +1927,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       (typeof n.componentSet !== 'boolean' || (n.componentSet && !container(n)))
     )
       throw new Error('组件集数据无效')
+    if (
+      n.componentSetProperties !== undefined &&
+      (!n.componentSet || !isObject(n.componentSetProperties))
+    )
+      throw new Error('组件集属性无效')
     if (
       n.componentKey !== undefined &&
       (typeof n.componentKey !== 'string' || !n.componentKey || n.componentKey.length > 4096)

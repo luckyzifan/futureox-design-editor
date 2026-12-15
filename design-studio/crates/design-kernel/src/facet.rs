@@ -579,6 +579,7 @@ fn solid_default() -> crate::scene::Paint {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }
 }
@@ -653,6 +654,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         constraints: None,
         component: None,
         component_set: false,
+        component_set_properties: Default::default(),
         component_key: None,
         instance: None,
         instance_origin: None,

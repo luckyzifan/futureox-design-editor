@@ -751,92 +751,21 @@ impl FigImporter {
                 paint
             }
             "PATTERN" => {
-                // Resolve source node: image-filled source becomes a tiled image paint
-                // carrying the PATTERN paint's OWN tile geometry/rotation/spacing/alignment
-                // (never letting the source image's rotation overwrite the pattern's!).
                 let src_id = p
                     .get("sourceNodeId")
                     .or_else(|| p.get("sourceNodeID"))
-                    .map(reference_guid);
-                let source = src_id.as_deref().and_then(|sid| self.records.get(sid));
-                let source_fills = source.and_then(|s| {
-                    s.get("fillPaints")
-                        .and_then(Value::as_array)
-                        .filter(|a| !a.is_empty())
-                        .or_else(|| s.get("backgroundPaints").and_then(Value::as_array))
-                });
-                let source_img = source_fills.and_then(|fills| {
-                    fills.iter().find(|f| {
-                        str_of(f, "type") == Some("IMAGE")
-                            && f.get("visible").and_then(Value::as_bool).unwrap_or(true)
-                    })
-                });
-                if let Some(img_paint) = source_img
-                    && let Ok(bytes) = self.image_bytes(img_paint)
-                    && let Some(uri) = crate::interop::try_image_data_uri(bytes)
+                    .map(reference_guid)
+                    .filter(|sid| !sid.is_empty() && sid != "fig-0-0");
+                if let Some(sid) = src_id.as_deref()
+                    && self.records.contains_key(sid)
                 {
-                    let mut paint = blank_paint("image");
-                    paint.image = Some(uri.into());
+                    let mut paint = blank_paint("pattern");
+                    paint.source_node_id = Some(sid.to_string());
                     paint.fit = "cover".into();
                     paint.tile = Some(Self::pattern_tile_from_paint(p, 1., untranslated));
                     paint
                 } else {
-                    // Vector/frame pattern source without an image fill: fall back to the
-                    // source node's (or direct child's) first visible solid/gradient fill
-                    // with an explicit compatibility note so `fills` is never silently wiped.
-                    let fallback_source = source_fills
-                        .and_then(|fills| {
-                            fills.iter().find(|f| {
-                                f.get("visible").and_then(Value::as_bool).unwrap_or(true)
-                                    && matches!(
-                                        str_of(f, "type").unwrap_or("SOLID"),
-                                        "SOLID"
-                                            | "GRADIENT_LINEAR"
-                                            | "GRADIENT_RADIAL"
-                                            | "GRADIENT_ANGULAR"
-                                            | "GRADIENT_DIAMOND"
-                                    )
-                            })
-                        })
-                        .or_else(|| {
-                            let sid = src_id.as_deref()?;
-                            self.records.values().find_map(|child| {
-                                let pid = child
-                                    .get("parentIndex")
-                                    .and_then(|pi| pi.get("guid"))
-                                    .map(guid_string)?;
-                                if pid != sid {
-                                    return None;
-                                }
-                                child
-                                    .get("fillPaints")
-                                    .and_then(Value::as_array)?
-                                    .iter()
-                                    .find(|f| {
-                                        f.get("visible").and_then(Value::as_bool).unwrap_or(true)
-                                            && matches!(
-                                                str_of(f, "type").unwrap_or("SOLID"),
-                                                "SOLID"
-                                                    | "GRADIENT_LINEAR"
-                                                    | "GRADIENT_RADIAL"
-                                                    | "GRADIENT_ANGULAR"
-                                                    | "GRADIENT_DIAMOND"
-                                            )
-                                    })
-                            })
-                        });
-                    untranslated.push(
-                        "paintType=PATTERN(vector/frame source degraded to representative fill)"
-                            .into(),
-                    );
-                    if let Some(fb) = fallback_source
-                        && let Some(mut resolved) = self.paint_for_node(fb, node_size, untranslated)
-                    {
-                        resolved.opacity *= opacity;
-                        resolved.visible = visible;
-                        resolved.blend = blend;
-                        return Some(resolved);
-                    }
+                    untranslated.push("paintType=PATTERN".into());
                     return None;
                 }
             }

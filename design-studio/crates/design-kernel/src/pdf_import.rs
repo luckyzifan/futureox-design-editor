@@ -348,6 +348,7 @@ fn solid_paint(color: [f64; 3], opacity: f64) -> Paint {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        source_node_id: None,
         mesh: None,
     }
 }
@@ -3538,6 +3539,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                     adjust: None,
                     tile: None,
                     color_interpolation: None,
+                    source_node_id: None,
                     mesh: None,
                 }
             } else {
@@ -4096,6 +4098,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            source_node_id: None,
             mesh: None,
         });
         self.builder.nodes.insert(id.clone(), node);

@@ -402,6 +402,7 @@ fn issue_3134_oklab_and_oklch_gradient_fig_export_roundtrip_and_rgb_fail_closed(
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        source_node_id: None,
         transform: None,
         color_interpolation: Some(interp),
         mesh: None,

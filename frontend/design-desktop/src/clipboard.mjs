@@ -69,7 +69,7 @@ export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage
   const types = {}
   if (value.text !== undefined) types['text/plain'] = value.text
   if (value.forma) types[FORMA] = value.forma
-  else if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
+  if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
   if (value.image) {
     const bytes = pngBytes(value.image, nativeImage)
     types[PNG] = new Blob([bytes], { type: 'image/png' })

@@ -13,6 +13,7 @@ import type { Editor } from './engine'
 import { uid, type DesignDocument } from './model'
 import { sharedStyleValue } from './shared-style-value'
 import {
+  captureNodeStyleBindings,
   emptySystem,
   installLibrary,
   uninstallLibrary,
@@ -21,6 +22,7 @@ import {
   verifyLibrary,
   prepareDesignLibrary,
   prepareSketchLibrary,
+  styleBindableSlots,
   variableValue,
 } from './design-system'
 import { importFileInWorker } from './import-file-worker'
@@ -159,6 +161,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     disabled={!n || (kind === 'grid' && !(n.layoutGrids?.length || n.layoutGrid))}
                     onClick={() =>
                       change('保存共享样式', (s) => {
+                        const field = kind === 'paint' ? 'fills' : kind === 'effect' ? 'effects' : kind === 'grid' ? 'layoutGrids' : 'textStyle'
+                        const bindings = captureNodeStyleBindings(field, n, kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
                         s.styles[uid()] = {
                           name: name || `${n.name} ${kind}`,
                           kind,
@@ -170,6 +174,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 effects: structuredClone(n.effects),
                               }
                             : {}),
+                          ...(bindings ? { bindings } : {}),
                           value: structuredClone(sharedStyleValue(kind, n)),
                         }
                       })
@@ -182,7 +187,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
               {Object.entries(system.styles).length > 0 && (
                 <div className="dialog-list">
                   {Object.entries(system.styles).map(([id, s]) => (
-                    <div className="feature-row local-file-row" key={id}>
+                    <div className="feature-row local-file-row" key={id} style={{ flexWrap: 'wrap' }}>
                       <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
                       <span className="dialog-badge">{s.kind}</span>
                       <button
@@ -223,11 +228,54 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               sys.styles[id].strokes = structuredClone(n.strokes)
                               sys.styles[id].effects = structuredClone(n.effects)
                             }
+                            const field = s.kind === 'paint' ? 'fills' : s.kind === 'effect' ? 'effects' : s.kind === 'grid' ? 'layoutGrids' : 'textStyle'
+                            const nextBindings = captureNodeStyleBindings(field, n, s.kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
+                            if (nextBindings) sys.styles[id].bindings = nextBindings
+                            else delete sys.styles[id].bindings
                           })
                         }
                       >
                         {tr('用选中图层更新')}
                       </button>
+                      {Object.keys(system.variables).length > 0 && styleBindableSlots(s).length > 0 && (
+                        <details style={{ width: '100%', marginTop: 4 }} data-testid={`design-tools-style-vars-${id}`}>
+                          <summary>{locale === 'en' ? `Variables (${Object.keys(s.bindings ?? {}).length})` : `变量绑定（${Object.keys(s.bindings ?? {}).length}）`}</summary>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 4 }}>
+                            {styleBindableSlots(s).map(slot => {
+                              const matchingVars = Object.entries(system.variables).filter(([, v]) => v.kind === slot.kind)
+                              return (
+                                <label key={slot.path} className="labeled-select">
+                                  <span>{locale === 'en' ? slot.labelEn : slot.labelZh}</span>
+                                  <select
+                                    aria-label={locale === 'en' ? `${s.name} ${slot.labelEn} variable` : `${s.name} ${slot.labelZh}变量`}
+                                    value={s.bindings?.[slot.path] ?? ''}
+                                    onChange={event => {
+                                      const varId = event.currentTarget.value
+                                      change('绑定样式变量', sys => {
+                                        const targetStyle = sys.styles[id]
+                                        if (!targetStyle) return
+                                        if (!varId) {
+                                          if (targetStyle.bindings) {
+                                            delete targetStyle.bindings[slot.path]
+                                            if (!Object.keys(targetStyle.bindings).length) delete targetStyle.bindings
+                                          }
+                                        } else {
+                                          targetStyle.bindings = { ...targetStyle.bindings, [slot.path]: varId }
+                                        }
+                                      })
+                                    }}
+                                  >
+                                    <option value="">{locale === 'en' ? 'Static value' : '静态值'}</option>
+                                    {matchingVars.map(([vid, v]) => (
+                                      <option key={vid} value={vid}>{v.name}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </details>
+                      )}
                     </div>
                   ))}
                 </div>

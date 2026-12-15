@@ -2183,7 +2183,9 @@ pub(super) fn import_component_set_properties(
     let sets: Vec<String> = records
         .iter()
         .filter(|(id, record)| {
-            str_of(record, "type") == Some("COMPONENT_SET") && doc.nodes.contains_key(*id)
+            (str_of(record, "type") == Some("COMPONENT_SET")
+                || bool_of(record, "isStateGroup") == Some(true))
+                && doc.nodes.contains_key(*id)
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -2370,14 +2372,26 @@ pub(super) fn import_component_set_properties(
                         .clone()
                         .unwrap_or_else(|| primary.id.clone())
                 };
-                let also_targets = targets[1..]
+                let also_targets: Vec<String> = targets[1..]
                     .iter()
+                    .take(32)
                     .map(|id| {
                         let node = &doc.nodes[id];
                         node.component_key
                             .clone()
                             .unwrap_or_else(|| node.id.clone())
                     })
+                    .collect();
+                let all_targets_for_variant: Vec<String> = std::iter::once(target_key.clone())
+                    .chain(also_targets.iter().cloned())
+                    .filter(|k| !k.is_empty() && k != "$root")
+                    .collect();
+                let prop_name: String = str_of(def, "name")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&key)
+                    .chars()
+                    .take(128)
                     .collect();
                 if let Some(component) = doc
                     .nodes
@@ -2387,23 +2401,56 @@ pub(super) fn import_component_set_properties(
                     component.properties.insert(
                         key.clone(),
                         Property {
-                            name: str_of(def, "name").unwrap_or(&key).into(),
-                            kind,
-                            target_key,
+                            name: prop_name.clone(),
+                            kind: kind.clone(),
+                            target_key: target_key.clone(),
                             also_targets,
                             unbound: false,
                             preferred_values: Vec::new(),
-                            default_value,
+                            variant_targets: BTreeMap::new(),
+                            default_value: default_value.clone(),
                         },
                     );
                     variant_created.insert(key.clone());
-                    created.insert(key);
+                    created.insert(key.clone());
+                }
+                if let Some(set_node) = doc.nodes.get_mut(&set_id)
+                    && (set_node.component_set_properties.contains_key(&key)
+                        || set_node.component_set_properties.len() < 128)
+                {
+                    let unique_name = if set_node
+                        .component_set_properties
+                        .iter()
+                        .any(|(k, p)| k != &key && p.name == prop_name)
+                    {
+                        format!("{prop_name} ({key})").chars().take(128).collect()
+                    } else {
+                        prop_name
+                    };
+                    let entry = set_node
+                        .component_set_properties
+                        .entry(key)
+                        .or_insert_with(|| Property {
+                            name: unique_name,
+                            kind,
+                            target_key: target_key.clone(),
+                            also_targets: Vec::new(),
+                            unbound: false,
+                            preferred_values: Vec::new(),
+                            variant_targets: BTreeMap::new(),
+                            default_value,
+                        });
+                    if !all_targets_for_variant.is_empty() {
+                        entry
+                            .variant_targets
+                            .insert(variant.clone(), all_targets_for_variant);
+                    }
                 }
             }
         }
         // Definitions with no bound target in any variant still describe the
-        // component set. Keep them on the first variant as unbound properties
-        // so inspectors do not silently lose the authored definition.
+        // component set. Store them on the component set and first variant as
+        // unbound properties so inspectors never silently lose them.
         for def in &defs {
             if bool_of(def, "isDeleted").unwrap_or(false) {
                 continue;
@@ -2423,18 +2470,53 @@ pub(super) fn import_component_set_properties(
             let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
                 continue;
             };
+            let prop_name: String = str_of(def, "name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Property")
+                .chars()
+                .take(128)
+                .collect();
+            if let Some(set_node) = doc.nodes.get_mut(&set_id)
+                && (set_node.component_set_properties.contains_key(&key)
+                    || set_node.component_set_properties.len() < 128)
+            {
+                let unique_name = if set_node
+                    .component_set_properties
+                    .iter()
+                    .any(|(k, p)| k != &key && p.name == prop_name)
+                {
+                    format!("{prop_name} ({key})").chars().take(128).collect()
+                } else {
+                    prop_name.clone()
+                };
+                set_node
+                    .component_set_properties
+                    .entry(key.clone())
+                    .or_insert_with(|| Property {
+                        name: unique_name,
+                        kind: kind.clone(),
+                        target_key: String::new(),
+                        also_targets: Vec::new(),
+                        unbound: true,
+                        preferred_values: Vec::new(),
+                        variant_targets: BTreeMap::new(),
+                        default_value: default_value.clone(),
+                    });
+            }
             if let Some(component) = doc
                 .nodes
                 .get_mut(&variants[0])
                 .and_then(|node| node.component.as_mut())
             {
                 component.properties.entry(key).or_insert(Property {
-                    name: str_of(def, "name").unwrap_or("Property").into(),
+                    name: prop_name,
                     kind,
                     target_key: String::new(),
                     also_targets: Vec::new(),
                     unbound: true,
                     preferred_values: Vec::new(),
+                    variant_targets: BTreeMap::new(),
                     default_value,
                 });
             }
@@ -2716,6 +2798,7 @@ pub(super) fn import(
                         also_targets: Vec::new(),
                         unbound: true,
                         preferred_values: Vec::new(),
+                        variant_targets: BTreeMap::new(),
                         default_value,
                     },
                 );
@@ -2762,6 +2845,7 @@ pub(super) fn import(
                     also_targets,
                     unbound: false,
                     preferred_values: Vec::new(),
+                    variant_targets: BTreeMap::new(),
                     default_value,
                 },
             );

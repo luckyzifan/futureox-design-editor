@@ -209,6 +209,7 @@ fn build_style(
                 .map_err(|e| Error::Malformed(e.to_string()))?,
             strokes: Vec::new(),
             effects: Vec::new(),
+            bindings: BTreeMap::new(),
         },
         "STROKE" => SharedStyle {
             sketch_corners: None,
@@ -217,6 +218,7 @@ fn build_style(
             value: serde_json::json!([]),
             strokes: node.strokes,
             effects: Vec::new(),
+            bindings: BTreeMap::new(),
         },
         "TEXT" => {
             let Some(text) = node.text_style else {
@@ -238,6 +240,7 @@ fn build_style(
                 value,
                 strokes: Vec::new(),
                 effects: Vec::new(),
+                bindings: BTreeMap::new(),
             }
         }
         "EFFECT" => SharedStyle {
@@ -248,6 +251,7 @@ fn build_style(
                 .map_err(|e| Error::Malformed(e.to_string()))?,
             strokes: Vec::new(),
             effects: Vec::new(),
+            bindings: BTreeMap::new(),
         },
         _ => return Ok(None),
     };
@@ -545,6 +549,71 @@ pub(super) fn apply_component_sets(
         let node = doc.nodes.get_mut(&id).unwrap();
         node.component = None;
         node.component_set = true;
+    }
+    // Clear component_set_properties on any candidate set that was kept as a
+    // regular frame, and prune any imported variant target or InstanceSwap
+    // default that did not survive component/instance admission.
+    let set_ids: Vec<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| !n.component_set_properties.is_empty())
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in set_ids {
+        if !doc.nodes[&id].component_set {
+            doc.nodes.get_mut(&id).unwrap().component_set_properties.clear();
+            continue;
+        }
+        let child_set: BTreeSet<String> = doc.nodes[&id].children.iter().cloned().collect();
+        let props = doc.nodes[&id].component_set_properties.clone();
+        let mut cleaned = BTreeMap::new();
+        for (prop_id, mut prop) in props {
+            if prop.kind == crate::components::PropertyKind::InstanceSwap
+                && !prop
+                    .default_value
+                    .as_str()
+                    .and_then(|cid| doc.nodes.get(cid))
+                    .is_some_and(|n| n.component.is_some())
+            {
+                continue;
+            }
+            prop.variant_targets.retain(|variant_id, target_keys| {
+                if !child_set.contains(variant_id) {
+                    return false;
+                }
+                let mut stack = vec![variant_id.clone()];
+                let mut by_key = BTreeMap::<String, String>::new();
+                while let Some(cur) = stack.pop() {
+                    if let Some(n) = doc.nodes.get(&cur) {
+                        for child in &n.children {
+                            if let Some(cn) = doc.nodes.get(child) {
+                                let k = cn.component_key.as_ref().unwrap_or(&cn.id).clone();
+                                by_key.insert(k, cn.id.clone());
+                                stack.push(cn.id.clone());
+                            }
+                        }
+                    }
+                }
+                target_keys.retain(|tk| {
+                    if tk == "$root" {
+                        return false;
+                    }
+                    by_key
+                        .get(tk)
+                        .and_then(|nid| doc.nodes.get(nid))
+                        .is_some_and(|target| match prop.kind {
+                            crate::components::PropertyKind::Text => target.kind == "text",
+                            crate::components::PropertyKind::InstanceSwap => {
+                                target.instance.is_some()
+                            }
+                            crate::components::PropertyKind::Boolean => true,
+                        })
+                });
+                !target_keys.is_empty()
+            });
+            cleaned.insert(prop_id, prop);
+        }
+        doc.nodes.get_mut(&id).unwrap().component_set_properties = cleaned;
     }
     Ok(())
 }
@@ -1774,6 +1843,191 @@ fn bind_paint_variables(
     for (id, path, target) in updates {
         if let Some(node) = doc.nodes.get_mut(&id) {
             node.bindings.entry(path).or_insert(target);
+        }
+    }
+    bind_shared_style_variables(doc, records, key_to_id, ids);
+}
+
+fn bind_shared_style_variables(
+    doc: &mut Document,
+    records: &BTreeMap<String, Value>,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+) {
+    let Some(system) = &doc.design_system else {
+        return;
+    };
+    let is_var_kind = |target: &str, expected: &str| {
+        system
+            .variables
+            .get(target)
+            .is_some_and(|v| v.kind == expected)
+    };
+    let style_keys: Vec<(String, String)> = system
+        .styles
+        .iter()
+        .map(|(id, style)| (id.clone(), style.kind.clone()))
+        .collect();
+    let mut style_updates: Vec<(String, String, String)> = Vec::new();
+    for (style_id, kind) in style_keys {
+        let Some(record) = records.get(&style_id) else {
+            continue;
+        };
+        let style = &system.styles[&style_id];
+        match kind.as_str() {
+            "paint" => {
+                let fills_len = style.value.as_array().map_or(0, Vec::len);
+                if let Some(paints) = record.get("fillPaints").and_then(Value::as_array) {
+                    for (idx, paint) in paints.iter().take(fills_len.min(16)).enumerate() {
+                        if let Some(target) = paint_color_target(paint, key_to_id, ids)
+                            && is_var_kind(&target, "color")
+                        {
+                            style_updates.push((style_id.clone(), format!("fills.{idx}.color"), target));
+                        }
+                        if let Some(target) = paint_opacity_target(paint, key_to_id, ids)
+                            && is_var_kind(&target, "number")
+                        {
+                            style_updates.push((style_id.clone(), format!("fills.{idx}.opacity"), target));
+                        }
+                        if let Some(stops_var) = paint.get("stopsVar").and_then(Value::as_array) {
+                            for (stop_idx, stop) in stops_var.iter().take(64).enumerate() {
+                                if let Some(cvar) = stop.get("colorVar")
+                                    && let Some(target) = var_alias_target(cvar, key_to_id, ids)
+                                    && is_var_kind(&target, "color")
+                                {
+                                    style_updates.push((
+                                        style_id.clone(),
+                                        format!("fills.{idx}.stops.{stop_idx}.color"),
+                                        target,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(paints) = record.get("strokePaints").and_then(Value::as_array) {
+                    for (idx, paint) in paints.iter().take(style.strokes.len().min(16)).enumerate() {
+                        if let Some(target) = paint_color_target(paint, key_to_id, ids)
+                            && is_var_kind(&target, "color")
+                        {
+                            style_updates.push((
+                                style_id.clone(),
+                                format!("strokes.{idx}.paint.color"),
+                                target,
+                            ));
+                        }
+                        if let Some(target) = paint_opacity_target(paint, key_to_id, ids)
+                            && is_var_kind(&target, "number")
+                        {
+                            style_updates.push((
+                                style_id.clone(),
+                                format!("strokes.{idx}.paint.opacity"),
+                                target,
+                            ));
+                        }
+                        if let Some(stops_var) = paint.get("stopsVar").and_then(Value::as_array) {
+                            for (stop_idx, stop) in stops_var.iter().take(64).enumerate() {
+                                if let Some(cvar) = stop.get("colorVar")
+                                    && let Some(target) = var_alias_target(cvar, key_to_id, ids)
+                                    && is_var_kind(&target, "color")
+                                {
+                                    style_updates.push((
+                                        style_id.clone(),
+                                        format!("strokes.{idx}.paint.stops.{stop_idx}.color"),
+                                        target,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "effect" => {
+                let eff_len = style.value.as_array().map_or(0, Vec::len);
+                if let Some(effects) = record.get("effects").and_then(Value::as_array) {
+                    for (idx, eff) in effects.iter().take(eff_len.min(16)).enumerate() {
+                        if let Some(cvar) = eff
+                            .get("colorVar")
+                            .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
+                            && let Some(target) = var_alias_target(cvar, key_to_id, ids)
+                            && is_var_kind(&target, "color")
+                        {
+                            style_updates.push((style_id.clone(), format!("effects.{idx}.color"), target));
+                        }
+                        for (fig_key, bv_key, out_field) in [
+                            ("radiusVar", "radius", "radius"),
+                            ("spreadVar", "spread", "spread"),
+                            ("xVar", "offsetX", "x"),
+                            ("yVar", "offsetY", "y"),
+                        ] {
+                            if let Some(v) = eff
+                                .get(fig_key)
+                                .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
+                                && let Some(target) = var_alias_target(v, key_to_id, ids)
+                                && is_var_kind(&target, "number")
+                            {
+                                style_updates.push((
+                                    style_id.clone(),
+                                    format!("effects.{idx}.{out_field}"),
+                                    target,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            "text" => {
+                for map_key in ["variableConsumptionMap", "parameterConsumptionMap"] {
+                    let Some(entries) = record
+                        .get(map_key)
+                        .and_then(|map| map.get("entries"))
+                        .and_then(Value::as_array)
+                    else {
+                        continue;
+                    };
+                    for entry in entries {
+                        let field_name = consumption_field_name(entry);
+                        let path = match field_name {
+                            "FONT_SIZE" => "fontSize",
+                            "FONT_FAMILY" => "textStyle.fontId",
+                            "FONT_WEIGHT" => "textStyle.weight",
+                            "LINE_HEIGHT" => "textStyle.lineHeight",
+                            "LETTER_SPACING" => "textStyle.letterSpacing",
+                            "PARAGRAPH_SPACING" => "textStyle.paragraphSpacing",
+                            "PARAGRAPH_INDENT" => "textStyle.paragraphIndent",
+                            _ => continue,
+                        };
+                        let Some(raw_data) = entry.get("variableData") else {
+                            continue;
+                        };
+                        let data = unwrap_consumption_data(raw_data, false);
+                        if let Some(target) = var_alias_target(data, key_to_id, ids)
+                            && system
+                                .variables
+                                .get(&target)
+                                .is_some_and(|v| {
+                                    crate::design_system::binding_accepts(path, &v.kind)
+                                        && (path != "textStyle.fontId"
+                                            || (!v.values.is_empty()
+                                                && v.values.values().all(|val| {
+                                                    val.as_str()
+                                                        .is_some_and(|fid| doc.fonts.contains_key(fid))
+                                                })))
+                                })
+                        {
+                            style_updates.push((style_id.clone(), path.to_string(), target));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(system) = doc.design_system.as_mut() {
+        for (style_id, path, target) in style_updates {
+            if let Some(style) = system.styles.get_mut(&style_id) {
+                style.bindings.entry(path).or_insert(target);
+            }
         }
     }
 }

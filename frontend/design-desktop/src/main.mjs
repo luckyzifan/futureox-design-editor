@@ -77,11 +77,14 @@ import {
   validateProductExport,
 } from './product-export.mjs'
 import {
+  buildDragExportIcon,
   commitFolderExport,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
   sanitizeDefaultExportName,
+  stageDragExportFiles,
+  startValidatedExportDrag,
   validateExportBytes,
   validateExportFilters,
   validateFolderExportFiles,
@@ -2356,6 +2359,26 @@ register('save-export-file', async value => {
   const revealToken = rememberExportReveal(writtenPath)
   return { status: 'ok', saved: true, displayName: choice.basename, revealToken }
 })
+// Controlled Finder / external-app drag-out export via Electron webContents.startDrag.
+// Renderer provides validated filenames + bytes; host stages them in a private temp
+// directory and never reveals native filesystem paths back to the renderer.
+register('export-drag-start', async value => {
+  const params = record(value, ['files', 'iconPng'])
+  const text = desktopText[interfaceLocale]
+  let staged
+  let icon
+  try {
+    icon = buildDragExportIcon(params.iconPng, nativeImage)
+    staged = await stageDragExportFiles(app.getPath('temp'), params.files)
+  } catch (error) {
+    if (error?.code === 'EXPORT_SAVE_REJECTED') {
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+    }
+    throw error
+  }
+  const started = startValidatedExportDrag(window.webContents, staged, icon)
+  return { status: 'ok', fileCount: started.fileCount, names: started.names }
+}, false)
 // Multi-asset native Folder export. Strict filename sanitization, bounded
 // file count/total bytes, symlink refusal, overwrite confirmation, atomic writes.
 register('save-export-folder', async value => {

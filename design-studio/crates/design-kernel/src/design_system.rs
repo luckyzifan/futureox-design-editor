@@ -117,6 +117,10 @@ pub struct SharedStyle {
     pub strokes: Vec<crate::scene::Stroke>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<crate::scene::Effect>,
+    /// Style-level variable bindings (Figma color/text/effect styles bound to
+    /// design variables so switching modes updates all consumers of the style).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -695,6 +699,73 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
 /// Node-side stroke/effect rules applied to a paint style's carried
 /// borders/shadows (mirrors scene.rs `validate_nodes` checks so a style can
 /// never inject parameters a node could not author).
+fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
+    match style_kind {
+        "paint" => {
+            path.starts_with("fills.") || path.starts_with("strokes.") || path.starts_with("effects.")
+        }
+        "text" => matches!(
+            path,
+            "fontSize"
+                | "textStyle.fontId"
+                | "textStyle.weight"
+                | "textStyle.lineHeight"
+                | "textStyle.letterSpacing"
+                | "textStyle.paragraphSpacing"
+                | "textStyle.paragraphIndent"
+        ),
+        "effect" => path.starts_with("effects."),
+        _ => false,
+    }
+}
+
+fn resolve_binding_value(
+    s: &DesignSystem,
+    field: &str,
+    id: &str,
+    modes: &impl ModeSelection,
+    json: &mut Value,
+) -> Result<Value, String> {
+    let mut resolved = value_in(s, id, modes)?;
+    if field == "text" {
+        if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
+            resolved = Value::String(number_variable_text(number));
+        }
+    } else if field == "textStyle.lineHeight" {
+        // Decide pixel vs multiplier semantics from the incoming value
+        // and variable scope, never from a previous mode's resolved
+        // `lineHeightPixels`: 24 (pixels) followed by 10 (multiplier)
+        // must not stay a 10px line.
+        let pixel_value = s
+            .variables
+            .get(id)
+            .and_then(|v| v.scopes.as_ref())
+            .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
+            || resolved.as_f64().is_some_and(|v| v > 10.);
+        if pixel_value {
+            if let Some(pixels) = resolved
+                .as_f64()
+                .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
+            {
+                let font_size = json
+                    .get("fontSize")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 1.)
+                    .unwrap_or(16.);
+                if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
+                    style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
+                    style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
+                }
+                resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
+            }
+        } else if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
+            // A multiplier mode replaces the pixel override entirely.
+            style_obj.remove("lineHeightPixels");
+        }
+    }
+    Ok(resolved)
+}
+
 fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), String> {
     for paint in style.strokes.iter().map(|s| &s.paint) {
         if !paint.opacity.is_finite()
@@ -703,7 +774,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
             || paint.angle.abs() > 1e7
             || !matches!(
                 paint.kind.as_str(),
-                "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh" | "pattern"
             )
             || paint.transform.is_some_and(|t| {
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -970,6 +1041,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             _ => return Err("Unknown shared style kind".into()),
         }
+        if style.bindings.len() > 64 {
+            return Err("Shared style binding budget exceeded".into());
+        }
+        for (path, var_id) in &style.bindings {
+            if !style_binding_allowed(&style.kind, path) {
+                return Err("Shared style binding path does not match style kind".into());
+            }
+            let v = s
+                .variables
+                .get(var_id)
+                .ok_or("Missing bound variable on shared style")?;
+            if !binding_accepts(path, &v.kind) {
+                return Err("Variable/property type mismatch on shared style".into());
+            }
+        }
     }
     for page in &doc.pages {
         validate_modes(s, &page.variable_modes)?;
@@ -1138,6 +1224,21 @@ pub(crate) fn resolve_node(
         corners.apply(n);
     }
     let mut json = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
+    // An explicit override blocks a binding only on the same path or an
+    // ancestor of it. Treating the top-level field (`fills`, `layout`) as the
+    // override unit silently froze `fills.0.color` after editing
+    // `fills.0.opacity` on the same instance.
+    let field_overridden = |field: &str| {
+        let mut current = Some(field);
+        while let Some(path) = current {
+            if overridden(path) {
+                return true;
+            }
+            current = path.rfind('.').map(|at| &path[..at]);
+        }
+        false
+    };
+    let mut deferred_style_bindings: Vec<(String, String)> = Vec::new();
     for (field, id) in &n.style_refs {
         if field == "fills" && n.sketch_layer_style_overridden {
             continue;
@@ -1149,6 +1250,11 @@ pub(crate) fn resolve_node(
                 if !shared.strokes.is_empty() {
                     json["strokes"] =
                         serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                    for (path, var_id) in &shared.bindings {
+                        if path.starts_with("strokes.") {
+                            deferred_style_bindings.push((path.clone(), var_id.clone()));
+                        }
+                    }
                 } else {
                     // A paint style has a single palette that may be applied to
                     // either fills or strokes. Replace the paint of existing
@@ -1171,6 +1277,16 @@ pub(crate) fn resolve_node(
                         }
                     }
                     json["strokes"] = serde_json::to_value(strokes).map_err(|e| e.to_string())?;
+                    // Remap fill-style variable bindings (`fills.<i>.<rest>`) onto the
+                    // corresponding stroke paint slots (`strokes.<i>.paint.<rest>`).
+                    for (path, var_id) in &shared.bindings {
+                        if let Some(rest) = path.strip_prefix("fills.")
+                            && let Some((idx, tail)) = rest.split_once('.')
+                        {
+                            deferred_style_bindings
+                                .push((format!("strokes.{idx}.paint.{tail}"), var_id.clone()));
+                        }
+                    }
                 }
                 continue;
             }
@@ -1277,69 +1393,45 @@ pub(crate) fn resolve_node(
                         serde_json::to_value(&shared.effects).map_err(|e| e.to_string())?;
                 }
             }
+            // Queue style-level variable bindings so fontSize resolves before
+            // dependent typography properties such as lineHeight, and node-level
+            // bindings can still override style-level bindings afterwards.
+            for (path, var_id) in &shared.bindings {
+                let allowed = match field.as_str() {
+                    "fills" => {
+                        path.starts_with("fills.")
+                            || (path.starts_with("strokes.")
+                                && !shared.strokes.is_empty()
+                                && !overridden("strokes"))
+                            || (path.starts_with("effects.")
+                                && !shared.effects.is_empty()
+                                && !overridden("effects"))
+                    }
+                    "textStyle" => path == "fontSize" || path.starts_with("textStyle."),
+                    "effects" => path.starts_with("effects."),
+                    _ => false,
+                };
+                if allowed {
+                    deferred_style_bindings.push((path.clone(), var_id.clone()));
+                }
+            }
         }
     }
-    // An explicit override blocks a binding only on the same path or an
-    // ancestor of it. Treating the top-level field (`fills`, `layout`) as the
-    // override unit silently froze `fills.0.color` after editing
-    // `fills.0.opacity` on the same instance.
-    let field_overridden = |field: &str| {
-        let mut current = Some(field);
-        while let Some(path) = current {
-            if overridden(path) {
-                return true;
-            }
-            current = path.rfind('.').map(|at| &path[..at]);
+    // Resolve style-level fontSize first so pixel lineHeight calculations see it.
+    deferred_style_bindings.sort_by_key(|(path, _)| if path == "fontSize" { 0u8 } else { 1u8 });
+    for (field, id) in deferred_style_bindings {
+        if !field_overridden(&field) {
+            let resolved = resolve_binding_value(s, &field, &id, modes, &mut json)?;
+            set_path(&mut json, &field, resolved)?;
         }
-        false
-    };
+    }
     for (field, id) in n
         .bindings
         .iter()
         .filter(|(field, _)| !field.starts_with("strokeWeights."))
     {
         if !field_overridden(field) {
-            let mut resolved = value_in(s, id, modes)?;
-            if field == "text" {
-                if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
-                    resolved = Value::String(number_variable_text(number));
-                }
-            } else if field == "textStyle.lineHeight" {
-                // Decide pixel vs multiplier semantics from the incoming value
-                // and variable scope, never from a previous mode's resolved
-                // `lineHeightPixels`: 24 (pixels) followed by 10 (multiplier)
-                // must not stay a 10px line.
-                let pixel_value = s
-                    .variables
-                    .get(id)
-                    .and_then(|v| v.scopes.as_ref())
-                    .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
-                    || resolved.as_f64().is_some_and(|v| v > 10.);
-                if pixel_value {
-                    if let Some(pixels) = resolved
-                        .as_f64()
-                        .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
-                    {
-                        let font_size = json
-                            .get("fontSize")
-                            .and_then(Value::as_f64)
-                            .filter(|v| v.is_finite() && *v >= 1.)
-                            .unwrap_or(16.);
-                        if let Some(style_obj) =
-                            json.get_mut("textStyle").and_then(Value::as_object_mut)
-                        {
-                            style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
-                            style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
-                        }
-                        resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
-                    }
-                } else if let Some(style_obj) =
-                    json.get_mut("textStyle").and_then(Value::as_object_mut)
-                {
-                    // A multiplier mode replaces the pixel override entirely.
-                    style_obj.remove("lineHeightPixels");
-                }
-            }
+            let resolved = resolve_binding_value(s, field, id, modes, &mut json)?;
             if let Some(prop) = field.strip_prefix("componentOverrides.") {
                 if let Some(prop_values) = json
                     .get_mut("instance")

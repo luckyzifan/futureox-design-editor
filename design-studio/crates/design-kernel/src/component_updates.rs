@@ -75,7 +75,7 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
   // Clearing a mode map removes the selection the scoped gate looks for, but
   // descendants were already resolved under it. Rebuild them on the full path.
   if old.variable_modes!=next.variable_modes{return Ok(None)}
-  if old.kind!=next.kind||old.component!=next.component||old.component_set!=next.component_set||old.component_key!=next.component_key||old.instance_origin!=next.instance_origin{return Ok(None)}
+  if old.kind!=next.kind||old.component!=next.component||old.component_set!=next.component_set||old.component_set_properties!=next.component_set_properties||old.component_key!=next.component_key||old.instance_origin!=next.instance_origin{return Ok(None)}
  }
  let next=|id:&str|patch.nodes.get(id).and_then(Option::as_ref).unwrap_or(&before.nodes[id]);
  let parent=parents(before);

@@ -1397,6 +1397,22 @@ fn patch_damage_impl(
         }
         expanded_node_ids.push(id.clone());
     }
+    // Editing a pattern fill's source node (or its descendants) must also dirty
+    // any node consuming that source via a `kind == "pattern"` fill or stroke.
+    let mut pattern_dependents = Vec::new();
+    for (candidate_id, candidate) in after.nodes.iter() {
+        let uses_pattern = candidate
+            .fills
+            .iter()
+            .chain(candidate.strokes.iter().map(|s| &s.paint))
+            .any(|p| p.kind == "pattern" && p.source_node_id.is_some());
+        if uses_pattern {
+            pattern_dependents.push(candidate_id.clone());
+        }
+    }
+    if !pattern_dependents.is_empty() {
+        expanded_node_ids.extend(pattern_dependents);
+    }
     expanded_node_ids.sort_unstable();
     expanded_node_ids.dedup();
     let edited_ids: Vec<&str> = expanded_node_ids.iter().map(String::as_str).collect();

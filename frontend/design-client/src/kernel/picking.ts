@@ -22,6 +22,9 @@ import {
   transcode_export_png,
   transcode_export_png_with_quality,
   transcode_export_png_with_options,
+  transcode_export_png_full,
+  inspect_tiff_pages_json,
+  extract_tiff_page_json,
 } from '../generated/design-kernel/design_kernel'
 import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
@@ -648,6 +651,52 @@ export function kernelTranscodeExportPngWithOptions(
   }
   const [r, g, b] = matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
   return new Uint8Array(transcode_export_png_with_options(png, format, scale, normalized, r, g, b))
+}
+export type FullTranscodeOptions = {
+  quality?: number
+  matte?: readonly [number, number, number]
+  saveForWeb?: boolean
+  interlacePng?: boolean
+  progressiveJpeg?: boolean
+}
+export function kernelTranscodeExportPngFull(
+  png: Uint8Array,
+  format: string,
+  scale: number,
+  options: FullTranscodeOptions,
+): Uint8Array {
+  if (!ready) throw new Error('导出内核尚未就绪')
+  const payload: Record<string, unknown> = {
+    saveForWeb: !!options.saveForWeb,
+    interlacePng: !!options.interlacePng,
+    progressiveJpeg: !!options.progressiveJpeg,
+  }
+  if (options.quality !== undefined) {
+    const normalized = Math.round(options.quality)
+    if (!Number.isFinite(options.quality) || normalized < 1 || normalized > 100) {
+      throw new Error('Export quality must be between 1 and 100')
+    }
+    payload.quality = normalized
+  }
+  if (options.matte !== undefined) {
+    payload.matte = options.matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
+  }
+  return new Uint8Array(transcode_export_png_full(png, format, scale, JSON.stringify(payload)))
+}
+export type TiffPageSummary = { index: number; width: number; height: number }
+export type ExtractedTiffPage = { index: number; width: number; height: number; data: string }
+export function kernelInspectTiffPages(dataUri: string): TiffPageSummary[] {
+  if (!ready) throw new Error('图片内核尚未就绪')
+  return JSON.parse(inspect_tiff_pages_json(dataUri)) as TiffPageSummary[]
+}
+export function kernelExtractTiffPage(
+  dataUri: string,
+  pageIndex: number,
+  colorManagement?: unknown,
+): ExtractedTiffPage {
+  if (!ready) throw new Error('图片内核尚未就绪')
+  const cmJson = colorManagement ? JSON.stringify(colorManagement) : undefined
+  return JSON.parse(extract_tiff_page_json(dataUri, pageIndex, cmJson)) as ExtractedTiffPage
 }
 export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
   // Explicit resources stay on one atomic gate: the caller handed over both

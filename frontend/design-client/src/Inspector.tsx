@@ -1736,6 +1736,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           patchNoise(t => {
                             t.mode = mode
                             if (mode === 'duotone' && !t.secondaryColor) t.secondaryColor = '#ffffff'
+                            else if (mode !== 'duotone') delete t.secondaryColor
                           }, '修改噪点模式')
                         }}
                       >
@@ -1792,11 +1793,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         onChange={value => patchNoise(t => { t.noiseSize[1] = value }, '修改噪点尺寸 Y')}
                       />
                     </div>
-                    <ColorInput
-                      label={locale === 'en' ? 'Noise color' : '噪点主色'}
-                      value={fx.color}
-                      onChange={color => update(node => { if (node.effects[i]) node.effects[i].color = color }, '修改噪点颜色')}
-                    />
+                    {noise.mode !== 'multitone' && (
+                      <ColorInput
+                        label={locale === 'en' ? 'Noise color' : '噪点主色'}
+                        value={fx.color}
+                        onChange={color => update(node => { if (node.effects[i]) node.effects[i].color = color }, '修改噪点颜色')}
+                      />
+                    )}
                     {noise.mode === 'duotone' && (
                       <ColorInput
                         label={locale === 'en' ? 'Secondary noise color' : '噪点辅色'}

@@ -1,8 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, Pencil, RefreshCw, Trash2, Unlink2, X } from 'lucide-react'
+import { Check, Link2, Pencil, RefreshCw, Trash2, Unlink2, X } from 'lucide-react'
 import type { Editor } from './engine'
-import { emptySystem } from './design-system'
+import {
+  captureNodeStyleBindings,
+  emptySystem,
+  resolveStylePreviewColor,
+  styleBindableSlots,
+} from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 
@@ -25,19 +30,8 @@ function compatibleStyle(field: SharedStyleField, style: StyleRecord): boolean {
   return style.kind === 'effect'
 }
 
-function styleSwatchColor(field: SharedStyleField, style: StyleRecord): string | undefined {
-  if (field === 'fills' && Array.isArray(style.value)) {
-    const first = style.value[0] as { color?: string } | undefined
-    return typeof first?.color === 'string' ? first.color : '#0d99ff'
-  }
-  if (field === 'strokes' && style.strokes?.length) {
-    return style.strokes[0].paint.color || '#0d99ff'
-  }
-  if (field === 'layoutGrids' && Array.isArray(style.value)) {
-    const first = style.value[0] as { color?: string } | undefined
-    return typeof first?.color === 'string' ? first.color : '#ff3366'
-  }
-  return undefined
+function styleSwatchColor(field: SharedStyleField, style: StyleRecord, doc?: DesignDocument): string | undefined {
+  return resolveStylePreviewColor(doc?.designSystem, style, field)
 }
 
 const fieldLabels: Record<SharedStyleField, [zh: string, en: string]> = {
@@ -76,8 +70,10 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
 }
 
 function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
-  if (field === 'fills') return { name, kind: 'paint', value: jsonClone(current.fills) }
-  if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes) }
+  const bindings = captureNodeStyleBindings(field, current)
+  const withBindings = bindings ? { bindings } : {}
+  if (field === 'fills') return { name, kind: 'paint', value: jsonClone(current.fills), ...withBindings }
+  if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes), ...withBindings }
   if (field === 'textStyle') {
     const {
       align: _align,
@@ -94,6 +90,7 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
     return {
       name,
       kind: 'text',
+      ...withBindings,
       value: jsonClone({ ...typography, wrap: false, includeAlignment: false, fontSize: current.fontSize }),
     }
   }
@@ -101,7 +98,7 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
     const grids = current.layoutGrids ?? (current.layoutGrid ? [current.layoutGrid] : [])
     return { name, kind: 'grid', value: jsonClone(grids) }
   }
-  return { name, kind: 'effect', value: jsonClone(current.effects) }
+  return { name, kind: 'effect', value: jsonClone(current.effects), ...withBindings }
 }
 
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
@@ -162,9 +159,12 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [editingVarsId, setEditingVarsId] = useState<string | null>(null)
   const [pos, setPos] = useState({ left: 8, top: 8 })
   const doc = editor.state.doc
   const styles = doc.designSystem?.styles ?? {}
+  const variables = doc.designSystem?.variables ?? {}
+  const collections = doc.designSystem?.collections ?? {}
   const linkedId = node.styleRefs?.[field]
   const linkedStyle = linkedId ? styles[linkedId] : undefined
   const [zhTitle, enTitle] = fieldLabels[field]
@@ -284,6 +284,13 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
         existing.strokes = jsonClone(current.strokes)
         existing.effects = jsonClone(current.effects)
       }
+      const nextBindings = captureNodeStyleBindings(
+        field,
+        current,
+        field === 'fills' && (current.strokes.length > 0 || current.effects.length > 0),
+      )
+      if (nextBindings) existing.bindings = nextBindings
+      else delete existing.bindings
     })
   }
 
@@ -321,11 +328,31 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       sys.styles[styleId] = style
       draft.schemaVersion = Math.max(field === 'strokes' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
       target.styleRefs = { ...target.styleRefs, [field]: styleId }
+      if (style.bindings && target.bindings) {
+        // Move captured bindings onto the shared style so future mode or style edits drive this layer.
+        for (const path of Object.keys(style.bindings)) delete target.bindings[path]
+        if (!Object.keys(target.bindings).length) delete target.bindings
+      }
       if (field === 'fills') delete target.sketchLayerStyleOverridden
       if (field === 'layoutGrids') delete target.layoutGrid
     })
     setNewName('')
     setOpen(false)
+  }
+
+  const bindStyleVariable = (styleId: string, path: string, varId: string) => {
+    editor.change('绑定样式变量', draft => {
+      const targetStyle = draft.designSystem?.styles[styleId]
+      if (!targetStyle) return
+      if (!varId) {
+        if (targetStyle.bindings) {
+          delete targetStyle.bindings[path]
+          if (!Object.keys(targetStyle.bindings).length) delete targetStyle.bindings
+        }
+      } else {
+        targetStyle.bindings = { ...targetStyle.bindings, [path]: varId }
+      }
+    })
   }
 
   return (
@@ -365,8 +392,11 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
           />
           <div className="figma-shared-style-list" role="listbox" aria-label={label}>
             {compatible.map(([id, style]) => {
-              const swatch = styleSwatchColor(field, style)
+              const swatch = styleSwatchColor(field, style, doc)
               const isRenaming = renamingId === id
+              const slots = styleBindableSlots(style)
+              const hasBoundVars = !!style.bindings && Object.keys(style.bindings).length > 0
+              const editingVars = editingVarsId === id
               return (
                 <div key={id} className="figma-shared-style-row" data-style-id={id}>
                   {isRenaming ? (
@@ -406,8 +436,21 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
                       >
                         {swatch ? <span className="figma-shared-style-swatch" style={{ background: swatch }} aria-hidden="true" /> : <FourDotIcon />}
                         <span>{style.name}</span>
+                        {hasBoundVars && <Link2 size={10} className="figma-shared-style-var-indicator" aria-hidden="true" />}
                       </button>
                       <div className="figma-shared-style-row-actions">
+                        {slots.length > 0 && Object.keys(variables).length > 0 && (
+                          <button
+                            type="button"
+                            data-testid={`shared-style-vars-${id}`}
+                            aria-label={en ? `Bind variables on ${style.name}` : `编辑 ${style.name} 变量绑定`}
+                            aria-expanded={editingVars}
+                            title={en ? 'Bind variables' : '绑定变量'}
+                            onClick={() => setEditingVarsId(cur => cur === id ? null : id)}
+                          >
+                            <Link2 size={11} aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           data-testid={`shared-style-rename-${id}`}
@@ -437,6 +480,34 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
                           <Trash2 size={11} aria-hidden="true" />
                         </button>
                       </div>
+                      {editingVars && slots.length > 0 && (
+                        <div className="figma-shared-style-variables" data-testid={`shared-style-var-editor-${id}`}>
+                          {slots.map(slot => {
+                            const matchingVars = Object.entries(variables).filter(([, v]) => v.kind === slot.kind)
+                            const bound = style.bindings?.[slot.path] ?? ''
+                            return (
+                              <label key={slot.path} className="labeled-select">
+                                <span>{en ? slot.labelEn : slot.labelZh}</span>
+                                <select
+                                  aria-label={en ? `${style.name} ${slot.labelEn} variable` : `${style.name} ${slot.labelZh}变量`}
+                                  value={bound}
+                                  onChange={event => bindStyleVariable(id, slot.path, event.currentTarget.value)}
+                                >
+                                  <option value="">{en ? 'Static value' : '静态值'}</option>
+                                  {matchingVars.map(([vid, v]) => {
+                                    const colName = collections[v.collection]?.name
+                                    return (
+                                      <option key={vid} value={vid}>
+                                        {colName ? `${colName} / ${v.name}` : v.name}
+                                      </option>
+                                    )
+                                  })}
+                                </select>
+                              </label>
+                            )
+                          })}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>

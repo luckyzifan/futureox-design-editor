@@ -2224,6 +2224,7 @@ fn shared_styles_round_trip_with_document_container() {
             kind: "paint".into(),
             strokes: Vec::new(),
             effects: Vec::new(),
+            bindings: Default::default(),
             value: json!([{
                 "kind": "solid", "color": "#3366cc", "opacity": 1., "visible": true,
                 "id": "", "transform": null, "angle": 0., "stops": [], "image": null,
@@ -2239,6 +2240,7 @@ fn shared_styles_round_trip_with_document_container() {
             kind: "text".into(),
             strokes: Vec::new(),
             effects: Vec::new(),
+            bindings: Default::default(),
             value: json!({"align": "end", "lineHeight": 1.35, "wrap": false}),
         },
     );
@@ -2612,6 +2614,7 @@ fn shared_style_borders_and_shadows_round_trip() {
             kind: "paint".into(),
             strokes: vec![border],
             effects: vec![shadow.clone(), inner.clone()],
+            bindings: Default::default(),
             value: json!([{
                 "kind": "solid", "color": "#fafafa", "opacity": 1., "visible": true,
                 "id": "", "transform": null, "angle": 0., "stops": [], "image": null,

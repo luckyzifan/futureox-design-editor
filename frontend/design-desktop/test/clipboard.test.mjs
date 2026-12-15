@@ -70,3 +70,29 @@ test('#2644 Copy as PNG writes only image representations without polluting text
  assert.equal(items[0].types.includes('text/plain'), false)
  await assert.rejects(writeDesignClipboard({ write: async () => {} }, ClipboardItem, nativeImage, {}, 64 * 1024), /Invalid clipboard content/)
 })
+
+test('#3146 Sketch copy writes forma, SVG, 2x PNG, and text together while internal read still prefers forma', async () => {
+ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
+ const nativeImage = { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) }
+ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>'
+ let written
+ const clipboard = {
+  write: async value => { written = value },
+  read: async () => written,
+ }
+ await writeDesignClipboard(
+  clipboard,
+  ClipboardItem,
+  nativeImage,
+  { forma: '{"format":"forma-nodes","version":1}', text: 'Card', svg, image: 'data:image/png;base64,' + png.toString('base64') },
+  64 * 1024,
+ )
+ assert.equal(written.length, 1)
+ assert.ok(written[0].types.includes('web application/x-forma-nodes-v1'))
+ assert.ok(written[0].types.includes('image/svg+xml'))
+ assert.ok(written[0].types.includes('text/html'))
+ assert.ok(written[0].types.includes('image/png'))
+ assert.ok(written[0].types.includes('text/plain'))
+ const back = await readDesignClipboard(clipboard, 64 * 1024)
+ assert.deepEqual(back, { forma: '{"format":"forma-nodes","version":1}', text: 'Card' })
+})

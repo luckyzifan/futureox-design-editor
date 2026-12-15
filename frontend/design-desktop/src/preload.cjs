@@ -562,6 +562,7 @@ contextBridge.exposeInMainWorld(
     // Host-validated native Save dialog and Folder export (no native paths exposed to renderer).
     saveExportFile: value => invoke('save-export-file', value),
     saveExportFolder: value => invoke('save-export-folder', value),
+    startExportDrag: value => invoke('export-drag-start', value),
     revealExport: value => invoke('reveal-export', value),
     readRecovery: () => invoke('recovery-read'),
     acceptRecovery: (value) => invoke('recovery-accept', value),

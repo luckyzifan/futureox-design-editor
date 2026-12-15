@@ -1419,6 +1419,7 @@ pub(super) fn import_sketch_parts(
             value,
             strokes,
             effects,
+            bindings: Default::default(),
         };
         if let Some(existing) = styles.get(style_id) {
             if existing != &admitted {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ColorOutput } from './color'
 import type { ExportTarget } from './export-metadata'
+import { buildPreviewDragExportFile, deliverExportDrag } from './export-drag'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
 import type { DesignDocument } from './model'
 
@@ -13,6 +14,7 @@ export function ExportLivePreview({
   colorOutput,
   quality,
   label,
+  dragName,
 }: {
   doc: DesignDocument
   pageId: string
@@ -22,6 +24,7 @@ export function ExportLivePreview({
   colorOutput?: ColorOutput
   quality?: number
   label: (zh: string, en: string) => string
+  dragName?: string
 }) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [src, setSrc] = useState('')
@@ -90,8 +93,42 @@ export function ExportLivePreview({
       reader?.abort()
     }
   }, [doc, pageId, target, scale, format, previewFormat, colorSpace, colorToneMap, previewQuality])
+  const resolvedDragName = dragName
+    || (target.kind === 'selection' && target.nodeIds.length === 1 ? doc.nodes[target.nodeIds[0]]?.name : undefined)
+    || doc.name
+    || 'export'
+  const dragFormat: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' =
+    format === 'avif' ? 'png' : format
   return <figure className="export-live-preview">
-    {src ? <img src={src} alt={label('导出目标预览', 'Export target preview')} /> : <span className="export-live-preview-empty" aria-hidden="true" />}
+    {src ? <img
+      src={src}
+      alt={label('导出目标预览', 'Export target preview')}
+      draggable
+      data-testid="export-live-preview-img"
+      title={label('拖到桌面或其他应用以快速导出', 'Drag onto your desktop or another app for a quick export')}
+      onDragStart={event => {
+        const dt = event.dataTransfer
+        const ext = dragFormat === 'jpeg' ? 'jpg' : dragFormat
+        const mime = dragFormat === 'jpeg' ? 'image/jpeg' : dragFormat === 'webp' ? 'image/webp' : dragFormat === 'pdf' ? 'application/pdf' : 'image/png'
+        if (dt && src.startsWith('data:')) {
+          try {
+            dt.setData('DownloadURL', `${mime}:${resolvedDragName}.${ext}:${src}`)
+            dt.setData('text/uri-list', src)
+            dt.effectAllowed = 'copy'
+          } catch { /* ignore */ }
+        }
+        event.preventDefault()
+        void buildPreviewDragExportFile(doc, pageId, target, {
+          name: resolvedDragName,
+          format: event.altKey ? 'pdf' : dragFormat,
+          scale,
+          colorOutput,
+          quality,
+        })
+          .then(({ file, iconPng }) => deliverExportDrag([file], { iconPng, dataTransfer: dt }))
+          .catch(error => setNote(error instanceof Error ? error.message : String(error)))
+      }}
+    /> : <span className="export-live-preview-empty" aria-hidden="true" />}
     <figcaption>
       {size ? <span data-export-pixel-size="">{size.width} × {size.height} px</span>
         : note ? <span>{label('无法计算输出尺寸', 'Output size unavailable')}</span>

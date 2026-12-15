@@ -363,7 +363,14 @@ impl Pose {
                 || !crate::blend::valid_mode(&p.blend)
                 || !matches!(
                     p.kind.as_str(),
-                    "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                    "solid"
+                        | "linear"
+                        | "radial"
+                        | "angular"
+                        | "diamond"
+                        | "image"
+                        | "mesh"
+                        | "pattern"
                 )
                 || p.stops.len() > crate::scene::MAX_GRADIENT_STOPS
                 || !matches!(p.fit.as_str(), "cover" | "contain" | "stretch")

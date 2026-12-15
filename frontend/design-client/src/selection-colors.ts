@@ -1,13 +1,19 @@
 import type { DesignDocument, DesignNode } from './model'
 import { opaqueHexColor, parseColorInput, parsePickerColor } from './color-field'
 
-export type ColorUse = { id: string; path: string; field: string; linked: boolean }
-export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string }
+export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number }
+export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; opacityKey?: string }
+export type SelectionColorsOptions = {
+  separateVariables?: boolean
+  /** Split non-variable solid/gradient/effect rows by paint-level opacity (Sketch default). */
+  splitOpacity?: boolean
+  /** Keep Color Variable rows split by paint-level opacity even when Combine Opacity is enabled
+   * (Sketch rule: Combine Opacity works with solid colors and gradients, not Color Variables). */
+  splitVariableOpacity?: boolean
+}
 
 /** Layers that contribute to one existing color entry, first reference first.
- * The entry is the authored color string already shown in the row: the same
- * hex at different paint or effect opacities stays one entry, and a gradient
- * stop uses that entry without becoming a separate gradient swatch. Hidden
+ * The entry is the authored color string already shown in the row. Hidden
  * and locked layers stay included. This does not read or write document state. */
 export function selectionColorLayerIds(group: SelectionColor): string[] {
   const ids: string[] = []
@@ -20,13 +26,23 @@ export function selectionColorLayerIds(group: SelectionColor): string[] {
   return ids
 }
 
-export function selectionColors(document: DesignDocument, selection: readonly string[], separateVariables = false): SelectionColor[] {
+export function selectionColors(
+  document: DesignDocument,
+  selection: readonly string[],
+  separateVariablesOrOptions: boolean | SelectionColorsOptions = false,
+): SelectionColor[] {
+  const opts: SelectionColorsOptions = typeof separateVariablesOrOptions === 'boolean'
+    ? { separateVariables: separateVariablesOrOptions }
+    : separateVariablesOrOptions
+  const separateVariables = !!opts.separateVariables
+  const splitOpacity = !!opts.splitOpacity
+  const splitVariableOpacity = !!opts.splitVariableOpacity
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
   const visit = (id: string) => {
     const n = document.nodes[id]
     if (!n || seen.has(id)) return
     seen.add(id)
-    const add = (color: string | undefined, path: string, field: string) => {
+    const add = (color: string | undefined, path: string, field: string, paintOpacity?: number) => {
       if (!color) return
       // `#ff0000` and opaque `color(srgb 1 0 0)` are the same authored color,
       // but alpha, gamut space and distinct authored values stay separate.
@@ -35,24 +51,44 @@ export function selectionColors(document: DesignDocument, selection: readonly st
       const canonical = `${picker?.space ?? 'srgb'}|${opaqueHexColor(color) ?? color.toLowerCase()}|${alpha.toFixed(6)}`
       const binding = n.bindings?.[path]
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const key = variable ? JSON.stringify([canonical, variable]) : canonical
-      const group: SelectionColor = colors.get(key) || { color, uses: [], ...(variable ? { variable } : {}) }
-      group.uses.push({ id, path, field, linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] ||
-        field === 'textRuns' && !!n.styleRefs?.text })
+      const normOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity) ? Number(paintOpacity.toFixed(4)) : 1
+      const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
+      const opacityKey = useOpacityBucket ? normOpacity.toFixed(4) : undefined
+      const key = variable || opacityKey
+        ? JSON.stringify([canonical, variable ?? null, opacityKey ?? null])
+        : canonical
+      const group: SelectionColor = colors.get(key) || {
+        color,
+        uses: [],
+        ...(variable ? { variable } : {}),
+        ...(opacityKey !== undefined ? { opacityKey } : {}),
+      }
+      group.uses.push({
+        id,
+        path,
+        field,
+        linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] || (field === 'textRuns' && !!n.styleRefs?.text),
+        ...(paintOpacity !== undefined && Number.isFinite(paintOpacity) ? { paintOpacity: normOpacity } : {}),
+      })
       colors.set(key, group)
     }
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
-      if (p.kind === 'solid') add(p.color, `${path}.color`, field)
-      if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field))
-      if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field))
+      if (p.kind === 'solid') add(p.color, `${path}.color`, field, p.opacity)
+      if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field, p.opacity))
+      if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field, pt.opacity))
     }
     n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
     n.strokes.forEach((s, i) => paint(s.paint, `strokes.${i}.paint`, 'strokes'))
     n.effects.forEach((effect, i) => {
-      if (['shadow', 'inner-shadow', 'noise'].includes(effect.kind)) add(effect.color, `effects.${i}.color`, 'effects')
-      if (effect.noise?.secondaryColor) add(effect.noise.secondaryColor, `effects.${i}.noise.secondaryColor`, 'effects')
+      // Multitone noise ignores color/secondaryColor (uses opacity only); do not expose dead swatches (#3162).
+      if (effect.kind === 'shadow' || effect.kind === 'inner-shadow' || (effect.kind === 'noise' && effect.noise?.mode !== 'multitone')) {
+        add(effect.color, `effects.${i}.color`, 'effects', effect.opacity)
+      }
+      if (effect.kind === 'noise' && effect.noise?.mode === 'duotone' && effect.noise.secondaryColor) {
+        add(effect.noise.secondaryColor, `effects.${i}.noise.secondaryColor`, 'effects', effect.opacity)
+      }
     })
-    n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns'))
+    n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns', 1))
     n.children.forEach(visit)
   }
   selection.forEach(visit)
@@ -75,9 +111,10 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
   }
 }
 
-// A stop or text run has no independent opacity field. Never change the
-// whole gradient, a variable, or a shared style on behalf of one swatch.
-function opacityTarget(node: DesignNode, use: ColorUse) {
+// A text run has no independent opacity field. Never change a variable or
+// shared style on behalf of one swatch. Gradients opt in via `includeGradients`
+// (for Sketch Selection Colors Combine Opacity).
+function opacityTarget(node: DesignNode, use: ColorUse, includeGradients = false): { opacity: number; color?: string } | undefined {
   if (use.linked || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
   const parts = use.path.split('.')
   const [channel, index, tail] = parts
@@ -85,6 +122,11 @@ function opacityTarget(node: DesignNode, use: ColorUse) {
   const paint = channel === 'fills' ? node.fills[Number(index)]
     : channel === 'strokes' ? node.strokes[Number(index)]?.paint : undefined
   if (paint?.kind === 'solid') return paint
+  if (includeGradients && paint && ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)) {
+    const opacityPath = channel === 'fills' ? `fills.${index}.opacity` : `strokes.${index}.paint.opacity`
+    if (node.bindings?.[opacityPath]) return
+    return paint
+  }
   if (paint?.kind === 'mesh' && paint.mesh) {
     const pointIndex = channel === 'fills' && parts[2] === 'mesh' && parts[3] === 'points' ? Number(parts[4])
       : channel === 'strokes' && parts[2] === 'paint' && parts[3] === 'mesh' && parts[4] === 'points' ? Number(parts[5]) : NaN
@@ -92,22 +134,82 @@ function opacityTarget(node: DesignNode, use: ColorUse) {
   }
 }
 
-export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor): number | 'mixed' | undefined {
+function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: string): boolean {
+  const parts = use.path.split('.')
+  const last = parts.pop()!
+  let at: any = node
+  for (const key of parts) at = at?.[key]
+  return typeof at?.[last] === 'string' && at[last].toLowerCase() === groupColor.toLowerCase()
+}
+
+export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
   let value: number | 'mixed' | undefined
   for (const use of group.uses) {
-    const target = opacityTarget(doc.nodes[use.id], use)
+    const target = opacityTarget(doc.nodes[use.id], use, includeGradients)
     if (!target) return
-    value = value === undefined || value === target.opacity ? target.opacity : 'mixed'
+    value = value === undefined || (typeof value === 'number' && Math.abs(value - target.opacity) <= 1e-6) ? target.opacity : 'mixed'
   }
   return value
 }
 
-export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number) {
+export function selectionColorOpacityAverage(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | undefined {
+  const seen = new Set<object>()
+  let sum = 0
+  let count = 0
+  for (const use of group.uses) {
+    const node = doc.nodes[use.id]
+    if (!node) continue
+    const target = opacityTarget(node, use, includeGradients)
+    if (!target || seen.has(target)) continue
+    seen.add(target)
+    sum += target.opacity
+    count++
+  }
+  return count > 0 ? sum / count : undefined
+}
+
+export function captureSelectionColorOpacities(doc: DesignDocument, group: SelectionColor, includeGradients = false): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const use of group.uses) {
+    const node = doc.nodes[use.id]
+    if (!node) continue
+    const target = opacityTarget(node, use, includeGradients)
+    if (target) out.set(`${use.id}\0${use.path}`, target.opacity)
+  }
+  return out
+}
+
+export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number, includeGradients = false) {
   if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('Invalid opacity')
+  const updated = new Set<object>()
   for (const use of group.uses) {
     if (use.id !== node.id) continue
-    const target = opacityTarget(node, use)
-    if (!target || target.color.toLowerCase() !== group.color.toLowerCase()) throw new Error('选区颜色位置已变化')
+    const target = opacityTarget(node, use, includeGradients)
+    if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
+    if (updated.has(target)) continue
+    updated.add(target)
     target.opacity = value
+  }
+}
+
+/** Relative opacity shift for Sketch Combine Opacity slider drag: shifts each
+ * matching paint by the same delta (clamped to [0, 1]), preserving differences. */
+export function shiftSelectionColorOpacity(
+  node: DesignNode,
+  group: SelectionColor,
+  delta: number,
+  baseline?: ReadonlyMap<string, number>,
+  includeGradients = false,
+) {
+  if (!Number.isFinite(delta)) throw new Error('Invalid opacity delta')
+  const updated = new Set<object>()
+  for (const use of group.uses) {
+    if (use.id !== node.id) continue
+    const target = opacityTarget(node, use, includeGradients)
+    if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
+    if (updated.has(target)) continue
+    updated.add(target)
+    const base = baseline?.get(`${use.id}\0${use.path}`) ?? target.opacity
+    target.opacity = Math.max(0, Math.min(1, Number((base + delta).toFixed(4))))
   }
 }
