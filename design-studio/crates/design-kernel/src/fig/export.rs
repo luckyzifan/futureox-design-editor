@@ -2770,7 +2770,8 @@ impl<'a> FigExporter<'a> {
             if n.smoothing > 0. {
                 m.insert("cornerSmoothing".into(), json!(n.smoothing));
             }
-        } else if matches!(fig_type, "STAR" | "REGULAR_POLYGON") && n.corner_radius > 0. {
+        } else if (matches!(fig_type, "STAR" | "REGULAR_POLYGON")
+            || fig_type == "ELLIPSE" && n.arc.is_some()) && n.corner_radius > 0. {
             m.insert("cornerRadius".into(), json!(n.corner_radius));
             if n.smoothing > 0. {
                 m.insert("cornerSmoothing".into(), json!(n.smoothing));

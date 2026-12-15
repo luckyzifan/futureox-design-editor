@@ -1074,7 +1074,9 @@ fn normalize_imported_opacity(doc: &mut Document) {
             }
         }
     }
-    let mut memo = BTreeMap::new();
+    // Avoid rescaling an opacity-only variable when it is also reached
+    // through an alias after the in-place import conversion.
+    let mut memo: BTreeMap<_, _> = inplace.iter().map(|id| (id.clone(), id.clone())).collect();
     let mut stack = BTreeSet::new();
     let mut mapped = BTreeMap::new();
     {

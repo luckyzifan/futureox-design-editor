@@ -2028,7 +2028,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (kind === 'polygon' || kind === 'star') { n.points = r.count ?? n.points; n.cornerRadius = clampRadius(r.cornerRadius ?? 0) }
     if (kind === 'ellipse' && r.arcData) {
       const arc = figArcData(r.arcData)
-      if (arc) n.arc = arc
+      if (arc) {
+        n.arc = arc
+        if (r.cornerRadius != null) n.cornerRadius = clampRadius(r.cornerRadius)
+      }
     }
     if (kind === 'star') n.innerRadius = r.starInnerScale ?? n.innerRadius
     const rawFills = Array.isArray(r.fillPaints) && r.fillPaints.length ? r.fillPaints : (r.backgroundPaints || [])

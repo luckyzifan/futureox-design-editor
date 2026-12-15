@@ -268,3 +268,59 @@ fn animation_preserves_arc_parameters_at_endpoints_and_interpolates_without_fram
     d.schema_version = 6;
     assert!(d.validate().is_err());
 }
+
+#[test]
+fn rounded_sectors_preserve_radius_and_affect_both_directions_but_not_whole_ellipses() {
+    let render = |sweep, inner, radius| {
+        let mut d = fixture("ellipse");
+        let n = d.nodes.get_mut("n").unwrap();
+        n.arc = Some(EllipseArc { start_angle: 0., sweep_angle: sweep, inner_radius: inner });
+        n.corner_radius = radius;
+        d.validate().unwrap();
+        let source = serde_json::to_string(&d).unwrap();
+        let restored: Document = serde_json::from_str(&source).unwrap();
+        assert_eq!(restored.nodes["n"].corner_radius, radius);
+        let mut engine = Engine::new();
+        engine.load_document(&source).unwrap();
+        engine.render(&options()).unwrap()
+    };
+    for hole in [0., 0.5] {
+        for sweep in [PI, -PI] {
+            let sharp = render(sweep, hole, 0.);
+            let small = render(sweep, hole, 3.);
+            assert_ne!(sharp, small);
+            assert_ne!(small, render(sweep, hole, 12.));
+        }
+        assert_eq!(render(TAU, hole, 0.), render(TAU, hole, 12.));
+    }
+}
+
+#[test]
+fn arc_ring_rounding_retains_the_hole_and_painted_band() {
+    // Positive: a semicircular ring paints its band and leaves the hole open.
+    let mut d = fixture("ellipse");
+    d.nodes.get_mut("n").unwrap().arc = Some(EllipseArc {
+        start_angle: 0.,
+        sweep_angle: PI,
+        inner_radius: 0.5,
+    });
+    d.validate().unwrap();
+    let mut a = Engine::new();
+    a.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
+    let pixels = a.render(&options()).unwrap();
+    let alpha = |x: usize, y: usize| pixels[(y * 128 + x) * 4 + 3];
+    assert!(pixels.chunks_exact(4).any(|p| p[3] == 255), "the ring paints");
+    // The node is 80x64 at (16.125, 12.375); the hole is the inner
+    // semi-ellipse below the diameter and the band lies outside it.
+    for (x, y) in [(56, 54), (46, 54), (66, 54)] {
+        assert_eq!(alpha(x, y), 0, "hole sample {x},{y}");
+    }
+    assert_eq!(alpha(56, 70), 255, "band sample 56,70");
+    d.nodes.get_mut("n").unwrap().corner_radius = 3.;
+    d.validate().unwrap();
+    a.load_document(&serde_json::to_string(&d).unwrap()).unwrap();
+    let rounded = a.render(&options()).unwrap();
+    assert_ne!(pixels, rounded);
+    assert_eq!(rounded[(54 * 128 + 56) * 4 + 3], 0);
+    assert_eq!(rounded[(70 * 128 + 56) * 4 + 3], 255);
+}

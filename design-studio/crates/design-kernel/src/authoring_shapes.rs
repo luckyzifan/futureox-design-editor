@@ -48,6 +48,9 @@ pub fn ellipse_arc(width: f64, height: f64, arc: EllipseArc) -> Path {
     Path { commands, ..Path::default() }
 }
 
+mod arc_corners;
+pub use arc_corners::rounded_ellipse_arc;
+
 /// Circular fillets on a closed polygon. Each corner consumes at most half of
 /// either incident edge, so adjacent fillets cannot cross. Concave corners
 /// retain their opposite winding instead of turning into convex bulges.
@@ -181,7 +184,8 @@ pub fn validate(
         || !(0. ..=1e7).contains(&corner)
         // Figma's arc ring also exposes a corner radius. Preserve it instead
         // of rejecting an otherwise valid ellipse arc document.
-        || (corner != 0. && (!matches!(kind, "polygon" | "star" | "ellipse") || network))
+        || (corner != 0. && (network || !(matches!(kind, "polygon" | "star")
+            || kind == "ellipse" && arc.is_some())))
     {
         return Err("Invalid polygon corner radius".into());
     }

@@ -1083,7 +1083,7 @@ impl FigImporter {
         }
 
         // corners: per-corner radii with the scalar as fallback (TS :557-563).
-        // kernel `corner_radius` is polygon/star corner rounding only
+        // Polygon, star and partial ellipse corners use the scalar radius
         // (authoring_shapes::validate); rectangles keep rounding in `radii`.
         let mut clamp_radius = |raw: f64| -> f64 {
             if !raw.is_finite() {
@@ -1616,6 +1616,7 @@ impl FigImporter {
             }
             "ELLIPSE" => {
                 if let Some(arc) = change.get("arcData") {
+                    node.corner_radius = scalar_radius;
                     let start = f64_of(Some(arc), "startingAngle");
                     let mut sweep = f64_of(Some(arc), "endingAngle") - start;
                     if sweep.abs() == (std::f64::consts::TAU as f32) as f64 {

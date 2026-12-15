@@ -1053,6 +1053,20 @@ fn shared_native_schema_corpus_passes_import_validation_resolution_and_render() 
 }
 
 #[test]
+fn rounded_ellipse_retains_the_imported_corner_value() {
+    let doc = import(
+        json!({"type":"ELLIPSE","cornerRadius":3.25,"arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}),
+    );
+    assert_eq!(doc.nodes["fig-1-3"].corner_radius, 3.25);
+    doc.validate().unwrap();
+    let bytes = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let reopened = futureox_design_kernel::fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let ring = reopened.nodes.values().find(|n| n.arc.is_some()).unwrap();
+    assert_eq!(ring.corner_radius, 3.25);
+}
+
+#[test]
 fn native_arc_data_preserves_sweep_and_donut_hole_in_actual_pixels() {
     let doc = import(
         json!({"type":"ELLIPSE","arcData":{"startingAngle":0.25,"endingAngle":1.75,"innerRadius":0.4}}),

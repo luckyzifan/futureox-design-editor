@@ -55,4 +55,9 @@ test('invalid schema and shape parameters are rejected before native file admiss
  const {editor,n}=fixture();const d=structuredClone(editor.state.doc);d.nodes[n.id].arc={startAngle:0,sweepAngle:Math.PI,innerRadius:.5}
  expect(()=>validateDocument(d)).toThrow();d.schemaVersion=7;expect(()=>validateDocument(d)).not.toThrow()
  d.nodes[n.id].arc!.innerRadius=1.01;expect(()=>validateDocument(d)).toThrow()
+ d.nodes[n.id].arc=undefined;d.nodes[n.id].cornerRadius=3
+ expect(()=>validateDocument(d)).toThrow('多边形圆角无效')
+ d.nodes[n.id].kind='polygon';expect(()=>validateDocument(d)).not.toThrow()
+ d.nodes[n.id].kind='ellipse';d.nodes[n.id].arc={startAngle:0,sweepAngle:Math.PI,innerRadius:.5}
+ expect(()=>validateDocument(d)).not.toThrow()
 })

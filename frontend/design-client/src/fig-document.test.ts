@@ -267,6 +267,8 @@ test('fig opacity percentages are copied at import and ordinary numbers stay', (
   expect(chip.bindings?.width).toBe('1:4')
   expect(chip.bindings?.opacity).toBe('1:4#fig-opacity')
   expect(main.bindings?.opacity).toBe('1:5')
+  // A FIG value of 0.25 means 0.25 percent on the wire (#2926).
+  expect(doc.designSystem?.variables['1:5'].values).toEqual({ Light: .0025, Dark: .0025 })
   const override = instance.instance?.overrides.child.bindings as Record<string, string>
   expect(override.opacity).toBe('1:4#fig-opacity')
   expect(override.width).toBe('1:4')

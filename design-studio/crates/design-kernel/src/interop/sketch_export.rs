@@ -5094,7 +5094,7 @@ pub(super) fn baked_subtree(
                     ],
                     ..Default::default()
                 },
-                "ellipse" => crate::authoring_shapes::ellipse_arc(
+                "ellipse" => crate::authoring_shapes::rounded_ellipse_arc(
                     node.width,
                     node.height,
                     node.arc.unwrap_or(crate::scene::EllipseArc {
@@ -5102,6 +5102,7 @@ pub(super) fn baked_subtree(
                         sweep_angle: std::f64::consts::TAU,
                         inner_radius: 0.,
                     }),
+                    node.corner_radius,
                 ),
                 "star" | "polygon" => {
                     let count = node.points.clamp(3, 128) * if node.kind == "star" { 2 } else { 1 };

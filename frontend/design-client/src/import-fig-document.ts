@@ -992,7 +992,7 @@ function scaledFigOpacityVariable(
       if (next !== value.alias) scaled = true
       values[mode] = { alias: next }
     } else if (typeof value === 'number' && Number.isFinite(value)) {
-      if (value > 1 && value <= 100) {
+      if (value >= 0 && value <= 100) {
         scaled = true
         values[mode] = value / 100
       } else values[mode] = value
@@ -1025,11 +1025,12 @@ function scaledFigOpacityVariable(
 function percentNumberVariable(variable: NonNullable<DesignDocument['designSystem']>['variables'][string]) {
   const values = Object.values(variable.values)
   return variable.kind === 'number'
-    && values.some(value => typeof value === 'number' && value > 1 && value <= 100)
-    && values.every(value => typeof value === 'number' && Number.isFinite(value))
+    && values.some(value => typeof value === 'number' && value > 0)
+    && values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100)
 }
 
-/** FIG opacity numbers above 1 are percentages. A token used only for opacity
+/** FIG wire opacity variables are percentages, including 0.25%. Normalize
+ * only at this import boundary. A token used only for opacity
  * is scaled in place. A token also used as a length keeps its source number,
  * and only the opacity binding points at a 0–1 copy. */
 export function normalizeFigOpacityBindings(doc: DesignDocument) {
@@ -1060,11 +1061,13 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
     const variable = system.variables[id]
     if (!variable || ![...fields].every(opacityBindingPath) || !percentNumberVariable(variable)) continue
     for (const [mode, value] of Object.entries(variable.values)) {
-      if (typeof value === 'number' && value > 1 && value <= 100) variable.values[mode] = value / 100
+      if (typeof value === 'number') variable.values[mode] = value / 100
     }
     inplace.add(id)
   }
+  // Aliases of a token already converted in place must not divide it again.
   const memo = new Map<string, string>()
+  for (const id of inplace) memo.set(id, id)
   const stack = new Set<string>()
   for (const site of sites) {
     const current = site.map[site.field]
