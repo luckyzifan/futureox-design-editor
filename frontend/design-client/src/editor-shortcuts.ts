@@ -17,8 +17,12 @@ import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { sketchPathAction } from './sketch-path-commands'
 import { startOrResumeAgentSession, openAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
+import { boardShortcutContext } from './board-tools'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
-  const binding = resolveShortcut(event, context)
+  const contextual = context.figjam === undefined && context.uiMode !== 'sketch' && context.profile === 'figma-like'
+    ? { ...context, figjam: boardShortcutContext(editor.state.tool, editor.state.selection, editor.state.doc) }
+    : context
+  const binding = resolveShortcut(event, contextual)
   if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     return { ...binding, command: 'set-tool-cut' }

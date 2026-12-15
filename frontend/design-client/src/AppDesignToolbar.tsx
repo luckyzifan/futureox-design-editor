@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { alignSelection, type alignmentAvailability } from './alignment-availability'
 import { figmaCommandTools, figmaDrawDocksFreehandOptions, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
-import { boardToolNames, type BoardTool } from './board-tools'
+import { boardShortcutContext, boardToolNames, type BoardTool } from './board-tools'
 import type { canvasText } from './canvas-interface-messages'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { requestCommandSearch } from './command-search-session'
@@ -269,6 +269,17 @@ export function AppDesignToolbar({
             </>}
           </ToolPopover>
           <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
+          {!figmaDraw && (() => {
+            const label = localizedToolLabel('sticky', locale, '便签')
+            const boardContext = { ...shortcutContext, figjam: boardShortcutContext(s.tool, s.selection, s.doc) }
+            const key = toolShortcutLabel('sticky', boardContext)
+            const aria = toolAriaShortcut('sticky', boardContext)
+            return <button type="button" data-testid="figma-sticky-tool" aria-label={label}
+              data-tooltip={key ? `${label} (${key})` : label}
+              aria-keyshortcuts={aria || undefined} aria-pressed={s.tool === 'sticky'}
+              className={s.tool === 'sticky' ? 'active' : undefined} disabled={toolbarDisabled}
+              onClick={() => chooseTool('sticky')}><StickyNote size={18} aria-hidden="true" /></button>
+          })()}
           {!figmaDraw && !sidebarUtilities && <button type="button" aria-label={codeToolLabel}
             data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
             aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}

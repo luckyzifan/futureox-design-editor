@@ -1,4 +1,5 @@
 import {codeFontResource} from './tool-activation'
+import {allParents} from './geometry'
 import {
   node,
   paint,
@@ -11,6 +12,14 @@ import {
   type Bounds,
 } from './model'
 import type { Editor } from './engine'
+/** Figma's FigJam sticky-note palette (Apply colors in FigJam). */
+export const figjamStickyPalette = [
+  '#FFFFFF', '#E6E6E6', '#B3EFBD', '#B3F4EF', '#A8DAFF',
+  '#D3BDFF', '#FFA8DB', '#FFB8A8', '#FFD3A8', '#FFE299',
+] as const
+export const figjamStickyDefaultFill = '#FFE299'
+export const stickyNoteDefaultSize = { width: 240, height: 240 } as const
+export const stickyNoteNextGap = 24
 export const boardToolNames = {
   sticky: '便签',
   table: '表格',
@@ -104,7 +113,7 @@ export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en
       root.children.push(f.id)
     }
   } else if (tool === 'sticky' || tool === 'code-block') {
-    root.fills = [paint(tool === 'sticky' ? '#fff3a3' : '#24292f')]
+    root.fills = [paint(tool === 'sticky' ? figjamStickyDefaultFill : '#24292f')]
     root.radii = tool === 'sticky' ? [0, 0, 0, 0] : [8, 8, 8, 8]
     const text = label(
       tool === 'sticky'
@@ -152,6 +161,14 @@ export function boardObjects(tool: BoardTool, box: Bounds, locale: 'zh-CN' | 'en
   }
   return { root: root.id, nodes }
 }
+/** Click-placement size for board tools; drag placement keeps its drawn box. */
+export function boardToolDefaultSize(tool: BoardTool): readonly [number, number] {
+  return tool === 'table'
+    ? [480, 192]
+    : tool === 'code-block'
+      ? [560, 240]
+      : [stickyNoteDefaultSize.width, stickyNoteDefaultSize.height]
+}
 /** Composite board tools that open a text field as soon as they are placed.
  * Whiteboard shapes also carry an (empty) label, but Figma leaves those
  * selected without starting text entry. */
@@ -173,6 +190,39 @@ export function boardTextEntryTarget(tool: BoardTool, root: string, doc: DesignD
     queue.push(...child.children)
   }
   return undefined
+}
+/** The sticky note whose direct text body is `textId`, if any. */
+export function stickyNoteRootForText(doc: DesignDocument, textId: string): DesignNode | undefined {
+  const text = doc.nodes[textId]
+  if (!text || text.kind !== 'text') return undefined
+  const parentId = allParents(doc).get(textId)
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  return parent?.board?.kind === 'sticky' && parent.children.includes(textId) ? parent : undefined
+}
+/** The next FigJam sticky sits immediately to the right of its sibling. */
+export function nextStickyNoteBounds(root: DesignNode): Bounds {
+  return {
+    x: root.transform[4] + root.width + stickyNoteNextGap,
+    y: root.transform[5],
+    width: stickyNoteDefaultSize.width,
+    height: stickyNoteDefaultSize.height,
+  }
+}
+/** FigJam/whiteboard keyboard context in Figma Design: a board tool is
+ * armed or the selection is (inside) a board object. Plain design layers and
+ * the design tools leave `S` bound to Slice. */
+export function boardShortcutContext(tool: string, selection: readonly string[], doc: DesignDocument): boolean {
+  if (Object.hasOwn(boardToolNames, tool) || tool === 'washi-tape') return true
+  if (!selection.length) return false
+  const parents = allParents(doc)
+  return selection.every((id) => {
+    for (let at: string | undefined = id; at; at = parents.get(at)) {
+      const node = doc.nodes[at]
+      if (!node) return false
+      if (node.board) return true
+    }
+    return false
+  })
 }
 export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (

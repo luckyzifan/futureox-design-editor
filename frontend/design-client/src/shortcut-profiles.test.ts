@@ -792,3 +792,25 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
   expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
   expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
 })
+
+test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch keep their S', async () => {
+  const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true }
+  const figjam: ShortcutContext = { ...figma, figjam: true }
+  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-slice')
+  expect(resolveShortcut(key('s'), figjam)?.command).toBe('set-tool-sticky')
+  expect(shortcutLabel('set-tool-sticky', figjam)).toBe('S')
+  expect(shortcutLabel('set-tool-slice', figjam)).toBeUndefined()
+  expect(toolShortcutLabel('sticky', figjam)).toBe('S')
+  const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
+  expect(resolveShortcut(key('s'), sketch)?.command).toBe('set-tool-section')
+  expect(resolveShortcut(key('s'), { ...sketch, figjam: true })?.command).toBe('set-tool-section')
+
+  // Editor-backed contexts derive the FigJam mapping without a caller flag:
+  // a plain design selection stays Slice; an armed sticky tool is FigJam.
+  const { editor } = fixture()
+  await dispatchEditorShortcut(editor, key('s'), figma)
+  expect(editor.state.tool).toBe('slice')
+  editor.set({ tool: 'sticky' })
+  await dispatchEditorShortcut(editor, key('s'), figma)
+  expect(editor.state.tool).toBe('sticky')
+})
