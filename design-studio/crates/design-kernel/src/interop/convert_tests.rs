@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn sketch_shadow_offset_flag_uses_the_wire_name_and_stays_shadow_only() {
+    let effect: Effect = serde_json::from_value(json!({
+        "kind": "shadow", "color": "#000000", "x": 8., "y": 3., "sketchShadowOffset": true
+    }))
+    .unwrap();
+    assert!(effect.sketch_shadow_offset);
+    let wire = serde_json::to_value(&effect).unwrap();
+    assert_eq!(wire["sketchShadowOffset"], true);
+    assert!(wire.get("sketch_shadow_offset").is_none());
+    let mut local = effect.clone();
+    local.sketch_shadow_offset = false;
+    assert!(serde_json::to_value(&local).unwrap().get("sketchShadowOffset").is_none());
+    let mut wrong: Effect =
+        serde_json::from_value(json!({"kind": "blur", "color": "#000000"})).unwrap();
+    wrong.sketch_shadow_offset = true;
+    assert!(wrong.validate_material().is_err());
+}
+
+#[test]
 fn sketch_backdrop_flag_uses_the_gpu_wire_name_and_reads_older_documents() {
     for field in ["sketchBackdrop", "sketch_backdrop"] {
         let mut value = json!({"kind": "background-blur", "color": "#000000", "radius": 6.});
@@ -1149,6 +1168,7 @@ fn gradient_and_shadow_survive_roundtrip() {
         inactive_gradient_blur: None,
         show_shadow_behind_node: None,
         shadow_knockout: false,
+        sketch_shadow_offset: false,
         sketch_backdrop: false,
         color_controls: None,
         zoom_blur: None,
@@ -2023,6 +2043,7 @@ fn shadow_like() -> Effect {
         inactive_gradient_blur: None,
         show_shadow_behind_node: None,
         shadow_knockout: false,
+        sketch_shadow_offset: false,
         sketch_backdrop: false,
         color_controls: None,
         zoom_blur: None,

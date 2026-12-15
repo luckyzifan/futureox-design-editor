@@ -290,6 +290,7 @@ function validBlurKind(kind: Effect['kind'], gradient: GradientBlur): boolean {
 }
 export type Effect = {
   shadowKnockout?: boolean
+  sketchShadowOffset?: boolean
   sketchBackdrop?: boolean
   zoomBlur?: ZoomBlur
   motionAngle?: number
@@ -1666,6 +1667,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           ].includes(e.kind) &&
           (e.showShadowBehindNode === undefined || typeof e.showShadowBehindNode === 'boolean') &&
           (e.shadowKnockout === undefined || typeof e.shadowKnockout === 'boolean' && (!e.shadowKnockout || e.kind === 'shadow')) &&
+          (e.sketchShadowOffset === undefined || typeof e.sketchShadowOffset === 'boolean' && (!e.sketchShadowOffset || e.kind === 'shadow')) &&
           (e.sketchBackdrop === undefined || typeof e.sketchBackdrop === 'boolean' && (!e.sketchBackdrop || (e.kind === 'background-blur' || e.kind === 'glass') && (!e.gradientBlur || !!e.gradientBlur.sketch))) &&
           (e.zoomBlur == null ? e.kind!=='zoom-blur' : (e.kind==='zoom-blur' && validZoomBlur(e.zoomBlur) && e.radius===0 && !e.colorControls && !e.glass && !e.texture && !e.gradientBlur)) &&
           (e.motionAngle === undefined || (finite(e.motionAngle, -1e7, 1e7) &&

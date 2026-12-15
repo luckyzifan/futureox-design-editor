@@ -18,7 +18,7 @@ import { canvasBlurSceneEligible } from './canvas-blur-filter'
 import { MAX_GRADIENT_STOPS } from '../../model'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import { FastPathWork } from '../../../../design-desktop/src/render-pass-work.mjs'
-import { shadowWorldOffset } from '../../shadow-offset'
+import { shadowEffectOffset } from '../../shadow-offset'
 import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientFusionWorthwhile } from './gradient-paint-over'
 import { gradientPhaseFieldLayout } from './gradient-phase-field'
 
@@ -4144,7 +4144,7 @@ export class GpuRenderer {
         n.passthrough || n.captureReplay || n.textureReplay || n.sourceFilterField ||
         n.effects.some(fx => fx.visible && fx !== effect))
       return false
-    const offset = shadowWorldOffset(n.matrix, effect.x, effect.y)
+    const offset = shadowEffectOffset(n.matrix, effect)
     if (![offset.x, offset.y, effect.radius, effect.spread].every(Number.isFinite))
       return false
     const unit = (value: number) => value >= 0 && value <= 1
@@ -4166,7 +4166,7 @@ export class GpuRenderer {
         n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
         !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
         fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
-    const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+    const offset = shadowEffectOffset(n.matrix, fx)
     return Math.abs(offset.x) <= 1048576 && Math.abs(offset.y) <= 1048576 &&
       this.boundedShadowLeaf(n, fx)
   }
@@ -4185,8 +4185,8 @@ export class GpuRenderer {
       u.set(
         [
           this.scene.integratedBlur ? 1 : 0,
-          shadowWorldOffset(n.matrix, fx.x, fx.y).x,
-          shadowWorldOffset(n.matrix, fx.x, fx.y).y,
+          shadowEffectOffset(n.matrix, fx).x,
+          shadowEffectOffset(n.matrix, fx).y,
           fx.kind === 'inner-shadow' ? 1 : 0,
         ],
         36,
@@ -5804,7 +5804,7 @@ export class GpuRenderer {
     if (effects.length !== 1 || fx.kind !== 'shadow' || fx.spread !== 0 || fx.gradientBlur) return
     const radius = fx.radius * scale(n.matrix)
     if (!Number.isInteger(radius) || Math.fround(radius) !== radius) return
-    const offset = shadowWorldOffset(n.matrix, fx.x, fx.y), dx = offset.x, dy = offset.y
+    const offset = shadowEffectOffset(n.matrix, fx), dx = offset.x, dy = offset.y
     const consumption = this.painterBox(n.shadowOutputBox)
     if (!consumption) return
     const output = intersect(consumption, targets[0].rect)
@@ -6784,8 +6784,8 @@ export class GpuRenderer {
           cast === undefined &&
           fx.radius === 0 &&
           fx.spread === 0 &&
-          Number.isInteger(shadowWorldOffset(n.matrix, fx.x, fx.y).x) &&
-          Number.isInteger(shadowWorldOffset(n.matrix, fx.x, fx.y).y)
+          Number.isInteger(shadowEffectOffset(n.matrix, fx).x) &&
+          Number.isInteger(shadowEffectOffset(n.matrix, fx).y)
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
         const sourceField = this.sourceShadowField(n, fx)
         let filteredAlpha: Surface | undefined
@@ -7603,7 +7603,7 @@ export class GpuRenderer {
           u.set([0, ...this.color(fx.color)], 28)
           u[32] = fx.opacity * this.alpha(fx.color)
           if (fx.shadowKnockout) u[41] = 1 / (n.shadowPaintAlpha ?? 1)
-          const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+          const offset = shadowEffectOffset(n.matrix, fx)
           u.set([0, offset.x, offset.y, inner ? 1 : 0], 36)
         })
         if (filtered !== silhouette) this.release(filtered)
@@ -7944,7 +7944,7 @@ export class GpuRenderer {
         const shadowOut = shrinkShadow ? consumedOutput! : n.rect
         let blurOutput: Rect | undefined
         if (shrinkShadow) {
-          const offset = shadowWorldOffset(n.matrix, fx.x, fx.y)
+          const offset = shadowEffectOffset(n.matrix, fx)
           const dx = offset.x
           const dy = offset.y
           if (Number.isFinite(dx) && Number.isFinite(dy)) {

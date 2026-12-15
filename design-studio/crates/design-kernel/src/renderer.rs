@@ -9713,7 +9713,7 @@ impl Painter<'_> {
             match fx.kind.as_str() {
                 "shadow" => {
                     saw_shadow = true;
-                    let offset = prepared.matrix.shadow_offset(fx.x, fx.y);
+                    let offset = n.effect_paint_offset(fx, prepared.matrix);
                     if !self.outer_shadow_misses_viewport(fx, scale, offset, prepared) {
                         return false;
                     }
@@ -10812,7 +10812,7 @@ impl Painter<'_> {
                 } else {
                     self.shadow_mask(cast_source, shadow_radius, fx.spread * scale, inner)?
                 };
-                let offset = m.shadow_offset(fx.x, fx.y);
+                let offset = n.effect_paint_offset(fx, m);
                 let pointwise = !geometric_knockout
                     && paint_alpha == 1.
                     && fx.radius == 0.
@@ -12340,7 +12340,7 @@ impl Painter<'_> {
                         .apply(&mut layer, self.doc.color_management);
                 }
                 "shadow" | "inner-shadow" => {
-                    let offset = m.shadow_offset(fx.x, fx.y);
+                    let offset = n.effect_paint_offset(fx, m);
                     // The viewport image only keeps viewport pixels. An outer
                     // shadow is painted under an opaque sharp rectangle, so it
                     // cannot change that image when the viewport sits inside

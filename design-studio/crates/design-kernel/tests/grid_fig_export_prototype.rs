@@ -448,6 +448,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     }];
     hero.effects = vec![Effect {
         shadow_knockout: false,
+        sketch_shadow_offset: false,
         sketch_backdrop: false,
         zoom_blur: None,
         motion_angle: 0.0,

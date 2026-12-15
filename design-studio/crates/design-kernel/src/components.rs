@@ -798,6 +798,48 @@ fn merge(into: &mut Overrides, from: &Overrides) {
         entry.extend(incoming);
     }
 }
+/// A main component made from one non-container layer is materialized as a
+/// component frame around that layer. When the wrapped layer is a full-bleed
+/// rectangle, the frame and the layer paint the same rectangle. A `$root`
+/// fill override on an instance then describes that rectangle, so the wrapped
+/// source rectangle must not repaint its inherited color above the override.
+fn full_bleed_rectangle_content<'a>(source: &'a Document, template: &Node) -> Option<&'a Node> {
+    if template.kind != "frame" || template.children.len() != 1 {
+        return None;
+    }
+    let child = source.nodes.get(&template.children[0])?;
+    (child.kind == "rectangle"
+        && child.instance.is_none()
+        && child.instance_origin.is_none()
+        && child.component.is_none()
+        && !child.component_set
+        && child.transform == crate::math::Transform::default()
+        && child.width == template.width
+        && child.height == template.height
+        && child.opacity == 1.
+        && child.blend == "normal"
+        && !child.mask
+        && child.effects.iter().all(|effect| !effect.visible)
+        && child.vector_geometry.is_none()
+        && child.network.is_none()
+        && child.spatial.is_none()
+        && child.sketch_fade.is_none()
+        && child.arc.is_none()
+        && !child.fills.is_empty())
+        .then_some(child)
+}
+
+/// Keep the wrapper's painted corner shape identical to the wrapped rectangle
+/// when its fill is replaced. Explicit root corner overrides still win.
+fn adopt_wrapped_rectangle_corners(target: &mut Node, source: &Node) {
+    target.radii = source.radii;
+    target.corner_style = source.corner_style.clone();
+    target.corner_styles = source.corner_styles.clone();
+    target.auto_corners = source.auto_corners;
+    target.smoothing = source.smoothing;
+    target.corner_radius = source.corner_radius;
+}
+
 fn bound_overrides(
     d: &Document,
     component_id: &str,
@@ -1071,6 +1113,28 @@ impl Builder<'_> {
                 n.blend = placement.blend.clone();
             }
         }
+        // A full-bleed rectangle wrapped by a component frame is the component's
+        // entire painted content. A root fill override replaces that content;
+        // leaving the inherited rectangle fill would repaint the source color
+        // above the instance's enabled fill (issue #2938).
+        let wrapped_rectangle = full_bleed_rectangle_content(self.source, template);
+        let suppress_wrapped_fill = wrapped_rectangle.is_some()
+            && root_overrides.is_some_and(|fields| fields.contains_key("fills"))
+            && !wrapped_rectangle.is_some_and(|child| {
+                overrides
+                    .get(&qualify(prefix, key(child)))
+                    .is_some_and(|fields| fields.contains_key("fills"))
+            });
+        if suppress_wrapped_fill {
+            let explicit_corners = root_overrides.is_some_and(|fields| {
+                ["radii", "cornerStyle", "cornerStyles", "autoCorners", "smoothing", "cornerRadius"]
+                    .iter()
+                    .any(|field| fields.contains_key(*field))
+            });
+            if !explicit_corners && let Some(child) = wrapped_rectangle {
+                adopt_wrapped_rectangle_corners(&mut n, child);
+            }
+        }
         // A materialized outer root doubles as the authored placement on the
         // next edit/reload. Never bake template defaults or root overrides into
         // its local mode map: clearing an override must restore inheritance.
@@ -1153,6 +1217,11 @@ impl Builder<'_> {
         self.stack.push(spec.component_id.clone());
         for id in &template.children {
             let child = self.layer(id, prefix, &overrides, depth + 1, &modes)?;
+            if suppress_wrapped_fill
+                && let Some(node) = self.output.get_mut(&child)
+            {
+                node.fills.clear();
+            }
             if responsive_sketch
                 && let Some(node) = self.output.get_mut(&child)
             {
@@ -1453,6 +1522,100 @@ mod resolved_document_tests {
                 "label":{"id":"label","kind":"text","text":"source text","width":100,"height":40},
                 "instance":{"id":"instance","kind":"frame","width":100,"height":40,"instance":{"componentId":"master","overrides":{"label":{"text":"override text"}}}}
             }})).unwrap()
+    }
+
+    fn wrapped_rectangle_document() -> Document {
+        serde_json::from_value(json!({"schemaVersion":15,"id":"wrapped","name":"wrapped rectangle",
+            "pages":[{"id":"p","name":"p","children":["master","instance"],"background":"#ffffff"}],
+            "nodes":{
+                "master":{"id":"master","kind":"frame","width":120,"height":80,"children":["rect"],"fills":[],"component":{}},
+                "rect":{"id":"rect","kind":"rectangle","componentKey":"rect","width":120,"height":80,"fills":[
+                    {"id":"source","kind":"solid","color":"#D9D9D9","opacity":1,"visible":true,"angle":90,
+                     "stops":[{"offset":0,"color":"#D9D9D9"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}]},
+                "instance":{"id":"instance","kind":"frame","width":120,"height":80,"transform":[1,0,0,1,200,10],
+                    "fills":[],"instance":{"componentId":"master","overrides":{},"propertyValues":{}}}
+            }})).unwrap()
+    }
+
+    fn gradient_paints() -> serde_json::Value {
+        json!([
+            {"id":"one","kind":"solid","color":"#818CF8","opacity":1,"visible":false,"angle":90,
+             "stops":[{"offset":0,"color":"#818CF8"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"},
+            {"id":"two","kind":"solid","color":"#FFFFFF","opacity":1,"visible":false,"angle":90,
+             "stops":[{"offset":0,"color":"#FFFFFF"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"},
+            {"id":"three","kind":"linear","color":"#818CF8","opacity":1,"visible":true,"angle":90,
+             "stops":[{"offset":0,"color":"#818CF8"},{"offset":1,"color":"#F5B8DC"}],"fit":"cover","blend":"normal"}
+        ])
+    }
+
+    fn resolved_instance_child(doc: &Document) -> &Node {
+        doc.nodes
+            .values()
+            .find(|node| {
+                node.instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.owner == "instance")
+            })
+            .expect("instance child")
+    }
+
+    #[test]
+    fn instance_root_fill_override_replaces_a_wrapped_full_bleed_rectangle_fill() {
+        let mut doc = wrapped_rectangle_document();
+        doc.nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .entry("$root".into())
+            .or_default()
+            .insert("fills".into(), gradient_paints());
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        let instance = &doc.nodes["instance"];
+        assert!(
+            instance.fills.iter().any(|paint| paint.visible && paint.kind == "linear"),
+            "the enabled root gradient remains the instance paint"
+        );
+        assert!(
+            resolved_instance_child(&doc).fills.is_empty(),
+            "the wrapped source rectangle must not repaint its inherited color above the override"
+        );
+    }
+
+    #[test]
+    fn wrapped_rectangle_keeps_its_fill_without_a_root_override() {
+        let mut doc = wrapped_rectangle_document();
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        assert!(doc.nodes["instance"].fills.is_empty());
+        let child = resolved_instance_child(&doc);
+        assert_eq!(child.fills.len(), 1);
+        assert_eq!(child.fills[0].color, "#D9D9D9");
+    }
+
+    #[test]
+    fn root_fill_override_does_not_replace_a_partial_rectangle() {
+        let mut doc = wrapped_rectangle_document();
+        doc.nodes.get_mut("rect").unwrap().width = 40.;
+        doc.nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .entry("$root".into())
+            .or_default()
+            .insert("fills".into(), gradient_paints());
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        let child = resolved_instance_child(&doc);
+        assert_eq!(child.fills.len(), 1, "a rectangle that is not full-bleed keeps its own fill");
     }
 
     #[test]

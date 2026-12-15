@@ -1125,6 +1125,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         motion_zoom_origin: None,
         show_shadow_behind_node: None,
         shadow_knockout: false,
+        sketch_shadow_offset: false,
         sketch_backdrop: true,
     })
 }

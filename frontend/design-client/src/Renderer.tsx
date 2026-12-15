@@ -6,7 +6,7 @@ import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/pi
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
 import { individualStrokeWeights } from './stroke-profile'
-import { shadowLocalOffset } from './shadow-offset'
+import { shadowFilterOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
 import { svgImageTile } from './svg-image-tile'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Point, Stroke } from './model'
@@ -240,7 +240,10 @@ function Filter({ id, effects, width, height, matrix }: { id: string; effects: E
           stdDeviation={Math.max(0, e.radius) / 2}
           result={`${out}blur`}
         />,
-        <feOffset key={`${i}o`} in={`${out}blur`} dx={shadowLocalOffset(matrix, e.x, e.y).x} dy={shadowLocalOffset(matrix, e.x, e.y).y} result={`${out}offset`} />,
+        <feOffset key={`${i}o`} in={`${out}blur`}
+          dx={shadowFilterOffset(matrix, e).x}
+          dy={shadowFilterOffset(matrix, e).y}
+          result={`${out}offset`} />,
       )
       if (e.kind === 'inner-shadow')
         children.push(

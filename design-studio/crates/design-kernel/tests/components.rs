@@ -725,3 +725,45 @@ fn unrelated_payload_allocation_survives_component_resolution() {
         assert_eq!(d.nodes["unrelated"].text.as_ptr(), text_allocation, "unrelated payload must stay borrowed through staging and retain its allocation");
     }
 }
+
+#[test]
+fn instance_root_gradient_paints_over_a_wrapped_full_bleed_rectangle() {
+    let mut master = main_node("master", &["rect"]);
+    master["width"] = json!(120.);
+    master["height"] = json!(80.);
+    master["fills"] = json!([]);
+    let mut rect = shape("rect", "rectangle");
+    rect["componentKey"] = json!("rect");
+    rect["width"] = json!(120.);
+    rect["height"] = json!(80.);
+    rect["fills"] = json!([{"kind":"solid","color":"#D9D9D9"}]);
+    let mut placed = instance("i", "master");
+    placed["width"] = json!(120.);
+    placed["height"] = json!(80.);
+    placed["transform"] = json!([1, 0, 0, 1, 200, 10]);
+    placed["fills"] = json!([]);
+    placed["instance"] = json!({"componentId":"master","propertyValues":{},"overrides":{"$root":{"fills":[
+        {"kind":"solid","color":"#818CF8","visible":false},
+        {"kind":"solid","color":"#FFFFFF","visible":false},
+        {"kind":"linear","color":"#818CF8","visible":true,"angle":90,
+         "stops":[{"offset":0,"color":"#818CF8"},{"offset":1,"color":"#F5B8DC"}]}
+    ]}}});
+    let document = doc(vec![master, rect, placed], &["master", "i"]);
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&document).unwrap()).unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"page","width":400,"height":100,"transparent":false,"grid":false,
+        "view":{"x":0,"y":0,"zoom":1}
+    })).unwrap();
+    let png = engine.render_png(&options).unwrap();
+    let image = image::load_from_memory(&png).unwrap().into_rgba8();
+    let pixel = |x: u32, y: u32| image.get_pixel(x, y).0;
+    assert_eq!(pixel(70, 20), [217, 217, 217, 255], "the master keeps its source rectangle fill");
+    let top = pixel(260, 20);
+    let bottom = pixel(260, 80);
+    assert_eq!(top[3], 255);
+    assert_eq!(bottom[3], 255);
+    assert_ne!(top, bottom, "the instance paints the authored linear gradient");
+    assert_ne!(top, [217, 217, 217, 255], "the wrapped source fill must not cover the override");
+    assert_ne!(bottom, [217, 217, 217, 255], "the wrapped source fill must not cover the override");
+}
