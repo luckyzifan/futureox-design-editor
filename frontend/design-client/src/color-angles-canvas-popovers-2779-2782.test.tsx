@@ -74,7 +74,7 @@ import { multiply, rotate, scene } from './geometry'
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
   const { JSDOM } = await import('jsdom')
-  const d = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  const d = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/', pretendToBeVisual: true })
   for (const key of ['window', 'document', 'navigator']) vi.stubGlobal(key, key === 'window' ? d.window : d.window[key])
   return d
 })
@@ -98,7 +98,7 @@ let root: Root
 let editor: Editor
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/', pretendToBeVisual: true })
   for (const name of [
     'window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
     'HTMLSelectElement', 'HTMLButtonElement', 'HTMLCanvasElement', 'SVGElement', 'Element', 'Node',
@@ -112,8 +112,10 @@ beforeEach(() => {
   vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, c => `\\${c}`) })
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { cb(performance.now()); return 1 })
-  vi.stubGlobal('cancelAnimationFrame', () => {})
+  // The canvas samples the entire gesture. A synchronous rAF stub recurses
+  // inside pointerdown and never gives pointerup a chance to cancel it.
+  vi.stubGlobal('requestAnimationFrame', dom.window.requestAnimationFrame.bind(dom.window))
+  vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame.bind(dom.window))
   Object.defineProperties(dom.window.HTMLElement.prototype, {
     clientWidth: { configurable: true, get: () => 1000 },
     clientHeight: { configurable: true, get: () => 800 },
