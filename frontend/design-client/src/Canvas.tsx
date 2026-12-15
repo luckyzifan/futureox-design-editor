@@ -11,7 +11,7 @@ import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
-import { selectionSizeLabel, selectionSizePillLayout } from './selection-size-label'
+import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, selectionSizePillTextBounds } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade } from './sketch-fade-geometry'
 
@@ -83,7 +83,7 @@ import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type Smar
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
-import { boardTextEntryTarget } from './board-tools'
+import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -2202,8 +2202,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
+    sceneEntries: entries,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
     measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+  const sizePillTextBounds = useMemo(() => showSelectionChrome
+    ? selectionSizePillTextBounds(state.doc, entries, selected.map(entry => entry.id))
+    : [], [showSelectionChrome, state.doc, entries, selected])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -2318,6 +2322,36 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     boardTextCreatedFor.current = text.id
     setTextEdit(text.id)
   }, [editor, setTextEdit])
+  // FigJam's Cmd/Ctrl+Enter commits the note being edited and starts the next
+  // sticky immediately to its right. Creation is a fresh undo step; typing in
+  // the new note amends it exactly like a newly placed sticky.
+  const createNextSticky = useCallback((textId: string) => {
+    const doc = editor.state.doc
+    const root = stickyNoteRootForText(doc, textId)
+    if (!root) return false
+    const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+    const parentId = editor.parentMap(doc).get(root.id) ?? editor.state.page
+    const committed = editor.change(
+      locale === 'en' ? 'Create sticky note' : '创建便签',
+      (draft) => {
+        for (const n of created.nodes) draft.nodes[n.id] = n
+        const page = draft.pages.find(p => p.id === parentId)
+        if (page) {
+          const at = page.children.indexOf(root.id)
+          page.children.splice(at < 0 ? page.children.length : at + 1, 0, created.root)
+          return
+        }
+        const parent = draft.nodes[parentId]
+        if (!parent) throw new Error(locale === 'en' ? 'The original sticky note has no parent.' : '找不到原便签的父级')
+        const at = parent.children.indexOf(root.id)
+        parent.children.splice(at < 0 ? parent.children.length : at + 1, 0, created.root)
+      },
+      [created.root],
+    )
+    if (committed.status !== 'committed') return false
+    beginBoardTextEdit({ tool: 'sticky', created })
+    return true
+  }, [beginBoardTextEdit, editor, locale])
   const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit,editSelectedText)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
@@ -3354,7 +3388,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const scope=`${editor.sessionGeneration}/${editor.state.page}`
       if(scope!==wheelScope){wheelGesture.reset();wheelScope=scope}
       const anchor = screenPoint(e)
-      const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch)
+      const zoomPrefs = interfacePreference.getSnapshot()
+      const invertZoom = zoomPrefs.uiMode === 'sketch' && zoomPrefs.sketchInvertScroll
+      const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch, invertZoom)
       if (drag.current?.kind === 'pan') {
         const d = drag.current
         // Retain the pointer displacement already consumed by this gesture.
@@ -3382,7 +3418,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (pencil.current || drag.current) return
     flushView()
     if(nativeSource||openingSource){editor.set({view:fitBounds((openingSource||nativeSource)!.bounds,size)});return}
-    fitEditorCamera(editor, size, onlySelection, uiMode)
+    const prefs = interfacePreference.getSnapshot()
+    fitEditorCamera(editor, size, onlySelection, uiMode,
+      uiMode === 'sketch' && prefs.sketchAnimateZoom && !prefs.reducedMotion)
   }
   const fitView = useCallback((onlySelection = false) => { fitViewImpl.current(onlySelection) }, [])
   const interceptGuideRef = useRef<(e: React.PointerEvent) => boolean>(() => false)
@@ -6577,6 +6615,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }}
           discardIfEmpty={textCreatedFor.current === textEdit}
           newLayer={textCreatedFor.current === textEdit || boardTextCreatedFor.current === textEdit}
+          onPrimaryEnter={() => { createNextSticky(textEdit) }}
         />
       )}
       {keyboardTarget && <div aria-hidden="true" data-testid="keyboard-placement-target" className="keyboard-placement-target"
@@ -6968,16 +7007,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 onStartParameter={(e, handle, nodeId) => start(e, 'parameter', handle, nodeId)}
               />
               {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && (() => {
-                const pill = uiMode === 'figma'
+                const sizeText = selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeOutlineBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)
+                const base = uiMode === 'figma'
                   ? selectionSizePillLayout(spatialOutline ?? drawnCorners, chromeOutlineBox)
                   : { anchor: { x: chromeOutlineBox.x + chromeOutlineBox.width / 2, y: chromeOutlineBox.y + chromeOutlineBox.height }, basis: [1, 0, 0, 1] as [number, number, number, number], angle: 0, offsetY: 21 }
+                const pill = activeGesture ? base : avoidSelectionSizePillText(base, chromeOutlineBox, { zoom, text: sizeText, textBounds: sizePillTextBounds })
                 return <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered
                   tone={chromeComponentSelection ? 'component' : 'accent'} chipFill={selectionAccent}
                   x={pill.anchor.x}
                   y={pill.anchor.y + pill.offsetY / zoom}
                   rotateOrigin={pill.angle !== 0 ? pill.anchor : undefined}
                   rotateDeg={pill.angle !== 0 ? pill.angle : undefined}
-                  text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeOutlineBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
+                  text={sizeText}
                   size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />
               })()}
               {(() => {

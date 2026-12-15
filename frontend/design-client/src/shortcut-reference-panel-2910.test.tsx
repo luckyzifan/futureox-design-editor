@@ -80,6 +80,30 @@ test('#2910 keyboard tab navigation also resets the list scroll', async () => {
   expect(tab('编辑与选区').getAttribute('aria-selected')).toBe('true')
 })
 
+test('#3253 the Figma panel uses the rendered toolbar top and follows viewport layout', async () => {
+  const shell = document.createElement('div')
+  shell.className = 'editor-shell'
+  shell.dataset.uiMode = 'figma'
+  const toolbar = document.createElement('div')
+  toolbar.className = 'figma-workspace-tools'
+  shell.append(toolbar)
+  document.body.append(shell)
+  const originalHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')!
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 940 })
+  const rect = (top: number) => ({ x: 0, y: top, top, left: 0, right: 100, bottom: top + 40, width: 100, height: 40, toJSON: () => ({}) }) as DOMRect
+  try {
+    toolbar.getBoundingClientRect = () => rect(850)
+    const panel = await open()
+    expect(panel.style.bottom).toBe('102px')
+    toolbar.getBoundingClientRect = () => rect(800)
+    window.dispatchEvent(new Event('resize'))
+    expect(panel.style.bottom).toBe('152px')
+  } finally {
+    Object.defineProperty(window, 'innerHeight', originalHeight)
+    shell.remove()
+  }
+})
+
 test('#2910 the panel clears the toolbar and only its list scrolls', () => {
   const parse = (file: string) => postcss.parse(readFileSync(new FileURL(file, import.meta.url), 'utf8'))
   const shared = parse('./styles.css'), modal = parse('./modal-system.css'), figma = parse('./figma-editor-workspace.css')
@@ -99,7 +123,12 @@ test('#2910 the panel clears the toolbar and only its list scrolls', () => {
   expect(panel[0].display).toBe('flex')
   expect(panel[0]['flex-direction']).toBe('column')
   // The list is the only scrolling part and may shrink to fit.
-  expect(declarations(shared, /^\.shortcut-reference-content$/)[0]).toMatchObject({ 'min-height': '0', 'overflow-y': 'auto' })
+  expect(declarations(shared, /^\.shortcut-reference-content$/)[0]).toMatchObject({ 'min-height': '0', 'overflow-y': 'auto', 'overflow-anchor': 'none' })
+  // The keyed list also opts out of Chromium scroll anchoring and pins its
+  // scroll position after each tab switch (#3221).
+  const reference = readFileSync(new FileURL('./ShortcutReference.tsx', import.meta.url), 'utf8')
+  expect(reference).toMatch(/useLayoutEffect\(\(\) => \{[\s\S]*contentRef\.current\.scrollTop = 0[\s\S]*\}, \[activeTab\]\)/)
+  expect(reference).toContain('ref={contentRef} key={activeTab} className="shortcut-reference-content"')
   // Title and tab rows never shrink, so the first row is never clipped by them.
   const headerRule = modal.nodes.find(node => node.type === 'rule' && /\.shortcut-reference > header/.test((node as postcss.Rule).selector)) as postcss.Rule
   expect(headerRule.selector.replace(/\s+/g, ' ')).toBe('.shortcut-reference > header, .shortcut-reference > [role="tablist"]')

@@ -33,7 +33,7 @@ function guideMeasureHit(guide: WorldGuide, at: Point): GuideMeasureHit {
 }
 function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
   const {locale,tr}=useProfessionalDialogText()
-  const {uiMode}=useInterfacePreferences()
+  const {uiMode,sketchGuideColor}=useInterfacePreferences()
   const rulerUnit=useRulerUnit()
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
@@ -286,7 +286,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id
         return <g key={key} data-testid="ruler-guide" data-owner-id={g.owner} data-guide-id={g.guide.id} onContextMenu={e=>{e.preventDefault();e.stopPropagation();if(g.editable){setSelected({owner:g.owner,id:g.guide.id});host.current?.focus()}}}>
-          <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y} stroke={isSelected?'#0d99ff':'#f24822'} strokeWidth={1}/>
+          <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y} stroke={isSelected?'#0d99ff':(uiMode==='sketch'?sketchGuideColor:'#f24822')} strokeWidth={1}/>
           <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y}
             stroke="transparent" strokeWidth={GUIDE_HIT_WIDTH} pointerEvents={g.editable&&!guidesLocked&&editor.state.tool==='select'?'stroke':'none'}
             style={{cursor:g.guide.axis==='x'?'ew-resize':'ns-resize'}} onPointerDown={e=>start(e,g.guide.axis,g.owner,g.guide)}

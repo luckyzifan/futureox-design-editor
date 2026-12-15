@@ -209,7 +209,7 @@ contextBridge.exposeInMainWorld(
       update: value => invoke('assistant-update', value),
       close: () => invoke('assistant-close', undefined),
       subscribe: callback => subscribe('design-desktop:assistant-event', callback,
-        value => typeof value?.kind === 'string' && ['prompt', 'draft', 'close', 'closed'].includes(value.kind)),
+        value => typeof value?.kind === 'string' && ['prompt', 'draft', 'undo', 'plan-dismiss', 'close', 'closed'].includes(value.kind)),
     }),
     designAi: Object.freeze({
       status: () => invoke('design-ai-status'),

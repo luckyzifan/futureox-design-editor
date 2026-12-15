@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
@@ -32,6 +32,15 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
   'toggle-left-sidebar': ['显示或隐藏左侧图层栏', 'Toggle left sidebar'],
   'toggle-right-inspector': ['显示或隐藏右侧检查器', 'Toggle right inspector'],
+  'show-layers-panel': ['打开图层面板', 'Open Layers panel'],
+  'show-assets-panel': ['打开资源面板', 'Open Assets panel'],
+  'show-libraries-panel': ['打开资源库面板', 'Open Libraries panel'],
+  'show-design-panel': ['打开设计面板', 'Open Design panel'],
+  'show-prototype-panel': ['打开原型面板', 'Open Prototype panel'],
+  'show-inspect-panel': ['打开检查面板', 'Open Inspect panel'],
+  'interface-scale-in': ['放大界面', 'Make interface larger'],
+  'interface-scale-out': ['缩小界面', 'Make interface smaller'],
+  'interface-scale-reset': ['重置界面缩放', 'Reset interface scale'],
   'toggle-rotation-origin': ['切换旋转原点', 'Toggle rotation origin'],
   'minimize-ui': ['最小化界面', 'Minimize UI'],
   'toggle-ui': ['显示/隐藏界面', 'Show/Hide UI'],
@@ -124,6 +133,15 @@ const VIEW_COMMANDS = new Set<string>([
   'toggle-pixel-snapping',
   'toggle-left-sidebar',
   'toggle-right-inspector',
+  'show-layers-panel',
+  'show-assets-panel',
+  'show-libraries-panel',
+  'show-design-panel',
+  'show-prototype-panel',
+  'show-inspect-panel',
+  'interface-scale-in',
+  'interface-scale-out',
+  'interface-scale-reset',
   'toggle-layout-guides',
   'toggle-outlines',
   'figma-show-comments',
@@ -171,6 +189,30 @@ function ShortcutDock() {
   const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
+  const dock = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const panel = dock.current
+    if (uiMode !== 'figma' || !panel) return
+    const toolbar = document.querySelector<HTMLElement>('.editor-shell[data-ui-mode="figma"] .figma-workspace-tools')
+    if (!toolbar) return
+    const clearToolbar = () => {
+      const box = toolbar.getBoundingClientRect()
+      if (box.height <= 0 || box.top <= 0) return
+      panel.style.bottom = `${Math.max(12, Math.ceil(window.innerHeight - box.top + 12))}px`
+    }
+    clearToolbar()
+    window.addEventListener('resize', clearToolbar)
+    return () => {
+      window.removeEventListener('resize', clearToolbar)
+      panel.style.removeProperty('bottom')
+    }
+  }, [uiMode])
+  const contentRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // Pin each fresh tab list to its first row; the CSS opts the scroll box
+    // out of Chromium scroll anchoring as well (#3221).
+    if (contentRef.current) contentRef.current.scrollTop = 0
+  }, [activeTab])
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
   const tools = useMemo(() => {
     const map = new Map<string, string>()
@@ -195,7 +237,7 @@ function ShortcutDock() {
   }, [bindings, activeTab, platform])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
+  return <section ref={dock} className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
     event.preventDefault()
@@ -228,7 +270,7 @@ function ShortcutDock() {
     </div>
     {/* Keyed per tab: the list is one scroll container, so without a remount a
         tab opened after scrolling another tab starts half a row down (#2910). */}
-    <div key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
+    <div ref={contentRef} key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
       {activeTab === 'layout' ? <>
         <label>{text.keyboard}<select value={figmaKeyboardLayout}
           onChange={event => {

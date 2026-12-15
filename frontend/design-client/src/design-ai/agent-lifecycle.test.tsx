@@ -64,6 +64,11 @@ async function clickButton(label: string) {
   await act(async () => { button.click() })
 }
 
+async function clickLabelled(label: string) {
+  const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+  await act(async () => { button!.click() })
+}
+
 function titledEditor() {
   const doc = blank('QA')
   doc.pages[0].name = 'Target QA'
@@ -284,7 +289,7 @@ test('closing the assistant does not give an older result a new conversation', a
   await act(async () => { openAgentDock() })
   await typeInto('textarea', '细节调整：把标题改成 QA_NEW_TITLE')
   await clickButton('发送')
-  await clickButton('切换')
+  await clickLabelled('关闭设计助手')
   expect(document.getElementById('design-agent-dock')!.hidden).toBe(true)
   await act(async () => { release(undefined) })
   expect(titleText(editor)).toBe('QA_NEW_TITLE')

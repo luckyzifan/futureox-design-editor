@@ -4,6 +4,19 @@ import { crossPlatformAccelerator, nativeSettingsAccelerator } from './keyboard-
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
 
+/** Chromium's Linux menu renders the comma accelerator as the English key name
+ * "Comma". Settings is already routed by the renderer, so in the Chinese UI
+ * show its accelerator literally beside the label instead (#3259). */
+export function settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }) {
+  const accelerator = nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout)
+  return {
+    ...(platform === 'linux' && interfaceLocale === 'zh-CN' && accelerator
+      ? { label: '设置…  Ctrl+,', preserveLabel: true }
+      : { label: 'Settings… / 设置', accelerator, registerAccelerator: false }),
+    click: () => sendCommand('settings'),
+  }
+}
+
 export function buildApplicationMenuTemplate({
   platform,
   interfaceMode,
@@ -43,7 +56,7 @@ export function buildApplicationMenuTemplate({
       submenu: [
         { label: 'About Futureox Design', role: 'about' },
         { type: 'separator' },
-        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), registerAccelerator: false, click: () => sendCommand('settings') },
+        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
         { type: 'separator' },
         { label: 'Services', role: 'services', submenu: [] },
         { type: 'separator' },
@@ -62,7 +75,14 @@ export function buildApplicationMenuTemplate({
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
           { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', platform), click: () => sendCommand('sketch-open-workspace') },
-          { label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform), click: () => sendCommand('sketch-document-settings') },
+          // Linux native menus spell punctuation keys as "Comma". The renderer
+          // already owns this chord, so show the literal key in the label instead.
+          { ...(platform === 'linux' ? {
+            label: `${interfaceLocale === 'en' ? 'Document Settings…' : '文档设置…'}\tCtrl+Shift+,`,
+            preserveLabel: true, registerAccelerator: false,
+          } : {
+            label: 'Document Settings…', accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
+          }), click: () => sendCommand('sketch-document-settings') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
         { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
@@ -128,7 +148,7 @@ export function buildApplicationMenuTemplate({
     },
     { label: 'Edit', submenu: [
       ...(platform !== 'darwin' ? [
-        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), registerAccelerator: false, click: () => sendCommand('settings') },
+        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
         { type: 'separator' },
       ] : []),
       { id: 'editor-undo', label: editHistory.undoLabel

@@ -419,6 +419,9 @@ test('Custom Export Presets work across NodeExportPanel (Figma & Sketch), Export
   const exportTab = [...document.querySelectorAll<HTMLButtonElement>('.settings-dialog button')].find(b => b.textContent === '导出预设')!
   expect(exportTab).toBeTruthy()
   await act(async () => { exportTab.click() })
+  const androidDescription = document.querySelector('[data-preset-id="android"] small')!
+  expect(androidDescription.textContent).toContain('1x (前缀 mdpi/) PNG')
+  expect(androidDescription.textContent).not.toContain('prefix')
   await act(async () => {
     document.querySelector<HTMLButtonElement>('[data-testid="create-export-preset"]')!.click()
   })

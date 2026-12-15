@@ -2056,12 +2056,18 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         assert.ok(exportAll && exportPng)
         const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
         const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
-        const settings = settingsOwner.submenu.find(item => item.label === (chinese ? '设置…' : 'Settings…'))
+        const literalLinuxComma = platform === 'linux' && chinese
+        const settings = settingsOwner.submenu.find(item => item.label === (literalLinuxComma ? '设置…  Ctrl+,' : (chinese ? '设置…' : 'Settings…')))
+        assert.ok(settings)
         if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
         assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
-        assert.equal(settings.accelerator, 'CmdOrCtrl+,')
+        // Chromium paints the Linux comma accelerator as the English key name
+        // "Comma", so Chinese Linux shows the literal comma beside the label and
+        // lets the renderer own the chord; other platforms/menus keep the accelerator.
+        if (literalLinuxComma) assert.equal(settings.accelerator, undefined)
+        else assert.equal(settings.accelerator, 'CmdOrCtrl+,')
         assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+W').label, chinese ? '关闭标签页' : 'Close Tab')
         assert.equal(file.submenu.find(item => item.accelerator === 'CmdOrCtrl+Shift+W').label, chinese ? '关闭窗口' : 'Close Window')
         state.sent = []; save.click(); exportAll.click(); exportPng.click(); paste.click(); settings.click()
@@ -3071,6 +3077,35 @@ test('#1946: Finder open-file queues .sketch and .fig alongside .fd and exposes 
     assert.ok(sketchInsert.find(item => item.label === 'Image…'))
   } finally {
     await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
+test('#3239 Sketch Insert > Image primes renderer user activation before place-image', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    assert.equal((await state.invoke('renderer-ready')).status, 'ok')
+    assert.equal((await state.invoke('set-interface-mode', 'sketch')).status, 'ok')
+    const primed = []
+    state.window.webContents.executeJavaScript = async (code, userGesture) => {
+      primed.push([code, userGesture])
+      return undefined
+    }
+    state.sent.length = 0
+    const insert = state.menu.find(item => item.label === 'Insert').submenu
+    insert.find(item => item.label === 'Image…').click()
+    await state.waitFor(() => state.sent.length === 1)
+    assert.deepEqual(primed, [['1', true]])
+    assert.deepEqual(state.sent, [['design-desktop:command', 'place-image']])
+
+    // Other menu commands still reach the renderer directly without priming.
+    state.sent.length = 0
+    primed.length = 0
+    insert.find(item => item.label === 'Rectangle').click()
+    assert.deepEqual(primed, [])
+    assert.deepEqual(state.sent, [['design-desktop:command', 'set-tool-rectangle']])
+  } finally {
     await state.dispose()
   }
 })

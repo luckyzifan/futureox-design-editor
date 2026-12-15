@@ -6,6 +6,7 @@ import { blank, defaultSizing, defaultTextStyle, node, validateDocument } from '
 import { emptySystem } from './design-system'
 import { bundledTypefaceOptions } from './bundled-import-fonts'
 import { kernelTextLayout } from './kernel/picking'
+import { interfacePreference } from './interface-preference'
 import {
   TextStylePanel,
   parseCommaList,
@@ -125,6 +126,28 @@ test('the panel exposes the four new optional fields and stays minimal until edi
   expect(find(tree, byLabel('文字排版走向')).props.value).toBe('horizontal')
   expect(find(tree, byLabel('OpenType 特性')).props.value).toBe('')
   expect(JSON.parse(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle ?? {}))).not.toHaveProperty('features')
+})
+
+test('#3254 #3255 OpenType and fallback labels keep their own inline flex items in both layouts', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness(), previousUiMode = interfacePreference.getSnapshot().uiMode
+  try {
+    for (const uiMode of ['figma', 'sketch'] as const) {
+      interfacePreference.set({ uiMode })
+      const tree = panel(f, h)
+      for (const name of ['OpenType 特性', '后备字体']) {
+        const label = find(tree, (element: any) => element?.type === 'label' && find(element, byLabel(name)))
+        expect(label?.props.className).toBe('text-style-text-field')
+        const caption = find(label, (element: any) => element?.props?.className === 'text-style-field-label')
+        expect(caption?.props.children).toBe(name)
+      }
+    }
+  } finally {
+    interfacePreference.set({ uiMode: previousUiMode })
+  }
+  const css = await readFile(new URL('./styles.css', import.meta.url), 'utf8')
+  expect(css).toMatch(/\.text-style-panel \.text-style-field-label\s*\{[^}]*flex:\s*0 0 auto;[^}]*white-space:\s*nowrap;/)
+  expect(css).toMatch(/\.text-style-panel \.text-style-text-field > input\s*\{[^}]*min-width:\s*0;[^}]*flex:\s*1 1 auto;/)
 })
 
 test('the wrap selector authors Pretty on a fixed-width layer and undo restores its original policy', async () => {

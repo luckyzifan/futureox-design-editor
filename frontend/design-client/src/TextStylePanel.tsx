@@ -431,6 +431,7 @@ export function TextStylePanel({
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
+          hideUnitSuffix
           label={tr("字间距")}
           caption={uiMode === 'figma' ? '|A|' : undefined}
           value={style.letterSpacing}
@@ -557,6 +558,7 @@ export function TextStylePanel({
               </select>
               {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
                 unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+                hideUnitSuffix
                 label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
                 caption="↕"
                 value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
@@ -877,7 +879,7 @@ export function TextStylePanel({
               </div>
             ))}
           </div>
-          <label>{tr("OpenType 特性")}<input
+          <label className="text-style-text-field"><span className="text-style-field-label">{tr("OpenType 特性")}</span><input
               aria-label={tr("OpenType 特性")}
               type="text"
               placeholder="-liga,kern,ss01"
@@ -1011,7 +1013,7 @@ export function TextStylePanel({
             </button>
           </div>
           {hint(variationsHint)}
-          <label>{tr("后备字体")}<input
+          <label className="text-style-text-field"><span className="text-style-field-label">{tr("后备字体")}</span><input
               aria-label={tr("后备字体")}
               type="text"
               placeholder={tr("逗号分隔字体资源 id")}

@@ -179,6 +179,7 @@ export function wheelCamera(
   anchor: Point,
   scrollWheelZoom = false,
   pinch = false,
+  invertZoom = false,
 ): CanvasCamera {
   const modified = !!(event.ctrlKey || event.metaKey)
   if (modified || (scrollWheelZoom && !event.shiftKey)) {
@@ -191,7 +192,9 @@ export function wheelCamera(
     // components/input/touchpad_pinch_event_queue.cc, Chromium source.
     // Shared Web/Electron wheel response: 120 CSS pixels now scale by ~1.43x
     // (previously ~1.27x). Physical pinch remains faithful to its native scale.
-    return zoomAt(view, clampCanvasZoom(view.zoom * Math.exp(-delta.y * (pinch ? .01 : .003))), anchor)
+    // Sketch's Invert scroll direction flips wheel zoom only; pinch stays direct.
+    const direction = invertZoom && !pinch ? -1 : 1
+    return zoomAt(view, clampCanvasZoom(view.zoom * Math.exp(-delta.y * (pinch ? .01 : .003) * direction)), anchor)
   }
   const delta = wheelDeltaPixels(event, size)
   return { ...view, x: view.x - delta.x, y: view.y - delta.y }

@@ -108,7 +108,7 @@ describe('bounded keyboard presets', () => {
   test.each(contexts)('$profile $platform desktop=$desktop has unique chords and existing commands only', context => {
     const bindings = shortcutBindings(context)
     expect(new Set(bindings.map(binding => binding.combo)).size).toBe(bindings.length)
-    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry']).toContain(binding.command)
+    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry', 'show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset']).toContain(binding.command)
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : context.platform === 'mac' ? ['Ctrl+L'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
@@ -791,4 +791,26 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
   expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
   expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
   expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
+})
+
+test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch keep their S', async () => {
+  const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true }
+  const figjam: ShortcutContext = { ...figma, figjam: true }
+  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-slice')
+  expect(resolveShortcut(key('s'), figjam)?.command).toBe('set-tool-sticky')
+  expect(shortcutLabel('set-tool-sticky', figjam)).toBe('S')
+  expect(shortcutLabel('set-tool-slice', figjam)).toBeUndefined()
+  expect(toolShortcutLabel('sticky', figjam)).toBe('S')
+  const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
+  expect(resolveShortcut(key('s'), sketch)?.command).toBe('set-tool-section')
+  expect(resolveShortcut(key('s'), { ...sketch, figjam: true })?.command).toBe('set-tool-section')
+
+  // Editor-backed contexts derive the FigJam mapping without a caller flag:
+  // a plain design selection stays Slice; an armed sticky tool is FigJam.
+  const { editor } = fixture()
+  await dispatchEditorShortcut(editor, key('s'), figma)
+  expect(editor.state.tool).toBe('slice')
+  editor.set({ tool: 'sticky' })
+  await dispatchEditorShortcut(editor, key('s'), figma)
+  expect(editor.state.tool).toBe('sticky')
 })

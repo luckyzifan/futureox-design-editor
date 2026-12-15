@@ -248,9 +248,11 @@ describe('#2795 Electron AI Assistant dock, popovers, English chrome & dark cont
     expect(document.body.querySelector('.nomi-ctx-ring-tip')).toBeNull()
   })
 
-  test('2795.4 & 2795.6 design-agent.css wraps header, compacts composer, and gives dark-mode capability tags high contrast', () => {
+  test('2795.4 & 2795.6 design-agent.css keeps the header on one line, compacts composer, and gives dark-mode capability tags high contrast', () => {
     const css = readSrc('design-ai/design-agent.css')
-    expect(css).toMatch(/\.design-agent-header\s*\{[^}]*flex-wrap:\s*wrap/)
+    // #3067 superseded the wrap-based narrow layout: the 240px Figma dock must
+    // never push its trailing close action onto a second row.
+    expect(css).toMatch(/\.design-agent-header\s*\{[^}]*flex-wrap:\s*nowrap/)
     expect(css).toMatch(/\.design-agent-composer\s*\{[^}]*max-height:\s*48%/)
     expect(css).toMatch(/@media\s*\(max-height:\s*700px\)\s*\{[^}]*\.design-agent-composer\s*\{\s*max-height:\s*44%/)
     expect(css).toMatch(/:root\[data-sketch-appearance="dark"\]\s+\.nomi-cap-tag\.is-vision\s*\{[^}]*color:\s*#bfdbfe/)

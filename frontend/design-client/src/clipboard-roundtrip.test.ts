@@ -1,5 +1,5 @@
 import {expect,test} from 'vitest'
-import {blank,node,paint,defaultTextStyle,type DesignDocument} from './model'
+import {blank,node,paint,stroke,effect,defaultTextStyle,type DesignDocument} from './model'
 import {createClip} from './animation'
 import {componentFixture} from './component-fixtures'
 import {emptySystem} from './design-system'
@@ -40,6 +40,18 @@ test('own style/variable export roundtrips only reachable dependencies',()=>{
  a.bindings={'fills.0.color':'color'};a.styleRefs={fills:'brand'};a.variableModes={theme:'Dark'}
  const {parsed,encoded}=roundtrip(source,[a.id]);expect(Object.keys(parsed.document.designSystem!.variables)).toEqual(['color']);expect(Object.keys(parsed.document.designSystem!.styles)).toEqual(['brand']);expect(encoded).not.toContain('Unrelated')
 })
+test.each(['all','fills','strokes','effects'] as const)('own %s property packet roundtrips and changes only its selected category',kind=>{
+ const source=blank(),a=node('rectangle',10,20,100,80);a.fills=[paint('#123456')];a.strokes=[stroke('#654321',3)];a.effects=[effect('shadow')];source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const target=blank(),b=node('rectangle',1,2,30,40);b.name='TARGET';b.fills=[paint('#fedcba')];b.strokes=[stroke('#abcdef',7)];b.effects=[effect('blur')];target.nodes[b.id]=b;target.pages[0].children=[b.id]
+ const before=structuredClone(b),targetJson=JSON.stringify(target),packet=serializePropertyPacket(source,[a.id],kind),parsed=parsePropertyPacket(packet)
+ if(kind==='strokes'||kind==='effects')expect(parsed.node.fills).toEqual([])
+ const pasted=planPropertyPaste(target,packet,[b.id]).candidate.nodes[b.id]
+ expect(pasted.name).toBe('TARGET');expect(pasted.transform).toEqual(before.transform);expect([pasted.width,pasted.height]).toEqual([before.width,before.height]);expect(JSON.stringify(target)).toBe(targetJson)
+ if(kind==='all'||kind==='fills')expect(pasted.fills).toEqual(a.fills);else expect(pasted.fills).toEqual(before.fills)
+ if(kind==='all'||kind==='strokes')expect(pasted.strokes).toEqual(a.strokes);else expect(pasted.strokes).toEqual(before.strokes)
+ if(kind==='all'||kind==='effects')expect(pasted.effects).toEqual(a.effects);else expect(pasted.effects).toEqual(before.effects)
+})
+
 test('all property helpers and failure paths preserve frozen snapshots and global font state',()=>{
  const source=blank(),a=node('text',0,0,100,20);a.text='SOURCE PRIVATE';a.textStyle=defaultTextStyle();source.nodes[a.id]=a;source.pages[0].children=[a.id]
  const target=blank(),b=node('text',10,20,50,20),locked=node('rectangle',30,40,10,10);b.text='TARGET';locked.locked=true;target.nodes={[b.id]:b,[locked.id]:locked};target.pages[0].children=[b.id,locked.id]

@@ -143,7 +143,7 @@ for (const tool of ['sticky', 'table', 'code-block', 'sites-responsive-set'] as 
   } else {
     expect(children).toHaveLength(1); expect(children[0].kind).toBe('text')
     expect(children[0].text).toBe(tool === 'sticky' ? '写下想法' : '// 在这里编写代码')
-    expect(rootNode.fills[0].color).toBe(tool === 'sticky' ? '#fff3a3' : '#24292f')
+    expect(rootNode.fills[0].color).toBe(tool === 'sticky' ? '#FFE299' : '#24292f')
     if (tool === 'code-block') { expect(rootNode.board?.language).toBe('javascript'); expect(children[0].textStyle?.fontId).toBe('mono'); expect(editor.state.doc.fonts?.mono).toEqual(fonts!.mono); expect(children[0].textStyle?.wrap).toBe(true); expect(children[0].constraints).toMatchObject({ horizontal: 'stretch', vertical: 'stretch' }) }
   }
   const after = editor.state.doc; await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)

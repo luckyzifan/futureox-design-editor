@@ -27,6 +27,7 @@ import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-prefer
 import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
 import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
 import { findTableCellContext, stepTableCellTextId } from './board-tools'
+import { growStickyNoteToText } from './sticky-note-sizing'
 
 function textLayerTitle(text: string) {
   return text.split(/\r?\n/, 1)[0].trim()
@@ -126,6 +127,7 @@ export function TextInput({
         updateTextLayerTitle(n, value.current)
         const source = replaceText(n, value.current, sourceFonts(doc, n))
         storeRemappedSourceFonts(doc, n.id, source)
+        growStickyNoteToText(doc, n.id)
       }
       if (canvas) editor.update([node.id], replace, '编辑文字')
       else editor.updateProperties([node.id], replace, '编辑文字')
@@ -233,6 +235,7 @@ export function CanvasTextEditor({
   isCurrent,
   discardIfEmpty = false,
   newLayer = false,
+  onPrimaryEnter,
 }: {
   onPreview: (node: DesignNode | null, fonts?: DesignDocument['fonts']) => void
   document: DesignDocument
@@ -247,6 +250,8 @@ export function CanvasTextEditor({
   discardIfEmpty?: boolean
   /** Amend the creation history entry so new text + first input undo in one. */
   newLayer?: boolean
+  /** Primary+Enter already committed the draft; owner may create the next note. */
+  onPrimaryEnter?: () => void
 }) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale } = useInterfacePreferences()
@@ -409,6 +414,8 @@ export function CanvasTextEditor({
           }
           if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
           storeRemappedSourceFonts(doc, n.id, editedSource.current)
+          if (edited.has('text') || edited.has('fontSize') || edited.has('textStyle'))
+            growStickyNoteToText(doc, n.id)
         },
         '编辑富文本',
         undefined,
@@ -1347,6 +1354,11 @@ export function CanvasTextEditor({
           }
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault()
+            if (e.repeat || done.current) return
+            if (onPrimaryEnter) {
+              if (finish(false, true)) onPrimaryEnter()
+              return
+            }
             finish(false, true)
           }
         }}
