@@ -1261,7 +1261,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 update((target, doc) => setMaskMode(doc, target, mode, uiMode === 'sketch'))
               }}
             >
-              <option value="alpha">Alpha</option>
+              <option value="alpha">{tr("透明度")}</option>
               <option value={uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline')}>{tr("轮廓")}</option>
               {(uiMode !== 'sketch' || n.maskType === 'luminance') && (
                 <option value="luminance">{tr("亮度")}</option>

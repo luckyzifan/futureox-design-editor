@@ -107,6 +107,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "内半径滑块": "Inner radius slider",
   "字号": "Font size",
   "蒙版类型": "Mask type",
+  "透明度": "Alpha",
   "亮度": "Luminance",
   "轮廓": "Outline",
   "可编辑布尔组合": "Editable Boolean combination",
