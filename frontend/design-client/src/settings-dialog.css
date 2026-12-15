@@ -15,7 +15,7 @@
 .settings-content p { line-height: 1.7; overflow-wrap: anywhere; word-break: keep-all; }
 .settings-content [hidden] { display: none !important; }
 .settings-dialog .keyboard-profile-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0; border: 0; }
-.settings-dialog .keyboard-profile-settings select { min-height: 38px; width: 100%; padding: 7px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; color: var(--workspace-text); background: var(--workspace-field); }
+.settings-dialog .keyboard-profile-settings select, .settings-dialog .keyboard-profile-settings .app-select > .app-select-trigger { min-height: 38px; width: 100%; padding: 7px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; color: var(--workspace-text); background: var(--workspace-field); }
 .settings-dialog .keyboard-profile-settings small { line-height: 1.7; white-space: normal; color: var(--workspace-muted); }
 .settings-control { padding: 12px 0; border-bottom: 1px solid var(--workspace-border); }
 .settings-control:last-child { border: 0; }
@@ -72,6 +72,8 @@
 .settings-control { padding: 8px 0; }
 .settings-help, .settings-dialog .keyboard-profile-settings small { font-size: 11px; line-height: 1.45; margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
 .settings-dialog .keyboard-profile-settings select, .settings-dialog .interface-settings select,
+.settings-dialog .keyboard-profile-settings .app-select > .app-select-trigger,
+.settings-dialog .interface-settings .app-select > .app-select-trigger,
 .settings-dialog .nudge-settings input, .settings-select-row select { min-height: 30px; padding: 4px 10px; font: inherit; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }
 .settings-dialog .nudge-settings input { width: 110px; font-variant-numeric: tabular-nums; text-align: right; }
 .settings-dialog .nudge-settings { margin: 16px 0; padding: 12px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); }
@@ -121,6 +123,18 @@
   justify-content: space-between;
   gap: 8px;
   background: var(--workspace-field);
+}
+/* The assistant's connection kind / upstream protocol listboxes (#3455) keep
+   the field look rather than the generic settings content-button chrome. */
+.settings-dialog .settings-content .agent-settings .agent-settings-grid .app-select > .app-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  background: var(--workspace-field);
+  font-weight: 400;
 }
 .settings-dialog .app-select-menu > button.app-select-option {
   display: flex;

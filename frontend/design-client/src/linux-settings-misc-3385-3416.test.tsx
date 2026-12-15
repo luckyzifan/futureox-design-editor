@@ -123,10 +123,10 @@ test('#3414 zh-CN key label, advanced options and backup-key copy are localized 
   const secret = document.querySelector<HTMLInputElement>('input[aria-label="密钥"]')!
   expect(secret.closest('label')!.textContent).toBe('API 密钥')
   expect(secret.closest('label')!.textContent).not.toMatch(/API key/)
-  const kind = document.querySelector<HTMLSelectElement>('select[aria-label="连接类型"]')!
+  const kind = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="连接类型"]')!
+  await act(async () => { kind.click() })
   await act(async () => {
-    kind.value = 'token_plan'
-    kind.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[data-testid="agent-kind-menu"] [role="option"][data-value="token_plan"]')!.click()
   })
   expect(secret.closest('label')!.textContent).toBe('套餐令牌 / Coding Plan 密钥')
   expect(secret.closest('label')!.textContent).not.toMatch(/Key/)

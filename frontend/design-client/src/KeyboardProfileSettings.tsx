@@ -1,6 +1,7 @@
 import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutLabel, shortcutPlatform, toolShortcutLabel } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
@@ -20,11 +21,20 @@ export function KeyboardProfileSettings() {
   useEffect(() => () => { void desktopBridge()?.setShortcutRecording?.(false) }, [])
   return <section className="keyboard-profile-settings" aria-label={text.keyboardSettings} data-shortcut-mode={mode}>
     <label htmlFor={id}>{text.shortcutProfile}</label>
-    <select id={id} aria-describedby={`${id}-help`} value={mode} onChange={event => setTemporary(!shortcutPreference.setMode(event.target.value as ShortcutProfileMode))}>
-      <option value="follow-layout">{followLabel}</option>
-      <option value="figma-like">{en ? 'Figma-like' : 'Figma 风格'}</option>
-      <option value="sketch-like">{en ? 'Sketch-like' : 'Sketch 风格'}</option>
-    </select>
+    <AppSelect<ShortcutProfileMode>
+      id={id}
+      value={mode}
+      ariaLabel={text.shortcutProfile}
+      ariaDescribedBy={`${id}-help`}
+      triggerTestId="shortcut-profile"
+      menuTestId="shortcut-profile-menu"
+      options={[
+        { value: 'follow-layout', label: followLabel },
+        { value: 'figma-like', label: en ? 'Figma-like' : 'Figma 风格' },
+        { value: 'sketch-like', label: en ? 'Sketch-like' : 'Sketch 风格' },
+      ]}
+      onChange={next => setTemporary(!shortcutPreference.setMode(next))}
+    />
     {decoupled && <small className="keyboard-profile-decoupled" data-testid="shortcut-decoupled-note">
       {en
         ? `Independent shortcuts active: ${layoutName} layout with ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} shortcuts.`

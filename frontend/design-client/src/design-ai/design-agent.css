@@ -791,6 +791,10 @@
 /* A long typed value or an over-wide placeholder ends in an ellipsis instead
    of a half glyph when the track is still tighter than the text (#3029). */
 .agent-settings input, .agent-settings select { min-width: 0; text-overflow: ellipsis; }
+/* The connection kind and upstream protocol use the shared in-app listbox
+   (#3455); keep the select sizing inside the two-column form track. */
+.agent-settings .app-select { min-width: 0; width: 100%; }
+.agent-settings .app-select > .app-select-trigger { display: inline-flex; min-width: 0; width: 100%; min-height: 30px; padding: 5px 8px; font-family: inherit; font-size: 12px; text-align: start; }
 .agent-settings textarea { min-height: 64px; resize: vertical; }
 .agent-settings ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .agent-settings li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0; padding: 8px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-field); font-size: 12px; }

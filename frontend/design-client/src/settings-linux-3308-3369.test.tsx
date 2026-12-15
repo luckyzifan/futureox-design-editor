@@ -200,13 +200,18 @@ test('#3308 #3361 operation habits copy wraps at CJK boundaries and has no Engli
   expect(text).toContain('位置、矢量节点与 Sketch 风格的尺寸快捷键共用设置')
   expect(text).not.toContain('Sketch-like')
   expect(text).not.toContain('Figma-like')
-  const options = [...dialog.querySelectorAll<HTMLOptionElement>('.keyboard-profile-settings option')].map(option => option.textContent)
-  expect(options).toEqual(['跟随界面布局（Figma）', 'Figma 风格', 'Sketch 风格'])
+  const profileTrigger = dialog.querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!
+  await act(async () => { profileTrigger.click() })
+  expect([...dialog.querySelectorAll<HTMLElement>('[data-testid="shortcut-profile-menu"] [role="option"]')].map(option => option.textContent))
+    .toEqual(['跟随界面布局（Figma）', 'Figma 风格', 'Sketch 风格'])
+  await act(async () => { profileTrigger.click() })
 
   // English keeps the native preset names.
   await setPrefs({ locale: 'en' })
   const english = await mountSettings({ initialSection: 'input' })
-  expect([...english.querySelectorAll<HTMLOptionElement>('.keyboard-profile-settings option')].map(option => option.textContent))
+  const englishTrigger = english.querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!
+  await act(async () => { englishTrigger.click() })
+  expect([...english.querySelectorAll<HTMLElement>('[data-testid="shortcut-profile-menu"] [role="option"]')].map(option => option.textContent))
     .toEqual(['Follow Layout (Figma)', 'Figma-like', 'Sketch-like'])
   expect(english.textContent).toContain('Sketch-like size shortcuts')
 })
@@ -243,7 +248,7 @@ test('#3357 #3358 #3356 #3352 #3353 #3359 #3349 settings assistant zh copy is lo
 
   // #3349 protocol note and #3310 Anthropic hint are rendered on the models page.
   await mount(<AgentSettings editor={ensureEditor()} initialSection="models" />)
-  expect(host!.textContent).toContain('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。')
+  expect(host!.textContent).toContain('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多密钥自动故障转移。')
   const anthropic = [...host!.querySelectorAll<HTMLElement>('.nomi-preset-card')].find(card => card.querySelector('.nomi-preset-head')?.textContent?.trim() === 'Anthropic')!
   expect(anthropic.querySelector('.nomi-preset-hint')!.textContent).toBe('api.anthropic.com · 原生 Messages 协议')
 })
