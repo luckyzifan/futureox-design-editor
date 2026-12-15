@@ -146,7 +146,10 @@ function cell(row: number, column: number, width: number, height: number, locale
   return [frame, text]
 }
 export function tableGridDimensionsForBox(box: Pick<Bounds, 'width' | 'height'>): { rows: number; columns: number } {
-  const columns = Math.max(1, Math.min(12, Math.round(Math.max(40, box.width) / TABLE_DEFAULT_COL_WIDTH)))
+  // Preserve the existing compact three-column grid when its 80 px cells
+  // still fit. Wider drags add columns at the normal cell width.
+  const compactColumns = Math.min(3, Math.floor(box.width / 80))
+  const columns = Math.max(1, compactColumns, Math.min(12, Math.round(box.width / TABLE_DEFAULT_COL_WIDTH)))
   const rows = Math.max(1, Math.min(20, Math.round(Math.max(40, box.height) / TABLE_DEFAULT_ROW_HEIGHT)))
   return { rows, columns }
 }
