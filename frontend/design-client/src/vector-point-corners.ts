@@ -1,5 +1,6 @@
 import { strokeWalks } from './geometry'
-import { edit_vector_corners_json } from './generated/design-kernel/design_kernel'
+import { edit_vector_corners_json, edit_vector_corners_per_point_json } from './generated/design-kernel/design_kernel'
+import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
 import type { DesignNode, Network, VectorCornerSource, VectorGeometry } from './model'
 
 type PointCorner =
@@ -44,24 +45,132 @@ export function editablePointCorner(node: DesignNode, network: Network, vertexId
   if (index >= 0) return { kind: 'contour', index, radius: source.radii[index], scale: Math.min(...source.scale), source }
 }
 
-function roundedGeometry(source: VectorCornerSource, radii: readonly number[]): VectorGeometry {
+/** Resolve the selected corners of one edited node in selection order.
+ * Mixed corner kinds or unrelated contours have no shared point edit. */
+export function editablePointCorners(node: DesignNode, network: Network, vertexIds: readonly string[]): PointCorner[] | undefined {
+  const ids = [...new Set(vertexIds)]
+  if (!ids.length) return
+  const corners = ids.map(id => editablePointCorner(node, network, id))
+  if (corners.some(corner => !corner)) return
+  const selected = corners as PointCorner[]
+  const first = selected[0]
+  if (selected.some(corner => corner.kind !== first.kind)) return
+  if (first.kind === 'contour') {
+    const source = first.source
+    if (selected.some(corner => corner.kind !== 'contour' || corner.source.network !== source.network)) return
+  }
+  return selected
+}
+
+export function pointCornerSmoothing(node: DesignNode, corner: PointCorner): number {
+  return corner.kind === 'rectangle' ? node.smoothing : (corner.source.smoothings?.[corner.index] ?? corner.source.smoothing)
+}
+
+function effectiveSmoothings(source: VectorCornerSource): number[] {
+  return source.smoothings ? [...source.smoothings] : source.network.vertices.map(() => source.smoothing)
+}
+
+function roundedGeometry(source: VectorCornerSource, radii: readonly number[], smoothings?: readonly number[]): VectorGeometry {
   const input: VectorGeometry = { fillRule: source.network.fillRule, fill: [], cornerSource: source }
-  return JSON.parse(edit_vector_corners_json(JSON.stringify(input), Float64Array.from(radii), source.smoothing)) as VectorGeometry
+  if (smoothings === undefined) {
+    return JSON.parse(edit_vector_corners_json(JSON.stringify(input), Float64Array.from(radii), source.smoothing)) as VectorGeometry
+  }
+  return JSON.parse(edit_vector_corners_per_point_json(
+    JSON.stringify(input), Float64Array.from(radii), Float64Array.from(smoothings),
+  )) as VectorGeometry
+}
+
+/** Radius-only layer edit that keeps the authored per-vertex smoothing array. */
+export function editVectorCornerRadii(geometry: VectorGeometry, radii: readonly number[]): VectorGeometry {
+  const source = geometry.cornerSource
+  if (!source) return geometry
+  if (source.smoothings === undefined) {
+    return JSON.parse(edit_vector_corners_json(JSON.stringify(geometry), Float64Array.from(radii), source.smoothing)) as VectorGeometry
+  }
+  return JSON.parse(edit_vector_corners_per_point_json(
+    JSON.stringify(geometry), Float64Array.from(radii), Float64Array.from(source.smoothings),
+  )) as VectorGeometry
 }
 
 export function setEditablePointCorner(node: DesignNode, corner: PointCorner, radius: number): void {
+  setEditablePointCorners(node, [corner], radius)
+}
+
+export function setEditablePointCorners(node: DesignNode, corners: readonly PointCorner[], radius: number): void {
   if (!Number.isFinite(radius) || radius < 0 || radius > 1e7) throw Error('矢量圆角数值无效')
-  if (radius === corner.radius) return
-  if (corner.kind === 'rectangle') {
-    node.radii[corner.index] = radius
+  const first = corners[0]
+  if (!first) return
+  if (corners.some(corner => corner.kind !== first.kind)) throw Error('所选顶点不属于同一圆角对象')
+  if (first.kind === 'rectangle') {
+    for (const corner of corners) if (corner.kind === 'rectangle') node.radii[corner.index] = radius
     return
   }
-  const radii = [...corner.source.radii]
-  radii[corner.index] = radius
-  const geometry = roundedGeometry(corner.source, radii)
+  const source = first.source
+  const radii = [...source.radii]
+  let changed = false
+  for (const corner of corners) {
+    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw Error('所选顶点不属于同一圆角对象')
+    if (radii[corner.index] === radius) continue
+    radii[corner.index] = radius
+    changed = true
+  }
+  if (!changed) return
+  const geometry = source.smoothings === undefined
+    ? roundedGeometry(source, radii)
+    : roundedGeometry(source, radii, effectiveSmoothings(source))
   node.kind = 'vector'
   delete node.network
   node.vectorGeometry = geometry
+}
+
+/** Edit only the selected points. Other vertices keep their smoothing and
+ * therefore their exact curve control points. */
+export function setEditablePointSmoothing(node: DesignNode, corner: PointCorner, smoothing: number): void {
+  setEditablePointSmoothings(node, [corner], smoothing)
+}
+
+export function setEditablePointSmoothings(node: DesignNode, corners: readonly PointCorner[], smoothing: number): void {
+  if (!Number.isFinite(smoothing) || smoothing < 0 || smoothing > 1) throw Error('矢量圆角平滑度无效')
+  const first = corners[0]
+  if (!first) return
+  if (corners.some(corner => corner.kind !== first.kind)) throw Error('所选顶点不属于同一圆角对象')
+  if (first.kind === 'rectangle') {
+    if (node.smoothing !== smoothing) node.smoothing = smoothing
+    return
+  }
+  const source = first.source
+  const smoothings = effectiveSmoothings(source)
+  let changed = false
+  for (const corner of corners) {
+    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw Error('所选顶点不属于同一圆角对象')
+    if (smoothings[corner.index] === smoothing) continue
+    smoothings[corner.index] = smoothing
+    changed = true
+  }
+  if (!changed) return
+  const geometry = roundedGeometry(source, source.radii, smoothings)
+  node.kind = 'vector'
+  delete node.network
+  node.vectorGeometry = geometry
+}
+
+/** Maximum is the largest admitted radius. The existing corner kernel fits it
+ * to each adjacent edge, matching the rectangle Max sentinel. */
+export function toggleEditablePointMaxCorner(node: DesignNode, corner: PointCorner): void {
+  toggleEditablePointMaxCorners(node, [corner])
+}
+
+export function toggleEditablePointMaxCorners(node: DesignNode, corners: readonly PointCorner[]): void {
+  const first = corners[0]
+  if (!first) return
+  const allMax = corners.every(corner => corner.radius === MAX_SKETCH_RADIUS)
+  if (first.kind === 'rectangle') {
+    if (corners.some(corner => corner.kind !== 'rectangle')) throw Error('所选顶点不属于同一圆角对象')
+    delete node.autoCorners
+    for (const corner of corners) if (corner.kind === 'rectangle') node.radii[corner.index] = allMax ? 0 : MAX_SKETCH_RADIUS
+    return
+  }
+  setEditablePointCorners(node, corners, allMax ? 0 : MAX_SKETCH_RADIUS)
 }
 
 /** Point editing exposes the retained sharp anchors, in rendered local units. */
@@ -86,7 +195,9 @@ export function pointNetworkPatch(node: DesignNode, network: Network): Partial<D
   if (!prior || !isClosedStraightContour(network)) return { ...common, network, vectorGeometry: undefined }
 
   const [sx, sy] = prior.scale
-  const authored = new Map(prior.network.vertices.map((vertex, index) => [vertex.id, { vertex, radius: prior.radii[index] }]))
+  const authored = new Map(prior.network.vertices.map((vertex, index) => [vertex.id, {
+    vertex, radius: prior.radii[index], smoothing: prior.smoothings?.[index] ?? prior.smoothing,
+  }]))
   const source: VectorCornerSource = {
     ...prior,
     network: {
@@ -99,5 +210,8 @@ export function pointNetworkPatch(node: DesignNode, network: Network): Partial<D
     },
     radii: network.vertices.map(point => authored.get(point.id)?.radius ?? 0),
   }
-  return { ...common, network: undefined, vectorGeometry: roundedGeometry(source, source.radii) }
+  const vectorGeometry = prior.smoothings === undefined
+    ? roundedGeometry(source, source.radii)
+    : roundedGeometry(source, source.radii, network.vertices.map(point => authored.get(point.id)?.smoothing ?? prior.smoothing))
+  return { ...common, network: undefined, vectorGeometry }
 }

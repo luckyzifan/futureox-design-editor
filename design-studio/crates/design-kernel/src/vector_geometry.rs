@@ -9,6 +9,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const MAX_COMMANDS: usize = 131_072;
+/// Per-vertex corner smoothing is authored by the Sketch selected-point
+/// inspector; older documents keep the contour-wide `smoothing` value only.
+pub const VERTEX_CORNER_SMOOTHING_SCHEMA: u32 = 41;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +42,10 @@ pub struct CornerSource {
     pub network: Network,
     pub radii: Vec<f64>,
     pub smoothing: f64,
+    /// Optional per-vertex smoothing in `0..=1`, in `network.vertices` order.
+    /// When absent every corner uses `smoothing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothings: Option<Vec<f64>>,
     pub scale: [f64; 2],
 }
 
@@ -49,6 +56,8 @@ impl CornerSource {
             || !matches!(self.network.fill_rule.as_str(), "evenodd" | "nonzero")
             || self.radii.iter().any(|r| !(0. ..=1e7).contains(r))
             || !(0. ..=1.).contains(&self.smoothing)
+            || self.smoothings.as_ref().is_some_and(|smoothings| smoothings.len() != n
+                || smoothings.iter().any(|s| !(0. ..=1.).contains(s)))
             || self.scale.iter().any(|scale| !scale.is_finite() || *scale <= 0.)
             || self.network.vertices.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()
                 || v.x.abs() > 1e7 || v.y.abs() > 1e7)
@@ -64,7 +73,9 @@ impl CornerSource {
     /// exactly an axis-aligned rectangle with four fitted circular corners.
     pub(crate) fn rectangle_radii(&self, width: f64, height: f64) -> Option<[f64; 4]> {
         if self.network.vertices.len() != 4 || self.scale[0] != self.scale[1]
-            || self.smoothing != 0. || self.validate().is_err()
+            || self.smoothing != 0.
+            || self.smoothings.as_ref().is_some_and(|smoothings| smoothings.iter().any(|s| *s != 0.))
+            || self.validate().is_err()
         {
             return None;
         }
@@ -256,11 +267,40 @@ impl VectorGeometry {
     }
 
     pub fn edit_corners(&self, radii: &[f64], smoothing: f64) -> Result<Self, String> {
+        let source = self.corner_source.as_deref().ok_or("No editable vector corners")?;
+        let smoothings = vec![smoothing; source.network.vertices.len()];
+        self.rebuild_corners(radii, &smoothings, smoothing, None)
+    }
+
+    /// Edit radii while keeping one smoothing value per vertex. A selected
+    /// point's smoothing edit must not change the curves of the other corners.
+    pub fn edit_corners_per_point(&self, radii: &[f64], smoothings: &[f64]) -> Result<Self, String> {
+        let source = self.corner_source.as_deref().ok_or("No editable vector corners")?;
+        if smoothings.len() != source.network.vertices.len() {
+            return Err("Invalid polygon corner smoothing".into());
+        }
+        self.rebuild_corners(radii, smoothings, source.smoothing, Some(smoothings.to_vec()))
+    }
+
+    fn rebuild_corners(
+        &self,
+        radii: &[f64],
+        smoothings: &[f64],
+        smoothing: f64,
+        stored_smoothings: Option<Vec<f64>>,
+    ) -> Result<Self, String> {
         let mut source = self.corner_source.as_deref().ok_or("No editable vector corners")?.clone();
+        if !smoothing.is_finite() || !(0. ..=1.).contains(&smoothing) {
+            return Err("Invalid polygon corner smoothing".into());
+        }
+        if radii.len() != source.network.vertices.len() || smoothings.len() != radii.len() {
+            return Err("Invalid polygon corner radii".into());
+        }
         source.radii = radii.to_vec();
         source.smoothing = smoothing;
+        source.smoothings = stored_smoothings;
         source.validate()?;
-        let mut geometry = crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothing)?
+        let mut geometry = crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothings)?
             .ok_or("Vector corner source is not a closed straight contour")?;
         geometry.scale(source.scale[0], source.scale[1]);
         geometry.corner_source = Some(source.into());

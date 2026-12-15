@@ -1,6 +1,7 @@
 import type { DesignDocument, DesignNode } from './model'
 
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
+export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
 
 export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'> | undefined): boolean {
   return !!n && (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
@@ -34,6 +35,7 @@ export function previewSchemaVersion(
   const probe: DesignDocument = { ...base, nodes: Object.fromEntries(nodes.map(node => [node.id, node])) }
   if (version < 15 && hasSchema15Features(probe)) version = 15
   if (version < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(probe)) version = INDIVIDUAL_STROKE_SCHEMA
+  if (version < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(probe)) version = VERTEX_CORNER_SMOOTHING_SCHEMA
   return version as DesignDocument['schemaVersion']
 }
 
@@ -42,6 +44,22 @@ export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | und
   return !!n.textRuns?.some(run => run?.variations !== undefined) ||
     Object.values(n.instance?.overrides ?? {}).some(fields =>
       Array.isArray(fields?.textRuns) && fields.textRuns.some(run => run?.variations !== undefined))
+}
+
+/** Per-vertex corner smoothing in VectorGeometry.cornerSource. The legacy
+ * `smoothing` scalar remains the uniform fallback and needs no new schema. */
+export function hasSchema41Features(d: DesignDocument): boolean {
+  const geometryHasSmoothings = (geometry: unknown) =>
+    !!geometry && typeof geometry === 'object' &&
+    (geometry as { cornerSource?: { smoothings?: unknown } }).cornerSource?.smoothings !== undefined
+  for (const n of Object.values(d.nodes)) {
+    if (!n) continue
+    if (geometryHasSmoothings(n.vectorGeometry)) return true
+    for (const override of Object.values(n.instance?.overrides ?? {})) {
+      if (override && geometryHasSmoothings((override as { vectorGeometry?: unknown }).vectorGeometry)) return true
+    }
+  }
+  return false
 }
 
 export function hasSchema38Features(d: DesignDocument): boolean {

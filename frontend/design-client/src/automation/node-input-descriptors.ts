@@ -79,7 +79,7 @@ export const gridSizingInputs = {
   widthRatio: unit, heightRatio: unit,
 }
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}
-const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])
+const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, smoothings:array(unit,10000,3), scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])
 const vectorGeometry=describe(obj({fillRule:en('evenodd','nonzero'),fill:array(curve,131072),stroke:array(curve,131072),cornerSource},['fillRule','fill']), 'Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing.')
 const textCase = en('original', 'upper', 'lower', 'title')
 const textParagraph = obj({ align: en('start','center','end','justify'), minimumLineHeight: num(0,10000), maximumLineHeight: num(0,10000), spacing: num(0,10000), indent: num(-10000,10000) }, ['align','minimumLineHeight','maximumLineHeight','spacing','indent'])

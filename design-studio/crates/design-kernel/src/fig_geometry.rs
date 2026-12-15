@@ -835,25 +835,28 @@ pub fn round_network(
         decoded.corner_skip = Some("region-style".into());
         return Ok(false);
     }
-    if straight_loop && let Some(mut geometry) = corner_geometry(network, &vertex_radii, smoothing)?
-    {
-        geometry.corner_source = Some(
-            CornerSource {
-                network: network.clone(),
-                radii: vertex_radii,
-                smoothing: smoothing.clamp(0., 1.),
-                scale: [1., 1.],
-            }
-            .into(),
-        );
-        decoded.vector_geometry = Some(geometry.into());
-        decoded.network = None;
-        decoded.stroke_cap = resolved_caps.stroke_cap;
-        decoded.start_stroke_cap = resolved_caps.start_stroke_cap;
-        decoded.end_stroke_cap = resolved_caps.end_stroke_cap;
-        decoded.stroke_join = resolved_join;
-        decoded.vertex_styles.fill(0);
-        return Ok(true);
+    if straight_loop {
+        let vertex_smoothings = vec![smoothing.clamp(0., 1.); vertex_radii.len()];
+        if let Some(mut geometry) = corner_geometry(network, &vertex_radii, &vertex_smoothings)? {
+            geometry.corner_source = Some(
+                CornerSource {
+                    network: network.clone(),
+                    radii: vertex_radii,
+                    smoothing: smoothing.clamp(0., 1.),
+                    smoothings: None,
+                    scale: [1., 1.],
+                }
+                .into(),
+            );
+            decoded.vector_geometry = Some(geometry.into());
+            decoded.network = None;
+            decoded.stroke_cap = resolved_caps.stroke_cap;
+            decoded.start_stroke_cap = resolved_caps.start_stroke_cap;
+            decoded.end_stroke_cap = resolved_caps.end_stroke_cap;
+            decoded.stroke_join = resolved_join;
+            decoded.vertex_styles.fill(0);
+            return Ok(true);
+        }
     }
     if let Some(geometry) = round_network_contours(network, &vertex_radii)? {
         decoded.vector_geometry = Some(geometry.into());
@@ -872,11 +875,12 @@ pub fn round_network(
 pub(crate) fn corner_geometry(
     network: &Network,
     vertex_radii: &[f64],
-    smoothing: f64,
+    vertex_smoothings: &[f64],
 ) -> Result<Option<VectorGeometry>, String> {
     if network.vertices.len() < 3
         || network.vertices.len() != network.edges.len()
         || vertex_radii.len() != network.vertices.len()
+        || vertex_smoothings.len() != network.vertices.len()
         || network
             .edges
             .iter()
@@ -884,10 +888,13 @@ pub(crate) fn corner_geometry(
     {
         return Ok(None);
     }
+    if vertex_smoothings.iter().any(|s| !s.is_finite() || !(0. ..=1.).contains(s)) {
+        return Err("Invalid polygon corner smoothing".into());
+    }
     let mut corners = std::collections::HashMap::new();
-    for (vertex, r) in network.vertices.iter().zip(vertex_radii) {
+    for ((vertex, r), s) in network.vertices.iter().zip(vertex_radii).zip(vertex_smoothings) {
         if corners
-            .insert((vertex.x.to_bits(), vertex.y.to_bits()), *r)
+            .insert((vertex.x.to_bits(), vertex.y.to_bits()), (*r, *s))
             .is_some()
         {
             return Ok(None);
@@ -924,13 +931,18 @@ pub(crate) fn corner_geometry(
     }
     let radii: Option<Vec<_>> = points
         .iter()
-        .map(|p| corners.get(&(p.x.to_bits(), p.y.to_bits())).copied())
+        .map(|p| corners.get(&(p.x.to_bits(), p.y.to_bits())).map(|(radius, _)| *radius))
         .collect();
     let Some(radii) = radii else { return Ok(None) };
-    let circular = crate::authoring_shapes::rounded_polygon_radii_smoothed(
+    let smoothings: Option<Vec<_>> = points
+        .iter()
+        .map(|p| corners.get(&(p.x.to_bits(), p.y.to_bits())).map(|(_, smoothing)| *smoothing))
+        .collect();
+    let Some(smoothings) = smoothings else { return Ok(None) };
+    let circular = crate::authoring_shapes::rounded_polygon_radii_smoothed_per_vertex(
         &points,
         &radii,
-        smoothing.clamp(0., 1.),
+        &smoothings,
     )?;
     // Native Figma circular vector corners export as cubic Beziers (the
     // quarter-circle control length is radius * 4/3*tan(pi/8)). Convert only

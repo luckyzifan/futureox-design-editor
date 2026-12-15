@@ -1,4 +1,4 @@
-import { edit_vector_corners_json } from './generated/design-kernel/design_kernel'
+import { editVectorCornerRadii } from './vector-point-corners'
 import { MixedNumberField } from './MixedNumberField'
 import { propertyExpression } from './numeric-expression'
 import { UnitNumberField } from './UnitNumberField'
@@ -21,9 +21,7 @@ export function VectorCornerFields({ geometry, styleScale, styleDescription, upd
     if (!geometry || !current) return
     const radius = value / (Math.min(...current.scale) * styleScale)
     const radii = current.radii.map((old, i) => index === undefined || index === i ? radius : old)
-    node.vectorGeometry = JSON.parse(edit_vector_corners_json(
-      JSON.stringify(geometry), Float64Array.from(radii), current.smoothing,
-    )) as VectorGeometry
+    node.vectorGeometry = editVectorCornerRadii(geometry, radii)
   }, '修改矢量圆角')
 
   const applyExpression = (expr: string) => update(node => {
@@ -32,9 +30,7 @@ export function VectorCornerFields({ geometry, styleScale, styleDescription, upd
     if (!geometry || !current) return
     const factor = Math.min(...current.scale) * styleScale
     const radii = current.radii.map(old => Math.max(0, Math.min(1e7, propertyExpression(expr, old * factor, 'length') / factor)))
-    node.vectorGeometry = JSON.parse(edit_vector_corners_json(
-      JSON.stringify(geometry), Float64Array.from(radii), current.smoothing,
-    )) as VectorGeometry
+    node.vectorGeometry = editVectorCornerRadii(geometry, radii)
   }, '修改矢量圆角')
 
   return <div className="vector-corner-fields">

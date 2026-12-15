@@ -2402,6 +2402,11 @@ impl Document {
                 .and_then(|g| g.corner_source.as_ref())
             {
                 source.network.validate_curve_modes(self.schema_version)?;
+                if source.smoothings.is_some()
+                    && self.schema_version < crate::vector_geometry::VERTEX_CORNER_SMOOTHING_SCHEMA
+                {
+                    return Err("Per-vertex corner smoothing requires schema 41".into());
+                }
             }
             if self.schema_version < 27 && n.text_runs.iter().any(|run| run.italic) {
                 return Err("Italic text runs require schema 27".into());
@@ -3463,7 +3468,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > crate::animation::MOTION_TRACKS_SCHEMA {
+        if self.schema_version > crate::vector_geometry::VERTEX_CORNER_SMOOTHING_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1

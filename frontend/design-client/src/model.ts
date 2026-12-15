@@ -3,7 +3,7 @@ import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
@@ -493,7 +493,7 @@ export const defaultSizing = (): Sizing => ({
 })
 export type EllipseArc = { startAngle: number; sweepAngle: number; innerRadius: number }
 export type CurveCommand = {move:[number,number]}|{line:[number,number]}|{quad:[number,number,number,number]}|{cubic:[number,number,number,number,number,number]}|'close'
-export type VectorCornerSource = { network: Network; radii: number[]; smoothing: number; scale: [number, number] }
+export type VectorCornerSource = { network: Network; radii: number[]; smoothing: number; smoothings?: number[]; scale: [number, number] }
 export type VectorGeometry = {fillRule:'evenodd'|'nonzero';fill:CurveCommand[];stroke?:CurveCommand[];cornerSource?:VectorCornerSource}
 export type ExportSetting = { id: string; format: 'png' | 'svg' | 'jpeg' | 'jpg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic' | 'eps'; scale: number; suffix: string; includeBoundingBox?: boolean }
 
@@ -755,7 +755,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; style?: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41
   id: string
   name: string
   pages: Page[]
@@ -1156,7 +1156,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1863,8 +1863,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               !Array.isArray(source.radii) || source.radii.length < 3 || source.radii.length > 10000 ||
               source.radii.length !== source.network.vertices.length || source.radii.length !== source.network.edges.length ||
               !source.radii.every(radius => finite(radius, 0, 1e7)) || !finite(source.smoothing, 0, 1) ||
+              (source.smoothings !== undefined && (!Array.isArray(source.smoothings) ||
+                source.smoothings.length !== source.radii.length ||
+                !source.smoothings.every(smoothing => finite(smoothing, 0, 1)))) ||
               !Array.isArray(source.scale) || source.scale.length !== 2 || !source.scale.every(v => Number.isFinite(v) && v > 0))
             throw Error('可编辑矢量圆角数据无效')
+          if (source.smoothings !== undefined && d.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA)
+            throw Error('逐点圆角平滑需要设计文件版本 41')
           if (source.network.curveModes !== undefined) {
             const ids = new Set(source.network.vertices.map(v => v.id))
             if (d.schemaVersion < 28 || !isObject(source.network.curveModes) ||
