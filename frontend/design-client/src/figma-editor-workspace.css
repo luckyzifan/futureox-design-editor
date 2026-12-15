@@ -1340,9 +1340,12 @@
   margin-top: 5px;
 }
 .figma-constraints-disclosure > summary {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 2px 5px;
+  width: 100%;
+  box-sizing: border-box;
   padding: 2px 6px;
   border-radius: 5px;
   color: var(--workspace-muted);
@@ -1350,6 +1353,12 @@
   cursor: pointer;
   user-select: none;
   list-style: none;
+}
+.figma-constraints-disclosure > summary > span:first-child {
+  white-space: nowrap;
+}
+.figma-constraints-disclosure > summary > .figma-constraints-badge {
+  margin-left: auto;
 }
 .figma-constraints-disclosure > summary::-webkit-details-marker {
   display: none;

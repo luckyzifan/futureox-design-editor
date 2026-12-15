@@ -5,6 +5,7 @@ import { identity } from './model'
 import { kernelSnapPoint, kernelBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
 import { figmaRotationDegrees } from './rotation-field'
+import { normalizeDegrees } from './selection-handles'
 export { zoomAt } from './canvas-camera'
 
 export function localBounds(n: DesignNode): Bounds {
@@ -88,12 +89,16 @@ export function snapLocalClockwise(parent: Matrix, worldStart: Matrix, delta: Ma
   return multiply(around(center, rotate(worldTurn)), delta)
 }
 export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
+  const delta = normalizeDegrees(degrees - rotationDegrees(n))
+  if (Math.abs(delta) < 1e-9) return
   const center = apply(n.transform, { x: b.x + b.width / 2, y: b.y + b.height / 2 })
-  n.transform = multiply(around(center, rotate(degrees - rotationDegrees(n))), n.transform)
+  n.transform = multiply(around(center, rotate(delta)), n.transform)
 }
 /** Set the panel angle while turning around a pivot in parent coordinates. */
 export function rotateNodeAround(n: DesignNode, degrees: number, pivot: Point) {
-  n.transform = multiply(around(pivot, rotate(degrees - rotationDegrees(n))), n.transform)
+  const delta = normalizeDegrees(degrees - rotationDegrees(n))
+  if (Math.abs(delta) < 1e-9) return
+  n.transform = multiply(around(pivot, rotate(delta)), n.transform)
 }
 
 /** The inspector pivot is a world point; node transforms live in parent space. */
