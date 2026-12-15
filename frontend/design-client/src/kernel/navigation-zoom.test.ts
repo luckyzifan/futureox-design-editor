@@ -327,6 +327,21 @@ test.each([60, 90, 120, 144, 240])('experimental dense %i Hz zoom admits exact w
   expect(owner.sample.view).not.toEqual(expected)
 })
 
+test('only sustained high-rate unfiltered zoom begins exact repair after four missed inputs', () => {
+  for (const adaptiveQuiet of [false, true, 'filtered'] as const) {
+    for (const step of [9, 16]) {
+      const owner = new NavigationZoom(camera(1), { adaptiveQuiet })
+      for (let i = 0; i <= 8; i++) owner.update(camera(2 + i), i * step)
+      const end = 8 * step
+      expect(owner.frame(end + 18).active).toBe(true)
+      expect(owner.frame(end + 35).active).toBe(true)
+      expect(owner.frame(end + 36).active).toBe(!(adaptiveQuiet === true && step === 9))
+      expect(owner.frame(end + 48).active).toBe(!adaptiveQuiet)
+      expect(owner.frame(end + 160)).toMatchObject({ active: false, view: camera(10) })
+    }
+  }
+})
+
 test('experimental one isolated change and short bursts cannot learn a fast cadence', () => {
   for (const changes of [1, 2, 3, 4, 5, 6, 7, 8]) {
     const owner = new NavigationZoom(camera(1), { adaptiveQuiet: true })

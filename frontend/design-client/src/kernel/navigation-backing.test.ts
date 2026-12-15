@@ -364,7 +364,15 @@ test('hasCapturedCompleteOverview distinguishes full viewport capture from low-r
   el.width = 1000; el.height = 1000
   backing.capture(el, frame, bounds)
   expect(backing.hasCapturedCompleteOverview).toBe(true)
+  const zoomed = { ...frame, view: { x: -40, y: -40, zoom: 2 } }
+  drawImage.mockClear()
+  backing.capture(el, zoomed, bounds, true)
+  expect(drawImage).not.toHaveBeenCalled()
+  backing.capture(el, zoomed, bounds, false)
+  expect(drawImage).toHaveBeenCalledOnce()
   backing.bind({})
   expect(backing.hasCapturedCompleteOverview).toBe(false)
+  backing.capture(el, frame, bounds, true)
+  expect(drawImage).toHaveBeenCalledTimes(2)
   backing.dispose()
 })

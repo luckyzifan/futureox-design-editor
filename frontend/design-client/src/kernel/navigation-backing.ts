@@ -295,7 +295,7 @@ export class NavigationBacking {
     return canvas.getContext('2d')
   }
 
-  capture(source: HTMLCanvasElement, frame: ResidentAcknowledgement, page?: ScreenRect) {
+  capture(source: HTMLCanvasElement, frame: ResidentAcknowledgement, page?: ScreenRect, zooming = false) {
     if (this.granted && frame.navigationBackingBytes !== NAVIGATION_BACKING_BYTES) {
       const scope=this.scope
       this.bind(undefined)
@@ -306,6 +306,10 @@ export class NavigationBacking {
         !source.width || !source.height) return
     if (page) {
       this.useBounds(page)
+      // A full overview for this revision already backs reversals. Copying
+      // each moving viewport back into it adds a GPU-to-canvas transfer and
+      // replaces stable page pixels with intermediate resamples.
+      if (zooming && this.hasCapturedCompleteOverview) return
       const region = {x:-frame.view.x/frame.view.zoom,y:-frame.view.y/frame.view.zoom,
         width:frame.width/frame.view.zoom,height:frame.height/frame.view.zoom}
       const key = JSON.stringify(region)

@@ -19,6 +19,9 @@ const CADENCE_INTERVALS = 8
 // packet is not enough evidence to speculate about the next packet gap.
 const CADENCE_REQUIRED_INTERVALS = CADENCE_INTERVALS
 const CADENCE_QUIET_MULTIPLIER = 3
+// High-rate wheel input still needs at least two 60 Hz frame intervals of
+// silence. Keep preview sampling and the filtered-page guard at 48 ms.
+const FAST_ZOOM_QUIET_MS = 1000 / 30
 /** Filtered native repair adapts for inward/outward dense zoom and pan after zoom-out. */
 export type NavigationZoomOptions = {
   adaptiveQuiet?: boolean | 'filtered'
@@ -139,10 +142,18 @@ export class NavigationZoom {
     const outwardPan = filtered && this.direction === 'pan-after-out' && this.panning
     const adaptive = this.options.adaptiveQuiet === true || outwardPan ||
       filtered && (this.direction === 'in' || this.direction === 'out')
-    const quiet = !adaptive || this.resumedBeforeQuiet || this.intervals.length < CADENCE_REQUIRED_INTERVALS ? NAVIGATION_ZOOM_QUIET_MS :
-      Math.min(NAVIGATION_ZOOM_QUIET_MS,
-        Math.max(NAVIGATION_ZOOM_DENSE_QUIET_MS, ...this.intervals.map(interval =>
-          outwardPan ? interval * 2 + 8 : interval * CADENCE_QUIET_MULTIPLIER)))
+    let quiet = NAVIGATION_ZOOM_QUIET_MS
+    if (adaptive && !this.resumedBeforeQuiet && this.intervals.length >= CADENCE_REQUIRED_INTERVALS) {
+      const slowest = Math.max(...this.intervals)
+      const zoom = this.direction === 'in' || this.direction === 'out'
+      // For sustained, unfiltered high-rate zoom, wait four missing input
+      // intervals. One slower sample immediately restores the usual floor.
+      const floor = !filtered && zoom
+        ? Math.min(NAVIGATION_ZOOM_DENSE_QUIET_MS, Math.max(FAST_ZOOM_QUIET_MS, slowest * 4))
+        : NAVIGATION_ZOOM_DENSE_QUIET_MS
+      quiet = Math.min(NAVIGATION_ZOOM_QUIET_MS,
+        Math.max(floor, outwardPan ? slowest * 2 + 8 : slowest * CADENCE_QUIET_MULTIPLIER))
+    }
     if (!this.held && this.stableFrames >= 2 && now - this.changedAt >= quiet) {
       this.direction = undefined
       return this.publish(false, now)

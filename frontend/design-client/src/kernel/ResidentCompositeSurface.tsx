@@ -702,7 +702,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           const deferNavigationCapture = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
             !current.panGestureActive && !actual.preview && !actual.interaction && !projected?.active
           if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
-            captureHistory?.capture(el, actual, current.overview)
+            captureHistory?.capture(el, actual, current.overview, current.zoomInputActive)
           const pageInputOwner = usePageTranslation.current || (!!pageTranslation.current?.handingOff && !interaction.current?.ready)
           flushSync(() => {
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
@@ -714,7 +714,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           })
           if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && actualPresentation.current === actual)
-            captureHistory.capture(el, actual, latest.current.overview)
+            captureHistory.capture(el, actual, latest.current.overview, latest.current.zoomInputActive)
           if (import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT === '1' && source &&
               source.computeBackend === 'webgpu' && !source.preview && !source.interactionDocument &&
               !actual.preview && !projected?.active) {
