@@ -25,6 +25,7 @@ import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { desktopBridge } from './desktop'
 import { createSvgArtifact } from './svg-artifact'
 import { reportDesktopProgress } from './desktop-progress'
@@ -792,7 +793,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (!controller.signal.aborted && request.current === controller) {
         desktopPet.event('error')
         release()
-        setStatus(error instanceof Error ? error.message : String(error))
+        setStatus(sketchExportFailureText(error, locale) ?? (error instanceof Error ? error.message : String(error)))
       }
     } finally {
       reportDesktopProgress(-1)
