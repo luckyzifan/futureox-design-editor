@@ -156,7 +156,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
         : 0
       const offset = figma && capsule && capsuleBox
         ? figmaViewCapsuleOffset(safeCanvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
-            shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools') ? 'corner' : 'above')
+            shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools, .draw-freehand-tools') ? 'corner' : 'above')
         : null
 
       // Write phase

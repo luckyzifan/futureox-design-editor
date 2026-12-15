@@ -3587,7 +3587,7 @@ html[data-reduced-motion=true] .animation-modal * {
   bottom: calc(100% + 8px);
   max-height: min(520px, calc(100dvh - 172px));
 }
-.editor-shell[data-ui-mode="figma"] .floating-toolbar:has(.draw-pencil-tools) .figma-view-tools {
+.editor-shell[data-ui-mode="figma"] .floating-toolbar:has(.draw-pencil-tools, .draw-freehand-tools) .figma-view-tools {
   bottom: calc(100% + 54px);
 }
 .editor-shell[data-ui-mode="figma"] .floating-toolbar .creation-tool-hint {
@@ -3673,6 +3673,23 @@ html[data-reduced-motion=true] .animation-modal * {
 }
 .draw-pencil-tools .number-field { width: 62px; }
 .draw-pencil-tools input[type="range"] { width: 88px; }
+/* Figma Draw keeps one freehand options panel above the bottom toolbelt for
+   pencil, brush, marker and washi tape. The canvas-top .pencil-controls is a
+   Sketch layout, so switching tools must not move this panel to the top. */
+.editor-shell[data-ui-mode="figma"] .floating-toolbar .pencil-controls.draw-freehand-tools {
+  position: absolute;
+  top: auto;
+  left: 50%;
+  right: auto;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  z-index: 4;
+  flex-wrap: nowrap;
+  max-width: min(760px, calc(100vw - 32px));
+  padding: 5px 8px;
+  border-radius: 8px;
+  box-shadow: 0 6px 16px #0002;
+}
 .draw-pencil-color input { width: 23px; height: 23px; padding: 1px; cursor: pointer; }
 .draw-layer-thumbnail {
   width: 17px; height: 17px; flex: 0 0 17px;

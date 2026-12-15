@@ -1028,7 +1028,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (command === 'eraser-or-prototype') {
         const tool = editor.state.tool
         if (tool === 'eraser') await activateTool(editor, 'vector')
-        else if (['vector', 'pen', 'pencil', 'brush', 'marker'].includes(tool)) await activateTool(editor, 'eraser')
+        else if (['vector', 'pen', 'pencil', 'brush', 'marker', 'washi-tape'].includes(tool)) await activateTool(editor, 'eraser')
         else if (interfacePreference.getSnapshot().uiMode === 'figma') togglePrototypeTab()
       } else if (command === 'zoom-next-frame' || command === 'zoom-previous-frame') {
         const direction = command === 'zoom-next-frame' ? 1 : -1

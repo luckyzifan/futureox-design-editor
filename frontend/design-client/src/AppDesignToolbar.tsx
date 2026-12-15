@@ -17,7 +17,7 @@ import {
   StickyNote,
 } from 'lucide-react'
 import { alignSelection, type alignmentAvailability } from './alignment-availability'
-import { figmaCommandTools, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
+import { figmaCommandTools, figmaDrawDocksFreehandOptions, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
 import { boardToolNames, type BoardTool } from './board-tools'
 import type { canvasText } from './canvas-interface-messages'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
@@ -29,6 +29,7 @@ import type { Editor, EditorState, Tool } from './engine'
 import { setFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode } from './figma-toolbelt'
 import { DrawPencilToolbar, FigmaToolbeltMode } from './FigmaDrawTools'
+import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import type { InterfaceLocale } from './interface-preference'
@@ -373,7 +374,10 @@ export function AppDesignToolbar({
         </button>}
         {figmaZoom}
       </div>}
-      {!figmaDev && figmaDraw && s.tool === 'pencil' && !toolbarDisabled && <DrawPencilToolbar editor={editor} />}
+      {!figmaDev && figmaDraw && !toolbarDisabled && (s.tool === 'pencil'
+        ? <DrawPencilToolbar editor={editor} />
+        : figmaDrawDocksFreehandOptions('figma', figmaDraw, s.tool) &&
+          <CanvasFreehandToolbar editor={editor} state={s} uiMode="figma" chromeCopy={toolbarText} variant="dock" />)}
     </DesignToolbar>
   )
 }

@@ -137,6 +137,7 @@ import {
 } from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings } from './draw-brush-style'
+import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
 
 import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
@@ -170,6 +171,7 @@ import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
+import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import type { DesignCheckVisual } from './check-designs-request'
@@ -2279,7 +2281,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         fonts: fonts ?? state.doc.fonts, nodes: { ...state.doc.nodes, [node.id]: node } })
     }
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}
-    return !drawingPreview?state.doc:{...state.doc,schemaVersion:drawingPreview.kind==='slice'?Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion:state.doc.schemaVersion,nodes:{...state.doc.nodes,[drawingPreview.id]:drawingPreview},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,drawingPreview.id]}:p)}
+    return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
   const [refineDocument, setRefineDocument] = useState(renderedDocument)
@@ -2813,8 +2815,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
+      if (e.key === 'Escape' && pencil.current && shortcutContext.figmaDraw) {
+        // Figma Draw cancels the in-flight stroke but keeps the draw tool armed.
+        // A second Escape (with no stroke) exits to the move tool below.
+        e.preventDefault()
+        cancelQueuedMove()
+        flushView()
+        const pointerId = pencil.current.input.pointerId
+        cancelPencil(true, ActionReason.escape)
+        if (host.current?.hasPointerCapture(pointerId)) host.current.releasePointerCapture(pointerId)
+        pendingEditsChanged(editor)
+        editor.hoverLayer(null, 'canvas')
+        return
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
+        // Holding Escape in Figma Draw cancels the stroke once; exiting the tool needs a new press.
+        if (shortcutContext.figmaDraw && e.repeat) return
         clearMouseCaptureRecovery()
         if (penRef.current?.network.edges.length) {
           cancelQueuedMove()
@@ -2847,8 +2864,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
+        const cancelledPencilPointerId = pencil.current?.input.pointerId
         flushView()
-        cancelPencil()
+        cancelPencil(true, ActionReason.escape)
+        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId))
+          host.current.releasePointerCapture(cancelledPencilPointerId)
         setShapePreview(null)
         if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         const cancelledDraft = drag.current
@@ -6639,7 +6659,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
-      {!(uiMode === 'figma' && figmaDrawMode() && state.tool === 'pencil') &&
+      {!figmaDrawDocksFreehandOptions(uiMode, figmaDrawMode(), state.tool) &&
         <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />}
       <svg
         ref={stage}
