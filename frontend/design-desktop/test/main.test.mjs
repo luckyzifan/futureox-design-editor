@@ -2054,7 +2054,8 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         const exportAll = file.submenu.find(item => item.label === (chinese ? '导出图像 / 资产…' : 'Export…'))
         const exportPng = file.submenu.find(item => item.label === 'Export PNG @2x' || item.label === '导出 PNG @2x')
         assert.ok(exportAll && exportPng)
-        const paste = edit.submenu.find(item => item.label === (chinese ? '粘贴到所选图层上方' : 'Paste Over Selection'))
+        const pasteLabel = chinese ? (platform === 'linux' ? '粘贴到所选图层上方\u00a0\u00a0' : '粘贴到所选图层上方') : 'Paste Over Selection'
+        const paste = edit.submenu.find(item => item.label === pasteLabel)
         const settingsOwner = platform === 'darwin' ? state.menu.find(item => item.role === 'appMenu') : edit
         const literalLinuxComma = platform === 'linux' && chinese
         const settings = settingsOwner.submenu.find(item => item.label === (literalLinuxComma ? '设置…  Ctrl+,' : (chinese ? '设置…' : 'Settings…')))

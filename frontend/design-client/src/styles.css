@@ -1875,6 +1875,9 @@ footer button {
   font-size: 9px;
   color: #999;
 }
+/* Keep CJK words in the zoom/pan note whole; the narrow view menu wraps at
+   its spaces and punctuation instead of splitting 缩放 (#3432). */
+.view-menu-body > small { word-break: keep-all; overflow-wrap: anywhere; }
 .view-menu-body > button {
   width: 100%;
   text-align: left !important;
@@ -2489,6 +2492,10 @@ footer button {
 .layout-field-label { color: var(--workspace-muted); font-size: 11px; }
 .layout-options { margin-top: 6px; color: var(--workspace-muted); font-size: 11px; }
 .layout-options > summary { padding: 3px 0; cursor: pointer; }
+/* Suggestion explanations keep CJK words whole and wrap at their punctuation
+   or spaces instead of splitting 不明确/需要/关系/几何 in the narrow
+   inspector (#3386). */
+.layout-suggestions :is(p, strong) { word-break: keep-all; overflow-wrap: anywhere; }
 .layout-flow { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--workspace-hover); border-radius: 6px; margin: 8px 0; }
 .layout-field-label + .layout-flow { margin-top: 4px; }
 .layout-flow button { flex: 1; height: 28px; padding: 4px; color: var(--workspace-muted); transition: background-color 120ms ease, color 120ms ease; }
@@ -4256,7 +4263,11 @@ html[data-reduced-motion=true] .animation-modal * {
 .shortcut-reference dl > div { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px 4px; }
 .shortcut-reference dt { flex: 0 0 auto; max-width: 100%; word-break: keep-all; overflow-wrap: anywhere; }
 .shortcut-reference dd { display: flex; flex-wrap: wrap; justify-content: end; gap: 2px; margin: 0; margin-inline-start: auto; min-width: 0; }
-.shortcut-reference kbd { padding: 2px 4px; border-radius: 3px; white-space: nowrap; background: var(--workspace-field); font-size: 11px; }
+/* Keycaps inherit the UI font like every other shortcut list. The UA
+   monospace fallback made Ungroup's three chords fill the row so their first
+   keycap sat against the label; the proportional metrics leave visible space
+   while the key group stays right-aligned on one row (#3383 #3260). */
+.shortcut-reference kbd { padding: 2px 4px; border-radius: 3px; white-space: nowrap; background: var(--workspace-field); font-family: inherit; font-size: 11px; }
 .shortcut-reference kbd[data-used="true"] { background: var(--workspace-selected); color: var(--workspace-selected-ink, var(--workspace-accent)); }
 
 .property-control-caption { font-size: 10px; line-height: 1.2; }

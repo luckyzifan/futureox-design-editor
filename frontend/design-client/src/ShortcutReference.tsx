@@ -12,8 +12,8 @@ import { useFigmaDrawMode } from './figma-toolbelt'
 const allTabs = ['tools', 'edit', 'view', 'layout'] as const
 type Tab = typeof allTabs[number]
 const copy = {
-  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', used: '已使用', unsupported: '暂不支持', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
-  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', used: 'Used', unsupported: 'not supported', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
+  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
+  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
 } as const
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
@@ -250,8 +250,8 @@ function ShortcutDock() {
         <select aria-label={text.profile} value={profileMode}
           onChange={event => shortcutPreference.setMode(event.currentTarget.value as ShortcutProfileMode)}>
           <option value="follow-layout">{`${text.follow} (${layoutName})`}</option>
-          <option value="figma-like">Figma-like</option>
-          <option value="sketch-like">Sketch-like</option>
+          <option value="figma-like">{text.figmaProfile}</option>
+          <option value="sketch-like">{text.sketchProfile}</option>
         </select>
       </label>
       <button type="button" aria-label={text.close} onClick={() => closeShortcutReference()}>
