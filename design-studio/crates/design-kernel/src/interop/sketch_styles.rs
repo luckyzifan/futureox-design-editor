@@ -1245,6 +1245,121 @@ pub(super) fn restored_effect_model(owner: &Value, style: &Value) -> Option<Vec<
         .then_some(effects)
 }
 
+pub(super) fn native_stroke_projection(style: &Value) -> Value {
+    json!({
+        "borders": style.get("borders"),
+        "borderOptions": style.get("borderOptions"),
+        "miterLimit": style.get("miterLimit"),
+        "startMarkerType": style.get("startMarkerType"),
+        "endMarkerType": style.get("endMarkerType"),
+    })
+}
+
+pub(super) fn stroke_needs_model_receipt(strokes: &[Stroke]) -> bool {
+    let Some(first) = strokes.first() else {
+        return false;
+    };
+    strokes.iter().any(|s| {
+        s.dash_offset != 0.
+            || s.cap != first.cap
+            || s.join != first.join
+            || s.dash != first.dash
+            || s.start_marker != first.start_marker
+            || s.end_marker != first.end_marker
+            || s.center_dashes != first.center_dashes
+            || (s.miter_limit - first.miter_limit).abs() > 1e-9
+    })
+}
+
+pub(super) fn stroke_model_receipt(style: &Value, strokes: &[Stroke]) -> Value {
+    let entries: Vec<Value> = strokes
+        .iter()
+        .map(|s| {
+            json!({
+                "cap": s.cap,
+                "join": s.join,
+                "miterLimit": s.miter_limit,
+                "dash": s.dash,
+                "dashOffset": s.dash_offset,
+                "centerDashes": s.center_dashes,
+                "startMarker": s.start_marker,
+                "endMarker": s.end_marker,
+            })
+        })
+        .collect();
+    json!({
+        "native": native_stroke_projection(style),
+        "strokes": entries,
+    })
+}
+
+pub(super) fn restore_stroke_model(owner: &Value, style: &Value, strokes: &mut [Stroke]) -> bool {
+    let Some(receipt) = owner.pointer("/userInfo/com.futureox.design-kernel/strokeModel") else {
+        return false;
+    };
+    if receipt.get("native") != Some(&native_stroke_projection(style)) {
+        return false;
+    }
+    let Some(entries) = receipt.get("strokes").and_then(Value::as_array) else {
+        return false;
+    };
+    if entries.len() != strokes.len() {
+        return false;
+    }
+    let mut candidate = strokes.to_vec();
+    for (stroke, entry) in candidate.iter_mut().zip(entries) {
+        let Some(cap) = entry.get("cap").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(join) = entry.get("join").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(miter_limit) = entry
+            .get("miterLimit")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (1. ..=crate::stroke::MITER_LIMIT_MAX).contains(v))
+        else {
+            return false;
+        };
+        let Some(dash) = entry.get("dash").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(dash_offset) = entry
+            .get("dashOffset")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && v.abs() <= 1e7)
+        else {
+            return false;
+        };
+        let Some(center_dashes) = sketch_bool(entry.get("centerDashes")) else {
+            return false;
+        };
+        let Ok(start_marker) =
+            serde_json::from_value::<crate::stroke::Marker>(entry["startMarker"].clone())
+        else {
+            return false;
+        };
+        let Ok(end_marker) =
+            serde_json::from_value::<crate::stroke::Marker>(entry["endMarker"].clone())
+        else {
+            return false;
+        };
+        stroke.cap = cap.to_owned();
+        stroke.join = join.to_owned();
+        stroke.miter_limit = miter_limit;
+        stroke.dash = dash.to_owned();
+        stroke.dash_offset = dash_offset;
+        stroke.center_dashes = center_dashes;
+        stroke.start_marker = start_marker;
+        stroke.end_marker = end_marker;
+        if crate::stroke::validate(stroke).is_err() {
+            return false;
+        }
+    }
+    strokes.clone_from_slice(&candidate);
+    true
+}
+
 pub(super) fn is_sketch_blur(effect: &Effect) -> bool {
     matches!(
         effect.kind.as_str(),

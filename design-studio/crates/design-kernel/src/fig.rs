@@ -331,7 +331,7 @@ impl FigImporter {
                         }
                     }
                 }
-                for key in ["fillPaints", "strokePaints", "backgroundPaints"] {
+                for key in ["fillPaints", "strokePaints", "backgroundPaints", "strokePaint"] {
                     for paint in value
                         .get(key)
                         .and_then(Value::as_array)
@@ -863,6 +863,136 @@ impl FigImporter {
         }
     }
 
+    fn has_positive_aspect_ratio(value: Option<&Value>) -> bool {
+        let Some(vec) = value.and_then(|v| v.get("value").or(Some(v))) else {
+            return false;
+        };
+        matches!(
+            (
+                vec.get("x").and_then(Value::as_f64),
+                vec.get("y").and_then(Value::as_f64),
+            ),
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x > 0. && y > 0.
+        )
+    }
+
+    fn parse_dash_pattern(value: Option<&Value>) -> String {
+        value
+            .and_then(Value::as_array)
+            .map(|xs| {
+                let vals: Vec<f64> = xs
+                    .iter()
+                    .filter_map(|v| v.as_f64())
+                    .map(|v| {
+                        if v > 0. && v < 1e-6 {
+                            if v >= 5e-7 { 1e-6 } else { 0. }
+                        } else {
+                            v
+                        }
+                    })
+                    .collect();
+                if vals.iter().all(|&v| v == 0.) {
+                    String::new()
+                } else {
+                    vals.into_iter()
+                        .map(|v| format!("{v}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    fn parse_dash_offset(value: Option<&Value>, untranslated: &mut Vec<String>) -> f64 {
+        let Some(raw) = value else {
+            return 0.;
+        };
+        match raw.as_f64() {
+            Some(offset) if offset.is_finite() && offset.abs() <= 1e7 => offset,
+            _ => {
+                untranslated.push(format!("dashOffset={raw}"));
+                0.
+            }
+        }
+    }
+
+    fn parse_cut_corner_style(name: &str) -> Option<Option<crate::scene::CornerStyle>> {
+        match name {
+            "ROUNDED" => Some(None),
+            "ANGLED" => Some(Some(crate::scene::CornerStyle::Angled)),
+            "INSIDE_SQUARE" => Some(Some(crate::scene::CornerStyle::InsideSquare)),
+            "INSIDE_ARC" => Some(Some(crate::scene::CornerStyle::InsideArc)),
+            _ => None,
+        }
+    }
+
+    fn restore_cut_corners(node: &mut Node, cut: &Value) {
+        if str_of(cut, "sourceKind") != Some("RECTANGLE") {
+            return;
+        }
+        let Some(raw_radii) = cut
+            .get("radii")
+            .and_then(Value::as_array)
+            .filter(|r| r.len() == 4)
+        else {
+            return;
+        };
+        let mut radii = [0.; 4];
+        for (slot, item) in radii.iter_mut().zip(raw_radii) {
+            let Some(v) = item
+                .as_f64()
+                .filter(|v| v.is_finite() && (0. ..=1e7).contains(v))
+            else {
+                return;
+            };
+            *slot = v;
+        }
+        let smoothing = match cut.get("smoothing") {
+            None => 0.,
+            Some(val) => {
+                let Some(s) = val
+                    .as_f64()
+                    .filter(|s| s.is_finite() && (0. ..=1.).contains(s))
+                else {
+                    return;
+                };
+                s
+            }
+        };
+        let mut uniform_style = None;
+        let mut per_corner_styles = None;
+        if let Some(items) = cut
+            .get("cornerStyles")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 4)
+        {
+            let mut styles = [None; 4];
+            for (slot, item) in styles.iter_mut().zip(items) {
+                let Some(parsed) = item.as_str().and_then(Self::parse_cut_corner_style) else {
+                    return;
+                };
+                *slot = parsed;
+            }
+            if styles.iter().any(Option::is_some) {
+                per_corner_styles = Some(Box::new(styles));
+            }
+        } else if let Some(name) = str_of(cut, "uniformStyle") {
+            let Some(parsed) = Self::parse_cut_corner_style(name) else {
+                return;
+            };
+            uniform_style = parsed;
+        } else {
+            return;
+        }
+        node.kind = "rectangle".into();
+        node.radii = radii;
+        node.smoothing = smoothing;
+        node.corner_style = uniform_style;
+        node.corner_styles = per_corner_styles;
+        node.network = None;
+        node.vector_geometry = None;
+    }
+
     fn node(&self, change: &Value, untranslated: &mut Vec<String>) -> Result<Node, Error> {
         let fig_type = str_of(change, "type").unwrap_or("GROUP");
         // Native resize-to-fit FRAME records without a stack are groups,
@@ -884,6 +1014,10 @@ impl FigImporter {
         node.name = str_of(change, "name").unwrap_or_default().into();
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
+        node.constrain_proportions = match bool_of(change, "proportionsConstrained") {
+            Some(value) => value,
+            None => Self::has_positive_aspect_ratio(change.get("targetAspectRatio")),
+        };
         node.opacity = change.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
         node.blend = change
             .get("blendMode")
@@ -1087,7 +1221,147 @@ impl FigImporter {
                 );
             }
         }
-        if let Some(paints) = change.get("strokePaints").and_then(Value::as_array) {
+        let stroke_data_entries = change
+            .get("strokeData")
+            .and_then(|sd| sd.get("strokes"))
+            .and_then(Value::as_array)
+            .filter(|entries| !entries.is_empty());
+        if let Some(entries) = stroke_data_entries {
+            let clamp_border = |v: f64| {
+                if v.is_finite() {
+                    v.clamp(0., 10000.)
+                } else {
+                    0.
+                }
+            };
+            let fallback_weight = change
+                .get("strokeWeight")
+                .and_then(Value::as_f64)
+                .map(clamp_border)
+                .unwrap_or(1.);
+            if bool_of(change, "borderStrokeWeightsIndependent").unwrap_or(false) {
+                let borders = [
+                    change
+                        .get("borderTopWeight")
+                        .and_then(Value::as_f64)
+                        .map(clamp_border)
+                        .unwrap_or(fallback_weight),
+                    change
+                        .get("borderRightWeight")
+                        .and_then(Value::as_f64)
+                        .map(clamp_border)
+                        .unwrap_or(fallback_weight),
+                    change
+                        .get("borderBottomWeight")
+                        .and_then(Value::as_f64)
+                        .map(clamp_border)
+                        .unwrap_or(fallback_weight),
+                    change
+                        .get("borderLeftWeight")
+                        .and_then(Value::as_f64)
+                        .map(clamp_border)
+                        .unwrap_or(fallback_weight),
+                ];
+                if !borders.iter().all(|v| (v - borders[0]).abs() < 1e-9) {
+                    if crate::individual_stroke::supports_node(&node) {
+                        node.stroke_weights = Some(Box::new(borders));
+                    } else {
+                        untranslated.push("borderStrokeWeightsIndependent(non-uniform)".into());
+                    }
+                }
+            }
+            let mut stroke_slot_map: Vec<Option<usize>> = Vec::new();
+            let mut has_pattern = false;
+            for entry in entries {
+                if bool_of(entry, "isDeleted") == Some(true) {
+                    continue;
+                }
+                let weight = entry
+                    .get("strokeWeight")
+                    .and_then(Value::as_f64)
+                    .map(clamp_border)
+                    .unwrap_or(fallback_weight);
+                let cap = Self::stroke_cap(
+                    str_of(entry, "strokeCap").or_else(|| str_of(change, "strokeCap")),
+                );
+                if let Some(marker) = &cap.2 {
+                    untranslated.push(format!("strokeCap={marker}"));
+                }
+                let join = match str_of(entry, "strokeJoin")
+                    .or_else(|| str_of(change, "strokeJoin"))
+                    .unwrap_or("MITER")
+                {
+                    "ROUND" => "round",
+                    "BEVEL" => "bevel",
+                    _ => "miter",
+                };
+                let miter_limit = match authored_miter_limit(
+                    entry.get("miterLimit").or_else(|| change.get("miterLimit")),
+                ) {
+                    Ok(limit) => limit,
+                    Err(note) => {
+                        untranslated.push(note);
+                        4.
+                    }
+                };
+                let dash = Self::parse_dash_pattern(
+                    entry.get("dashPattern").or_else(|| change.get("dashPattern")),
+                );
+                let dash_offset = Self::parse_dash_offset(
+                    entry.get("dashOffset").or_else(|| change.get("dashOffset")),
+                    untranslated,
+                );
+                let stroke_align = match str_of(entry, "strokeAlign")
+                    .or_else(|| str_of(change, "strokeAlign"))
+                {
+                    Some("INSIDE") => "inside",
+                    Some("OUTSIDE") => "outside",
+                    Some("OFFSET") => {
+                        untranslated.push("strokeAlign=OFFSET->center".into());
+                        "center"
+                    }
+                    _ => "center",
+                };
+                let entry_paints = entry
+                    .get("strokePaint")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                for p in entry_paints {
+                    if str_of(p, "type") == Some("PATTERN") {
+                        has_pattern = true;
+                    }
+                    if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
+                        stroke_slot_map.push(Some(node.strokes.len()));
+                        node.strokes.push(Stroke {
+                            side_weights: None,
+                            start_marker: Default::default(),
+                            end_marker: cap.1,
+                            id: String::new(),
+                            paint,
+                            width: weight,
+                            align: stroke_align.into(),
+                            cap: cap.0.into(),
+                            join: join.into(),
+                            miter_limit,
+                            dash: dash.clone(),
+                            dash_offset,
+                            center_dashes: false,
+                            visible: true,
+                            width_profile: Vec::new(),
+                        });
+                    } else {
+                        stroke_slot_map.push(None);
+                    }
+                }
+            }
+            if stroke_slot_map.iter().any(Option::is_none) || has_pattern {
+                node.bindings.insert(
+                    "figStrokeSlotMap".into(),
+                    serde_json::to_string(&stroke_slot_map).unwrap_or_default(),
+                );
+            }
+        } else if let Some(paints) = change.get("strokePaints").and_then(Value::as_array) {
             let clamp_border = |v: f64| {
                 if v.is_finite() {
                     v.clamp(0., 10000.)
@@ -1147,31 +1421,8 @@ impl FigImporter {
                     4.
                 }
             };
-            let dash = change
-                .get("dashPattern")
-                .and_then(Value::as_array)
-                .map(|xs| {
-                    let vals: Vec<f64> = xs
-                        .iter()
-                        .filter_map(|v| v.as_f64())
-                        .map(|v| {
-                            if v > 0. && v < 1e-6 {
-                                if v >= 5e-7 { 1e-6 } else { 0. }
-                            } else {
-                                v
-                            }
-                        })
-                        .collect();
-                    if vals.iter().all(|&v| v == 0.) {
-                        String::new()
-                    } else {
-                        vals.into_iter()
-                            .map(|v| format!("{v}"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    }
-                })
-                .unwrap_or_default();
+            let dash = Self::parse_dash_pattern(change.get("dashPattern"));
+            let dash_offset = Self::parse_dash_offset(change.get("dashOffset"), untranslated);
             let stroke_align = match str_of(change, "strokeAlign") {
                 Some("INSIDE") => "inside",
                 Some("OUTSIDE") => "outside",
@@ -1197,7 +1448,7 @@ impl FigImporter {
                         join: join.into(),
                         miter_limit,
                         dash: dash.clone(),
-                        dash_offset: 0.,
+                        dash_offset,
                         center_dashes: false,
                         visible: true,
                         width_profile: Vec::new(),
@@ -1899,6 +2150,11 @@ impl FigImporter {
             node.network = None;
         }
         node.bindings.remove("figCornerRoundFallback");
+        if fig_type == "VECTOR"
+            && let Some(cut) = change.get("futureoxCutCorners").filter(|v| v.is_object())
+        {
+            Self::restore_cut_corners(&mut node, cut);
+        }
         if fig_type == "BRUSH" {
             let btype = str_of(change, "brushType").unwrap_or("unknown");
             if !matches!(btype, "STRETCH" | "SCATTER") {

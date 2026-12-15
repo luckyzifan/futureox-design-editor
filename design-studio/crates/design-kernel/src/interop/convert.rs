@@ -1401,6 +1401,7 @@ impl<'a> Importer<'a> {
             node.sketch_fade = crate::sketch_fade::Fade::read(&fade);
             node.bindings.insert(SKETCH_FADE.into(), fade.to_string());
         }
+        let mut stroke_model_restored = false;
         if !style.is_null() {
             if ["fills", "borders"].iter().any(|key| {
                 style
@@ -1479,6 +1480,7 @@ impl<'a> Importer<'a> {
                 );
             }
             node.strokes = borders.into_iter().map(|(_, stroke)| stroke).collect();
+            stroke_model_restored = restore_stroke_model(layer, style, &mut node.strokes);
             let inactive_group_blur = legacy_sketch_group_blur(layer, style);
             node.effects = self.effects(
                 style,
@@ -1846,6 +1848,13 @@ impl<'a> Importer<'a> {
                     Some("stack-line-gap-omitted") => !flex_group_layout
                         .and_then(|layout| layout.get("crossAxisGutterGap"))
                         .is_some_and(Value::is_number),
+                    Some(
+                        "border-dash-offset-omitted"
+                        | "border-options-mixed-per-stroke"
+                        | "border-miter-limit-mixed-per-stroke"
+                        | "border-markers-mixed-per-stroke"
+                        | "border-center-dashes-mixed-per-stroke",
+                    ) => !stroke_model_restored,
                     _ => true,
                 })
                 .collect();

@@ -4425,6 +4425,18 @@ pub(super) fn export_prepared_layer(
         adaptable_apply_layer(&mut layer, n);
         swatches::link_layer(doc, n, &mut layer);
         apply_sketch_layer_flags(&mut layer, n);
+        if stroke_needs_model_receipt(&n.strokes)
+            && let Some(style_val) = layer.get("style").cloned()
+            && let Some(info) = layer
+                .get_mut("userInfo")
+                .and_then(|info| info.get_mut("com.futureox.design-kernel"))
+                .and_then(Value::as_object_mut)
+        {
+            info.insert(
+                "strokeModel".into(),
+                stroke_model_receipt(&style_val, &n.strokes),
+            );
+        }
         // After swatches and adaptable colors, style.fills[0] is final.
         // Figma Desktop reads the artboard background fields, not this fill.
         if class == "artboard"
@@ -5865,6 +5877,28 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
                     "native": native_effect_projection(&object["value"]), "effects": shared.effects
                 }}});
+            }
+            if shared.kind == "paint" && stroke_needs_model_receipt(&shared.strokes) {
+                let receipt = stroke_model_receipt(&object["value"], &shared.strokes);
+                let user = object
+                    .as_object_mut()
+                    .expect("shared style object")
+                    .entry("userInfo")
+                    .or_insert_with(|| json!({}));
+                if !user.is_object() {
+                    *user = json!({});
+                }
+                let ns = user
+                    .as_object_mut()
+                    .expect("userInfo object")
+                    .entry("com.futureox.design-kernel")
+                    .or_insert_with(|| json!({}));
+                if !ns.is_object() {
+                    *ns = json!({});
+                }
+                ns.as_object_mut()
+                    .expect("kernel userInfo object")
+                    .insert("strokeModel".into(), receipt);
             }
             if shared.kind == "text" {
                 layer_text_styles.push(object);

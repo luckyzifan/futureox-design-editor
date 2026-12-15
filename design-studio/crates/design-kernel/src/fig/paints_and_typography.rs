@@ -717,6 +717,16 @@ pub(super) fn apply_fig_text_flow(
         Some("ENDING") => style.truncation = "ending".into(),
         Some(other) => untranslated.push(format!("textTruncation={other}")),
     }
+    match str_of(change, "leadingTrim") {
+        None | Some("NONE") => {}
+        Some("CAP_HEIGHT") => style.leading_trim = "cap-height".into(),
+        Some(other) => untranslated.push(format!("leadingTrim={other}")),
+    }
+    match str_of(change, "textWritingMode") {
+        None | Some("HORIZONTAL") => {}
+        Some("VERTICAL") => style.writing_mode = "vertical".into(),
+        Some(other) => untranslated.push(format!("textWritingMode={other}")),
+    }
 }
 
 pub(super) fn text_case_of(v: Option<&str>) -> Option<crate::font::TextCase> {

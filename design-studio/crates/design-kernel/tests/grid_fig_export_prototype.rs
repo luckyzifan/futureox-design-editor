@@ -892,16 +892,29 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         "id":"s1","width":1,"paint":{"id":"p1","kind":"solid","color":"#000000"}
     }))
     .unwrap();
+    // Mixed per-stroke widths now round-trip cleanly via FIG StrokeData (#3149).
     node.strokes = vec![
         stroke.clone(),
         Stroke {
             id: "s2".into(),
             width: 3.,
-            ..stroke
+            ..stroke.clone()
         },
     ];
     doc.pages[0].children.push(node.id.clone());
     doc.nodes.insert(node.id.clone(), node);
+    let roundtripped = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    let imported_node = roundtripped.nodes.values().find(|n| n.kind == "frame").unwrap();
+    assert_eq!(imported_node.strokes.len(), 2);
+    assert_eq!(imported_node.strokes[0].width, 1.);
+    assert_eq!(imported_node.strokes[1].width, 3.);
+    // Sketch-only centerDashes stays fail-closed on FIG export.
+    doc.nodes.get_mut("node").unwrap().strokes = vec![Stroke {
+        id: "s-center".into(),
+        dash: "6 4".into(),
+        center_dashes: true,
+        ..stroke
+    }];
     assert!(
         fig::export_fig(&doc)
             .unwrap_err()

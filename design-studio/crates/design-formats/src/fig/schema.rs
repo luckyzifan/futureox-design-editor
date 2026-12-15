@@ -33,6 +33,8 @@ pub const OPEN_TYPE_FEATURES: [&str; 229] = [
 #[derive(Clone, Copy, Default)]
 struct ExportSchemaFeatures {
     extended_text: bool,
+    text_typography: bool,
+    text_direction: bool,
     open_type: bool,
     export_bounds: bool,
     internal_pages: bool,
@@ -43,11 +45,17 @@ struct ExportSchemaFeatures {
     slots: bool,
     borders_take_space: bool,
     annotations: bool,
+    gradient_interpolation: bool,
+    stroke_data: bool,
+    dash_offset: bool,
+    cut_corners: bool,
 }
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     let ExportSchemaFeatures {
         extended_text,
+        text_typography,
+        text_direction,
         open_type,
         export_bounds,
         internal_pages,
@@ -58,6 +66,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         slots,
         borders_take_space,
         annotations,
+        gradient_interpolation,
+        stroke_data,
+        dash_offset,
+        cut_corners,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1650,6 +1662,137 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         fields.push(("annotations", "Annotation", true));
         fields.push(("annotationCategories", "AnnotationCategory", true));
     }
+    if text_typography {
+        raw.push((
+            "LeadingTrim",
+            0,
+            vec![("NONE", "", false), ("CAP_HEIGHT", "", false)],
+        ));
+        raw.push((
+            "TextWritingMode",
+            0,
+            vec![("HORIZONTAL", "", false), ("VERTICAL", "", false)],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.extend([
+            ("leadingTrim", "LeadingTrim", false),
+            ("hangingPunctuation", "bool", false),
+            ("hangingList", "bool", false),
+            ("textWritingMode", "TextWritingMode", false),
+        ]);
+    }
+    if text_direction {
+        raw.push((
+            "Directionality",
+            0,
+            vec![("LTR", "", false), ("RTL", "", false)],
+        ));
+        raw.push((
+            "DirectionalityIntent",
+            0,
+            vec![("IMPLICIT", "", false), ("EXPLICIT", "", false)],
+        ));
+        raw.push((
+            "SourceDirectionality",
+            0,
+            vec![("AUTO", "", false), ("LTR", "", false), ("RTL", "", false)],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "TextLineData")
+            .expect("TextLineData schema");
+        fields.extend([
+            ("sourceDirectionality", "SourceDirectionality", false),
+            ("directionality", "Directionality", false),
+            ("directionalityIntent", "DirectionalityIntent", false),
+        ]);
+    }
+    if gradient_interpolation {
+        raw.push((
+            "InterpolationColorSpace",
+            0,
+            vec![
+                ("DEFAULT", "", false),
+                ("OKLAB", "", false),
+                ("OKLCH", "", false),
+                ("HSL", "", false),
+                ("SRGB_LINEAR", "", false),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "Paint")
+            .expect("Paint schema");
+        fields.push(("interpolationColorSpace", "InterpolationColorSpace", false));
+    }
+    if stroke_data {
+        raw.push((
+            "Stroke",
+            2,
+            vec![
+                ("strokeId", "int", false),
+                ("strokeWeight", "float", false),
+                ("strokeWeightVar", "VariableData", false),
+                ("strokePaint", "Paint", true),
+                ("styleIdForStrokeFill", "StyleId", false),
+                ("strokeAlign", "StrokeAlign", false),
+                ("strokeCap", "StrokeCap", false),
+                ("strokeJoin", "StrokeJoin", false),
+                ("miterLimit", "float", false),
+                ("dashPattern", "float", true),
+                ("isDeleted", "bool", false),
+                ("dashOffset", "float", false),
+            ],
+        ));
+        raw.push((
+            "StrokeData",
+            2,
+            vec![("strokes", "Stroke", true), ("version", "uint", false)],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("strokeData", "StrokeData", false));
+    }
+    if dash_offset {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("dashOffset", "float", false));
+    }
+    if cut_corners {
+        raw.push((
+            "FutureoxCornerStyle",
+            0,
+            vec![
+                ("ROUNDED", "", false),
+                ("ANGLED", "", false),
+                ("INSIDE_SQUARE", "", false),
+                ("INSIDE_ARC", "", false),
+            ],
+        ));
+        raw.push((
+            "FutureoxCutCorners",
+            2,
+            vec![
+                ("sourceKind", "string", false),
+                ("radii", "float", true),
+                ("smoothing", "float", false),
+                ("uniformStyle", "FutureoxCornerStyle", false),
+                ("cornerStyles", "FutureoxCornerStyle", true),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("futureoxCutCorners", "FutureoxCutCorners", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -1719,10 +1862,13 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "description") => 318,
                         ("NodeChange", "key") => 319,
                         ("NodeChange", "sortPosition") => 320,
+                        ("NodeChange", "leadingTrim") => 322,
                         ("NodeChange", "styleIdForFill") => 332,
                         ("NodeChange", "styleIdForStrokeFill") => 333,
                         ("NodeChange", "styleIdForText") => 334,
                         ("NodeChange", "styleIdForEffect") => 335,
+                        ("NodeChange", "hangingPunctuation") => 337,
+                        ("NodeChange", "hangingList") => 339,
                         ("NodeChange", "variableScopes") => 353,
                         ("NodeChange", "codeSyntax") => 358,
                         ("NodeChange", "isCollectionExtendable") => 385,
@@ -1730,12 +1876,24 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "variableWidthPoints") => 447,
                         ("NodeChange", "dynamicStrokeSettings") => 448,
                         ("NodeChange", "strokeSeed") => 482,
+                        ("NodeChange", "strokeData") => 571,
                         ("NodeChange", "textWrapStyle") => 594,
                         ("NodeChange", "scene3d") => 600,
                         ("NodeChange", "transform3d") => 601,
                         ("NodeChange", "transformOrigin") => 602,
                         ("NodeChange", "annotations") => 610,
                         ("NodeChange", "annotationCategories") => 611,
+                        ("NodeChange", "futureoxCutCorners") => 701,
+                        ("NodeChange", "dashOffset") => 702,
+                        ("NodeChange", "textWritingMode") => 703,
+                        ("TextLineData", "sourceDirectionality") => 9,
+                        ("TextLineData", "directionality") => 12,
+                        ("TextLineData", "directionalityIntent") => 13,
+                        ("Stroke", "strokeJoin") => 9,
+                        ("Stroke", "miterLimit") => 10,
+                        ("Stroke", "dashPattern") => 11,
+                        ("Stroke", "isDeleted") => 14,
+                        ("Stroke", "dashOffset") => 20,
                         ("ComponentPropType", "SLOT") => 7,
                         ("ComponentPropDef", "type") => 6,
                         ("ComponentPropRef", "defID") => 2,
@@ -1750,6 +1908,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("Paint", "verticalAlignment") => 29,
                         ("Paint", "horizontalAlignment") => 30,
                         ("Paint", "patternSpacing") => 37,
+                        ("Paint", "interpolationColorSpace") => 41,
                         ("Message", "blobs") => 6,
                         ("VariableResolvedDataType", "COLOR") => 4,
                         ("VariableField", "LETTER_SPACING") => 34,
@@ -1804,19 +1963,42 @@ fn encode_export_message(
     Ok(writer.0)
 }
 
+fn visit_node_changes<'a>(nodes: &'a [Value], f: &mut impl FnMut(&'a Value)) {
+    for n in nodes {
+        f(n);
+        if let Some(rows) = n
+            .get("textData")
+            .and_then(|td| td.get("styleOverrideTable"))
+            .and_then(Value::as_array)
+        {
+            visit_node_changes(rows, f);
+        }
+        if let Some(overrides) = n
+            .get("symbolData")
+            .and_then(|sd| sd.get("symbolOverrides"))
+            .and_then(Value::as_array)
+        {
+            visit_node_changes(overrides, f);
+        }
+        if let Some(table) = n
+            .get("vectorData")
+            .and_then(|vd| vd.get("styleOverrideTable"))
+            .and_then(Value::as_array)
+        {
+            visit_node_changes(table, f);
+        }
+    }
+}
+
 pub fn encode_snapshot(
     node_changes: Vec<Value>,
     blobs: &[Vec<u8>],
     has_internal_page: bool,
 ) -> Result<Vec<u8>, Error> {
-    let extended_text = node_changes.iter().any(|n| {
-        n.get("fontVariations").is_some()
-            || n.get("listSpacing").is_some()
-            || n.get("textWrapStyle").is_some()
-            || n["textData"]["styleOverrideTable"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some()))
-    });
+    let mut features = ExportSchemaFeatures {
+        internal_pages: has_internal_page,
+        ..ExportSchemaFeatures::default()
+    };
     let has_open_type_fields = |entry: &Value| {
         entry.get("toggledOnOTFeatures").is_some()
             || entry.get("toggledOffOTFeatures").is_some()
@@ -1826,35 +2008,67 @@ pub fn encode_snapshot(
             || entry.get("fontVariantCaps").is_some()
             || entry.get("fontVariantPosition").is_some()
     };
-    let open_type = node_changes.iter().any(|n| {
-        has_open_type_fields(n)
-            || n["textData"]["styleOverrideTable"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(has_open_type_fields))
-    });
-    let spatial_3d = node_changes.iter().any(|n| {
-        n.get("scene3d").is_some()
+    let paint_has_interpolation =
+        |paint: &Value| paint.get("interpolationColorSpace").is_some();
+    visit_node_changes(&node_changes, &mut |n| {
+        if n.get("fontVariations").is_some()
+            || n.get("listSpacing").is_some()
+            || n.get("textWrapStyle").is_some()
+        {
+            features.extended_text = true;
+        }
+        if n.get("leadingTrim").is_some()
+            || n.get("hangingPunctuation").is_some()
+            || n.get("hangingList").is_some()
+            || n.get("textWritingMode").is_some()
+        {
+            features.text_typography = true;
+        }
+        if n.get("textData")
+            .and_then(|td| td.get("lines"))
+            .and_then(Value::as_array)
+            .is_some_and(|lines| {
+                lines.iter().any(|line| {
+                    line.get("sourceDirectionality").is_some()
+                        || line.get("directionality").is_some()
+                        || line.get("directionalityIntent").is_some()
+                })
+            })
+        {
+            features.text_direction = true;
+        }
+        if has_open_type_fields(n) {
+            features.open_type = true;
+        }
+        if n.get("scene3d").is_some()
             || n.get("transform3d").is_some()
             || n.get("transformOrigin").is_some()
-    });
-    let export_bounds = node_changes.iter().any(|n| {
-        n["exportSettings"].as_array().is_some_and(|settings| {
-            settings.iter().any(|setting| setting.get("useAbsoluteBounds").is_some())
-        })
-    });
-    let progressive_blur = node_changes.iter().any(|n| {
-        n.get("effects")
+        {
+            features.spatial_3d = true;
+        }
+        if n.get("exportSettings")
+            .and_then(Value::as_array)
+            .is_some_and(|settings| {
+                settings
+                    .iter()
+                    .any(|setting| setting.get("useAbsoluteBounds").is_some())
+            })
+        {
+            features.export_bounds = true;
+        }
+        if n.get("effects")
             .and_then(Value::as_array)
             .is_some_and(|effects| effects.iter().any(|e| e.get("blurOpType").is_some()))
-    });
-    let dynamic_stroke = node_changes
-        .iter()
-        .any(|n| n.get("dynamicStrokeSettings").is_some() || n.get("strokeSeed").is_some());
-    let variable_width = node_changes
-        .iter()
-        .any(|n| n.get("variableWidthPoints").is_some());
-    let slots = node_changes.iter().any(|n| {
-        n.get("componentPropDefs")
+        {
+            features.progressive_blur = true;
+        }
+        if n.get("dynamicStrokeSettings").is_some() || n.get("strokeSeed").is_some() {
+            features.dynamic_stroke = true;
+        }
+        if n.get("variableWidthPoints").is_some() {
+            features.variable_width = true;
+        }
+        if n.get("componentPropDefs")
             .and_then(Value::as_array)
             .is_some_and(|defs| {
                 defs.iter()
@@ -1868,24 +2082,45 @@ pub fn encode_snapshot(
                             == Some("SLOT_CONTENT_ID")
                     })
                 })
+        {
+            features.slots = true;
+        }
+        if n.get("bordersTakeSpace").is_some() {
+            features.borders_take_space = true;
+        }
+        if n.get("annotations").is_some() || n.get("annotationCategories").is_some() {
+            features.annotations = true;
+        }
+        if n.get("fillPaints")
+            .and_then(Value::as_array)
+            .is_some_and(|paints| paints.iter().any(paint_has_interpolation))
+            || n.get("strokePaints")
+                .and_then(Value::as_array)
+                .is_some_and(|paints| paints.iter().any(paint_has_interpolation))
+            || n.get("strokeData")
+                .and_then(|sd| sd.get("strokes"))
+                .and_then(Value::as_array)
+                .is_some_and(|strokes| {
+                    strokes.iter().any(|st| {
+                        st.get("strokePaint")
+                            .and_then(Value::as_array)
+                            .is_some_and(|paints| paints.iter().any(paint_has_interpolation))
+                    })
+                })
+        {
+            features.gradient_interpolation = true;
+        }
+        if n.get("strokeData").is_some() {
+            features.stroke_data = true;
+        }
+        if n.get("dashOffset").is_some() {
+            features.dash_offset = true;
+        }
+        if n.get("futureoxCutCorners").is_some() {
+            features.cut_corners = true;
+        }
     });
-    let borders_take_space = node_changes.iter().any(|n| n.get("bordersTakeSpace").is_some());
-    let annotations = node_changes
-        .iter()
-        .any(|n| n.get("annotations").is_some() || n.get("annotationCategories").is_some());
-    let types = build_export_schema(ExportSchemaFeatures {
-        extended_text,
-        open_type,
-        export_bounds,
-        internal_pages: has_internal_page,
-        spatial_3d,
-        progressive_blur,
-        dynamic_stroke,
-        variable_width,
-        slots,
-        borders_take_space,
-        annotations,
-    });
+    let types = build_export_schema(features);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, blobs)?;
@@ -1909,6 +2144,8 @@ mod schema_ordinals {
     fn ordinal(type_name: &str, field: &str) -> u64 {
         let types = build_export_schema(ExportSchemaFeatures {
             extended_text: true,
+            text_typography: true,
+            text_direction: true,
             open_type: true,
             export_bounds: true,
             internal_pages: true,
@@ -1919,6 +2156,10 @@ mod schema_ordinals {
             slots: true,
             borders_take_space: true,
             annotations: true,
+            gradient_interpolation: true,
+            stroke_data: true,
+            dash_offset: true,
+            cut_corners: true,
         });
         types
             .iter()
@@ -1994,9 +2235,25 @@ mod schema_ordinals {
         assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
         assert_eq!(ordinal("ComponentPropRef", "componentPropNodeField"), 4);
         assert_eq!(ordinal("ExportSettings", "useAbsoluteBounds"), 9);
+        assert_eq!(ordinal("NodeChange", "leadingTrim"), 322);
+        assert_eq!(ordinal("NodeChange", "hangingPunctuation"), 337);
+        assert_eq!(ordinal("NodeChange", "hangingList"), 339);
+        assert_eq!(ordinal("NodeChange", "strokeData"), 571);
+        assert_eq!(ordinal("NodeChange", "futureoxCutCorners"), 701);
+        assert_eq!(ordinal("NodeChange", "dashOffset"), 702);
+        assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
+        assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
+        assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);
+        assert_eq!(ordinal("Stroke", "strokeJoin"), 9);
+        assert_eq!(ordinal("Stroke", "miterLimit"), 10);
+        assert_eq!(ordinal("Stroke", "dashPattern"), 11);
+        assert_eq!(ordinal("Stroke", "isDeleted"), 14);
+        assert_eq!(ordinal("Stroke", "dashOffset"), 20);
 
         for ty in build_export_schema(ExportSchemaFeatures {
             extended_text: true,
+            text_typography: true,
+            text_direction: true,
             open_type: true,
             export_bounds: true,
             internal_pages: true,
@@ -2007,6 +2264,10 @@ mod schema_ordinals {
             slots: true,
             borders_take_space: true,
             annotations: true,
+            gradient_interpolation: true,
+            stroke_data: true,
+            dash_offset: true,
+            cut_corners: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();

@@ -183,12 +183,6 @@ fn fig_wrap_style(style: &str) -> Option<&'static str> {
 }
 
 fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static str> {
-    if !style.writing_mode.is_empty() && style.writing_mode != "horizontal" {
-        return Some("vertical writing mode");
-    }
-    if style.direction == "rtl" {
-        return Some("right-to-left text");
-    }
     if !style.fallbacks.is_empty() {
         return Some("font fallbacks");
     }
@@ -211,6 +205,94 @@ fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static
         return Some("this text truncation");
     }
     None
+}
+
+fn parse_dash_vals(dash: &str) -> Vec<f64> {
+    dash.split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.)
+        .collect()
+}
+
+fn write_text_typography_fields(style: &crate::font::TextStyle, target: &mut Map<String, Value>) {
+    if style.leading_trim == "cap-height" {
+        target.insert("leadingTrim".into(), json!("CAP_HEIGHT"));
+    }
+    if style.hanging_punctuation {
+        target.insert("hangingPunctuation".into(), json!(true));
+    }
+    if style.hanging_list {
+        target.insert("hangingList".into(), json!(true));
+    }
+    if style.writing_mode == "vertical" {
+        target.insert("textWritingMode".into(), json!("VERTICAL"));
+    }
+}
+
+fn write_line_direction(direction: &str, line: &mut Map<String, Value>) {
+    match direction {
+        "rtl" => {
+            line.insert("directionality".into(), json!("RTL"));
+            line.insert("directionalityIntent".into(), json!("EXPLICIT"));
+            line.insert("sourceDirectionality".into(), json!("RTL"));
+        }
+        "ltr" => {
+            line.insert("directionality".into(), json!("LTR"));
+            line.insert("directionalityIntent".into(), json!("EXPLICIT"));
+            line.insert("sourceDirectionality".into(), json!("LTR"));
+        }
+        _ => {}
+    }
+}
+
+fn cut_corner_style_enum(style: Option<crate::scene::CornerStyle>) -> &'static str {
+    match style {
+        None => "ROUNDED",
+        Some(crate::scene::CornerStyle::Angled) => "ANGLED",
+        Some(crate::scene::CornerStyle::InsideSquare) => "INSIDE_SQUARE",
+        Some(crate::scene::CornerStyle::InsideArc) => "INSIDE_ARC",
+    }
+}
+
+fn encode_stroke_data_entries(
+    strokes: &[crate::scene::Stroke],
+    stroke_paints: &[Value],
+    has_endpoint_styles: bool,
+) -> Value {
+    let mut entries = Vec::with_capacity(strokes.len());
+    for (si, (st, paint_val)) in strokes.iter().zip(stroke_paints.iter()).enumerate() {
+        let mut entry = Map::new();
+        entry.insert("strokeId".into(), json!((si + 1) as i64));
+        entry.insert("strokeWeight".into(), json!(st.width.max(0.)));
+        entry.insert("strokePaint".into(), Value::Array(vec![paint_val.clone()]));
+        entry.insert("strokeAlign".into(), json!(stroke_align_enum(&st.align)));
+        entry.insert(
+            "strokeCap".into(),
+            json!(stroke_cap_enum(
+                &st.cap,
+                if has_endpoint_styles {
+                    crate::stroke::Marker::None
+                } else {
+                    st.end_marker
+                },
+            )),
+        );
+        entry.insert("strokeJoin".into(), json!(stroke_join_enum(&st.join)));
+        entry.insert("miterLimit".into(), json!(st.miter_limit));
+        let dash_vals = parse_dash_vals(&st.dash);
+        if !dash_vals.is_empty() {
+            entry.insert("dashPattern".into(), json!(dash_vals));
+        }
+        if st.dash_offset != 0. {
+            entry.insert("dashOffset".into(), json!(st.dash_offset));
+        }
+        entries.push(Value::Object(entry));
+    }
+    json!({
+        "strokes": entries,
+        "version": 1,
+    })
 }
 
 fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
@@ -1167,6 +1249,22 @@ impl<'a> FigExporter<'a> {
                     Transform::default()
                 };
                 m.insert("transform".into(), matrix_json(transform));
+                if let Some(interp) = p.color_interpolation {
+                    match interp {
+                        crate::scene::GradientInterpolation::Oklab => {
+                            m.insert("interpolationColorSpace".into(), json!("OKLAB"));
+                        }
+                        crate::scene::GradientInterpolation::Oklch => {
+                            m.insert("interpolationColorSpace".into(), json!("OKLCH"));
+                        }
+                        crate::scene::GradientInterpolation::Rgb => {
+                            return Err(Error::Unsupported(
+                                "FIG export cannot preserve editable Sketch gradient interpolation"
+                                    .into(),
+                            ));
+                        }
+                    }
+                }
             }
             "image" => {
                 let Some(src) = p.image.as_deref() else {
@@ -1960,13 +2058,8 @@ impl<'a> FigExporter<'a> {
         }
         let first = &strokes[0];
         if strokes.iter().any(|stroke| {
-            stroke.width != first.width
-                || stroke.align != first.align
-                || stroke.cap != first.cap
-                || stroke.join != first.join
-                || stroke.miter_limit != first.miter_limit
-                || stroke.dash != first.dash
-                || stroke.dash_offset != 0.
+            !stroke.dash_offset.is_finite()
+                || stroke.dash_offset.abs() > 1e7
                 || stroke.center_dashes
                 || stroke.side_weights.is_some()
                 || !stroke.width_profile.is_empty()
@@ -1977,11 +2070,29 @@ impl<'a> FigExporter<'a> {
                 "FIG export cannot preserve stroke geometry on shared style `{name}`"
             )));
         }
+        let needs_stroke_data = strokes.len() > 1
+            && strokes.iter().any(|stroke| {
+                stroke.width != first.width
+                    || stroke.align != first.align
+                    || stroke.cap != first.cap
+                    || stroke.join != first.join
+                    || stroke.miter_limit != first.miter_limit
+                    || stroke.dash != first.dash
+                    || stroke.dash_offset != first.dash_offset
+            });
         let mut paints = Vec::new();
         for stroke in strokes {
             let mut paint = stroke.paint.clone();
             paint.visible = stroke.visible && paint.visible;
             paints.push(self.encode_paint(&paint, None)?);
+        }
+        if needs_stroke_data {
+            node.insert(
+                "strokeData".into(),
+                encode_stroke_data_entries(strokes, &paints, false),
+            );
+        } else if first.dash_offset != 0. {
+            node.insert("dashOffset".into(), json!(first.dash_offset));
         }
         node.insert("strokePaints".into(), Value::Array(paints));
         node.insert("strokeWeight".into(), json!(first.width.max(0.)));
@@ -1993,13 +2104,7 @@ impl<'a> FigExporter<'a> {
         node.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
         node.insert("miterLimit".into(), json!(first.miter_limit));
         if !first.dash.trim().is_empty() {
-            let dash_vals: Vec<f64> = first
-                .dash
-                .split(|c: char| c.is_ascii_whitespace() || c == ',')
-                .filter(|part| !part.is_empty())
-                .filter_map(|part| part.parse::<f64>().ok())
-                .filter(|value| value.is_finite() && *value >= 0.)
-                .collect();
+            let dash_vals = parse_dash_vals(&first.dash);
             if !dash_vals.is_empty() {
                 node.insert("dashPattern".into(), json!(dash_vals));
             }
@@ -2015,8 +2120,18 @@ impl<'a> FigExporter<'a> {
         let face = self.selected_face(&style.font_id, None, None, style.weight, style.italic);
         node.insert("fontName".into(), json!(face));
         node.insert("fontSize".into(), json!(16.0));
-        node.insert("textData".into(), json!({ "characters": "" }));
+        let mut td = Map::new();
+        td.insert("characters".into(), json!(""));
+        if matches!(style.direction.as_str(), "rtl" | "ltr") {
+            let mut line = Map::new();
+            line.insert("lineType".into(), json!("PLAIN"));
+            line.insert("indentationLevel".into(), json!(0));
+            write_line_direction(&style.direction, &mut line);
+            td.insert("lines".into(), Value::Array(vec![Value::Object(line)]));
+        }
+        node.insert("textData".into(), Value::Object(td));
         write_text_alignment(style, node);
+        write_text_typography_fields(style, node);
         node.insert("lineHeight".into(), fig_line_height(style));
         node.insert(
             "letterSpacing".into(),
@@ -2191,28 +2306,49 @@ impl<'a> FigExporter<'a> {
             let weights = crate::individual_stroke::weights_for(n, first);
             if n.strokes.iter().any(|st| {
                 crate::individual_stroke::weights_for(n, st) != weights
-                    || st.width != first.width
-                    || st.align != first.align
-                    || st.cap != first.cap
-                    || st.join != first.join
-                    || st.miter_limit != first.miter_limit
-                    || st.start_marker != first.start_marker
-                    || st.end_marker != first.end_marker
-                    || st.dash != first.dash
-                    || st.dash_offset != 0.
+                    || !st.dash_offset.is_finite()
+                    || st.dash_offset.abs() > 1e7
                     || st.center_dashes
                     || st.width_profile != first.width_profile
+                    // Endpoint vertex styles live on the node's vectorData table
+                    // and cannot diverge per stroke.
+                    || (has_endpoint_styles
+                        && (st.start_marker != first.start_marker
+                            || st.end_marker != first.end_marker))
                     // Without per-endpoint vertex styles FIG has one strokeCap
                     // field: a start marker or Square/Bar marker cannot
                     // round-trip (SQUARE means a line cap).
                     || (!has_endpoint_styles
                         && (!st.start_marker.is_none()
-                            || matches!(st.end_marker, crate::stroke::Marker::Bar | crate::stroke::Marker::Square)))
+                            || matches!(
+                                st.end_marker,
+                                crate::stroke::Marker::Bar | crate::stroke::Marker::Square
+                            )))
             }) {
                 return Err(Error::Unsupported(format!(
                     "FIG export cannot preserve stroke geometry on layer {}",
                     label
                 )));
+            }
+            let needs_stroke_data = n.strokes.len() > 1
+                && n.strokes.iter().any(|st| {
+                    st.width != first.width
+                        || st.align != first.align
+                        || st.cap != first.cap
+                        || st.join != first.join
+                        || st.miter_limit != first.miter_limit
+                        || st.start_marker != first.start_marker
+                        || st.end_marker != first.end_marker
+                        || st.dash != first.dash
+                        || st.dash_offset != first.dash_offset
+                });
+            if needs_stroke_data {
+                m.insert(
+                    "strokeData".into(),
+                    encode_stroke_data_entries(&n.strokes, &stroke_paints, has_endpoint_styles),
+                );
+            } else if first.dash_offset != 0. {
+                m.insert("dashOffset".into(), json!(first.dash_offset));
             }
             m.insert("strokePaints".into(), Value::Array(stroke_paints));
             m.insert("strokeWeight".into(), json!(first.width.max(0.)));
@@ -2231,13 +2367,7 @@ impl<'a> FigExporter<'a> {
             m.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
             m.insert("miterLimit".into(), json!(first.miter_limit));
             if !first.dash.trim().is_empty() {
-                let dash_vals: Vec<f64> = first
-                    .dash
-                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| s.parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v >= 0.)
-                    .collect();
+                let dash_vals = parse_dash_vals(&first.dash);
                 if !dash_vals.is_empty() {
                     m.insert("dashPattern".into(), json!(dash_vals));
                 }
@@ -2322,18 +2452,40 @@ impl<'a> FigExporter<'a> {
                 || n.strokes
                     .iter()
                     .any(|stroke| !stroke.start_marker.is_none()));
+        let cut_styles = crate::individual_stroke::node_corner_styles(n);
+        let has_cut_corners = cut_styles.iter().any(Option::is_some);
+        let cut_corner_vector = has_cut_corners
+            && !n.auto_corners
+            && n.kind == "rectangle"
+            && n.component.is_none()
+            && n.instance.is_none()
+            && n.boolean_operation.is_none()
+            && n.children.is_empty()
+            && n.network.is_none()
+            && n.vector_geometry.is_none()
+            && n.stroke_weights.is_none()
+            && n.strokes.iter().all(|s| s.side_weights.is_none());
+        if n.auto_corners || (has_cut_corners && !cut_corner_vector) {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve editable cut corner styles".into(),
+            ));
+        }
+
         let fig_type = if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
             "INSTANCE"
         } else if n.boolean_operation.is_some() || n.kind == "boolean" {
             "BOOLEAN_OPERATION"
-        } else if line_needs_vector {
+        } else if line_needs_vector || cut_corner_vector {
             // An authored non-horizontal line keeps its real endpoints in the
             // network. A FIG LINE record always runs from the origin along +x
             // and would flatten vertical or diagonal arrows, so export the
             // exact path as a vector. Pure horizontal lines keep the compact
             // LINE record because it already round-trips their endpoints.
+            // Cut-corner rectangles export their exact editable vector outline
+            // plus Futureox cut-corner metadata so external Figma preserves
+            // the silhouette and Futureox round-trips the editable rectangle.
             "VECTOR"
         } else {
             match n.kind.as_str() {
@@ -2515,7 +2667,57 @@ impl<'a> FigExporter<'a> {
                 }],
                 fill_rule: "evenodd".into(),
             });
-            if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
+            if cut_corner_vector {
+                let path = crate::individual_stroke::cut_corner_path(
+                    n.width,
+                    n.height,
+                    n.radii,
+                    cut_styles,
+                    n.smoothing,
+                );
+                let net = path_to_stroke_network(&path);
+                let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
+                m.insert(
+                    "vectorData".into(),
+                    json!({
+                        "vectorNetworkBlob": net_blob_id,
+                        "normalizedSize": {
+                            "x": n.width.max(0.01),
+                            "y": n.height.max(0.01),
+                        },
+                    }),
+                );
+                if !path.commands.is_empty() {
+                    let cmd_blob_id = self.push_blob(encode_commands_blob(&path));
+                    m.insert(
+                        "fillGeometry".into(),
+                        json!([{ "windingRule": "NONZERO", "commandsBlob": cmd_blob_id, "styleID": 0 }]),
+                    );
+                }
+                let mut cut = Map::new();
+                cut.insert("sourceKind".into(), json!("RECTANGLE"));
+                cut.insert("radii".into(), json!(n.radii));
+                if n.smoothing > 0. {
+                    cut.insert("smoothing".into(), json!(n.smoothing));
+                }
+                if let Some(per_corner) = n.corner_styles.as_deref() {
+                    cut.insert(
+                        "cornerStyles".into(),
+                        Value::Array(
+                            per_corner
+                                .iter()
+                                .map(|style| json!(cut_corner_style_enum(*style)))
+                                .collect(),
+                        ),
+                    );
+                } else if let Some(uniform) = n.corner_style {
+                    cut.insert(
+                        "uniformStyle".into(),
+                        json!(cut_corner_style_enum(Some(uniform))),
+                    );
+                }
+                m.insert("futureoxCutCorners".into(), Value::Object(cut));
+            } else if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
                 if let Some(first) = n.strokes.first()
                     && (!first.start_marker.is_none()
                         || matches!(
@@ -2569,12 +2771,6 @@ impl<'a> FigExporter<'a> {
                     );
                 }
             }
-        }
-
-        if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
-            return Err(Error::Unsupported(
-                "FIG export cannot preserve editable cut corner styles".into(),
-            ));
         }
 
         // Effects
@@ -3085,6 +3281,7 @@ impl<'a> FigExporter<'a> {
         m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         write_text_alignment(&style, m);
+        write_text_typography_fields(&style, m);
 
         let s = n.sizing_value();
         let auto_resize = match (s.width, s.height) {
@@ -3297,22 +3494,37 @@ impl<'a> FigExporter<'a> {
                 td.insert("styleOverrideTable".into(), Value::Array(table));
             }
         }
-        if matches!(style.list.as_str(), "bullet" | "ordered") {
-            let para_count = n.text.split('\n').count().max(1);
+        let is_list = matches!(style.list.as_str(), "bullet" | "ordered");
+        let explicit_dir = matches!(style.direction.as_str(), "rtl" | "ltr");
+        if is_list || explicit_dir {
+            let para_count = super::rich_text_and_grids::paragraph_byte_ranges(&n.text)
+                .len()
+                .max(1);
             let ltype = if style.list == "ordered" {
                 "ORDERED_LIST"
-            } else {
+            } else if style.list == "bullet" {
                 "UNORDERED_LIST"
+            } else {
+                "PLAIN"
             };
-            let indent = i64::from(style.list_level.unwrap_or(0));
+            let indent = if is_list {
+                i64::from(style.list_level.unwrap_or(0))
+            } else {
+                0
+            };
             let mut lines = Vec::with_capacity(para_count);
             for pi in 0..para_count {
-                lines.push(json!({
-                    "lineType": ltype,
-                    "indentationLevel": indent,
-                    "isFirstLineOfList": pi == 0,
-                    "listStartOffset": 0,
-                }));
+                let mut line = Map::new();
+                line.insert("lineType".into(), json!(ltype));
+                line.insert("indentationLevel".into(), json!(indent));
+                if is_list {
+                    line.insert("isFirstLineOfList".into(), json!(pi == 0));
+                    line.insert("listStartOffset".into(), json!(0));
+                }
+                if explicit_dir {
+                    write_line_direction(&style.direction, &mut line);
+                }
+                lines.push(Value::Object(line));
             }
             td.insert("lines".into(), Value::Array(lines));
         }
@@ -3840,6 +4052,10 @@ impl<'a> FigExporter<'a> {
                     "visible" | "locked" | "mask" => {
                         let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
                         ov.insert(key.clone(), json!(flag));
+                    }
+                    "constrainProportions" => {
+                        let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
+                        ov.insert("proportionsConstrained".into(), json!(flag));
                     }
                     "opacity" => {
                         let opacity = value
@@ -4940,11 +5156,6 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     }) {
         return Err(Error::Unsupported(
             "FIG export cannot preserve a painted or hidden Sketch outline mask; hide its underpaint or switch to an outline/alpha mask before exporting".into(),
-        ));
-    }
-    if crate::gradient_color::requires_schema38(doc) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve editable Sketch gradient interpolation".into(),
         ));
     }
     if doc

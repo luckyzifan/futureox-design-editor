@@ -93,6 +93,24 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   const textCase = figTextCase(record.textCase)
   if (textCase && textCase !== 'original') style.textCase = textCase
   applyFigTextLayout(style, record, warnings)
+  if (record?.hangingPunctuation === true) style.hangingPunctuation = true
+  else if (record?.hangingPunctuation === false) style.hangingPunctuation = false
+  if (record?.hangingList === true) style.hangingList = true
+  else if (record?.hangingList === false) style.hangingList = false
+  const lines = record?.textData?.lines
+  if (Array.isArray(lines) && lines.length) {
+    let hasRtl = false
+    let hasExplicitLtr = false
+    for (const line of lines) {
+      const sourceDir = line?.sourceDirectionality
+      const resolvedDir = line?.directionality
+      const explicit = line?.directionalityIntent === 'EXPLICIT'
+      if (resolvedDir === 'RTL' || sourceDir === 'RTL') hasRtl = true
+      else if (sourceDir === 'LTR' || (resolvedDir === 'LTR' && explicit)) hasExplicitLtr = true
+    }
+    if (hasRtl) style.direction = 'rtl'
+    else if (hasExplicitLtr) style.direction = 'ltr'
+  }
   return style
 }
 
@@ -117,6 +135,14 @@ export function detectFigUnsupportedFeatures(records: Map<string, FigRecord>): U
       if (!Array.isArray(paints)) continue
       for (const paint of paints) {
         if (isFigShaderPaint(paint)) shaderFills += 1
+      }
+    }
+    if (Array.isArray(record.strokeData?.strokes)) {
+      for (const strokeEntry of record.strokeData.strokes) {
+        if (!Array.isArray(strokeEntry?.strokePaint)) continue
+        for (const paint of strokeEntry.strokePaint) {
+          if (isFigShaderPaint(paint)) shaderFills += 1
+        }
       }
     }
   }

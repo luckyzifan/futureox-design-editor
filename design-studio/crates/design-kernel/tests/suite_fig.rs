@@ -70,3 +70,6 @@ mod fig_wire_compatibility;
 
 #[path = "fig_auto_line_height_2475.rs"]
 mod fig_auto_line_height_2475;
+
+#[path = "fig_sketch_archive_fidelity_3129_3149.rs"]
+mod fig_sketch_archive_fidelity_3129_3149;

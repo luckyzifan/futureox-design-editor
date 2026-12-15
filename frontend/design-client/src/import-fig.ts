@@ -34,6 +34,7 @@ import {
   PROTOTYPE_TRIGGER_SCHEMA,
   hasGradientBlur,
   type Blend,
+  type CornerStyle,
   type DesignDocument, type DesignNode,
   type Matrix,
   type Paint,
@@ -1586,9 +1587,92 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return result
   }
   const clampBorderWeight = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(10000, value)) : 0
+  const parseFigDash = (raw: unknown, note?: (message: string) => void): string => {
+    const dash: unknown = raw ?? []
+    if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0))
+      throw new Error('FIG 虚线参数暂不能无损表达；原文件未修改')
+    if (dash.length > 0 && dash.every((value) => value === 0)) {
+      note?.('zero dashPattern')
+      warnings.add('FIG 全零虚线参数已按实线导入')
+    }
+    const normalizedDash = dash.map((value: number) =>
+      value > 0 && value < 1e-6 ? (value >= 5e-7 ? 1e-6 : 0) : value,
+    )
+    return normalizedDash.every((value) => value === 0) ? '' : normalizedDash.join(' ')
+  }
+  const parseFigDashOffset = (raw: unknown, note?: (message: string) => void): number | undefined => {
+    if (raw === undefined) return undefined
+    if (typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) <= 1e7) {
+      return raw === 0 ? undefined : raw
+    }
+    note?.(`dashOffset=${JSON.stringify(raw)}`)
+    return undefined
+  }
+  const hasPositiveAspectRatio = (raw: unknown): boolean => {
+    if (!raw || typeof raw !== 'object') return false
+    const vec = (raw as { value?: unknown }).value ?? raw
+    if (!vec || typeof vec !== 'object') return false
+    const { x, y } = vec as { x?: unknown; y?: unknown }
+    return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) && x > 0 && y > 0
+  }
+  const parseCutCornerStyle = (name: unknown): CornerStyle | null | undefined => {
+    if (name === 'ROUNDED') return null
+    if (name === 'ANGLED') return 'angled'
+    if (name === 'INSIDE_SQUARE') return 'inside-square'
+    if (name === 'INSIDE_ARC') return 'inside-arc'
+    return undefined
+  }
+  const restoreFigCutCorners = (target: DesignNode, cut: any) => {
+    if (!cut || typeof cut !== 'object' || cut.sourceKind !== 'RECTANGLE') return
+    if (!Array.isArray(cut.radii) || cut.radii.length !== 4) return
+    const radii: [number, number, number, number] = [0, 0, 0, 0]
+    for (let i = 0; i < 4; i++) {
+      const value = cut.radii[i]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1e7) return
+      radii[i] = value
+    }
+    let smoothing = 0
+    if (cut.smoothing !== undefined) {
+      if (typeof cut.smoothing !== 'number' || !Number.isFinite(cut.smoothing) || cut.smoothing < 0 || cut.smoothing > 1) return
+      smoothing = cut.smoothing
+    }
+    let uniformStyle: CornerStyle | undefined
+    let perCornerStyles: [CornerStyle | null, CornerStyle | null, CornerStyle | null, CornerStyle | null] | undefined
+    if (Array.isArray(cut.cornerStyles) && cut.cornerStyles.length === 4) {
+      const parsed: Array<CornerStyle | null> = []
+      for (let i = 0; i < 4; i++) {
+        const mapped = parseCutCornerStyle(cut.cornerStyles[i])
+        if (mapped === undefined) return
+        parsed.push(mapped)
+      }
+      if (parsed.some(item => item !== null)) {
+        perCornerStyles = parsed as [CornerStyle | null, CornerStyle | null, CornerStyle | null, CornerStyle | null]
+      }
+    } else if (cut.uniformStyle !== undefined) {
+      const mapped = parseCutCornerStyle(cut.uniformStyle)
+      if (mapped === undefined) return
+      if (mapped !== null) uniformStyle = mapped
+    } else {
+      return
+    }
+    target.kind = 'rectangle'
+    target.radii = radii
+    target.smoothing = smoothing
+    if (perCornerStyles) {
+      target.cornerStyles = perCornerStyles
+      delete target.cornerStyle
+    } else if (uniformStyle) {
+      target.cornerStyle = uniformStyle
+      delete target.cornerStyles
+    }
+    delete target.network
+    delete target.vectorGeometry
+  }
   const strokesOf = (record: any, note?: (message: string) => void, supportsIndividual = false, slotMap?: Array<number | undefined>, nodeSize?: [number, number]): Stroke[] => {
+    const strokeDataEntries = Array.isArray(record.strokeData?.strokes) && record.strokeData.strokes.length > 0
+      ? record.strokeData.strokes : undefined
     let strokeWidth = clampBorderWeight(record.strokeWeight ?? 1)
-    if (record.borderStrokeWeightsIndependent && record.strokePaints?.length) {
+    if (record.borderStrokeWeightsIndependent && (record.strokePaints?.length || strokeDataEntries)) {
       const borders = [record.borderTopWeight, record.borderRightWeight, record.borderBottomWeight, record.borderLeftWeight]
         .map((value) => value === undefined ? strokeWidth : clampBorderWeight(value))
       if (borders.every((value: number) => Math.abs(value - borders[0]) < 1e-9)) {
@@ -1599,17 +1683,45 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         warnings.add('FIG 独立非均匀边描边已保留统一线宽，四边宽度尚未分别绘制')
       }
     }
-    const dash: unknown = record.dashPattern ?? []
-    if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0))
-      throw new Error('FIG 虚线参数暂不能无损表达；原文件未修改')
-    if (dash.length > 0 && dash.every((value) => value === 0)) {
-      note?.('zero dashPattern')
-      warnings.add('FIG 全零虚线参数已按实线导入')
+    if (strokeDataEntries) {
+      const out: Stroke[] = []
+      for (const entry of strokeDataEntries) {
+        if (!entry || entry.isDeleted === true) continue
+        const width = entry.strokeWeight === undefined ? strokeWidth : clampBorderWeight(entry.strokeWeight)
+        const dashString = parseFigDash(entry.dashPattern ?? record.dashPattern, note)
+        const dashOffset = parseFigDashOffset(entry.dashOffset ?? record.dashOffset, note)
+        const mappedCap = figStrokeCap(entry.strokeCap ?? record.strokeCap, warnings)
+        const rawMiter = entry.miterLimit !== undefined ? entry.miterLimit : record.miterLimit
+        const miterLimit = rawMiter === undefined ? undefined : figMiterLimit(rawMiter)
+        if (rawMiter !== undefined && miterLimit === undefined)
+          note?.(`miterLimit=${JSON.stringify(rawMiter)}`)
+        const align = figStrokeAlign(entry.strokeAlign ?? record.strokeAlign, note)
+        const join = figStrokeJoin(entry.strokeJoin ?? record.strokeJoin)
+        for (const p of (Array.isArray(entry.strokePaint) ? entry.strokePaint : [])) {
+          const mapped = toPaint(p, note, undefined, nodeSize)
+          if (mapped) {
+            slotMap?.push(out.length)
+            out.push({
+              ...stroke(),
+              paint: mapped,
+              width,
+              dash: dashString,
+              ...(dashOffset !== undefined ? { dashOffset } : {}),
+              align,
+              cap: mappedCap.cap,
+              join,
+              ...(miterLimit !== undefined && miterLimit !== 4 ? { miterLimit } : {}),
+              ...(mappedCap.endMarker ? { endMarker: mappedCap.endMarker } : {}),
+            })
+          } else {
+            slotMap?.push(undefined)
+          }
+        }
+      }
+      return out
     }
-    const normalizedDash = dash.map((value: number) =>
-      value > 0 && value < 1e-6 ? (value >= 5e-7 ? 1e-6 : 0) : value,
-    )
-    const dashString = normalizedDash.every((value) => value === 0) ? '' : normalizedDash.join(' ')
+    const dashString = parseFigDash(record.dashPattern, note)
+    const dashOffset = parseFigDashOffset(record.dashOffset, note)
     const mappedCap = figStrokeCap(record.strokeCap, warnings)
     const miterLimit = record.miterLimit === undefined ? undefined : figMiterLimit(record.miterLimit)
     if (record.miterLimit !== undefined && miterLimit === undefined)
@@ -1624,6 +1736,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           paint: mapped,
           width: strokeWidth,
           dash: dashString,
+          ...(dashOffset !== undefined ? { dashOffset } : {}),
           align: figStrokeAlign(record.strokeAlign, note),
           cap: mappedCap.cap,
           join: figStrokeJoin(record.strokeJoin),
@@ -1858,6 +1971,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     n.visible = r.visible !== false
     n.locked = !!r.locked
+    if (r.proportionsConstrained === true || (r.proportionsConstrained !== false && hasPositiveAspectRatio(r.targetAspectRatio))) {
+      n.constrainProportions = true
+    }
     n.opacity = typeof r.opacity === 'number' && Number.isFinite(r.opacity) ? Math.max(0, Math.min(1, r.opacity)) : 1
     const defaultBlend = kind === 'frame' || kind === 'group' || kind === 'section' ? 'pass-through' : 'normal'
     const mappedBlend = r.blendMode === undefined ? defaultBlend : figBlendMode(r.blendMode)
@@ -1954,7 +2070,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (fillSlots.length || strokeSlots.length) {
       paintSlots.set(n.id, { fills: fillSlots, strokes: strokeSlots })
     }
-    if (canHaveIndividualStrokes && r.borderStrokeWeightsIndependent && r.strokePaints?.length) {
+    if (canHaveIndividualStrokes && r.borderStrokeWeightsIndependent && (r.strokePaints?.length || r.strokeData?.strokes?.length)) {
       const baseWeight = clampBorderWeight(r.strokeWeight ?? 1)
       const borders: [number, number, number, number] = [
         r.borderTopWeight === undefined ? baseWeight : clampBorderWeight(r.borderTopWeight),
@@ -2041,6 +2157,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const cornerSource = r.type === 'VECTOR' && !r.strokeBrushGuid ? n.vectorGeometry?.cornerSource : undefined
       n.vectorGeometry = { ...outline, ...strokePath, ...(cornerSource ? { cornerSource } : {}) }
       delete n.network
+    }
+    if (r.type === 'VECTOR' && r.futureoxCutCorners) {
+      restoreFigCutCorners(n, r.futureoxCutCorners)
     }
     if (r.type === 'BRUSH') {
       figNote(receipts, n.id, `brushType=${r.brushType ?? 'unknown'}`)
@@ -2882,7 +3001,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       (n.variableModes && Object.keys(n.variableModes).length > 0) ||
       (n.instance?.overrides && Object.values(n.instance.overrides).some(fields => !!fields && Object.hasOwn(fields, 'variableModes')))
     )) hasVarModes = true
-    if (!hasArcOrCorner && (n.arc || n.cornerRadius)) hasArcOrCorner = true
+    if (!hasArcOrCorner && (n.arc || n.cornerRadius || n.constrainProportions)) hasArcOrCorner = true
     if (!hasAdjustOrNoise && (n.fills.some(p => p.adjust) || n.strokes.some(s => s.paint.adjust) || n.effects.some(e => e.noise)))
       hasAdjustOrNoise = true
     if (!hasTile && (n.fills.some(p => p.tile) || n.strokes.some(s => s.paint.tile))) hasTile = true

@@ -1344,7 +1344,7 @@ pub fn document_from_canvas_generated(
     if doc
         .nodes
         .values()
-        .any(|n| n.arc.is_some() || n.corner_radius != 0.)
+        .any(|n| n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
     {
         version = version.max(7);
     }
