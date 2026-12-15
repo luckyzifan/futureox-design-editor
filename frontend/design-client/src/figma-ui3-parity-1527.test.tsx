@@ -528,8 +528,9 @@ test('Figma UI3 compact Inspector eliminates duplicate constraints, flattens Fil
 
     // Collapsible constraints disclosure in Position, and NO duplicate constraints select in LayoutPanel.
     expect(mount.querySelector('details.figma-constraints-disclosure')).not.toBeNull()
-    expect(mount.querySelectorAll('select[aria-label="水平约束"]')).toHaveLength(1)
-    expect(mount.querySelectorAll('select[aria-label="垂直约束"]')).toHaveLength(1)
+    expect(mount.querySelectorAll('select[aria-label="水平约束"], select[aria-label="垂直约束"]')).toHaveLength(0)
+    expect(mount.querySelectorAll('button[aria-label="水平约束"][aria-haspopup="listbox"]')).toHaveLength(1)
+    expect(mount.querySelectorAll('button[aria-label="垂直约束"][aria-haspopup="listbox"]')).toHaveLength(1)
 
     // 1-row Appearance with Opacity + Corner radius side-by-side.
     const appearanceRow = mount.querySelector('.figma-appearance-row')!

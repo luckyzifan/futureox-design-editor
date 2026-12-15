@@ -2,6 +2,7 @@ import React from 'react'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { LayoutPanel } from './LayoutPanel'
+import { MenuSelect } from './MenuSelect'
 import { blank, defaultLayout, node } from './model'
 function find(tree: any, predicate: (v: any) => boolean): any {
   if (!tree || typeof tree !== 'object') return
@@ -63,11 +64,9 @@ test('Sketch layout alignment hides allow-overflow options and normalizes stored
   doc.nodes = { [frame.id]: frame, [a.id]: a, [b.id]: b }
   doc.pages[0].children = [frame.id]
   const e = new Editor(doc), sketch = panel(e, frame.id, [frame.id], 'sketch'), figma = panel(e, frame.id, [frame.id], 'figma')
-  const select = (render: () => any, label: string) => find(render(), v => v.type === 'select' && v.props['aria-label'] === label)
+  const select = (render: () => any, label: string) => find(render(), v => v.type === MenuSelect && v.props.label === label)
   const options = (render: () => any, label: string) =>
-    [select(render, label).props.children].flat(Infinity)
-      .filter((child: any) => child?.props?.value !== undefined)
-      .map((child: any) => child.props.value)
+    select(render, label).props.options.map((option: any) => option.value)
   try {
     e.select([frame.id])
     expect(options(sketch, '主轴分布')).not.toContain('unsafe-center')

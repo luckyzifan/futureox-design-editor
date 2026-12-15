@@ -174,11 +174,11 @@ test('#2955 Figma typography stacks line height and letter spacing as two unit-o
   const letterSpacing = metrics.children[1] as HTMLElement
   expect(lineHeight.classList.contains('figma-line-height-cell')).toBe(true)
   expect(letterSpacing.classList.contains('letter-spacing-field-group')).toBe(true)
-  expect(lineHeight.querySelector('select[aria-label="行高模式"]')!.closest('.figma-line-height-cell')).toBe(lineHeight)
+  expect(lineHeight.querySelector('button[aria-label="行高模式"]')!.closest('.figma-line-height-cell')).toBe(lineHeight)
   expect(lineHeight.querySelector<HTMLInputElement>('input[aria-label="行高（%）"]')!.value).toBe('135')
   expect(letterSpacing.querySelector<HTMLInputElement>('input[aria-label="字间距"]')!.value).toBe('0')
-  const unit = letterSpacing.querySelector<HTMLSelectElement>('select[data-testid="letter-spacing-unit"]')!
-  expect(unit.value).toBe('px')
+  const unit = letterSpacing.querySelector<HTMLButtonElement>('button[data-testid="letter-spacing-unit"]')!
+  expect(unit.dataset.value).toBe('px')
   expect(unit.closest('.letter-spacing-field-group')).toBe(letterSpacing)
 
   const figmaCss = sheet('./figma-editor-workspace.css')
@@ -194,6 +194,6 @@ test('#2955 Figma typography stacks line height and letter spacing as two unit-o
     .toMatchObject({ display: 'flex', 'align-items': 'center', 'min-width': '0' })
   expect(declarations(figmaCss, '.letter-spacing-field-group > .number-field'))
     .toMatchObject({ flex: '1 1 auto', 'min-width': '0' })
-  expect(declarations(figmaCss, '.letter-spacing-field-group > select'))
+  expect(declarations(figmaCss, '.letter-spacing-field-group > .menu-select-trigger'))
     .toMatchObject({ flex: '0 1 52px', height: '28px' })
 })

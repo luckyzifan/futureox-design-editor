@@ -1484,7 +1484,7 @@
   gap: 5px;
   min-width: 0;
 }
-.figma-constraints-selects select {
+.figma-constraints-selects .menu-select-trigger {
   width: 100%;
   min-width: 0;
 }
@@ -1889,7 +1889,6 @@
   gap: 4px;
   min-width: 0;
 }
-.figma-line-height-cell > select,
 .figma-line-height-cell > .menu-select-trigger {
   flex: 0 1 52px;
   min-width: 0;
@@ -1912,7 +1911,6 @@
   flex: 1 1 auto;
   min-width: 0;
 }
-.letter-spacing-field-group > select,
 .letter-spacing-field-group > .menu-select-trigger {
   flex: 0 1 52px;
   min-width: 0;
@@ -1932,7 +1930,6 @@
   flex-wrap: wrap;
   min-width: 0;
 }
-.figma-type-align-row > select,
 .figma-type-align-row > .menu-select-trigger {
   flex: 1 1 88px;
   min-width: 72px;
@@ -1941,7 +1938,6 @@
   line-height: 26px;
   box-sizing: border-box;
 }
-.figma-type-align-row:has(.property-control-caption) > select,
 .figma-type-align-row:has(.property-control-caption) > .menu-select-trigger {
   flex: 1 1 100%;
 }

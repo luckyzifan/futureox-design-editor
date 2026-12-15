@@ -99,7 +99,7 @@ try {
     await click(app, list, ['Bullet', '项目符号'])
     await expect.poll(async () => (await state(canvas)).node.textStyle.list).toBe('bullet')
     await click(app, list, ['List Options…', '列表选项…'])
-    await expect(page.locator('select[data-layer-list-type]').first()).toBeFocused()
+    await expect(page.locator('[data-testid="data-layer-list-type"]').first()).toBeFocused()
     await canvas.focus()
     await click(app, list, ['None', '无'])
     await expect.poll(async () => (await state(canvas)).node.textStyle.list ?? null).toBeNull()

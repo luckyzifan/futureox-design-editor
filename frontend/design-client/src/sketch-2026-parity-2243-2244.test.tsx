@@ -101,13 +101,14 @@ describe('#2243 — Sketch 2026.4.1 Text Style Picker, Include Color/Alignment/C
           <Inspector editor={editor} />
         </PendingEditContext.Provider>,
       ))
-      const selectEl = host.querySelector<HTMLSelectElement>('[data-testid="sketch-text-style-select"]')!
+      const selectEl = host.querySelector<HTMLButtonElement>('[data-testid="sketch-text-style-select"]')!
       expect(selectEl).toBeTruthy()
-      act(() => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-        setter.call(selectEl, styleId!)
-        selectEl.dispatchEvent(new Event('change', { bubbles: true }))
-      })
+      expect(selectEl.getAttribute('aria-haspopup')).toBe('listbox')
+      await act(async () => { selectEl.click() })
+      const styleOption = host.querySelector<HTMLButtonElement>(
+        `[role="listbox"][aria-label="字符样式"] [role="option"][data-value="${styleId}"]`)!
+      expect(styleOption).toBeTruthy()
+      await act(async () => { styleOption.click() })
       expect(editor.state.doc.nodes[t2.id].fontSize).toBe(24)
       expect(editor.state.doc.nodes[t2.id].fills[0].color).toBe('#cc1122')
       expect(editor.state.doc.nodes[t2.id].textStyle?.align).toBe('center')

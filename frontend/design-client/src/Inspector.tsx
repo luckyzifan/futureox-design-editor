@@ -1,6 +1,7 @@
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
+import { MenuSelect } from './MenuSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1009,29 +1010,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     {(['horizontal', 'vertical'] as const).map((axis, idx) => {
                       const axisValue = axis === 'horizontal' ? hAnchor : vAnchor
                       return (
-                        <select
+                        <MenuSelect
                           key={axis}
-                          aria-label={tr(idx ? '垂直约束' : '水平约束')}
+                          label={tr(idx ? '垂直约束' : '水平约束')}
                           value={axisValue}
-                          onChange={(e) => {
-                            const nextVal = e.target.value as NonNullable<DesignNode['constraints']>['horizontal']
+                          options={[
+                            ...(axisValue === 'mixed' ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+                            { value: 'start', label: idx ? tr("顶部") : tr("左侧") },
+                            { value: 'center', label: tr("居中") },
+                            { value: 'end', label: idx ? tr("底部") : tr("右侧") },
+                            { value: 'stretch', label: idx ? tr("上下拉伸") : tr("左右拉伸") },
+                            { value: 'scale', label: tr("比例缩放") },
+                          ]}
+                          onChange={(nextVal) => {
+                            const constraint = nextVal as NonNullable<DesignNode['constraints']>['horizontal']
                             applyFigmaConstraint(node => {
                               node.constraints = {
                                 horizontal: 'start',
                                 vertical: 'start',
                                 ...node.constraints,
-                                [axis]: nextVal,
+                                [axis]: constraint,
                               }
                             })
                           }}
-                        >
-                          {axisValue === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
-                          <option value="start">{idx ? tr("顶部") : tr("左侧")}</option>
-                          <option value="center">{tr("居中")}</option>
-                          <option value="end">{idx ? tr("底部") : tr("右侧")}</option>
-                          <option value="stretch">{idx ? tr("上下拉伸") : tr("左右拉伸")}</option>
-                          <option value="scale">{tr("比例缩放")}</option>
-                        </select>
+                        />
                       )
                     })}
                   </div>

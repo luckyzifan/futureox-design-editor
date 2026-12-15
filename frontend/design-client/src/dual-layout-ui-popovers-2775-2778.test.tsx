@@ -409,8 +409,12 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
     expect(advanced).not.toBeNull()
     expect(advanced.open).toBe(false)
     expect(sizeField.compareDocumentPosition(advanced) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    const lhUnit = mount.querySelector<HTMLSelectElement>('select[aria-label="行高模式"]')!
-    expect([...lhUnit.options].map(o => o.value)).toEqual(['auto', 'percent', 'pixels'])
+    const lhUnit = mount.querySelector<HTMLButtonElement>('button[aria-label="行高模式"]')!
+    expect(lhUnit.getAttribute('aria-haspopup')).toBe('listbox')
+    await act(async () => { lhUnit.click() })
+    expect([...mount.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="行高模式"] [role="option"]')].map(o => o.dataset.value))
+      .toEqual(['auto', 'percent', 'pixels'])
+    await act(async () => { lhUnit.click() })
 
     await act(async () => interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' }))
     await renderNode(
