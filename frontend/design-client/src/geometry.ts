@@ -476,23 +476,52 @@ function sceneEntry(id: string, parent: string, wm: Matrix, lineage: SceneLineag
   }
 }
 
+// Exact scalar equivalent of bounds(boxPoints({ x: 0, y: 0, width, height }).map(p => apply(m, p))).
+// The arithmetic and Math.min/Math.max evaluation order match the boxPoints, apply and
+// bounds helpers so every transformed corner and resulting bound is bit-identical.
+function transformedBoxBounds(m: Matrix, width: number, height: number): Bounds {
+  const x0 = 0, y0 = 0
+  const x1 = 0 + width, y1 = 0 + height
+  const p0x = m[0] * x0 + m[2] * y0 + m[4], p0y = m[1] * x0 + m[3] * y0 + m[5]
+  const p1x = m[0] * x1 + m[2] * y0 + m[4], p1y = m[1] * x1 + m[3] * y0 + m[5]
+  const p2x = m[0] * x1 + m[2] * y1 + m[4], p2y = m[1] * x1 + m[3] * y1 + m[5]
+  const p3x = m[0] * x0 + m[2] * y1 + m[4], p3y = m[1] * x0 + m[3] * y1 + m[5]
+  let x = Math.min(Infinity, p0x), y = Math.min(Infinity, p0y)
+  let right = Math.max(-Infinity, p0x), bottom = Math.max(-Infinity, p0y)
+  x = Math.min(x, p1x); y = Math.min(y, p1y); right = Math.max(right, p1x); bottom = Math.max(bottom, p1y)
+  x = Math.min(x, p2x); y = Math.min(y, p2y); right = Math.max(right, p2x); bottom = Math.max(bottom, p2y)
+  x = Math.min(x, p3x); y = Math.min(y, p3y); right = Math.max(right, p3x); bottom = Math.max(bottom, p3y)
+  return { x, y, width: right - x, height: bottom - y }
+}
+
 function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: boolean) {
   const visit = (id: string, parent: string, m: Matrix, lineage: SceneLineage | undefined, locked: boolean, ancestorHidden = false) => {
     const n = d.nodes[id]
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
     const wm = multiply(m, n.transform)
-    let b = (n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n, wm) : null
-    if (!b) {
-      const localPoints = n.network
-        ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
-        : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-      b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+    let b: Bounds | null
+    if (n.network || n.vectorGeometry || n.textPath || n.pathOffset) {
+      b = kernelBounds(n, wm)
+      if (!b) {
+        const localPoints = n.network
+          ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
+          : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
+        b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+      }
+    } else {
+      b = transformedBoxBounds(wm, n.width, n.height)
     }
-    const maxStroke = Math.max(0, ...n.strokes.filter(s => s.visible).map(s => {
+    // Math.max(0, ...visible strokes) without the filter/map arrays, including
+    // for the common zero-stroke node.
+    const strokes = n.strokes
+    let maxStroke = 0
+    for (let i = 0; i < strokes.length; i++) {
+      const s = strokes[i]
+      if (!s.visible) continue
       const weights = individualStrokeWeights(n, s)
-      return weights ? Math.max(...weights) : maximumStrokeWidth(s)
-    }))
+      maxStroke = Math.max(maxStroke, weights ? Math.max(...weights) : maximumStrokeWidth(s))
+    }
     const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
     const entry = sceneEntry(id, parent, wm, lineage, b, padding, locked || n.locked, hidden)
     result.push(entry)
