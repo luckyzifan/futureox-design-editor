@@ -154,6 +154,172 @@ async fn commit_restart_history_and_identical_retry_return_original_revision() {
 }
 
 #[tokio::test]
+async fn legacy_x86_shani_reserve_marker_still_opens_and_commits_new_revisions() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let first = store.commit(&document(), None, "create-v1").await.unwrap();
+    store.close().await;
+    let reserve = f.0.join(".workspace.sqlite3.reopen-space-v1");
+    assert!(reserve.is_file(), "a clean commit keeps a reopen reserve");
+    let mut bytes = fs::read(&reserve).unwrap();
+    let legacy = format!(
+        "Futureox SQLite workspace reopen reserve v1\n{}\n",
+        futureox_design_kernel::native_accel::legacy_sha256_hex(
+            f.db().as_os_str().as_encoded_bytes()
+        )
+    );
+    let start = bytes.len() - legacy.len();
+    bytes[start..].copy_from_slice(legacy.as_bytes());
+    fs::write(&reserve, &bytes).unwrap();
+
+    // A pre-fix x86 SHA-NI reserve still opens and permits new commits.
+    let upgraded = WorkspaceStore::open(&f.db()).await.unwrap();
+    assert_eq!(upgraded.read(ID, None).await.unwrap().entry, first);
+    let mut next = document();
+    next["name"] = json!("升级后第二版");
+    let second = upgraded
+        .commit(&next, Some(1), "upgrade-v2")
+        .await
+        .unwrap();
+    assert_eq!(second.revision, 2);
+    assert_eq!(
+        second.hash,
+        futureox_design_kernel::native_accel::sha256_hex(&serde_json::to_vec(&next).unwrap())
+    );
+    assert_eq!(upgraded.read(ID, None).await.unwrap().document, next);
+    upgraded.close().await;
+    assert_eq!(
+        fs::read(&reserve).unwrap(),
+        bytes,
+        "accepting a legacy marker never rewrites the reserve"
+    );
+
+    // A damaged marker is still rejected instead of silently accepted.
+    let mut damaged = bytes;
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&reserve, &damaged).unwrap();
+    let readonly = WorkspaceStore::open(&f.db()).await.unwrap();
+    assert_eq!(readonly.read(ID, None).await.unwrap().document, next);
+    assert_eq!(
+        readonly
+            .commit(&next, Some(2), "damaged-reserve")
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_STORAGE_FULL"
+    );
+    readonly.close().await;
+}
+
+#[tokio::test]
+async fn legacy_x86_shani_mutation_receipt_replays_and_new_receipts_use_canonical_hash() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let first = store.commit(&document(), None, "legacy-create").await.unwrap();
+    store.close().await;
+    let expected: Option<i64> = None;
+    let payload = serde_json::to_vec(&json!(["commit", expected, &first.hash])).unwrap();
+    let legacy = futureox_design_kernel::native_accel::legacy_sha256_hex(&payload);
+    let canonical = futureox_design_kernel::native_accel::sha256_hex(&payload);
+    assert_ne!(legacy, canonical);
+    let mut connection = f.connection().await;
+    sqlx::query("UPDATE mutations SET request_hash=? WHERE mutation_id=?")
+        .bind(&legacy)
+        .bind("legacy-create")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let upgraded = WorkspaceStore::open(&f.db()).await.unwrap();
+    assert_eq!(
+        upgraded
+            .commit(&document(), None, "legacy-create")
+            .await
+            .unwrap(),
+        first
+    );
+    let mut changed = document();
+    changed["name"] = json!("different");
+    assert_eq!(
+        upgraded
+            .commit(&changed, None, "legacy-create")
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_MUTATION_CONFLICT"
+    );
+    assert_eq!(
+        upgraded.revisions(ID, None).await.unwrap()["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut next = document();
+    next["name"] = json!("第二版");
+    let second = upgraded
+        .commit(&next, Some(1), "fresh-write")
+        .await
+        .unwrap();
+    let expected: Option<i64> = Some(1);
+    let fresh_payload = serde_json::to_vec(&json!(["commit", expected, &second.hash])).unwrap();
+    let mut connection = f.connection().await;
+    let stored: String = sqlx::query_scalar("SELECT request_hash FROM mutations WHERE mutation_id=?")
+        .bind("fresh-write")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    assert_eq!(
+        stored,
+        futureox_design_kernel::native_accel::sha256_hex(&fresh_payload)
+    );
+    upgraded.close().await;
+}
+
+#[tokio::test]
+async fn legacy_x86_shani_purge_receipt_replays_and_rejects_changed_request() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    store.commit(&document(), None, "create").await.unwrap();
+    let trashed = store.trash(ID, 1, "trash", true).await.unwrap();
+    let purged = store
+        .purge(ID, trashed.revision, "purge-legacy")
+        .await
+        .unwrap();
+    store.close().await;
+    let payload = serde_json::to_vec(&json!(["purge", ID, trashed.revision])).unwrap();
+    let legacy = futureox_design_kernel::native_accel::legacy_sha256_hex(&payload);
+    let mut connection = f.connection().await;
+    sqlx::query("UPDATE purge_receipts SET request_hash=? WHERE mutation_id=?")
+        .bind(&legacy)
+        .bind("purge-legacy")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    let upgraded = WorkspaceStore::open(&f.db()).await.unwrap();
+    assert_eq!(
+        upgraded
+            .purge(ID, trashed.revision, "purge-legacy")
+            .await
+            .unwrap(),
+        purged
+    );
+    assert_eq!(
+        upgraded
+            .purge(ID, 1, "purge-legacy")
+            .await
+            .unwrap_err()
+            .code,
+        "WORKSPACE_MUTATION_CONFLICT"
+    );
+    upgraded.close().await;
+}
+
+#[tokio::test]
 async fn revision_conflicts_and_mutation_reuse_do_not_change_durable_head() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
