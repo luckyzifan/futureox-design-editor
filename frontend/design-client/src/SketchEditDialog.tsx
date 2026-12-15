@@ -60,12 +60,24 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                   </select>
                 </label>
                 {s.layersTruncated && total > 0 && (
-                  <div className="dialog-row">
+                  <div className="dialog-row" style={{ flexWrap: 'wrap' }}>
                     <button type="button" className="dialog-btn" disabled={blocked || !offset}
                       onClick={() => jump(Math.max(0, offset - 512))}>{en ? 'Previous' : '上一组'}</button>
                     <span role="status">{offset + 1}–{offset + s.layers.length} / {total}</span>
                     <button type="button" className="dialog-btn" disabled={blocked || offset + s.layers.length >= total}
                       onClick={() => jump(offset + s.layers.length)}>{en ? 'Next' : '下一组'}</button>
+                    <form className="dialog-row" onSubmit={event => {
+                      event.preventDefault()
+                      const number = Number(new FormData(event.currentTarget).get('layer'))
+                      if (!blocked && Number.isSafeInteger(number) && number > 0 && number <= total) jump(number - 1)
+                    }}>
+                      <label className="dialog-field">
+                        <span>{en ? 'Layer number' : '图层序号'}</span>
+                        <input key={offset} type="number" name="layer" min={1} max={total} step={1} required
+                          disabled={blocked} defaultValue={offset + 1} />
+                      </label>
+                      <button type="submit" disabled={blocked} className="dialog-btn">{en ? 'Go' : '跳转'}</button>
+                    </form>
                   </div>
                 )}
                 <div className="dialog-row">
