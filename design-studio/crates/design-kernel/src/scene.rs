@@ -2244,6 +2244,21 @@ impl Node {
         Ok((fill, stroke))
     }
 
+    /// Centerline the strokes' `width_profile` is distributed along. A vector
+    /// brush paints the generated outline from [`Self::paths`], but its stroke
+    /// profile (and hidden helper stroke) still follows the open guide network
+    /// that produced it; expanding that profile against the closed brush
+    /// silhouette validates the wrong seam (#3306).
+    pub(crate) fn stroke_profile_path(&self) -> Result<Path, String> {
+        if self.vector_brush.is_some()
+            && let Some(guide) = &self.network
+        {
+            Ok(guide.paths()?.1)
+        } else {
+            Ok(self.paths()?.1)
+        }
+    }
+
     fn base_paths(&self) -> Result<(Path, Path), String> {
         if self.path_offset != 0. {
             if !self.path_offset.is_finite() || self.path_offset.abs() > 10000. {

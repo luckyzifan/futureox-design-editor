@@ -34,14 +34,17 @@ let editor: Editor | undefined
 const sheet = postcss.parse(readFileSync(new FileURL('./design-ai/design-agent.css', import.meta.url), 'utf8'))
 const normalize = (selector: string) => selector.replace(/\s+/g, ' ').trim()
 
-/** Top-level rules only; later duplicates win like the browser cascade. */
+/** Top-level rules whose selector list includes `selector`; later duplicates
+ *  win like the browser cascade. Selector groups may also cover newer assistant
+ *  chrome (for example `.assistant-window`), so membership is matched per
+ *  selector instead of against one exact group string. */
 function declarations(selector: string) {
   const merged: Record<string, string> = {}
   let matches = 0
   for (const node of sheet.nodes) {
     if (node.type !== 'rule') continue
     const rule = node as postcss.Rule
-    if (normalize(rule.selector) !== selector) continue
+    if (!rule.selectors.some((candidate) => normalize(candidate) === selector)) continue
     matches += 1
     for (const item of rule.nodes) if (item.type === 'decl') merged[item.prop] = item.value
   }
@@ -187,9 +190,19 @@ test('#3092 the palette CSS owns fixed viewport positioning above the assistant 
 
   // Portaled content is outside `.design-agent-panel`, so the palette needs the
   // Nomi tokens directly or its border, radius and background resolve to nothing.
-  const tokens = declarations('.design-agent-panel, .nomi-settings-backdrop, .nomi-settings-modal, .nomi-model-popover, .nomi-slash-palette, .nomi-ctx-ring-tip')
+  // Assert membership in the shared assistant token group rather than one exact
+  // group string, so new chrome selectors such as `.assistant-window` stay allowed.
+  const tokens = declarations('.nomi-slash-palette')
   expect(tokens['--cd-radius-lg']).toBe('12px')
   expect(tokens['--cd-shadow-popover']).toBe('0 8px 24px rgba(0, 0, 0, 0.14)')
+  const tokenGroup = sheet.nodes.find((node): node is postcss.Rule =>
+    node.type === 'rule' &&
+    node.selectors.some((selector) => normalize(selector) === '.nomi-slash-palette') &&
+    node.nodes.some((item) => item.type === 'decl' && item.prop === '--cd-shadow-popover'))
+  expect(tokenGroup, 'palette shares the assistant token group').toBeDefined()
+  const groupSelectors = tokenGroup!.selectors.map(normalize)
+  for (const selector of ['.design-agent-panel', '.nomi-settings-backdrop', '.nomi-settings-modal', '.nomi-model-popover', '.nomi-ctx-ring-tip'])
+    expect(groupSelectors, 'shared assistant token group').toContain(selector)
 })
 
 test('#3092 closing the assistant sidebar immediately removes portaled slash and @ palettes and does not resurrect them on reopen', async () => {
@@ -206,10 +219,12 @@ test('#3092 closing the assistant sidebar immediately removes portaled slash and
   expect(document.body.querySelector('.nomi-slash-palette')).not.toBeNull()
   expect(document.body.querySelectorAll('.nomi-slash-item').length).toBe(SLASH_COMMANDS.length)
 
-  // Close the sidebar via the assistant header toggle button while `/` palette is open.
-  const headerClose = document.querySelector<HTMLButtonElement>('.design-agent-header button[aria-pressed="true"]')!
-  expect(headerClose).not.toBeNull()
-  await act(async () => { headerClose.click(); await Promise.resolve() })
+  // Close the sidebar via the assistant header close command while `/` palette is open.
+  // It is a dedicated button with a readable accessible name, not a pressed toggle.
+  const headerClose = [...document.querySelectorAll<HTMLButtonElement>('.design-agent-header button')]
+    .find((button) => ['关闭设计助手', 'Close the design assistant'].includes(button.getAttribute('aria-label') ?? ''))
+  expect(headerClose, 'assistant header close button').toBeDefined()
+  await act(async () => { headerClose!.click(); await Promise.resolve() })
 
   expect(getAgentDock().open).toBe(false)
   expect(dock.hidden).toBe(true)
@@ -226,7 +241,7 @@ test('#3092 closing the assistant sidebar immediately removes portaled slash and
   await typeInto('@Hero')
   expect(document.body.querySelector('.nomi-layer-mention-palette')).not.toBeNull()
 
-  await act(async () => { headerClose.click(); await Promise.resolve() })
+  await act(async () => { headerClose!.click(); await Promise.resolve() })
   expect(getAgentDock().open).toBe(false)
   expect(document.body.querySelectorAll('.nomi-layer-mention-palette, [data-composer-palette], .nomi-slash-item')).toHaveLength(0)
 
