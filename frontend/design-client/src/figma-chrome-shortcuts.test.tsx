@@ -12,6 +12,8 @@ import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { shortcutPreference } from './shortcut-preference'
+import { resetFigmaDevMode } from './figma-dev-mode'
+import { resolveShortcut, shortcutBindings, shortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { setFigmaDrawMode } from './figma-toolbelt'
 import { replaceCodeToolFontCache } from './tool-activation'
 import * as localStore from './local-store'
@@ -50,13 +52,13 @@ beforeEach(async () => {
   const set = Editor.prototype.set; editor = undefined
   vi.spyOn(Editor.prototype, 'set').mockImplementation(function (this: Editor, patch) { editor ??= this; return set.call(this, patch) })
   errors = []; vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args))
-  interfacePreference.reset(); shortcutPreference.set('figma-like')
+  interfacePreference.reset(); shortcutPreference.set('figma-like'); resetFigmaDevMode()
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   const mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor?.dispose()
-  interfacePreference.reset(); shortcutPreference.set('figma-like'); setFigmaDrawMode(false); replaceCodeToolFontCache()
+  interfacePreference.reset(); shortcutPreference.set('figma-like'); resetFigmaDevMode(); setFigmaDrawMode(false); replaceCodeToolFontCache()
   dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); expect(errors).toEqual([])
 })
 
@@ -179,7 +181,7 @@ test('F6 skips hidden panels and stays with open menus, dialogs, text input, and
   await act(async () => current.cancel())
 })
 
-test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the design-system dialog', async () => {
+test('Figma Option-1/2/3 select the left panels and Option-3 no longer opens the design-system dialog', async () => {
   await render()
   const doc = blank('Sidebar shortcuts'), shape = node('rectangle', 40, 50, 80, 60)
   doc.nodes[shape.id] = shape
@@ -220,21 +222,30 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('false')
   await press(name, '£', { code: 'Digit3', altKey: true })
   expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
 
   await act(async () => canvas().focus())
+  await press(canvas(), '¡', { code: 'Digit1', altKey: true })
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   await press(canvas(), '£', { code: 'Digit3', altKey: true, repeat: true })
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   await press(canvas(), '£', { code: 'Digit3', altKey: true, metaKey: true })
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   const opened = await press(canvas(), '£', { code: 'Digit3', altKey: true })
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="设计系统与交互"]')!
-  expect(dialog).not.toBeNull()
-  expect(dialog.querySelector('.design-tools-tabs [aria-pressed=true]')?.textContent).toBe('组件库')
-  expect(dialog.querySelector('input[aria-label="组件库版本"]')).not.toBeNull()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
+  expect(sidebarHeading()).toBe('组件')
+  expect(document.querySelector('.assets-library-entry')).not.toBeNull()
+  expect(document.activeElement).toBe(canvas())
   expect(opened.defaultPrevented).toBe(true)
-  expect(document.activeElement?.closest('[role="dialog"]')).toBe(dialog)
-  await press(document.activeElement!, 'Escape')
-  expect(document.querySelector('[role="dialog"][aria-label="设计系统与交互"]')).toBeNull()
+  // Switching away and back through the panel chords must not refocus the
+  // Libraries entry (it remounts while Assets is selected).
+  await press(canvas(), '¡', { code: 'Digit1', altKey: true })
+  expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
+  await press(canvas(), '™', { code: 'Digit2', altKey: true })
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
   expect(document.activeElement).toBe(canvas())
 
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
@@ -244,15 +255,14 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   await press(canvas(), '2', { code: 'Digit2', ctrlKey: true })
   expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
   await press(canvas(), '3', { code: 'Digit3', altKey: true })
-  expect(document.querySelector('.design-tools-tabs [aria-pressed=true]')?.textContent).toBe('组件库')
-  await press(document.activeElement!, 'Escape')
-  expect(document.activeElement).toBe(canvas())
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
   const { registerPendingEdit } = await import('./pending-edits')
   const commit = vi.fn(() => false)
   const unregister = registerPendingEdit(editor!, { dirty: () => true, commit })
   try {
-    await press(canvas(), '2', { code: 'Digit2', altKey: true })
-    expect(sidebarControl('页面与图层').getAttribute('aria-pressed')).toBe('true')
+    await press(canvas(), '1', { code: 'Digit1', altKey: true })
+    expect(sidebarControl('组件与资源').getAttribute('aria-pressed')).toBe('true')
     expect(editor!.authoredDocument).toBe(before)
   } finally { unregister() }
   expect(editor!.authoredDocument).toBe(before)
@@ -260,6 +270,94 @@ test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the d
   expect(editor!.canUndo).toBe(false)
   expect(editor!.state.selection).toEqual([shape.id])
 })
+
+test('Figma Option-8/9/0 select the Design, Prototype and Inspect panels', async () => {
+  await render()
+  await act(async () => canvas().focus())
+  const shell = () => document.querySelector<HTMLElement>('.editor-shell')!
+  const activeTab = () => document.querySelector<HTMLElement>('[data-workspace-host="figma-inspector"] [role="tab"][aria-selected="true"]')?.textContent
+  const inspectTitle = () => document.querySelector<HTMLElement>('.dev-inspector-title')?.textContent
+  expect(activeTab()).toBe('设计')
+  expect(shell().getAttribute('data-dev-mode')).toBe('off')
+
+  await press(canvas(), 'ª', { code: 'Digit9', altKey: true })
+  expect(activeTab()).toBe('原型')
+  await press(canvas(), '•', { code: 'Digit8', altKey: true })
+  expect(activeTab()).toBe('设计')
+
+  await press(canvas(), 'º', { code: 'Digit0', altKey: true })
+  expect(shell().getAttribute('data-dev-mode')).toBe('on')
+  expect(inspectTitle()).toBe('检查')
+  expect(document.activeElement, document.activeElement?.outerHTML.slice(0, 120)).toBe(canvas())
+
+  // The design chord leaves Inspect so the selected panel is visible again.
+  await press(canvas(), '•', { code: 'Digit8', altKey: true })
+  expect(shell().getAttribute('data-dev-mode')).toBe('off')
+  expect(activeTab()).toBe('设计')
+})
+
+test('Figma Option-Shift-Command =/-/0 step and reset the interface scale', async () => {
+  await render()
+  expect(interfacePreference.getSnapshot().interfaceScale).toBe(1)
+  const chord = async (key: string, code: string) => press(canvas(), key, { code, metaKey: true, altKey: true, shiftKey: true })
+  await chord('=', 'Equal')
+  expect(interfacePreference.getSnapshot().interfaceScale).toBeCloseTo(1.1, 6)
+  expect(document.documentElement.getAttribute('data-interface-scale')).toBe('1.1')
+  await chord('-', 'Minus')
+  await chord('-', 'Minus')
+  expect(interfacePreference.getSnapshot().interfaceScale).toBeCloseTo(0.9, 6)
+  await chord('0', 'Digit0')
+  expect(interfacePreference.getSnapshot().interfaceScale).toBe(1)
+  expect(document.documentElement.getAttribute('data-interface-scale')).toBeNull()
+})
+
+test('Figma panel chords stay inert in the Sketch layout', async () => {
+  await render()
+  await act(async () => { applyInterfaceLayout('sketch'); canvas().focus() })
+  const optionOne = await press(canvas(), '¡', { code: 'Digit1', altKey: true })
+  expect(optionOne.defaultPrevented).toBe(false)
+  const optionThree = await press(canvas(), '£', { code: 'Digit3', altKey: true })
+  expect(optionThree.defaultPrevented).toBe(false)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
+
+test('Settings lists the Figma interface-scale chords', async () => {
+  await render()
+  await act(async () => document.querySelector<HTMLButtonElement>('.app-settings-button')!.click())
+  const help = document.querySelector<HTMLElement>('[data-testid="interface-scale-shortcuts"]')
+  expect(help?.textContent).toContain('⌥⇧⌘=')
+  expect(help?.textContent).toContain('⌥⇧⌘-')
+  expect(help?.textContent).toContain('⌥⇧⌘0')
+  await press(document.activeElement ?? document.body, 'Escape')
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
+
+test('the Figma catalog resolves every documented panel and interface-scale chord only in the Figma profile', () => {
+  const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true, uiMode: 'figma' }
+  const key = (value: string, code: string, modifiers: Partial<ShortcutKey> = {}): ShortcutKey => ({
+    key: value, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+    repeat: false, isComposing: false, defaultPrevented: false, ...modifiers,
+  })
+  expect(resolveShortcut(key('¡', 'Digit1', { altKey: true }), figma)?.command).toBe('show-layers-panel')
+  expect(resolveShortcut(key('™', 'Digit2', { altKey: true }), figma)?.command).toBe('show-assets-panel')
+  expect(resolveShortcut(key('£', 'Digit3', { altKey: true }), figma)?.command).toBe('show-libraries-panel')
+  expect(resolveShortcut(key('•', 'Digit8', { altKey: true }), figma)?.command).toBe('show-design-panel')
+  expect(resolveShortcut(key('ª', 'Digit9', { altKey: true }), figma)?.command).toBe('show-prototype-panel')
+  expect(resolveShortcut(key('º', 'Digit0', { altKey: true }), figma)?.command).toBe('show-inspect-panel')
+  expect(resolveShortcut(key('±', 'Equal', { altKey: true, metaKey: true, shiftKey: true }), figma)?.command).toBe('interface-scale-in')
+  expect(resolveShortcut(key('—', 'Minus', { altKey: true, metaKey: true, shiftKey: true }), figma)?.command).toBe('interface-scale-out')
+  expect(resolveShortcut(key('º', 'Digit0', { altKey: true, metaKey: true, shiftKey: true }), figma)?.command).toBe('interface-scale-reset')
+  expect(shortcutLabel('show-design-panel', figma)).toBe('⌥8')
+  expect(shortcutLabel('show-libraries-panel', figma)).toBe('⌥3')
+  expect(shortcutLabel('interface-scale-in', figma)).toBe('⌥⇧⌘=')
+  expect(shortcutLabel('interface-scale-out', figma)).toBe('⌥⇧⌘-')
+  expect(shortcutLabel('interface-scale-reset', figma)).toBe('⌥⇧⌘0')
+  expect(shortcutLabel('interface-scale-in', { ...figma, platform: 'windows' })).toBe('Ctrl+Shift+Alt+=')
+  const sketch = shortcutBindings({ profile: 'sketch-like', platform: 'mac', uiMode: 'sketch' })
+  for (const command of ['show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset'])
+    expect(sketch.some(binding => binding.command === command), command).toBe(false)
+})
+
 
 test('Figma Command-backslash hides the whole interface and Shift-Command-backslash still minimizes', async () => {
   await render()

@@ -1,7 +1,10 @@
-/** Shell chrome commands (UI visibility/minimize) live in the mounted App, not
- * in the document model. Keyboard, native menu and ⌘K share this one bridge so
- * each chord runs exactly once. */
-export type ChromeCommand = 'toggle-ui' | 'minimize-ui'
+/** Shell chrome commands (UI visibility, panels, interface scale) live in the
+ * mounted App, not in the document model. Keyboard, native menu and ⌘K share
+ * this one bridge so each chord runs exactly once. */
+export type ChromeCommand = 'toggle-ui' | 'minimize-ui' |
+  'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' |
+  'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' |
+  'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset'
 type ChromeHandlers = Readonly<Record<ChromeCommand, () => boolean>>
 
 let handlers: ChromeHandlers | undefined
@@ -14,6 +17,13 @@ export function runChromeCommand(command: ChromeCommand): boolean {
   return handlers?.[command]() ?? false
 }
 
+const chromeCommands = new Set<string>([
+  'toggle-ui', 'minimize-ui',
+  'show-layers-panel', 'show-assets-panel', 'show-libraries-panel',
+  'show-design-panel', 'show-prototype-panel', 'show-inspect-panel',
+  'interface-scale-in', 'interface-scale-out', 'interface-scale-reset',
+])
+
 export function isChromeCommand(command: string): command is ChromeCommand {
-  return command === 'toggle-ui' || command === 'minimize-ui'
+  return chromeCommands.has(command)
 }

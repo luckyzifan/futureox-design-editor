@@ -2,6 +2,7 @@ import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, typ
 import { DEFAULT_LAYERS_WIDTHS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
 
 import { useSketchAppearance } from './sketch-appearance'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { SketchAppearance } from './interface-preference'
 
 export type ShellDensity = 'wide' | 'desk' | 'narrow'
@@ -194,6 +195,14 @@ export function InterfaceSettings() {
         ))}
       </select>
     </label>
+    {preferences.uiMode === 'figma' && <p className="settings-help" data-testid="interface-scale-shortcuts">
+      {(() => {
+        const platform = shortcutPlatform(), chord = (key: string) => formatShortcutCombo(`${platform === 'mac' ? 'Alt+Shift+Mod' : 'Mod+Shift+Alt'}+${key}`, platform)
+        return preferences.locale === 'en'
+          ? `Larger ${chord('=')} · Smaller ${chord('-')} · Reset ${chord('0')}`
+          : `放大界面 ${chord('=')} · 缩小界面 ${chord('-')} · 重置缩放 ${chord('0')}`
+      })()}
+    </p>}
     <label className="settings-toggle"><input type="checkbox" checked={preferences.reducedMotion} onChange={event => interfacePreference.set({ reducedMotion: event.target.checked })} /><span>{text.motion}</span></label>
     <p className="settings-help">{text.motionHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.rememberViewport} onChange={event => interfacePreference.set({ rememberViewport: event.target.checked })} /><span>{text.rememberViewport}</span></label>

@@ -5,7 +5,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -385,6 +385,25 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-center', combo: platform === 'mac' ? 'Mod+Alt+T' : 'Mod+Shift+Alt+T', physicalCode: 'KeyT' },
       { command: 'text-align-right', combo: 'Mod+Alt+R', physicalCode: 'KeyR' },
       { command: 'text-align-justify', combo: 'Mod+Alt+J', physicalCode: 'KeyJ' },
+    )
+    // Figma's documented panel table. macOS Option changes the reported digit
+    // glyph, so every row matches the physical digit too.
+    bindings.push(
+      { command: 'show-layers-panel', combo: 'Alt+1', physicalCode: 'Digit1' },
+      { command: 'show-assets-panel', combo: 'Alt+2', physicalCode: 'Digit2' },
+      { command: 'show-libraries-panel', combo: 'Alt+3', physicalCode: 'Digit3' },
+      { command: 'show-design-panel', combo: 'Alt+8', physicalCode: 'Digit8' },
+      { command: 'show-prototype-panel', combo: 'Alt+9', physicalCode: 'Digit9' },
+      { command: 'show-inspect-panel', combo: 'Alt+0', physicalCode: 'Digit0' },
+    )
+    // Figma accessibility: ⌥⇧⌘= / - / 0 on macOS, Ctrl+Shift+Alt on Windows
+    // and Linux. The physical key carries the chord because Option+Shift
+    // reports ±, — and º rather than the ASCII glyphs.
+    const interfaceScale = platform === 'mac' ? 'Alt+Shift+Mod' : 'Mod+Shift+Alt'
+    bindings.push(
+      { command: 'interface-scale-in', combo: `${interfaceScale}+=`, physicalCode: 'Equal' },
+      { command: 'interface-scale-out', combo: `${interfaceScale}+-`, physicalCode: 'Minus' },
+      { command: 'interface-scale-reset', combo: `${interfaceScale}+0`, physicalCode: 'Digit0' },
     )
     // Official US QWERTY table: Mac Remove fill is Option+/. Windows is
     // Alt+,. Linux uses the Windows chord. US Option+/ reports "÷".
