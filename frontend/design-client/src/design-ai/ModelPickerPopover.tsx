@@ -3,7 +3,7 @@
  * Adapted from Cookieboty/nomi-ai (`ModelPicker`, MIT License, Copyright (c) 2026
  * Cookieboty and contributors).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Brain, Check, ChevronDown, Eye, Search, Settings2 } from 'lucide-react'
 import { findModelMeta, findProviderPreset, formatTokenCount } from './provider-presets'
@@ -64,11 +64,14 @@ export function ModelPickerPopover({
   const en = locale === 'en'
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 })
+  const menuId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   useEffect(() => {
     if (!active) setOpen(false)
@@ -94,8 +97,12 @@ export function ModelPickerPopover({
   useLayoutEffect(() => {
     if (!open) return
     updatePosition()
-    searchRef.current?.focus({ preventScroll: true })
   }, [open, query, providers.length, updatePosition])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    searchRef.current?.focus({ preventScroll: true })
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -159,9 +166,54 @@ export function ModelPickerPopover({
       .filter(g => g.models.length > 0)
   }, [providers, query])
 
+  const flatOptions = useMemo(() => {
+    const items: Array<{ providerId: string; model: string; isCurrent: boolean }> = []
+    for (const { provider, models } of groups) {
+      for (const m of models.slice(0, 12)) {
+        const isCurrent = provider.id === activeProvider?.id && (m === selectedModel || (!selectedModel && m === provider.model))
+        items.push({ providerId: provider.id, model: m, isCurrent })
+      }
+    }
+    return items
+  }, [groups, activeProvider?.id, selectedModel])
+
+  const flatOptionsKey = useMemo(
+    () => flatOptions.map(item => `${item.providerId}\u0000${item.model}\u0000${item.isCurrent ? '1' : '0'}`).join('\n'),
+    [flatOptions],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    if (flatOptions.length === 0) {
+      setActiveIndex(-1)
+      return
+    }
+    const currentIdx = flatOptions.findIndex(item => item.isCurrent)
+    setActiveIndex(currentIdx >= 0 ? currentIdx : 0)
+  }, [open, query, flatOptionsKey])
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, activeIndex])
+
   const label = activeProvider
     ? (selectedModel || activeProvider.model || activeProvider.name)
     : tr('本机模式')
+
+  const activeOptionId = activeIndex >= 0 && activeIndex < flatOptions.length
+    ? `${menuId}-opt-${activeIndex}`
+    : undefined
+
+  const selectOption = (providerId: string, model: string, restoreFocus = false) => {
+    onSelect(providerId, model)
+    setOpen(false)
+    setQuery('')
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }
+
+  let renderFlatIndex = 0
+  optionRefs.current.length = flatOptions.length
 
   return (
     <div
@@ -180,7 +232,7 @@ export function ModelPickerPopover({
         ref={triggerRef}
         type="button"
         className={`nomi-pill-btn nomi-model-trigger${open ? ' is-active' : ''}`}
-        aria-label={tr("切换模型与套餐")}
+        aria-label={`${tr('切换模型与套餐')}: ${label}`}
         aria-expanded={open}
         disabled={disabled}
         title={activeProvider ? `${activeProvider.name} · ${label}` : label}
@@ -204,6 +256,37 @@ export function ModelPickerPopover({
               e.stopPropagation()
               setOpen(false)
               triggerRef.current?.focus({ preventScroll: true })
+              return
+            }
+            if (flatOptions.length === 0) return
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              setActiveIndex(prev => (prev < 0 ? 0 : (prev + 1) % flatOptions.length))
+              return
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              setActiveIndex(prev => (prev <= 0 ? flatOptions.length - 1 : prev - 1))
+              return
+            }
+            if (e.key === 'Home') {
+              e.preventDefault()
+              setActiveIndex(0)
+              return
+            }
+            if (e.key === 'End') {
+              e.preventDefault()
+              setActiveIndex(flatOptions.length - 1)
+              return
+            }
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              const target = e.target as HTMLElement | null
+              if (target?.closest('.nomi-model-popover-footer')) return
+              const picked = flatOptions[activeIndex >= 0 ? activeIndex : 0]
+              if (picked) {
+                e.preventDefault()
+                selectOption(picked.providerId, picked.model, true)
+              }
             }
           }}
         >
@@ -214,35 +297,46 @@ export function ModelPickerPopover({
               type="search"
               placeholder={tr("搜索模型 / 供应商 / 套餐…")}
               aria-label={tr("搜索可用模型")}
+              aria-controls={menuId}
+              aria-activedescendant={activeOptionId}
               value={query}
               onChange={e => setQuery(e.target.value)}
             />
           </div>
 
-          <div className="nomi-model-popover-list">
+          <div
+            id={menuId}
+            className="nomi-model-popover-list"
+            role="menu"
+            aria-label={tr("选择模型与供应商")}
+          >
             {groups.length === 0 ? (
               <div className="nomi-model-popover-empty">{en ? 'No matching models found' : '未找到匹配的模型'}</div>
             ) : (
               groups.map(({ provider, models }) => (
-                <div key={provider.id} className="nomi-model-group">
+                <div key={provider.id} className="nomi-model-group" role="group" aria-label={provider.name}>
                   <div className="nomi-model-group-head">
                     <span>{provider.name}</span>
                     {provider.coding_plan && <span className="nomi-preset-badge">Coding Plan</span>}
                     {provider.kind === 'local' && <span className="nomi-preset-badge">{tr("本地")}</span>}
                   </div>
                   {models.slice(0, 12).map(m => {
+                    const optionIdx = renderFlatIndex
+                    renderFlatIndex += 1
                     const isCurrent = provider.id === activeProvider?.id && (m === selectedModel || (!selectedModel && m === provider.model))
+                    const isHighlighted = optionIdx === activeIndex
                     const meta = findModelMeta(provider.preset_id || '', m)
                     return (
                       <button
                         key={`${provider.id}:${m}`}
+                        id={`${menuId}-opt-${optionIdx}`}
+                        ref={el => { optionRefs.current[optionIdx] = el }}
                         type="button"
-                        className={`nomi-model-option${isCurrent ? ' is-selected' : ''}`}
-                        onClick={() => {
-                          onSelect(provider.id, m)
-                          setOpen(false)
-                          setQuery('')
-                        }}
+                        role="menuitemradio"
+                        aria-checked={isCurrent}
+                        className={`nomi-model-option${isCurrent ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+                        onMouseEnter={() => setActiveIndex(optionIdx)}
+                        onClick={() => selectOption(provider.id, m)}
                       >
                         <span className="nomi-model-option-name">{m}</span>
                         <span className="nomi-model-option-tags">

@@ -315,7 +315,11 @@ impl ProviderSet {
             .collect()
     }
 
-    pub fn upsert(&mut self, mut provider: Provider) -> Result<(), String> {
+    pub fn upsert(&mut self, provider: Provider) -> Result<(), String> {
+        self.upsert_with_clear_secret(provider, false)
+    }
+
+    pub fn upsert_with_clear_secret(&mut self, mut provider: Provider, clear_secret: bool) -> Result<(), String> {
         // Hydrate preset defaults (urls, quirks, coding_plan) when preset_id is supplied
         if !provider.preset_id.is_empty() {
             if let Some(preset) = find_preset(&provider.preset_id) {
@@ -331,6 +335,10 @@ impl ProviderSet {
             }
         }
         validate(&provider)?;
+        if clear_secret {
+            provider.secret.clear();
+            provider.secrets.clear();
+        }
         if provider.kind == ProviderKind::Local {
             provider.secret.clear();
             provider.secrets.clear();
@@ -338,23 +346,25 @@ impl ProviderSet {
         }
         let id = provider.id.clone();
         if let Some(existing) = self.items.iter_mut().find(|item| item.id == id) {
-            let omitting_secret = provider.secret.trim().is_empty()
-                && provider.secrets.iter().all(|s| s.trim().is_empty());
-            if omitting_secret && existing.has_any_secret() && provider.kind != ProviderKind::Local {
-                let base_matches = existing.matches_saved_origin(&provider.base_url);
-                let urls_match = provider
-                    .urls
-                    .values()
-                    .filter(|u| !u.trim().is_empty())
-                    .all(|u| existing.matches_saved_origin(u));
-                if !base_matches || !urls_match {
-                    return Err("修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。".into());
+            if !clear_secret {
+                let omitting_secret = provider.secret.trim().is_empty()
+                    && provider.secrets.iter().all(|s| s.trim().is_empty());
+                if omitting_secret && existing.has_any_secret() && provider.kind != ProviderKind::Local {
+                    let base_matches = existing.matches_saved_origin(&provider.base_url);
+                    let urls_match = provider
+                        .urls
+                        .values()
+                        .filter(|u| !u.trim().is_empty())
+                        .all(|u| existing.matches_saved_origin(u));
+                    if !base_matches || !urls_match {
+                        return Err("修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。".into());
+                    }
+                    provider.secret = existing.secret.clone();
+                    provider.secrets = existing.secrets.clone();
+                } else if omitting_secret && provider.kind != ProviderKind::Local {
+                    provider.secret = existing.secret.clone();
+                    provider.secrets = existing.secrets.clone();
                 }
-                provider.secret = existing.secret.clone();
-                provider.secrets = existing.secrets.clone();
-            } else if omitting_secret {
-                provider.secret = existing.secret.clone();
-                provider.secrets = existing.secrets.clone();
             }
             if provider.models.is_empty() && !existing.models.is_empty() {
                 provider.models = existing.models.clone();
@@ -1113,5 +1123,70 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
         assert_eq!(res.recommended_wire, Some(Wire::OpenaiChat));
         assert_eq!(res.models.len(), 2);
         assert_eq!(res.models[0].id, "demo-model-a");
+    }
+
+    #[test]
+    fn upsert_with_clear_secret_clears_single_and_pooled_secrets_immediately() {
+        let mut set = ProviderSet { items: vec![local_provider()], active: "local".into() };
+        set.upsert(Provider {
+            id: "api-demo".into(),
+            name: "Demo".into(),
+            kind: ProviderKind::Api,
+            base_url: "https://api.demo.test/v1".into(),
+            secret: "sk-demo-primary".into(),
+            secrets: vec!["sk-demo-primary".into(), "sk-demo-backup".into()],
+            model: "demo-v1".into(),
+            models: vec!["demo-v1".into(), "demo-v2".into()],
+            wire: Wire::OpenaiChat,
+            ..Provider::default()
+        })
+        .unwrap();
+        let before = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        assert!(before.has_secret);
+        assert_eq!(before.key_count, 2);
+
+        // Same-origin edit without clear_secret preserves both keys.
+        set.upsert_with_clear_secret(
+            Provider {
+                id: "api-demo".into(),
+                name: "Demo".into(),
+                kind: ProviderKind::Api,
+                base_url: "https://api.demo.test/v1".into(),
+                secret: String::new(),
+                model: "demo-v2".into(),
+                wire: Wire::OpenaiChat,
+                ..Provider::default()
+            },
+            false,
+        )
+        .unwrap();
+        let preserved = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        assert!(preserved.has_secret);
+        assert_eq!(preserved.key_count, 2);
+        assert_eq!(preserved.models, vec!["demo-v1", "demo-v2"]);
+
+        // Explicit clear_secret clears both secret and secrets immediately while keeping cached models.
+        set.upsert_with_clear_secret(
+            Provider {
+                id: "api-demo".into(),
+                name: "Demo".into(),
+                kind: ProviderKind::Api,
+                base_url: "https://api.demo.test/v1".into(),
+                secret: String::new(),
+                model: "demo-v2".into(),
+                wire: Wire::OpenaiChat,
+                ..Provider::default()
+            },
+            true,
+        )
+        .unwrap();
+        let cleared = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        assert!(!cleared.has_secret);
+        assert_eq!(cleared.key_count, 0);
+        assert_eq!(cleared.models, vec!["demo-v1", "demo-v2"]);
+        let raw = set.get("api-demo").unwrap();
+        assert!(!raw.has_any_secret());
+        assert_eq!(raw.secret, "");
+        assert!(raw.secrets.is_empty());
     }
 }

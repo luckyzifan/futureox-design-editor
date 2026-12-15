@@ -632,8 +632,24 @@ async fn list_providers(State(core): State<AgentCore>) -> Json<Value> {
     Json(json!({ "providers": views, "mode": mode, "label": label }))
 }
 
-async fn upsert_provider(State(core): State<AgentCore>, Json(provider): Json<Provider>) -> Result<Json<Value>, ApiError> {
-    core.inner.providers.write().await.upsert(provider).map_err(ApiError::bad_request)?;
+#[derive(Debug, Deserialize)]
+struct UpsertProviderRequest {
+    #[serde(flatten)]
+    provider: Provider,
+    #[serde(default)]
+    clear_secret: bool,
+}
+
+async fn upsert_provider(
+    State(core): State<AgentCore>,
+    Json(req): Json<UpsertProviderRequest>,
+) -> Result<Json<Value>, ApiError> {
+    core.inner
+        .providers
+        .write()
+        .await
+        .upsert_with_clear_secret(req.provider, req.clear_secret)
+        .map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1843,5 +1859,156 @@ mod session_tests {
         );
         drop(new_guard);
         assert!(!cancels.lock().unwrap().contains_key("sess-shared"));
+    }
+
+    #[tokio::test]
+    async fn issue_3171_clear_secret_clears_live_provider_immediately_over_http() {
+        let seen_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_auth_clone = seen_auth.clone();
+        let mock_upstream = Router::new().route(
+            "/v1/models",
+            get(move |headers: axum::http::HeaderMap| {
+                let seen_auth_clone = seen_auth_clone.clone();
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen_auth_clone.lock().unwrap().push(auth);
+                    Json(json!({ "data": [{ "id": "demo-v2" }] }))
+                }
+            }),
+        );
+        let up_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(up_l, mock_upstream).await.unwrap() });
+        let base_url = format!("http://{up_addr}/v1");
+
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        });
+        let token = core.auth_token().to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        // 1. Save single-key and multi-key providers.
+        assert_eq!(
+            client
+                .post(format!("http://{addr}/v1/providers"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "id": "api-demo",
+                    "name": "Demo API",
+                    "kind": "api",
+                    "base_url": base_url,
+                    "model": "demo-v1",
+                    "secret": "sk-live-secret-1111",
+                    "wire": "openai_chat"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("http://{addr}/v1/providers"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "id": "api-pool",
+                    "name": "Pool API",
+                    "kind": "api",
+                    "base_url": base_url,
+                    "model": "pool-v1",
+                    "secret": "sk-pool-1",
+                    "secrets": ["sk-pool-1", "sk-pool-2"],
+                    "wire": "openai_chat"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        let initial: Value = client
+            .get(format!("http://{addr}/v1/providers"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let find_provider = |body: &Value, id: &str| {
+            body["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"].as_str() == Some(id))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(find_provider(&initial, "api-demo")["has_secret"], true);
+        assert_eq!(find_provider(&initial, "api-demo")["key_count"], 1);
+        assert_eq!(find_provider(&initial, "api-pool")["has_secret"], true);
+        assert_eq!(find_provider(&initial, "api-pool")["key_count"], 2);
+
+        // 2. Call POST /v1/providers with clear_secret: true on both providers.
+        for (id, name, model) in [("api-demo", "Demo API", "demo-v2"), ("api-pool", "Pool API", "pool-v2")] {
+            assert_eq!(
+                client
+                    .post(format!("http://{addr}/v1/providers"))
+                    .bearer_auth(&token)
+                    .json(&json!({
+                        "id": id,
+                        "name": name,
+                        "kind": "api",
+                        "base_url": base_url,
+                        "model": model,
+                        "secret": "",
+                        "clear_secret": true,
+                        "wire": "openai_chat"
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+
+        // 3. Same live process must immediately report has_secret=false, key_count=0!
+        let after_clear: Value = client
+            .get(format!("http://{addr}/v1/providers"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(find_provider(&after_clear, "api-demo")["has_secret"], false);
+        assert_eq!(find_provider(&after_clear, "api-demo")["key_count"], 0);
+        assert_eq!(find_provider(&after_clear, "api-pool")["has_secret"], false);
+        assert_eq!(find_provider(&after_clear, "api-pool")["key_count"], 0);
+
+        // 4. Live upstream call using providerId must no longer send the cleared secret.
+        assert_eq!(
+            client
+                .post(format!("http://{addr}/v1/providers/models"))
+                .bearer_auth(&token)
+                .json(&json!({ "providerId": "api-demo" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(seen_auth.lock().unwrap().as_slice(), &[None]);
     }
 }

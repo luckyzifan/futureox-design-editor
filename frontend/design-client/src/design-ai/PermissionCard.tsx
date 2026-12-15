@@ -48,9 +48,11 @@ export function PermissionCard({
         <button type="button" className="nomi-perm-allow" onClick={() => onDecide('allow')}>
           {tr("允许此次")}
         </button>
-        <button type="button" className="nomi-perm-deny" onClick={() => onDecide('allow-session')}>
-          {tr("本会话自动允许")}
-        </button>
+        {prompt.allowSession !== false && (
+          <button type="button" className="nomi-perm-deny" onClick={() => onDecide('allow-session')}>
+            {tr("本会话自动允许")}
+          </button>
+        )}
         <button type="button" className="nomi-perm-deny" onClick={() => onDecide('deny')}>
           {tr("拒绝")}
         </button>

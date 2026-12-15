@@ -1212,6 +1212,7 @@
   cursor: pointer;
 }
 .nomi-model-option:hover,
+.nomi-model-option.is-highlighted,
 .nomi-model-option.is-selected { background: var(--cd-color-hover); }
 .nomi-model-option-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nomi-model-option-tags { display: inline-flex; align-items: center; gap: 3px; flex: none; }
