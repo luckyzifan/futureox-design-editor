@@ -40,12 +40,19 @@ export function FreehandPreview({ ref, document, presented, zoom }: {
     {pending.map(id => {
       const node = document.nodes[id]
       if (!node?.visible || presented?.nodes[id]) return null
+      // The staged outline is already a vector shape. Rebuilding the certified
+      // kernel outline here would expand the full curved brush synchronously
+      // on pointer-up while the exact frame is still being prepared. Keep the
+      // same bounded sampler as the live draft until that frame arrives.
+      const outline = liveStretchOutline(node, zoom)
       return <g key={id} transform={matrixString(worldMatrix(document, id))} opacity={node.opacity}>
-        <SvgShapeSurface n={node} />
+        {outline
+          ? <path d={outline} fill={node.fills[0]?.color} fillRule="nonzero" data-freehand-stretch="true" />
+          : <SvgShapeSurface n={node} />}
       </g>
     })}
     {draft && <g key={draft.id} transform={matrixString(draft.transform)} opacity={draft.opacity}>
-      {stretch ? <path d={stretch} fill={draft.fills[0].color} fillRule="nonzero" /> : <SvgShapeSurface n={draft} />}
+      {stretch ? <path d={stretch} fill={draft.fills[0]?.color} fillRule="nonzero" data-freehand-stretch="true" /> : <SvgShapeSurface n={draft} />}
     </g>}
   </g>
 }

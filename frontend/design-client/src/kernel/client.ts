@@ -8,6 +8,7 @@ import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
 import { bitmapRotationPatch, compactTransformWire } from './interaction-patch-transforms'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -1286,7 +1287,7 @@ export class KernelClient {
           deriveFrom = interaction ? this.authoredPreparation.receiptFor(document) : undefined
           if(interaction&&!deriveFrom){
             const source=interactionDocumentSource(document) ?? poseOrigin(document)
-            if(source && Object.keys(source.transforms).length<=16){
+            if(source && Object.keys(source.transforms).length<=MAX_LIVE_SELECTION){
               deriveFrom=this.authoredPreparation.receiptFor(source.document)
               if(deriveFrom)derivedTransforms=source.transforms
             }
@@ -1331,7 +1332,7 @@ export class KernelClient {
                 (options.renderIntent === 'preview' || options.renderIntent === 'canvas') &&
                 supportsExactTransformPatch(snapshot,transition.patch)
               const patchEntries = Object.values(transition.patch.nodes)
-              const smallInlineNodes = patchEntries.length >= 1 && patchEntries.length <= 16 &&
+              const smallInlineNodes = patchEntries.length >= 1 && patchEntries.length <= MAX_LIVE_SELECTION &&
                 patchEntries.every(n => !!n && (!n.network || n.network.vertices.length <= 256) &&
                   (!n.vectorGeometry || (n.vectorGeometry.fill.length <= 256 &&
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))

@@ -1,6 +1,7 @@
 import type { GpuScene } from './types'
 import type { Matrix } from '../../model'
 import { sceneIndex } from './scene-index'
+import { MAX_LIVE_SELECTION } from '../interaction-limit'
 
 export type ResidentPoseOrigin = readonly [number, number]
 const finitePosition = (value: number) => Number.isFinite(value) && Math.abs(value) < 1_000_000
@@ -9,7 +10,7 @@ const finitePosition = (value: number) => Number.isFinite(value) && Math.abs(val
  * recompiled node. Native recompilation replaces moving-node source identities;
  * retaining their initial two coordinates avoids retaining the entire scene. */
 export function capturePoseOrigins(scene: GpuScene, ids: readonly string[]): ReadonlyMap<string, ResidentPoseOrigin> | undefined {
-  if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) return
+  if (!ids.length || ids.length > MAX_LIVE_SELECTION || new Set(ids).size !== ids.length) return
   const origins = new Map<string, ResidentPoseOrigin>()
   for (const id of ids) {
     const node = scene.nodes[id], matrix = node?.matrix

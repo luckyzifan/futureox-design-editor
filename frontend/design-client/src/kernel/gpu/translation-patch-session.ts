@@ -2,6 +2,7 @@ import type { DesignDocument, Matrix } from '../../model'
 import type { GpuScene, Rect } from './types'
 import { sceneIndex } from './scene-index'
 import { previewTranslationDelta, translatePreviewOffsets, stableAncestorEffects } from './translated-scene'
+import { MAX_LIVE_SELECTION } from '../interaction-limit'
 
 /** One immutable document/geometry lease. Validate structural dependencies
  * once; pointer samples contain absolute translations only. Two node tables
@@ -22,7 +23,7 @@ export class TranslationPatchSession {
     this.latest=Object.fromEntries(ids.map(id=>[id,[...document.nodes[id].transform] as Matrix]))
   }
   static create(scene:GpuScene,document:DesignDocument,ids:readonly string[], exact = false):TranslationPatchSession|null {
-    if(!ids.length||ids.length>16||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length||
+    if(!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length||
       Object.values(scene.nodes).some(n=>n.captureReplay||n.textureReplay))return null
     const index=sceneIndex(scene),parents=index.parents
     const constraintsStable=(id:string)=>{

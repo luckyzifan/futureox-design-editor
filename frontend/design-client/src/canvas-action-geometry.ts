@@ -1,7 +1,8 @@
 import type { DesignDocument, DesignNode } from './model'
+import { MAX_LIVE_SELECTION } from './kernel/interaction-limit'
 /** Private ephemeral arithmetic only. Never pass these arrays to a diagnostic sink. */
 export function actionGeometry(document: DesignDocument, ids: readonly string[], patches?: Record<string, Partial<DesignNode>>): number[] | undefined {
-  if (!ids.length || ids.length > 16) return
+  if (!ids.length || ids.length > MAX_LIVE_SELECTION) return
   const values: number[] = []
   for (const id of ids) {
     const node = document.nodes[id]; if (!node) return

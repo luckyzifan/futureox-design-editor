@@ -144,6 +144,23 @@ test('Heist displays its filled brush outline without rebuilding the page on poi
   expect(editor.state.doc).toEqual(before)
 })
 
+test('a committed Heist outline keeps the live sampler until its exact frame is presented', async () => {
+  const background = node('rectangle', 500, 500, 40, 40)
+  background.blend = 'linear-burn'
+  await render([background])
+  pausePresentation = true
+  await act(async () => editor.set({ tool: 'brush', brush: { ...editor.state.brush, style: 'heist' } }))
+  await act(async () => pointer('pointerdown', 100, 100))
+  for (const [x, y] of [[121, 104], [138, 113], [159, 101]]) {
+    await act(async () => pointer('pointermove', x, y))
+    await flushFrame()
+  }
+  await act(async () => pointer('pointerup', 180, 110))
+  await flushFrame()
+  const pending = mount.querySelector('[data-testid="freehand-wet-ink"] [data-freehand-stretch="true"]')
+  expect(pending?.getAttribute('d')).toContain('M ')
+})
+
 for (const tool of ['pencil', 'brush', 'marker'] as const) test(`${tool} paints live ink without submitting page revisions before release`, async () => {
   const before = await render([])
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

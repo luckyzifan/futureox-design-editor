@@ -1,13 +1,14 @@
 import type { DesignDocument, DesignNode, Matrix } from '../model'
 import { equalValue, type DocumentPatch } from '../document-patch'
 import { boundedPatchWire, supportsExactTransformPatch } from './authored-patch-transition'
+import { MAX_LIVE_SELECTION } from './interaction-limit'
 
 /** Rendering-lane optimization only. Native validates semantic dependency and
  * transform admission; a miss takes the ordinary authoritative patch route. */
 export function interactionPatchTransforms(before: DesignDocument, patch: DocumentPatch,
   selection: readonly string[]): Record<string, Matrix> | null {
   const ids = Object.keys(patch.nodes)
-  if (!ids.length || ids.length > 16 || Object.keys(patch.fields).length ||
+  if (!ids.length || ids.length > MAX_LIVE_SELECTION || Object.keys(patch.fields).length ||
       ids.some(id => !selection.includes(id))) return null
   const transforms: Record<string, Matrix> = {}
   for (const id of ids) {
