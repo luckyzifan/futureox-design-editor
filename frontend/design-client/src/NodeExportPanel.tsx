@@ -628,6 +628,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
           }}/>
         {(!figmaMode || affixMode === 'prefix') && <select
+          className="node-export-affix-mode"
           aria-label={indexed('前后缀模式', 'Affix mode', i)}
           value={affixMode}
           disabled={busy || exportLocked}
@@ -644,9 +645,11 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           <option value="prefix">{en ? 'Prefix' : '前缀'}</option>
         </select>}
         <DraftInput
-          className={figmaMode ? 'node-export-span' : undefined}
+          className={figmaMode ? 'node-export-span node-export-affix-input' : 'node-export-affix-input'}
           aria-label={affixMode === 'prefix' ? indexed('导出前缀', 'Export prefix', i) : indexed('导出后缀', 'Export suffix', i)}
-          placeholder={affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : tr('后缀')}
+          placeholder={figmaMode
+            ? (affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : tr('后缀'))
+            : (affixMode === 'prefix' ? (en ? 'Prefix content' : '前缀内容') : (en ? 'Suffix content' : '后缀内容'))}
           value={setting.suffix}
           disabled={busy || exportLocked}
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}

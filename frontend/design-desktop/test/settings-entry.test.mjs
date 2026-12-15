@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { nativeShortcutRoute, forwardNativeEditorShortcut, nativeSettingsAccelerator } from '../src/keyboard-shortcuts.mjs'
+import { nativeShortcutRoute, forwardNativeEditorShortcut } from '../src/keyboard-shortcuts.mjs'
+import { settingsMenuItem } from '../src/app-menu-template.mjs'
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const app = read('../../design-client/src/App.tsx'), css = read('../../design-client/src/styles.css')
 for (const platform of ['darwin', 'win32', 'linux']) {
@@ -38,18 +39,29 @@ test('preload passes only supported commands, including Settings, and unsubscrib
 })
 test('native menu Settings remains clickable and leaves German Figma comma available', () => {
   const source=read('../src/app-menu-template.mjs')
-  const entries=[...source.matchAll(/\{ label: 'Settings… \/ 设置', accelerator: nativeSettingsAccelerator\(interfaceMode, figmaKeyboardLayout\), registerAccelerator: false, click: \(\) => sendCommand\('settings'\) \}/g)].map(m => m[0])
-  assert.equal(entries.length, 2, 'both macOS and Win/Linux Settings menu items must set registerAccelerator: false')
-  for (const entry of entries) {
+  assert.equal([...source.matchAll(/^\s{8}settingsMenuItem\(\{ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand \}\),$/gm)].length, 2,
+    'both macOS and Win/Linux Settings menu items must use the shared builder')
+  for (const platform of ['darwin', 'win32', 'linux']) {
     for (const [interfaceMode, figmaKeyboardLayout, accelerator] of [
       ['figma', 'us-qwerty', 'CmdOrCtrl+,'], ['figma', 'de-qwertz', undefined], ['sketch', 'de-qwertz', 'CmdOrCtrl+,'],
     ]) {
-      let sent
-      const menu=vm.runInNewContext(`(${entry})`, { interfaceMode, figmaKeyboardLayout, nativeSettingsAccelerator, sendCommand(c) { sent=c } })
-      menu.click()
-      assert.equal(sent, 'settings')
-      assert.equal(menu.accelerator, accelerator)
-      assert.equal(menu.registerAccelerator, false)
+      for (const interfaceLocale of ['zh-CN', 'en']) {
+        let sent
+        const menu = settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand(c) { sent = c } })
+        menu.click()
+        assert.equal(sent, 'settings')
+        if (platform === 'linux' && interfaceLocale === 'zh-CN' && accelerator) {
+          // Chromium would paint the accelerator as the English key name "Comma";
+          // the literal comma stays with the label and the renderer still routes Ctrl+,.
+          assert.equal(menu.label, '设置…  Ctrl+,')
+          assert.equal(menu.accelerator, undefined)
+          assert.equal(menu.preserveLabel, true)
+        } else {
+          assert.equal(menu.label, 'Settings… / 设置')
+          assert.equal(menu.accelerator, accelerator)
+          assert.equal(menu.registerAccelerator, false)
+        }
+      }
     }
   }
 })

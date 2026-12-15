@@ -427,6 +427,7 @@ export function TextStylePanel({
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
+          hideUnitSuffix
           label={tr("字间距")}
           caption={uiMode === 'figma' ? '|A|' : undefined}
           value={style.letterSpacing}
@@ -553,6 +554,7 @@ export function TextStylePanel({
               </select>
               {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
                 unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+                hideUnitSuffix
                 label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
                 caption="↕"
                 value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}

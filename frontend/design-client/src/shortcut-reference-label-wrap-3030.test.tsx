@@ -2,15 +2,15 @@
 // Issue #3030 (Linux Electron, Sketch layout, Help → Keyboard shortcuts →
 // Edit and selection): `解除编组` wrapped as `解除编` / `组`, leaving one CJK
 // character on its own line while Ctrl+Shift+G / Ctrl+Backspace / Ctrl+Delete
-// stayed on the right.
+// stayed on the right. Issue #3260: the whole three-chord key group then
+// wrapped under the label, so both must share one aligned row.
 //
 // Root cause reproduced from the production CSS and bindings: the desktop
 // binding set gives `ungroup` three chords, and their key column is wider than
-// the remaining space in a 339px list column. The label was a shrinkable flex
-// item with no keep-all rule, so flexbox squeezed it below four glyphs and CJK
-// broke anywhere. The label must never shrink below its text; the key column
-// is what wraps. The Linux platform string below only selects the Ctrl key
-// labels, it is not a Linux pixel run.
+// the remaining space in a 339.5px list column. The label must stay whole and
+// the shortcut column must fit beside it in that row; only a genuinely narrow
+// row may wrap the keys inside their own column. The Linux platform string below
+// only selects the Ctrl key labels, it is not a Linux pixel run.
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
@@ -26,9 +26,10 @@ import { interfacePreference } from './interface-preference'
 const VIEWPORT_WIDTH = 1440
 // Classic Chromium scrollbar inside `.shortcut-reference-content` on Linux.
 const SCROLLBAR_GUTTER = 15
-const KBD_PADDING_X = 5
-const KBD_GAP = 3
-const ROW_GAP = 8
+const KBD_PADDING_X = 4
+const KBD_GAP = 2
+const ROW_GAP = 4
+const KBD_FONT_SIZE = 11
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -100,7 +101,7 @@ function textWidth(text: string, fontSize: number) {
   return width
 }
 
-test('#3030 the ungroup row keeps the CJK label whole and gives the keys the shortage', async () => {
+test('#3030/#3260 the ungroup row keeps the CJK label and all three chords on one aligned row', async () => {
   const panel = await open()
   const row = panel.querySelector<HTMLElement>('[data-shortcut-command="ungroup"]')!
   expect(row).not.toBeNull()
@@ -109,10 +110,11 @@ test('#3030 the ungroup row keeps the CJK label whole and gives the keys the sho
   // Three desktop chords are what over-filled the row.
   expect(keys).toEqual(['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete'])
 
-  // The key column is allowed to wrap inside its own box; the label is not a
-  // shrink target, and a CJK label may not break between characters.
+  // The row itself does not wrap. The label is not a shrink target, and a CJK
+  // label may not break between characters. The key column can still wrap
+  // inside its own box if a later panel width cannot fit every chord.
   expect(declarations('.shortcut-reference dl > div'))
-    .toMatchObject({ display: 'flex', 'flex-wrap': 'wrap', 'justify-content': 'space-between' })
+    .toMatchObject({ display: 'flex', 'flex-wrap': 'nowrap', 'justify-content': 'space-between', gap: '6px 4px' })
   const label = declarations('.shortcut-reference dt')
   expect(label).toMatchObject({
     flex: '0 0 auto',
@@ -121,8 +123,8 @@ test('#3030 the ungroup row keeps the CJK label whole and gives the keys the sho
     'overflow-wrap': 'anywhere',
   })
   expect(declarations('.shortcut-reference dd'))
-    .toMatchObject({ 'flex-wrap': 'wrap', 'margin-inline-start': 'auto' })
-  expect(declarations('.shortcut-reference kbd')).toMatchObject({ 'white-space': 'nowrap' })
+    .toMatchObject({ 'flex-wrap': 'wrap', 'margin-inline-start': 'auto', 'min-width': '0', gap: '2px' })
+  expect(declarations('.shortcut-reference kbd')).toMatchObject({ 'white-space': 'nowrap', 'font-size': '11px', padding: '2px 4px' })
 
   // No global break-all rule snuck into the panel; CJK stays word-broken.
   const panelRules: Record<string, string>[] = []
@@ -135,7 +137,7 @@ test('#3030 the ungroup row keeps the CJK label whole and gives the keys the sho
   expect(panelRules.filter(rule => rule['word-break'] === 'break-all' || rule['word-break'] === 'break-word')).toEqual([])
 })
 
-test('#3030 at the reported panel width the label fits a whole line at 12px', () => {
+test('#3260 at the reported panel width the label and three chords fit one row without shrinking the label', () => {
   const panel = declarations('.shortcut-reference')
   expect(panel.width).toBe('min(740px, calc(100vw - 28px))')
   expect(panel.border?.startsWith('1px')).toBe(true)
@@ -154,13 +156,13 @@ test('#3030 at the reported panel width the label fits a whole line at 12px', ()
 
   const labelWidth = textWidth('解除编组', 12)
   const keysWidth = ['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete']
-    .reduce((sum, key) => sum + textWidth(key, 12) + 2 * KBD_PADDING_X, 0) + 2 * KBD_GAP
-  // Premise: the row cannot hold four label glyphs plus all three chords on
-  // one line. That is the over-full row that used to shrink the label.
-  expect(labelWidth + ROW_GAP + keysWidth, 'row budget').toBeGreaterThan(columnWidth)
-  // Invariant: the label is not a shrink target, and the whole label still
-  // fits a single line of the column, so the wrap happens in the key column
-  // and no trailing CJK glyph is orphaned.
+    .reduce((sum, key) => sum + textWidth(key, KBD_FONT_SIZE) + 2 * KBD_PADDING_X, 0) + 2 * KBD_GAP
+  // The conservative metrics now fit the label and all three chords on the
+  // same 339.5px row; the earlier bug was 302px of 12px keycaps beside a 48px
+  // label in a row with only 291.5px for both.
+  expect(labelWidth + ROW_GAP + keysWidth, 'row budget').toBeLessThanOrEqual(columnWidth)
+  // Invariant: the label is not a shrink target and stays on one line, while
+  // the row itself cannot push the whole key group below it.
   expect(declarations('.shortcut-reference dt').flex).toBe('0 0 auto')
   expect(labelWidth).toBeLessThanOrEqual(columnWidth)
 })
