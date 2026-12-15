@@ -316,6 +316,29 @@ pub fn extend_f32_le_bytes(out: &mut Vec<u8>, data: &[f32]) {
     }
 }
 
+/// Borrow `data` as its exact little-endian IEEE-754 byte view without copying.
+///
+/// Returns `None` on big-endian targets so callers keep their explicit
+/// little-endian conversion there. The returned read-only slice is tied to
+/// `data`'s lifetime; mutating or dropping the source while the view is live is
+/// prevented by Rust's borrow checker.
+#[inline]
+pub fn f32_le_bytes(data: &[f32]) -> Option<&[u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: On little-endian targets an `f32`'s in-memory bytes are its
+        // exact IEEE-754 little-endian representation. `u8` has alignment 1,
+        // `data` is readable for `data.len() * 4` bytes, and the shared borrow
+        // keeps the source alive for the returned slice's lifetime.
+        Some(unsafe { core::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 4) })
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let _ = data;
+        None
+    }
+}
+
 /// Convert `src: &[u8]` into `dst: &mut [f32]` via exact 0-ULP `f32::from(b) / 255.0`.
 #[inline]
 pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
@@ -504,5 +527,38 @@ mod tests {
         }
         assert_eq!(packed, expected);
         assert!(append_strided_rows(&src, 64, 100, 1, &mut packed).is_err());
+    }
+
+    #[test]
+    fn f32_le_bytes_borrows_exact_bits_without_copying_for_edge_values_and_tail_lengths() {
+        let edge = [
+            0.0_f32,
+            -0.0,
+            f32::from_bits(0x0000_0001), // smallest positive subnormal
+            f32::from_bits(0x007f_ffff), // largest subnormal
+            f32::from_bits(0x7fc0_0001), // NaN payload
+            f32::from_bits(0xffc0_1234), // negative NaN payload
+            1.5,
+        ];
+        for len in [0usize, 1, 2, 3, 4, 5, 7] {
+            let data: Vec<f32> = (0..len).map(|i| edge[i % edge.len()]).collect();
+            let mut extended = Vec::new();
+            extend_f32_le_bytes(&mut extended, &data);
+            let reference: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+            assert_eq!(extended, reference);
+            match f32_le_bytes(&data) {
+                Some(bytes) => {
+                    assert_eq!(bytes, extended.as_slice());
+                    assert_eq!(bytes.len(), data.len() * 4);
+                    assert_eq!(bytes.as_ptr(), data.as_ptr().cast::<u8>());
+                    assert_eq!(
+                        bytes.as_ptr() as usize,
+                        data.as_ptr() as usize,
+                        "the byte view must borrow instead of copying"
+                    );
+                }
+                None => assert!(cfg!(not(target_endian = "little"))),
+            }
+        }
     }
 }
