@@ -2553,12 +2553,10 @@ export class Editor {
           d.nodes[parent].children.push(n.id)
           d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
         } else breakOpenPageMaskChain(d, page.children, d.nodes[n.id])
-        // Tilt samples, composite brush layers and individual side strokes need
-        // schema 38. The generic post-change upgrade runs after this callback,
-        // so validateDocument rejected and silently dropped the new stroke.
-        if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(d)) d.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
-        if (d.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(d)) d.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
-        validateDocument(d)
+        // change() upgrades the authored schema (including tilt and corner
+        // metadata), then validates the resolved publication before history.
+        // Walking every node through the draft proxy here repeated that work
+        // on pointer-up and materialized unrelated layers of large pages.
       },
       [n.id],
     )

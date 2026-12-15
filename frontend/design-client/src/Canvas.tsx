@@ -5410,7 +5410,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (n.opacity > 0) {
           editor.addFreehand(n)
           if (draft.localPreview && editor.state.doc.nodes[n.id]) {
-            freehandPreview.current?.commit(n.id)
+            freehandPreview.current?.commit(editor.state.doc.nodes[n.id])
             notifyDocumentCommit('edit')
           }
         }

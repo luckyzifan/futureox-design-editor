@@ -139,6 +139,27 @@ test('one complete gesture creates exactly one undoable object', () => {
   e.redo()
   expect(e.state.doc.nodes[n.id].strokes).toEqual(n.strokes)
 })
+test('an invalid stroke cannot publish, enter history or discard an undone stroke', () => {
+  const editor = new Editor(blank())
+  const n = freehandNode(uid(), [
+    { x: 50, y: 50, pressure: .2 }, { x: 150, y: 50, pressure: .7 },
+  ], defaultPencil(), 1)
+  try {
+    editor.addFreehand(n)
+    editor.undo()
+    const before = editor.state.doc, version = editor.state.version
+    editor.addFreehand({ ...n, id: uid(), opacity: 2 })
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.version).toBe(version)
+    expect(editor.canUndo).toBe(false)
+    editor.redo()
+    expect(editor.state.doc.nodes[n.id].strokes).toEqual(n.strokes)
+    expect(Object.keys(editor.state.doc.nodes)).toEqual([n.id])
+  } finally {
+    editor.dispose()
+  }
+})
+
 test('recorded freehand fixture produces serializable editable vector networks', () => {
   const d = freehandFixture()
   expect(() => validateDocument(JSON.parse(JSON.stringify(d)))).not.toThrow()

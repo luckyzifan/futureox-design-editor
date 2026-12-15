@@ -17,8 +17,8 @@ function halfWidths(profile: WidthPoint[] | undefined, position: number) {
 }
 
 /** A moving preset can be sampled in screen space. Its editable network and
- * exact fitted curves still belong to the kernel on release. Only the local
- * draft calls this function. Never read these points back for document edits. */
+ * exact fitted curves still belong to the kernel on release. Only the transient
+ * ink overlay calls this function. Never read these points back for document edits. */
 export function liveStretchOutline(n: DesignNode, zoom: number) {
   const brush = n.vectorBrush, guide = n.network
   if (!guide || brush?.mode !== 'stretch' || brush.layers?.length || brush.sourceBounds ||
