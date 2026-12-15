@@ -83,9 +83,10 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                 <div className="dialog-row">
                   <label className="dialog-field" style={{ flex: 1 }}>
                     <span>{tr('新名称')}</span>
-                    <input value={name} disabled={blocked || !selected} placeholder={tr('输入新名称，不会自动截断原名')} onChange={e => setName(e.target.value)} />
+                    <input value={name} disabled={blocked || !selected} maxLength={200} placeholder={tr('输入新名称，不会自动截断原名')} onChange={e => setName(e.target.value)} />
+                    <small className="dialog-status-note">{en ? 'Up to 200 UTF-16 code units; no control characters.' : '最多 200 个 UTF-16 单元；不支持控制字符。'}</small>
                   </label>
-                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name || new TextEncoder().encode(name).length > 4096} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
+                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(name)} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
                 </div>
               </div>
               {!s.sourceBacked && <>

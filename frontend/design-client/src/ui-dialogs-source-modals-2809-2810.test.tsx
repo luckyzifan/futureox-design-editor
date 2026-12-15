@@ -589,3 +589,57 @@ test('#2810.4 DesktopLeaveDialog, BatchRenameDialog, SketchDistributionDialog CS
   await act(async () => { closeReviewBtn.click() })
   expect(notifySpy).toHaveBeenCalledWith('Save or cancel the comment draft first')
 })
+
+test('#3305 Sketch rename form admits exactly 200 UTF-16 units and blocks 201 or controls', async () => {
+  const owner = { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: 'd', session_epoch: 1 }
+  const session = {
+    status: 'ok', owner, active: true, revision: 0, savedRevision: 0, saveUncertain: false,
+    undoCount: 0, redoCount: 0, layers: [{ id: 'P', name: 'Page', pageId: 'P', depth: 0 }],
+    layersTruncated: false, dirty: false, persistence: 'memory-only-unsaved', displayName: 'native.sketch',
+    sourceBacked: true, layerOffset: 0, layerCount: 1,
+  }
+  const bridge = {
+    open: vi.fn(async () => session), status: vi.fn(async () => session), close: vi.fn(),
+    preview: vi.fn(() => new Promise(() => {})), rename: vi.fn(async () => ({ ...session, revision: 1, dirty: true, undoCount: 1 })),
+    undo: vi.fn(), redo: vi.fn(), saveAs: vi.fn(),
+    leafFrame: vi.fn(async () => ({ status: 'error', message: 'unsupported' })), setLeafFrame: vi.fn(),
+    resizeLegacy: vi.fn(async () => ({ status: 'error', message: 'unsupported' })),
+    textTargets: vi.fn(async () => ({ status: 'error', message: 'unsupported' })), setTextOverride: vi.fn(),
+  } as unknown as SketchSessionBridge
+  await act(async () => root.render(<SketchEditDialog bridge={bridge} onClose={() => {}} />))
+  await act(async () => {
+    ;[...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '选择或恢复 Sketch 原生会话…')!.click()
+  })
+  const select = mount.querySelector<HTMLSelectElement>('select')!
+  await act(async () => {
+    select.value = 'P'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const input = mount.querySelector<HTMLInputElement>('input[placeholder="输入新名称，不会自动截断原名"]')!
+  const renameButton = () => [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '重命名')!
+  const setName = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const accepted = '😀'.repeat(100)
+  await setName(accepted)
+  expect(input.value).toBe(accepted)
+  expect(input.maxLength).toBe(200)
+  expect(renameButton().disabled).toBe(false)
+  await act(async () => { renameButton().click() })
+  expect(bridge.rename).toHaveBeenCalledWith({ owner, expectedRevision: 0, layerId: 'P', name: accepted })
+
+  await setName(`${accepted}Z`)
+  expect(renameButton().disabled).toBe(true)
+  expect(mount.textContent).toContain('最多 200 个 UTF-16 单元')
+  await setName('bad\u0001name')
+  expect(renameButton().disabled).toBe(true)
+  await act(async () => {
+    interfacePreference.set({ locale: 'en' })
+    root!.render(<SketchEditDialog bridge={bridge} onClose={() => {}} />)
+  })
+  expect(mount.textContent).toContain('200 UTF-16 code units')
+  expect(bridge.rename).toHaveBeenCalledTimes(1)
+})
