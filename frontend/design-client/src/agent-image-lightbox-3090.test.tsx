@@ -104,10 +104,19 @@ async function openLightbox() {
   const input = document.querySelector<HTMLInputElement>('.nomi-composer-box input[type="file"]')!
   const file = new File(['preview-bytes'], 'preview.png', { type: 'image/png' })
   Object.defineProperty(input, 'files', { configurable: true, value: [file] })
-  await act(async () => {
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-  })
+  // A timer tick can precede the FileReader callback on a busy host.
+  const read = vi.spyOn(FileReader.prototype, 'readAsDataURL')
+  try {
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      const reader = read.mock.contexts[0] as FileReader
+      if (reader.readyState === FileReader.LOADING) {
+        await new Promise<void>(resolve => reader.addEventListener('loadend', () => resolve(), { once: true }))
+      }
+    })
+  } finally {
+    read.mockRestore()
+  }
   const thumb = document.querySelector<HTMLImageElement>('.nomi-attach-thumb')!
   expect(thumb).not.toBeNull()
   await act(async () => { thumb.click() })
