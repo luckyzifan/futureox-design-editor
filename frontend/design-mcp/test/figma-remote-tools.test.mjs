@@ -181,6 +181,20 @@ test('every remote tool rejects unknown and malformed arguments before any backe
   assert.equal(calls.length, 0)
 })
 
+test('pattern validation stays exact across repeated calls with cached patterns', () => {
+  const version = '0123456789abcdef0123456789abcdef01234567'
+  for (let round = 0; round < 5; round++) {
+    assert.equal(remoteToolArgumentsProblem('get_generative_plugin', { id: 'p', version }), null)
+    assert.equal(remoteToolArgumentsProblem('get_generative_plugin', { id: 'p', version: 'G'.repeat(40) }), 'version has an invalid format')
+    assert.equal(remoteToolArgumentsProblem('get_generative_plugin', { id: 'p', version: 'abc' }), 'version must be at least 40 characters')
+    assert.equal(remoteToolArgumentsProblem('get_generative_plugin', { id: 'p', version: 40 }), 'version must be a string')
+    assert.equal(remoteToolArgumentsProblem('get_generative_plugin', { id: 'p', version: `${'A'.repeat(39)}!` }), 'version has an invalid format')
+    assert.equal(remoteToolArgumentsProblem('create_new_file', { editorType: 'design', fileName: 'F', planKey: 'local::0', mutationId: 'ok_id-1' }), null)
+    assert.equal(remoteToolArgumentsProblem('create_new_file', { editorType: 'design', fileName: 'F', planKey: 'local::0', mutationId: '../bad' }), 'mutationId has an invalid format')
+    assert.equal(remoteToolArgumentsProblem('upload_assets', { fileKey: 'f', assets: [{ dataUrl: 'data:image/png;base64,not base64!' }] }), 'assets[0].dataUrl has an invalid format')
+  }
+})
+
 test('the sessionId assertion is checked before any remote handler runs', async () => {
   const { api, calls } = facade({ 'document.get': () => ({ name: 'Doc' }) }, { methods: ['document.get'] })
   const denied = await api.callTool('whoami', { sessionId: 'another-session' })
@@ -357,6 +371,61 @@ test('search_design_system answers component, variable, and style queries in ord
   assert.deepEqual(unsupported.result.results[0].matches, [])
   const noVariables = facade({ 'document.get': () => ({}) }, { methods: METHODS.filter(name => name !== 'variable.list') }).api
   assert.equal((await noVariables.callTool('search_design_system', { fileKey: 'f', queries: [{ entity: 'variable', query: 'x' }] })).error.code, 'method_unavailable')
+})
+
+test('search_design_system matches ASCII I/i deterministically in query order with cached names', async () => {
+  const { api } = facade({
+    'document.get': () => ({ name: 'Doc' }),
+    'component.list': () => [
+      { id: 'icon', name: 'ICON arrow' },
+      { id: 'badge', name: 'Badge' },
+      { id: 'icon-2', name: 'icon circle' },
+      { id: 'info', name: 'Info' },
+    ],
+    'variable.list': () => [
+      { id: 'primary', name: 'PrimaryI', collection: 'theme', kind: 'color', values: {} },
+      { id: 'secondary', name: 'SECONDARY i', collection: 'theme', kind: 'color', values: {} },
+      { id: 'gap', name: 'Gap', collection: 'theme', kind: 'number', values: {} },
+    ],
+    'style.list': () => [
+      { id: 'italic', name: 'Italic', kind: 'text' },
+      { id: 'body', name: 'Body', kind: 'text' },
+    ],
+  })
+  const run = async () => {
+    const response = ok(await api.callTool('search_design_system', {
+      fileKey: 'f',
+      queries: [
+        { entity: 'component', query: 'I' },
+        { entity: 'component', query: 'i' },
+        { entity: 'variable', query: 'I' },
+        { entity: 'variable', query: 'i' },
+        { entity: 'style', query: 'I' },
+        { entity: 'style', query: 'i' },
+      ],
+    }))
+    return response.result.results.map(entry => ({ entity: entry.entity, query: entry.query, ids: entry.matches.map(match => match.id) }))
+  }
+  const first = await run()
+  assert.deepEqual(first, [
+    { entity: 'component', query: 'I', ids: ['icon', 'icon-2', 'info'] },
+    { entity: 'component', query: 'i', ids: ['icon', 'icon-2', 'info'] },
+    { entity: 'variable', query: 'I', ids: ['primary', 'secondary'] },
+    { entity: 'variable', query: 'i', ids: ['primary', 'secondary'] },
+    { entity: 'style', query: 'I', ids: ['italic'] },
+    { entity: 'style', query: 'i', ids: ['italic'] },
+  ])
+  assert.deepEqual(await run(), first)
+  const many = facade({
+    'document.get': () => ({ name: 'Doc' }),
+    'component.list': () => Array.from({ length: 25 }, (_, index) => ({ id: `icon-${index}`, name: `Icon ${index}` })),
+  }).api
+  const limited = ok(await many.callTool('search_design_system', {
+    fileKey: 'f', queries: [{ entity: 'component', query: 'i' }, { entity: 'component', query: 'ICON 2' }],
+  }))
+  assert.deepEqual(limited.result.results[0].matches.map(match => match.id),
+    Array.from({ length: 20 }, (_, index) => `icon-${index}`))
+  assert.deepEqual(limited.result.results[1].matches.map(match => match.id), ['icon-2', 'icon-20', 'icon-21', 'icon-22', 'icon-23', 'icon-24'])
 })
 
 test('get_context_for_code_connect returns local component metadata without Code Connect templates', async () => {

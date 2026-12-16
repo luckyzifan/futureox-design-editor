@@ -281,13 +281,26 @@ const UNSUPPORTED = {
   update_shader: { capability: 'figma.shaders.update', hint: 'No shader source or metadata was changed.' },
 }
 
+const PATTERN_CACHE_LIMIT = 64
+const patternCache = new Map()
+
+function matchesPattern(pattern, value) {
+  let compiled = patternCache.get(pattern)
+  if (!compiled) {
+    compiled = new RegExp(pattern)
+    if (patternCache.size >= PATTERN_CACHE_LIMIT) patternCache.delete(patternCache.keys().next().value)
+    patternCache.set(pattern, compiled)
+  }
+  return compiled.test(value)
+}
+
 function scalarProblems(value, schema, label) {
   if (schema.enum !== undefined && !schema.enum.includes(value)) return `${label} must be one of ${schema.enum.join(', ')}`
   if (schema.type === 'string') {
     if (typeof value !== 'string') return `${label} must be a string`
     if (schema.minLength !== undefined && value.length < schema.minLength) return `${label} must be at least ${schema.minLength} characters`
     if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${label} must be at most ${schema.maxLength} characters`
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) return `${label} has an invalid format`
+    if (schema.pattern !== undefined && !matchesPattern(schema.pattern, value)) return `${label} has an invalid format`
     return null
   }
   if (schema.type === 'integer') {
@@ -623,9 +636,17 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
   const variableList = listOf(variables?.result)
   const styleList = listOf(styles?.result)
   const componentList = listOf(components?.result)
-  const matchName = (entry, query) => String(entry.name ?? '').toLocaleLowerCase().includes(query)
+  const lowerNamesBySource = new Map()
+  const lowerNamesOf = source => {
+    let names = lowerNamesBySource.get(source)
+    if (!names) {
+      names = source.map(item => String(item.name ?? '').toLowerCase())
+      lowerNamesBySource.set(source, names)
+    }
+    return names
+  }
   const results = args.queries.map(entry => {
-    const query = entry.query.toLocaleLowerCase()
+    const query = entry.query.toLowerCase()
     if (entry.entity === 'component' && !componentIndexed) {
       return {
         entity: 'component', query: entry.query, status: 'unsupported', matches: [],
@@ -633,7 +654,8 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
       }
     }
     const source = entry.entity === 'component' ? componentList : entry.entity === 'variable' ? variableList : styleList
-    const matches = source.filter(item => matchName(item, query)).slice(0, MATCH_LIMIT).map(item => ({
+    const names = lowerNamesOf(source)
+    const matches = source.filter((item, index) => names[index].includes(query)).slice(0, MATCH_LIMIT).map(item => ({
       id: item.id,
       name: item.name,
       kind: entry.entity === 'component' ? (item.componentSet ? 'component-set' : 'component') : item.kind,
