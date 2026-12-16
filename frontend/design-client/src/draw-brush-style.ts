@@ -91,7 +91,19 @@ export function drawBrushPresetId(brush: { mode: string; source: Network } | und
 }
 
 export function drawBrushPreset(style: DrawBrushStyle, width: number, direction?: BrushDirection): VectorBrush {
-  const source = structuredClone(SOURCES[style])
+  // pathNetwork emits plain vertices and edges with optional Bézier handles.
+  // Drafts need independent editable geometry on every preview frame.
+  const preset = SOURCES[style]
+  const source: Network = {
+    ...preset,
+    vertices: preset.vertices.map(vertex => ({ ...vertex })),
+    edges: preset.edges.map(edge => {
+      const copy = { ...edge }
+      if (edge.c1) copy.c1 = { ...edge.c1 }
+      if (edge.c2) copy.c2 = { ...edge.c2 }
+      return copy
+    }),
+  }
   const dir = direction === 'forward' || direction === 'backward' ? { direction } : {}
   if (STRETCH_IDS.has(style)) {
     return { source, mode: 'stretch', ...dir, width, spacing: 24, seed: 1, rotation: 0, rotationVariance: 0, scaleVariance: 0, scatter: 0, followTangent: true }

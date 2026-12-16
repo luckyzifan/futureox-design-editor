@@ -245,6 +245,20 @@ const WORK_LIMIT: usize = 8_000_000;
 #[derive(Clone, Copy)]
 struct Curve([Point; 4]);
 
+// Inverting many samples along the same guide repeatedly visits the same
+// dyadic subcurves. Compare all control-point bits, including signed zero.
+#[derive(Clone, Copy)]
+struct ArcBracket {
+    points: [[u64; 2]; 4],
+    bounds: (f64, f64),
+    work: usize,
+}
+
+thread_local! {
+    static ARC_BRACKETS: Vec<std::cell::Cell<Option<ArcBracket>>> =
+        vec![std::cell::Cell::new(None); 512];
+}
+
 fn distance(a: Point, b: Point) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }
@@ -261,6 +275,38 @@ impl Curve {
         (Self([p[0], a, d, f]), Self([f, e, c, p[3]]))
     }
     fn bounds(self, tol: f64, depth: u32, work: &mut usize) -> Result<(f64, f64), String> {
+        if depth != 0 || tol != ARC_ERROR / 64. {
+            return self.measure_bounds(tol, depth, work);
+        }
+        let points = self.0.map(|p| [p.x.to_bits(), p.y.to_bits()]);
+        let hash = points.iter().flatten().fold(0_u64, |h, bits| {
+            (h.rotate_left(13) ^ bits).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        });
+        ARC_BRACKETS.with(|slots| {
+            let slot = &slots[hash as usize % slots.len()];
+            if let Some(hit) = slot.get()
+                && hit.points == points
+            {
+                // Charge the same subdivisions as a cold traversal. Stop on the
+                // first over-budget unit, just like the recursive implementation.
+                if hit.work > WORK_LIMIT.saturating_sub(*work) {
+                    *work = WORK_LIMIT + 1;
+                    return Err("Vector brush arc-length work budget exceeded".into());
+                }
+                *work += hit.work;
+                return Ok(hit.bounds);
+            }
+            let before = *work;
+            let bounds = self.measure_bounds(tol, depth, work)?;
+            slot.set(Some(ArcBracket {
+                points,
+                bounds,
+                work: *work - before,
+            }));
+            Ok(bounds)
+        })
+    }
+    fn measure_bounds(self, tol: f64, depth: u32, work: &mut usize) -> Result<(f64, f64), String> {
         *work += 1;
         if *work > WORK_LIMIT {
             return Err("Vector brush arc-length work budget exceeded".into());
@@ -275,8 +321,8 @@ impl Curve {
             return Err("Vector brush arc-length precision budget exceeded".into());
         }
         let (a, b) = self.split();
-        let (a0, a1) = a.bounds(tol / 2., depth + 1, work)?;
-        let (b0, b1) = b.bounds(tol / 2., depth + 1, work)?;
+        let (a0, a1) = a.measure_bounds(tol / 2., depth + 1, work)?;
+        let (b0, b1) = b.measure_bounds(tol / 2., depth + 1, work)?;
         Ok((a0 + b0, a1 + b1))
     }
     fn leaves(
@@ -1230,7 +1276,7 @@ pub fn layer_paths(
 }
 
 // Validation, bounds, SVG and tile compilation can all expand the same
-// curved brush. Reuse only one successful outline on the current thread.
+// curved brush. Reuse a short history of successful outlines on this thread.
 // Limit both the key and retained commands, independent of document limits.
 #[derive(Default)]
 struct StretchKey(Vec<u8>);
@@ -1249,8 +1295,45 @@ impl std::io::Write for StretchKey {
     }
 }
 
+#[derive(Default)]
+struct StretchCache {
+    recent: std::collections::VecDeque<(Vec<u8>, Path)>,
+    bytes: usize,
+}
+
+impl StretchCache {
+    const MAX_BYTES: usize = 1024 * 1024 + 256 * 1024;
+    fn size(key: &[u8], path: &Path) -> usize {
+        key.len() + std::mem::size_of_val(path.commands.as_slice())
+    }
+
+    fn get(&mut self, key: &[u8]) -> Option<Path> {
+        let index = self.recent.iter().position(|(old, _)| old == key)?;
+        let hit = self.recent.remove(index)?;
+        let result = hit.1.clone();
+        self.recent.push_front(hit);
+        Some(result)
+    }
+
+    fn insert(&mut self, key: Vec<u8>, path: &Path) {
+        let bytes = Self::size(&key, path);
+        if bytes > Self::MAX_BYTES {
+            return;
+        }
+        while self.recent.len() >= 16 || self.bytes + bytes > Self::MAX_BYTES {
+            let Some((old, outline)) = self.recent.pop_back() else {
+                break;
+            };
+            self.bytes -= Self::size(&old, &outline);
+        }
+        self.recent
+            .push_front((key.into_boxed_slice().into_vec(), path.clone()));
+        self.bytes += bytes;
+    }
+}
+
 thread_local! {
-    static LAST_STRETCH: std::cell::RefCell<Option<(Vec<u8>, Path)>> = const { std::cell::RefCell::new(None) };
+    static STRETCH_CACHE: std::cell::RefCell<StretchCache> = std::cell::RefCell::default();
 }
 
 fn stretch_key(guide: &Network, brush: &VectorBrush, profile: &[WidthPoint]) -> Option<Vec<u8>> {
@@ -1277,9 +1360,7 @@ pub fn node_paths(
         None
     };
     if let Some(key) = &key
-        && let Some(hit) = LAST_STRETCH.with_borrow(|last| {
-            last.as_ref().filter(|(old, _)| old == key).map(|(_, path)| path.clone())
-        })
+        && let Some(hit) = STRETCH_CACHE.with_borrow_mut(|cache| cache.get(key))
     {
         return Ok(hit);
     }
@@ -1311,7 +1392,7 @@ pub fn node_paths(
         if let Some(key) = key
             && std::mem::size_of_val(path.commands.as_slice()) <= 1024 * 1024
         {
-            LAST_STRETCH.with_borrow_mut(|last| *last = Some((key, path.clone())));
+            STRETCH_CACHE.with_borrow_mut(|cache| cache.insert(key, &path));
         }
         return Ok(path);
     }
@@ -1448,6 +1529,54 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warm_arc_brackets_preserve_bits_and_charge_cold_work() {
+        let tol = ARC_ERROR / 64.;
+        let mut curve = Curve([
+            Point::new(-0., 0.),
+            Point::new(2., 5.),
+            Point::new(4., -6.),
+            Point::new(10., 1.),
+        ]);
+        for y in [5., 5.1, -0., 0.] {
+            curve.0[1].y = y;
+            let mut cost = 0;
+            let expected = curve.measure_bounds(tol, 0, &mut cost).unwrap();
+            for _ in 0..2 {
+                let mut work = 7;
+                let actual = curve.bounds(tol, 0, &mut work).unwrap();
+                assert_eq!(actual.0.to_bits(), expected.0.to_bits());
+                assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+                assert_eq!(work, cost + 7);
+            }
+            let mut work = WORK_LIMIT - cost;
+            assert_eq!(curve.bounds(tol, 0, &mut work).unwrap(), expected);
+            assert_eq!(work, WORK_LIMIT);
+            work = WORK_LIMIT - cost + 1;
+            assert!(curve.bounds(tol, 0, &mut work).is_err());
+            assert_eq!(work, WORK_LIMIT + 1);
+        }
+    }
+
+    #[test]
+    fn recent_stretches_keep_hot_entries_and_evict_by_total_size() {
+        let mut cache = StretchCache::default();
+        let empty = Path::default();
+        for i in 0..16 {
+            cache.insert(vec![i], &empty);
+        }
+        assert!(cache.get(&[0]).is_some());
+        cache.insert(vec![16], &empty);
+        assert!(cache.get(&[1]).is_none());
+        assert!(cache.get(&[0]).is_some());
+        for i in 20..30 {
+            cache.insert(vec![i; 256 * 1024], &empty);
+            assert!(cache.bytes <= StretchCache::MAX_BYTES);
+        }
+        assert_eq!(cache.recent.len(), 5);
+        assert!(cache.get(&[0]).is_none());
+    }
+
     #[test]
     fn cubic_length_bracket_and_inverse_are_bounded_at_high_zoom() {
         let c = Curve([

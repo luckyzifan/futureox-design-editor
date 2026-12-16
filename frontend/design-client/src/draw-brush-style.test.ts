@@ -4,6 +4,7 @@ import { blank, uid, validateDocument } from './model'
 import { freehandNode, defaultBrush, defaultPencil, type PencilSettings } from './freehand'
 import {
   brushPreviewSettings,
+  drawBrushPreset,
   DRAW_BRUSH_SCATTER_PRESETS,
   DRAW_BRUSH_STRETCH_PRESETS,
   type DrawBrushStyle,
@@ -14,6 +15,22 @@ import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { validate_document_json } from './generated/design-kernel/design_kernel'
 
 const editors: Editor[] = []
+
+test('editable preset geometry never aliases the next preview or committed stroke', () => {
+  for (const { id } of [...DRAW_BRUSH_STRETCH_PRESETS, ...DRAW_BRUSH_SCATTER_PRESETS]) {
+    const a = drawBrushPreset(id, 8)
+    const expected = structuredClone(a)
+    const b = drawBrushPreset(id, 8)
+    a.source.vertices[0].x += 100
+    for (const edge of a.source.edges) {
+      edge.to = 'changed'
+      if (edge.c1) edge.c1.x += 1
+      if (edge.c2) edge.c2.y += 1
+    }
+    expect(b).toEqual(expected)
+    expect(drawBrushPreset(id, 8)).toEqual(expected)
+  }
+})
 afterEach(() => editors.splice(0).forEach(editor => editor.dispose()))
 
 const straight = [

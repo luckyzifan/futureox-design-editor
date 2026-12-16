@@ -189,8 +189,19 @@ fn binom(n: usize, k: usize) -> f64 {
 }
 
 fn poly_eval(c: &[f64], t: f64) -> f64 {
-    let mut y = 0_f64;
-    for &ck in c.iter().rev() {
+    let Some((&leading, rest)) = c.split_last() else {
+        return 0.;
+    };
+    // At guide endpoints the product is exact, including signed zero. Avoid
+    // emulating fused multiply-add in WASM for every derivative at 0 and 1.
+    let mut y = 0. * t + leading;
+    if t == 0. || t == 1. {
+        for &ck in rest.iter().rev() {
+            y = y * t + ck;
+        }
+        return y;
+    }
+    for &ck in rest.iter().rev() {
         y = y.mul_add(t, ck);
     }
     y
@@ -246,6 +257,10 @@ fn poly_range_depth(c: &[f64], a: f64, b: f64, depth: u32) -> Iv {
         Iv::new(-magnitude, magnitude)
     } else if c.len() == 2 {
         Iv::pt(c[1])
+    } else if c.len() == 3 {
+        poly_range_depth(&[c[1], c[2] * 2.], a, b, depth + 1)
+    } else if c.len() == 4 {
+        poly_range_depth(&[c[1], c[2] * 2., c[3] * 3.], a, b, depth + 1)
     } else {
         poly_range_depth(&poly_deriv(c), a, b, depth + 1)
     };
@@ -1737,6 +1752,22 @@ mod tests {
         assert!(!possible_cusp(points([3.,2.,1.,0.]), 1e-8));
         assert!(possible_cusp(points([0.,1.,0.,1.]), 1e-8));
         assert!(possible_cusp(points([0.,0.,0.,1.]), 1e-8));
+    }
+
+    #[test]
+    fn polynomial_endpoints_retain_fused_results() {
+        for c in [
+            [-0., -0., -0., -0.],
+            [2.5, 1e-18, -2.5, f64::MIN_POSITIVE],
+            [3., -1e15, 1e15, -2.],
+        ] {
+            for n in 0..=4 {
+                for t in [-0., 0., 0.3, 1., -0.25] {
+                    let original = c[..n].iter().rev().fold(0_f64, |y, &k| y.mul_add(t, k));
+                    assert_eq!(poly_eval(&c[..n], t).to_bits(), original.to_bits());
+                }
+            }
+        }
     }
 
     #[test]
