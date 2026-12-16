@@ -124,7 +124,7 @@ import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignN
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
 import { imageData } from './persistence'
-import { GIF_FIRST_FRAME_RULE } from './image-import'
+import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
@@ -6002,7 +6002,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           doc.nodes[imageNode.id] = imageNode
           doc.pages.find(page => page.id === editor.state.page)?.children.push(imageNode.id)
         }, [imageNode.id])
-        if (inserted?.status === 'committed' && image.animation === 'first-frame') editor.notify(GIF_FIRST_FRAME_RULE)
+        if (inserted?.status === 'committed' && image.animation === 'first-frame') {
+          editor.notify(isGifImportFile(file) ? GIF_FIRST_FRAME_RULE : WEBP_FIRST_FRAME_RULE)
+        }
       }
     } catch (error) {
       if (current()) editor.notify(String(error))

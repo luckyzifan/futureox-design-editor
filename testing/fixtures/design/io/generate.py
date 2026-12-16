@@ -16,6 +16,13 @@ profile_source = root / 'frontend/design-client/public/color-fixtures/p3-red-icc
 profile = Image.open(profile_source).info['icc_profile']
 Image.new('RGBA', (4, 4), (64, 128, 192, 255)).save(output / 'display-p3-mid-icc.png', icc_profile=profile)
 Image.new('RGBA', (3, 2), (31, 93, 157, 255)).save(output / 'lossless.webp', lossless=True)
+Image.new('RGB', (24, 18), (213, 37, 70)).save(output / 'static-red-24x18.webp', lossless=True)
+Image.new('RGB', (24, 18), (213, 37, 70)).save(
+    output / 'animated-24x18.webp',
+    format='WEBP', save_all=True,
+    append_images=[Image.new('RGB', (24, 18), (28, 139, 223))],
+    duration=[70, 130], loop=0, lossless=True,
+)
 report = {
     'source': 'Locally generated synthetic pixels; no user images or Figma reference pixels.',
     'generator': 'generate.py', 'pillowVersion': PIL.__version__,

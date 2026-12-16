@@ -4,6 +4,8 @@ import {
   RASTER_FILE_ACCEPT,
   RASTER_IMPORT_EXTENSION,
   RASTER_MIME_ACCEPT,
+  WEBP_FIRST_FRAME_RULE,
+  isGifImportFile,
 } from './embedded-raster'
 export {
   EMBEDDED_RASTER_PREFIXES,
@@ -11,6 +13,8 @@ export {
   RASTER_FILE_ACCEPT,
   RASTER_IMPORT_EXTENSION,
   RASTER_MIME_ACCEPT,
+  WEBP_FIRST_FRAME_RULE,
+  isGifImportFile,
 }
 
 const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
@@ -80,9 +84,42 @@ export async function imageData(
   const density = mime === 'image/png' ? readPngDensityScaleFromDataUrl(data) : null
   const width = density && density.x > 1 ? Math.max(1, pixelWidth / density.x) : pixelWidth
   const height = density && density.y > 1 ? Math.max(1, pixelHeight / density.y) : pixelHeight
-  return mime === 'image/gif'
+  const animated = mime === 'image/gif' || (mime === 'image/webp' && animatedWebpFrameCount(data) > 1)
+  return animated
     ? { data, width, height, animation: 'first-frame' }
     : { data, width, height }
+}
+
+/** Count ANMF frame chunks in a WebP data URL without decoding pixels.
+ * Returns 0 for non-WebP or malformed/truncated containers so admission keeps
+ * failing closed in its existing decoder path. */
+export function animatedWebpFrameCount(data: string): number {
+  const comma = data.indexOf(',')
+  if (comma < 0 || !data.slice(0, comma).includes('base64')) return 0
+  const bytes = decodeBase64Bytes(data.slice(comma + 1))
+  if (!bytes || bytes.length < 12) return 0
+  if (
+    bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+  ) return 0
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offset = 12
+  let frames = 0
+  while (offset + 8 <= bytes.length) {
+    const start = offset
+    const size = view.getUint32(start + 4, true)
+    const payload = start + 8
+    if (payload + size > bytes.length) break
+    if (
+      bytes[start] === 0x41 && bytes[start + 1] === 0x4e &&
+      bytes[start + 2] === 0x4d && bytes[start + 3] === 0x46
+    ) {
+      frames++
+      if (frames > 1) return frames
+    }
+    offset = payload + size + (size & 1)
+  }
+  return frames
 }
 
 /** True when the base64 payload begins with a real PNG, JPEG, or WebP file signature. */

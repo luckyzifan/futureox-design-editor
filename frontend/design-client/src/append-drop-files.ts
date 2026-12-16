@@ -8,7 +8,7 @@ import { inverse, multiply, worldMatrix } from './geometry'
 import { importDesignBytes } from './import-design-bytes'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
-import { GIF_FIRST_FRAME_RULE } from './image-import'
+import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
 
@@ -82,6 +82,7 @@ export async function appendDroppedFiles(
   }
   const items: DropItem[] = []
   const warningSet = new Set<string>()
+  let animatedWebp = false
   for (let index = 0; index < files.length; index++) {
     activeIndex = index
     const file = files[index], diagnostic = diagnostics[index]
@@ -99,7 +100,9 @@ export async function appendDroppedFiles(
       for (const warning of imported.warnings) warningSet.add(warning)
       items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
     } else {
-      const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
+      const decoded = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
+      if (decoded.animation === 'first-frame' && !isGifImportFile(file)) animatedWebp = true
+      const { uri, width, height } = decoded
       items.push({ kind: 'image', name: droppedLayerName(file.name), uri, width, height })
     }
     assertCurrent()
@@ -136,9 +139,16 @@ export async function appendDroppedFiles(
       }
     }
   })
-  const gif = files.some(file => file.type === 'image/gif' || /\.gif$/i.test(file.name))
+  const gif = files.some(isGifImportFile)
   const skippedSuffix = skippedCount > 0 ? `；已跳过 ${skippedCount} 个不支持的文件` : ''
-  if (result?.status === 'committed') editor.notify(gif ? `已导入 ${items.length} 个图层${skippedSuffix}。${GIF_FIRST_FRAME_RULE}` : `已导入 ${items.length} 个图层${skippedSuffix}`)
+  const firstFrameRules = [
+    ...(gif ? [GIF_FIRST_FRAME_RULE] : []),
+    ...(animatedWebp ? [WEBP_FIRST_FRAME_RULE] : []),
+  ]
+  if (result?.status === 'committed') {
+    const base = `已导入 ${items.length} 个图层${skippedSuffix}`
+    editor.notify(firstFrameRules.length ? `${base}。${firstFrameRules.join(' ')}` : base)
+  }
   const status = result?.status ?? 'unchanged'
   for (const diagnostic of diagnostics) diagnostic?.result(status === 'committed' ? 1 : status === 'rejected' ? 3 : 2, status === 'committed' ? 1 : 0)
   const warnings = [...warningSet]

@@ -933,7 +933,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!regularFiles.length) { trace.result(ActionOutcome.observed); return }
       const result = await appendImageFiles(editor, regularFiles, anchor, async file => {
         const image = await imageData(file, maxPixels, colorManagement)
-        return { uri: image.data, width: image.width, height: image.height }
+        return {
+          uri: image.data, width: image.width, height: image.height,
+          ...(image.animation === 'first-frame' ? { animation: image.animation } : {}),
+        }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic })
       trace.result(result.status === 'committed' ? ActionOutcome.committed : result.status === 'rejected' ? ActionOutcome.rejected : ActionOutcome.unchanged, result.status === 'rejected' ? ActionReason.validation : ActionReason.none)
     } catch (error) {
@@ -977,7 +980,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!regularFiles.length) { trace.result(ActionOutcome.observed); return }
       const result = await appendDroppedFiles(editor, regularFiles, point, async file => {
         const image = await imageData(file, maxPixels, colorManagement)
-        return { uri: image.data, width: image.width, height: image.height }
+        return {
+          uri: image.data, width: image.width, height: image.height,
+          ...(image.animation === 'first-frame' ? { animation: image.animation } : {}),
+        }
       }, file => { const diagnostic = beginImportDiagnostic(file, 'append', trace); diagnostics.push(diagnostic); return diagnostic }, skippedCount)
       if (result.status === 'committed' && result.warnings?.length) {
         const actionable = actionableImportWarnings(result.warnings)
