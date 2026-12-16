@@ -43,3 +43,16 @@ test('English chrome translates product copy and leaves authored text unchanged'
     expect(sample).not.toMatch(han)
   }
 })
+
+test('repeated translations stay output-identical and never leak across locales', () => {
+  for (const source of ['历史版本', '3 条消息', 'Error: 取消', '正在处理 123 个图层，请稍候…', '作者图层 Frame A']) {
+    const first = translateProfessional(source, 'en')
+    expect(translateProfessional(source, 'en')).toBe(first)
+    expect(translateProfessional(source, 'zh-CN')).toBe(source)
+  }
+  expect(translateProfessional('历史版本', 'en')).toBe('Version history')
+  expect(translateProfessional('矢量笔刷', 'en')).toBe('Vector brush')
+  expect(translateProfessional('Layer 12', 'en')).toBe('Layer 12')
+  expect(presentChrome('3 条消息', 'en')).toBe('3 messages')
+  expect(presentChrome('作者保存', 'en')).toBe('作者保存')
+})

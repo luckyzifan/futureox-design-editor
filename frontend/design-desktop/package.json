@@ -7,7 +7,7 @@
   "main": "src/main.mjs",
   "description": "Local-first Futureox Design desktop editor with a Rust local backend",
   "scripts": {
-    "dev": "bun run install:runtime && bun run build --fast && bun run start",
+    "dev": "bun run install:runtime && bun run build --fast --if-stale && bun run start",
     "build": "node scripts/build.mjs",
     "clean": "node ../../scripts/clean-artifacts.mjs",
     "ffmpeg:windows": "node scripts/ffmpeg-fetch.mjs --download",

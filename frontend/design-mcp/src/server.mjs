@@ -69,7 +69,7 @@ export class DesignMcpServer {
     this.done = new Promise(resolve => { this.resolveDone = resolve })
     this.reader = new JsonLineReader({
       maxBytes: this.limits.messageBytes,
-      onLine: line => this.receiveLine(line),
+      onLine: (line, bytes) => this.receiveLine(line, bytes),
       onError: (error, kind) => { void this.sendError(undefined, kind === 'size' ? -32000 : -32700, error.message) },
     })
     this.onData = data => this.reader.push(data)
@@ -139,7 +139,7 @@ export class DesignMcpServer {
     return this.write({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), error })
   }
 
-  receiveLine(line) {
+  receiveLine(line, frameBytes) {
     if (this.closed) return
     let message
     try { message = JSON.parse(line) }
@@ -161,7 +161,7 @@ export class DesignMcpServer {
         this.era = 'modern'
       }
     } catch (error) { void this.sendError(id, error.code, error.message, error.data); return }
-    const bytes = Buffer.byteLength(line)
+    const bytes = Number.isSafeInteger(frameBytes) ? frameBytes : Buffer.byteLength(line)
     const heavy = bytes > this.limits.standardMessageBytes
     const tool = message.params?.name
     const operations = message.params?.arguments?.params?.operations

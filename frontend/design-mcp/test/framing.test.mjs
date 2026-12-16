@@ -28,3 +28,17 @@ test('invalid UTF-8 rejected and unfinished EOF rejected', () => {
   assert.deepEqual(lines, [])
   assert.equal(errors.length, 2)
 })
+test('complete-line fast path carries exact wire byte counts for CRLF and multibyte UTF-8', () => {
+  const frames = []
+  const reader = new JsonLineReader({ maxBytes: 256, onLine: (line, bytes) => frames.push([line, bytes]), onError: () => assert.fail('unexpected error') })
+  const input = Buffer.from('{"text":"设计"}\r\n{"text":"ok"}\n')
+  reader.push(input)
+  assert.deepEqual(frames, [
+    ['{"text":"设计"}\r', Buffer.byteLength('{"text":"设计"}\r')],
+    ['{"text":"ok"}', Buffer.byteLength('{"text":"ok"}')],
+  ])
+  const split = []
+  const splitReader = new JsonLineReader({ maxBytes: 256, onLine: (line, bytes) => split.push([line, bytes]), onError: () => assert.fail('unexpected error') })
+  for (const byte of input) splitReader.push(Buffer.from([byte]))
+  assert.deepEqual(split, frames)
+})

@@ -260,6 +260,10 @@ export class DesignMcpBridge {
   private readonly editor: Editor
   private readonly desktop?: DesktopBridge | null
   private readonly capturePreview: typeof captureDesignPreview
+  private facadeToolCache: AgentToolSpec[] | null = null
+  private allToolCache: AgentToolSpec[] | null = null
+  private toolByName = new Map<string, AgentToolSpec>()
+  private toolCatalogDirty = true
 
   constructor(editor: Editor, desktop?: DesktopBridge | null, capturePreview: typeof captureDesignPreview = captureDesignPreview) {
     this.editor = editor
@@ -300,6 +304,7 @@ export class DesignMcpBridge {
     ])
     if (mcpRes?.status === 'ok' && Array.isArray(mcpRes.servers)) {
       this.externalServers = mcpRes.servers
+      this.toolCatalogDirty = true
     }
     if (skillsRes?.status === 'ok' && Array.isArray(skillsRes.skills)) {
       this.skills = skillsRes.skills
@@ -340,6 +345,7 @@ export class DesignMcpBridge {
   }
 
   private facadeTools(): AgentToolSpec[] {
+    if (this.facadeToolCache) return this.facadeToolCache
     const tools: AgentToolSpec[] = [
       {
         name: 'get_selection',
@@ -613,6 +619,7 @@ export class DesignMcpBridge {
       )
     }
 
+    this.facadeToolCache = tools
     return tools
   }
 
@@ -639,8 +646,20 @@ export class DesignMcpBridge {
     return out
   }
 
+  private ensureToolCatalog(): AgentToolSpec[] {
+    if (this.toolCatalogDirty || !this.allToolCache) {
+      const all = [...this.facadeTools(), ...this.designApiTools, ...this.externalTools()]
+      this.allToolCache = all
+      const byName = new Map<string, AgentToolSpec>()
+      for (const tool of all) if (!byName.has(tool.name)) byName.set(tool.name, tool)
+      this.toolByName = byName
+      this.toolCatalogDirty = false
+    }
+    return this.allToolCache
+  }
+
   allTools(): AgentToolSpec[] {
-    return [...this.facadeTools(), ...this.designApiTools, ...this.externalTools()]
+    return this.ensureToolCatalog()
   }
 
   /** Returns the currently unlocked tool subset for the LLM step (monotonic gating). */
@@ -662,7 +681,8 @@ export class DesignMcpBridge {
   }
 
   findTool(name: string): AgentToolSpec | undefined {
-    return this.allTools().find(t => t.name === name)
+    this.ensureToolCatalog()
+    return this.toolByName.get(name)
   }
 
   /** Builds a concise, high-signal system prompt documenting live canvas state + MCP + skills. */
