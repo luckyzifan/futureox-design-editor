@@ -200,6 +200,12 @@ pub(super) fn write_gradient(
     geometry: GradientClip<'_>,
 ) -> Result<(), String> {
     use crate::scene::GradientInterpolation;
+    if paint
+        .spread_method
+        .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
+    {
+        return Err("Use a raster PDF to preserve gradient spreadMethod".into());
+    }
     let strict_sketch = paint.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3;
     if doc.color_management.is_some_and(|s| !s.uses_encoded_p3())
         || (strict_sketch

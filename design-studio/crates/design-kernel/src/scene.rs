@@ -529,6 +529,14 @@ pub struct VideoPlaybackSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poster_time: Option<f64>,
 }
+pub const GRADIENT_SPREAD_SCHEMA: u32 = 42;
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientSpread {
+    Pad,
+    Repeat,
+    Reflect,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
     /// Absence preserves the document's classic gradient blending.
@@ -538,6 +546,13 @@ pub struct Paint {
         skip_serializing_if = "Option::is_none"
     )]
     pub color_interpolation: Option<GradientInterpolation>,
+    /// SVG linear-gradient spread mode (schema 42). Absent = pad.
+    #[serde(
+        default,
+        rename = "spreadMethod",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub spread_method: Option<GradientSpread>,
     /// Maps unit paint coordinates into normalized node coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform>,
@@ -1315,6 +1330,7 @@ impl Node {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            spread_method: None,
             source_node_id: None,
             mesh: None,
         };
@@ -2818,6 +2834,14 @@ impl Document {
                         paint.transform.is_none_or(|t| t.inverse().is_ok())
                     ));
                 }
+                if paint.spread_method.is_some()
+                    && (paint.kind != "linear" || self.schema_version < GRADIENT_SPREAD_SCHEMA)
+                {
+                    return Err(
+                        "Gradient spreadMethod requires a linear paint and document schema 42"
+                            .into(),
+                    );
+                }
                 if let Some(uri) = paint.image.as_deref() {
                     validate_embedded_image_uri(
                         uri,
@@ -3107,6 +3131,54 @@ impl Document {
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
+    }
+    pub fn requires_schema42(&self) -> bool {
+        let present = |paint: &Paint| paint.spread_method.is_some();
+        let raw = |paint: &serde_json::Value| {
+            paint
+                .get("spreadMethod")
+                .is_some_and(|value| !value.is_null())
+        };
+        let raw_fills = |value: &serde_json::Value| {
+            value
+                .as_array()
+                .is_some_and(|fills| fills.iter().any(raw))
+        };
+        let raw_strokes = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|strokes| {
+                strokes
+                    .iter()
+                    .any(|stroke| stroke.get("paint").is_some_and(raw))
+            })
+        };
+        self.nodes.values().any(|node| {
+            node.fills.iter().any(present)
+                || node.strokes.iter().any(|stroke| present(&stroke.paint))
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance.overrides.values().any(|fields| {
+                        fields.get("fills").is_some_and(raw_fills)
+                            || fields.get("strokes").is_some_and(raw_strokes)
+                    })
+                })
+        }) || self.design_system.as_ref().is_some_and(|system| {
+            system.styles.values().any(|style| {
+                raw(&style.value)
+                    || raw_fills(&style.value)
+                    || style.strokes.iter().any(|stroke| present(&stroke.paint))
+            })
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|clip| &clip.tracks)
+            .flat_map(|track| &track.keyframes)
+            .any(|keyframe| {
+                keyframe.value.fills.iter().any(present)
+                    || keyframe
+                        .value
+                        .strokes
+                        .iter()
+                        .any(|stroke| present(&stroke.paint))
+            })
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
@@ -3462,6 +3534,9 @@ impl Document {
                 "Mesh gradients and compound vector brushes require document schema 38".into(),
             );
         }
+        if self.schema_version < GRADIENT_SPREAD_SCHEMA && self.requires_schema42() {
+            return Err("Gradient spread methods require document schema 42".into());
+        }
         if self.schema_version < 21 && self.requires_schema21() {
             return Err("Per-run letter spacing and line height require schema 21".into());
         }
@@ -3580,7 +3655,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > crate::vector_geometry::VERTEX_CORNER_SMOOTHING_SCHEMA {
+        if self.schema_version > GRADIENT_SPREAD_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1

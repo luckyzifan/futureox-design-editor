@@ -111,7 +111,8 @@ export function sourceLayer(node: GpuNode, programOffset: (path: PathMesh) => nu
     let linear: Float32Array | undefined
     if (!radial) {
       const parameters = JSON.stringify({ kind: 'linear', color: '#000000', angle: paint.angle, transform: paint.transform,
-        stops: paint.stops.map(s => ({ offset: s.offset, color: '#000000' })) })
+        stops: paint.stops.map(s => ({ offset: s.offset, color: '#000000' })),
+        ...(paint.spreadMethod && paint.spreadMethod !== 'pad' ? { spreadMethod: paint.spreadMethod } : {}) })
       linear = source_linear_phase_parameters(JSON.stringify(node.rect), new Float64Array(node.matrix), new Float64Array(node.size), parameters)
       if (linear.length !== 16) return
     }

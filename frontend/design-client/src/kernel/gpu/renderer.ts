@@ -115,6 +115,16 @@ import * as spatialFilterOps from './renderer-spatial-filters'
 import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
 
+function gradientSamplingParameters(p: GpuPaint) {
+  return {
+    kind: p.kind,
+    color: '#000000',
+    angle: p.angle,
+    transform: p.transform,
+    stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
+    ...(p.spreadMethod && p.spreadMethod !== 'pad' ? { spreadMethod: p.spreadMethod } : {}),
+  }
+}
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
@@ -2693,7 +2703,7 @@ export class GpuRenderer {
       const grouped=this.gradientAxisPhases(n,p,sample)
       if(grouped!==false)return grouped
     }
-    const parameters={kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))}
+    const parameters=gradientSamplingParameters(p)
     const inputs=['gradient-axis-grid',source.rect,source.matrix,n.size,parameters,sample]
     const cacheKey=this.optimized&&import.meta.env.VITE_DESIGN_RETAIN_PARAMETER_FIELDS!=='0'&&materialFieldKey(inputs)
     const cached=cacheKey&&this.materialFields.get(cacheKey,noGeometryWords)
@@ -2715,7 +2725,7 @@ export class GpuRenderer {
     return surface
   }
   private gradientAxisPhases(n:GpuNode,p:GpuPaint,sample:number):Surface|undefined|false{
-    const source=n.previewSource||n,parameters={kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))}
+    const source=n.previewSource||n,parameters=gradientSamplingParameters(p)
     const inputs=['gradient-phase-axis',source.rect,source.matrix,n.size,parameters]
     const key=this.optimized && materialFieldKey(inputs)
     let texture=key ? this.materialFields.get(key,noGeometryWords) : undefined
@@ -2770,7 +2780,7 @@ export class GpuRenderer {
   private prepareGradientPhase(n:GpuNode,p:GpuPaint,build=true):Promise<void>|undefined{
     if(!this.gradientPhaseEligible(n,p)||this.imageGrids.get(p)?.has(this.sampleIndex!))return
     const source=n.previewSource||n
-    const parameters={kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))}
+    const parameters=gradientSamplingParameters(p)
     const inputs=['gradient-phase-grid',[n.rect.w,n.rect.h],source.rect,source.matrix,n.size,parameters]
     const key=materialFieldKey(inputs)
     const bind=(texture:Texture)=>{
@@ -2816,6 +2826,7 @@ export class GpuRenderer {
     })()
   }
   private linearGradientCorners(n:GpuNode,p:GpuPaint,sample:number):Surface|undefined {
+    if(p.spreadMethod && p.spreadMethod!=='pad')return
     const source=n.previewSource||n, bounds=source.rect, matrix=source.matrix, transform=p.transform
     if(bounds.w<2 || bounds.h<2 || bounds.w>1024 || bounds.h>1024 || bounds.w*bounds.h<4096)return
     // Bound coordinate cancellation in very distant or near-singular paints.
@@ -2824,7 +2835,7 @@ export class GpuRenderer {
         ![bounds.x,bounds.y,matrix[4],matrix[5]].every(v=>Math.abs(v)<=2**22) || !n.size.every(v=>v>=1&&v<=65536) ||
         transform && (!transform.every(v=>Math.abs(v)<=4)||Math.abs(transform[0]*transform[3]-transform[1]*transform[2])<1/16))return
     const original=JSON.stringify(bounds), placement=new Float64Array(matrix), size=new Float64Array(n.size)
-    const paint=JSON.stringify({kind:p.kind,color:'#000000',angle:p.angle,transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))})
+    const paint=JSON.stringify(gradientSamplingParameters(p))
     const values=new Float32Array(16)
     for(let i=0;i<4;i++){
       const point=rect(bounds.x+(i%2)*(bounds.w-1),bounds.y+Math.floor(i/2)*(bounds.h-1),1,1)
@@ -2845,12 +2856,13 @@ export class GpuRenderer {
     return {texture:field.texture,rect:n.rect,linearParameterCorners:true}
   }
   private sourceGradientPlane(n:GpuNode,p:GpuPaint,sample:number):Surface|undefined{
+    if(p.spreadMethod && p.spreadMethod!=='pad')return
     const source=n.previewSource||n,b=source.rect,t=p.transform,m=source.matrix
     const norm=Math.hypot(...m.slice(0,4))
     if(b.w<2||b.h<2||b.w*b.h<4096||!norm||norm>8192||Math.abs(m[0]*m[3]-m[1]*m[2])<norm||
         !n.size.every(v=>v>=1&&v<=65536)||![b.x,b.y,m[4],m[5]].every(v=>Math.abs(v)<=2**22)||
         t&&(!t.every(v=>Math.abs(v)<=4)||Math.abs(t[0]*t[3]-t[1]*t[2])<1/16))return
-    const paint=JSON.stringify({kind:p.kind,color:'#000000',angle:p.angle,transform:t,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))})
+    const paint=JSON.stringify(gradientSamplingParameters(p))
     const weights=source_linear_parameters(JSON.stringify(b),new Float64Array(m),new Float64Array(n.size),paint,sample)
     if(weights.length!==4)return
     const lo=Math.min(...weights)-1e-6,hi=Math.max(...weights)+1e-6
@@ -2890,14 +2902,9 @@ export class GpuRenderer {
       angle: number
       transform?: GpuPaint['transform']
       stops: { offset: number; color: string }[]
+      spreadMethod?: GpuPaint['spreadMethod']
       paintProjection?: GpuPaint['paintProjection']
-    } = {
-      kind: p.kind,
-      color: '#000000',
-      angle: p.angle,
-      transform: p.transform,
-      stops: p.stops.map((s) => ({ offset: s.offset, color: '#000000' })),
-    }
+    } = gradientSamplingParameters(p)
     if (p.paintProjection) parameters.paintProjection = p.paintProjection
     const source=n.previewSource||n
     const surface=this.materialField(['gradient-grid',[n.rect.w,n.rect.h],source.rect,source.matrix,n.size,parameters,sample],n.rect,
@@ -2946,7 +2953,7 @@ export class GpuRenderer {
         // Validate the same original domain/paint before avoiding an unread
         // field. run() still creates and clears the original full color target,
         // so its later composition (including zero/NaN neighbours) is unchanged.
-        const parameters={kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))}
+        const parameters=gradientSamplingParameters(p)
         gradient_sampling_grid_region(JSON.stringify(source.rect),JSON.stringify(rect(source.rect.x,source.rect.y,0,0)),
           new Float64Array(source.matrix),new Float64Array(n.size),JSON.stringify(parameters),this.sampleIndex??4)
         return this.paint(n,p,mask,undefined,true,mask)
@@ -3041,7 +3048,7 @@ export class GpuRenderer {
   private async paintWithCooperativeGradient(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface> {
     const sample=this.sampleIndex??4,source=n.previewSource||n
     if(this.imageGrids.get(p)?.has(sample)||this.gradientAxisGrid(n,p))return this.paint(n,p,mask,undefined,true)
-    const parameters={kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))}
+    const parameters=gradientSamplingParameters(p)
     const inputs=['gradient-grid',[n.rect.w,n.rect.h],source.rect,source.matrix,n.size,parameters,sample]
     const key=this.optimized&&import.meta.env.VITE_DESIGN_RETAIN_PARAMETER_FIELDS!=='0'&&materialFieldKey(inputs)
     const cached=key&&this.materialFields.get(key,noGeometryWords)
@@ -3083,11 +3090,7 @@ export class GpuRenderer {
     if(!upload)throw Error('Gradient parameter upload unavailable')
     const source=n.previewSource||n,b=n.rect,sample=this.sampleIndex??4
     const paint = JSON.stringify({
-      kind: p.kind,
-      color: '#000000',
-      angle: p.angle,
-      transform: p.transform,
-      stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
+      ...gradientSamplingParameters(p),
       ...(p.paintProjection ? { paintProjection: p.paintProjection } : {}),
     })
     const original=JSON.stringify(source.rect),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size)
@@ -3455,7 +3458,9 @@ export class GpuRenderer {
       u.set([s.offset, ...this.color(s.color)], (13 + i) * 4)
       u[208 + i] = this.alpha(s.color)
     })
-    if (p.fixedGradient) {
+    const spreadNonPad = p.spreadMethod != null && p.spreadMethod !== 'pad'
+    u[251] = p.spreadMethod === 'repeat' ? 1 : p.spreadMethod === 'reflect' ? 2 : 0
+    if (p.fixedGradient && !spreadNonPad) {
       p.fixedGradient.words.forEach((word, i) => u.set(word, 196 + i * 4))
       u[252] = p.fixedGradient.bits
       u[253] = u[254] = 0
@@ -3615,8 +3620,7 @@ export class GpuRenderer {
   private analyticGradientField(node: GpuNode, paint: GpuPaint) {
     const pixels = node.rect.w * node.rect.h
     if (!Number.isSafeInteger(pixels) || pixels < 1 || pixels > 262144) return
-    const parameters = { kind: paint.kind, color: '#000000', angle: paint.angle, transform: paint.transform,
-      stops: paint.stops.map(stop => ({ offset: stop.offset, color: '#000000' })) }
+    const parameters = gradientSamplingParameters(paint)
     const rect = JSON.stringify(node.rect), matrix = new Float64Array(node.matrix), size = new Float64Array(node.size)
     const paintJson = JSON.stringify(parameters)
     try {

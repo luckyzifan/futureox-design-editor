@@ -357,6 +357,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        spread_method: None,
         source_node_id: None,
         mesh: None,
     }];
@@ -435,6 +436,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             adjust: None,
             tile: None,
             color_interpolation: None,
+            spread_method: None,
             source_node_id: None,
             mesh: None,
         },
@@ -517,6 +519,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        spread_method: None,
         source_node_id: None,
         mesh: None,
     }];
@@ -558,6 +561,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        spread_method: None,
         source_node_id: None,
         mesh: None,
     }];
@@ -639,6 +643,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         adjust: None,
         tile: None,
         color_interpolation: None,
+        spread_method: None,
         source_node_id: None,
         mesh: None,
     }];

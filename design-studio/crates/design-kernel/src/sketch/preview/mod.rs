@@ -302,6 +302,7 @@ fn style(layer: &Layer, scene: &mut GpuScene) -> Result<(Vec<GpuPaint>, f64)> {
                 adjust: None,
                 tile: None,
                 color_interpolation: None,
+                spread_method: None,
                 source_node_id: None,
                 mesh: None,
             },

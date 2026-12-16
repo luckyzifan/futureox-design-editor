@@ -106,7 +106,7 @@ describe('#3575: userSpaceOnUse gradient em coordinates resolve against the root
     },
   )
 
-  test('unsupported gradient coordinate units and spread modes keep explicit diagnostics', () => {
+  test('unsupported gradient coordinate units and unknown spread modes keep explicit diagnostics', () => {
     const raw = (attributes: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" font-size="32px">
       <defs><linearGradient id="g" ${attributes}>
         <stop offset="0" stop-color="#0050e0"/><stop offset="1" stop-color="#ffd040"/>
@@ -115,6 +115,13 @@ describe('#3575: userSpaceOnUse gradient em coordinates resolve against the root
     </svg>`
     expect(() => importSvg(raw('gradientUnits="objectBoundingBox" x1="1em"'))).toThrow(/渐变坐标/)
     expect(() => importSvg(raw('gradientUnits="userSpaceOnUse" x1="1vw"'))).toThrow(/渐变坐标/)
-    expect(() => importSvg(raw('gradientUnits="userSpaceOnUse" spreadMethod="repeat" x1="1em" x2="3em"'))).toThrow(/重复/)
+    expect(() => importSvg(raw('gradientUnits="userSpaceOnUse" spreadMethod="mirror" x1="1em" x2="3em"'))).toThrow(/spreadMethod/)
+    const repeated = imported(`<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" font-size="16px">
+      <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" spreadMethod="repeat" x1="1em" x2="3em">
+        <stop offset="0" stop-color="#0050e0"/><stop offset="1" stop-color="#ffd040"/>
+      </linearGradient></defs><rect width="128" height="128" fill="url(#g)"/>
+    </svg>`)
+    expect(repeated.fill.spreadMethod).toBe('repeat')
+    expect(repeated.document.schemaVersion).toBe(42)
   })
 })

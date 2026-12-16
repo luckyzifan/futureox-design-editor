@@ -222,7 +222,23 @@ float atan2RN(float y,float x){
  return a;
 }
 // END GENERATED POLAR ANGLE
-float gradientT(vec2 p,vec2 q,int kind){vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);if(kind==1)t=u[63].x>=24.?fixedLinear(p+u[46].xy):u[62].z>.5?uv.x:(u[50].w>.5?dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z:dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5);else if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}else if(kind==5){vec2 d=uv-.5;t=2.*(abs(dot(d,u[49].xy))+abs(dot(d,vec2(-u[49].y,u[49].x))));}return clamp(t,0.,1.);}
+float gradientT(vec2 p,vec2 q,int kind){
+ vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);
+ if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);
+ if(kind==1){
+  if(u[63].x>=24.)t=fixedLinear(p+u[46].xy);
+  else if(u[62].z>.5)t=uv.x;
+  else if(u[50].w>.5)t=dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z;
+  else t=dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5;
+  // u[62].w: 0 pad (default), 1 repeat, 2 reflect.
+  if(u[62].w>.5){
+   if(u[62].w<1.5)t=addRN(t,-floor(t));
+   else{float wrapped=addRN(t,-floor(t*.5)*2.);t=wrapped>1.?2.-wrapped:wrapped;}
+  }
+ }else if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}
+ else if(kind==5){vec2 d=uv-.5;t=2.*(abs(dot(d,u[49].xy))+abs(dot(d,vec2(-u[49].y,u[49].x))));}
+ return clamp(t,0.,1.);
+}
 // Gradient-modulated blur, composited in one pass (mode 46), mirroring
 // vector.wgsl. The host precomputes f64 affine field coefficients (u[9].xyz,
 // smooth tier in u[9].w); the shader decodes the counts ramp (u[10].xy), the

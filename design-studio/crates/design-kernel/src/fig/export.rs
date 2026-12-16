@@ -1233,6 +1233,13 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "linear" | "radial" | "angular" | "diamond" => {
+                if p.spread_method
+                    .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
+                {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve gradient spreadMethod".into(),
+                    ));
+                }
                 let kind = match p.kind.as_str() {
                     "radial" => "GRADIENT_RADIAL",
                     "angular" => "GRADIENT_ANGULAR",

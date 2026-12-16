@@ -125,7 +125,7 @@ try {
     const unsupported = [
       { id: 'nested-svg', source: svg('<svg x="8" y="4" width="8" height="8" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>'), match: '嵌套' },
       { id: 'elliptical-radius', source: svg('<rect width="20" height="12" rx="8" ry="2"/>'), match: '椭圆圆角' },
-      { id: 'gradient-repeat', source: svg('<defs><linearGradient id="g" spreadMethod="repeat"><stop stop-color="#000000"/><stop offset="1" stop-color="#ffffff"/></linearGradient></defs><rect width="20" height="12" fill="url(#g)"/>'), match: '重复或镜像' },
+      { id: 'gradient-unknown-spread', source: svg('<defs><linearGradient id="g" spreadMethod="mirror"><stop stop-color="#000000"/><stop offset="1" stop-color="#ffffff"/></linearGradient></defs><rect width="20" height="12" fill="url(#g)"/>'), match: 'spreadMethod' },
     ].map((control) => {
       let currentError = '', baselineError = ''
       try { importSvg(control.source) } catch (error) { currentError = String(error) }

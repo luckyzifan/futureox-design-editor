@@ -74,6 +74,7 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
   const geometry={
     ...(p.kind==='linear' ? (p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle)) : {}),
     gradientTransform:p.transform?matrixString(p.transform):undefined,
+    ...(p.kind==='linear' && p.spreadMethod && p.spreadMethod!=='pad' ? {spreadMethod:p.spreadMethod} : {}),
   }
   const receipt=compatible ? JSON.stringify({...compatible.source,kind:p.kind,opacity:p.opacity,geometry}) : undefined
   if (p.kind === 'linear')

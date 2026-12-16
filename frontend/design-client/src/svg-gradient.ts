@@ -96,7 +96,11 @@ export function svgGradientParser(
     const attr = (key: string, fallback: string) => template.attributes.get(key) ?? fallback
     const units = attr('gradientUnits', 'objectBoundingBox')
     if (!['objectBoundingBox', 'userSpaceOnUse'].includes(units)) throw new Error(`不支持的 SVG 渐变坐标单位 ${units}`)
-    if (attr('spreadMethod', 'pad') !== 'pad') throw new Error('SVG 重复或镜像渐变暂不能无损导入；原文件未修改')
+    const spreadMethod = attr('spreadMethod', 'pad').trim()
+    if (!['pad', 'repeat', 'reflect'].includes(spreadMethod))
+      throw new Error(`SVG 渐变 spreadMethod=${spreadMethod} 不支持；原文件未修改`)
+    if (radial && spreadMethod !== 'pad')
+      throw new Error('SVG 径向渐变的 repeat / reflect 扩展模式暂不能无损导入；原文件未修改')
     const gradientMatrix = template.matrix ??= transform(attr('gradientTransform', ''))
     const user = units === 'userSpaceOnUse'
     const coordinate = (value: string, axis: 'x' | 'y' | 'r') => {
@@ -166,6 +170,7 @@ export function svgGradientParser(
     if (!matrix.every(Number.isFinite) || !Number.isFinite(determinant) || Math.abs(determinant) < 1e-12)
       throw new Error('SVG 渐变变换无效或超出可编辑精度范围；原文件未修改')
     return { ...paint(stops[0].color, radial ? 'radial' : 'linear'), opacity, stops, transform: matrix,
+      ...(spreadMethod !== 'pad' ? { spreadMethod: spreadMethod as 'repeat' | 'reflect' } : {}),
       ...(template.mode ? { colorInterpolation: template.mode }
         : needsStraightRamp(stops) ? { colorInterpolation: 'rgb' as const } : {}) }
   }

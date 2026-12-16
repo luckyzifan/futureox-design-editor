@@ -1239,6 +1239,12 @@ fn write_fill(
     evenodd: bool,
     ops: impl FnOnce(&mut String) -> Result<(), String>,
 ) -> Result<(), String> {
+    if paint
+        .spread_method
+        .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
+    {
+        return Err("Use a raster PDF to preserve gradient spreadMethod".into());
+    }
     let alpha = coverage_alpha(settings, layer_opacity, paint)?;
     let gs = pdf.gstate(alpha, effective_blend(node_blend, paint))?;
     let clip = if evenodd { "W* n " } else { "W n " };

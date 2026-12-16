@@ -654,6 +654,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     const paints = [...n.fills, ...strokes.map(s => s.paint)]
     for (const [i,p] of paints.entries()) {
       if (!p.visible || (p.kind !== 'linear' && p.kind !== 'radial')) continue
+      if (p.spreadMethod && p.spreadMethod !== 'pad') issues.add('渐变扩展模式')
       const stroke = strokes[i - n.fills.length]
       if (!scopePageRoots && stroke && p.colorInterpolation && p.blend === 'normal' &&
           p.stops.length >= 2 && p.stops.length <= 64 && n.opacity === 1 && n.blend === 'normal' &&
