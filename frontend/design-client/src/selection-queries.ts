@@ -2,9 +2,11 @@ import { variantOwner } from './sketch-variants'
 import type { UiMode } from './interface-preference'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import type {DesignDocument,DesignNode} from './model'
-import {allParents,scene,type ParentMap} from './geometry'
+import {allParents,type ParentMap} from './geometry'
+import {kernelSpatialDocument} from './kernel/picking'
 import {marqueeScope} from './selection-hierarchy'
 export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'properties'|'matching'|'inverse'
+/** Legacy canonicalization kept as the exact fallback for exotic records. */
 function normalized(value:unknown):unknown {
   if(Array.isArray(value))return value.map(normalized)
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>key!=='id').sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,normalized(v)]))
@@ -71,6 +73,368 @@ function signature(n:DesignNode,kind:SelectionQuery){
     // Appearance only: two equal-looking layers match regardless of size.
     default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills).map(normalizePaintValue),visibleEntries(n.strokes).map(s=>({...s,paint:normalizePaintValue(s.paint)})),visibleEntries(n.effects).map(e=>({...e,color:normalizeColorValue(e.color)})),
       n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
+  }
+}
+function legacySelectionKey(n:DesignNode,kind:SelectionQuery){
+  const signatureValue=signature(n,kind)
+  return signatureValue===undefined?undefined:JSON.stringify(normalized(signatureValue))
+}
+/** Sentinel for values whose JSON.stringify semantics need the legacy path
+ * (e.g. custom toJSON methods or BigInt). Never escapes this module. */
+const LEGACY_KEY=Symbol('legacy-selection-key')
+const jsonString=JSON.stringify
+const sortedKeyCache=new Map<string,readonly string[]>()
+function sortedKeys(value:object):readonly string[] {
+  const raw=Object.keys(value)
+  if(raw.length<2)return raw.length===1&&raw[0]==='id'?[]:raw
+  const cacheKey=jsonString(raw)
+  let sorted=sortedKeyCache.get(cacheKey)
+  if(!sorted){
+    sorted=raw.filter(key=>key!=='id').sort((a,b)=>a.localeCompare(b))
+    if(sortedKeyCache.size>=2048)sortedKeyCache.clear()
+    sortedKeyCache.set(cacheKey,sorted)
+  }
+  return sorted
+}
+function isPlainRecord(value:unknown):value is Record<string,unknown> {
+  if(!value||typeof value!=='object'||Array.isArray(value))return false
+  const proto=Object.getPrototypeOf(value)
+  return proto===Object.prototype||proto===null
+}
+function writeJsonString(value:string,out:string[]):void { out.push(jsonString(value)) }
+function writeCanonical(value:unknown,out:string[]):boolean {
+  if(value===null){out.push('null');return true}
+  const type=typeof value
+  if(type==='string'){writeJsonString(value as string,out);return true}
+  if(type==='number'){out.push(Number.isFinite(value as number)?String(value):'null');return true}
+  if(type==='boolean'){out.push(value?'true':'false');return true}
+  if(type==='undefined'||type==='function'||type==='symbol')return false
+  if(type==='bigint')throw LEGACY_KEY
+  if(Array.isArray(value)){
+    out.push('[')
+    for(let i=0;i<value.length;i++){
+      if(i)out.push(',')
+      if(!(i in value)||!writeCanonical(value[i],out))out.push('null')
+    }
+    out.push(']')
+    return true
+  }
+  out.push('{')
+  let first=true
+  for(const key of sortedKeys(value as object)){
+    const field=(value as Record<string,unknown>)[key]
+    if(key==='toJSON'&&typeof field==='function')throw LEGACY_KEY
+    if(field===undefined||typeof field==='function'||typeof field==='symbol')continue
+    if(!first)out.push(',')
+    first=false
+    writeJsonString(key,out)
+    out.push(':')
+    if(!writeCanonical(field,out)){throw LEGACY_KEY}
+  }
+  out.push('}')
+  return true
+}
+function writePaint(p:Record<string,unknown>,out:string[]):void {
+  if(!isPlainRecord(p))throw LEGACY_KEY
+  out.push('{')
+  let first=true
+  for(const key of sortedKeys(p)){
+    let value=p[key]
+    if(key==='color')value=normalizeColorValue(value as string|undefined)
+    if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
+    if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
+    if(!first)out.push(',')
+    first=false
+    writeJsonString(key,out)
+    out.push(':')
+    if(key==='stops'&&value){
+      if(!Array.isArray(value))throw LEGACY_KEY
+      out.push('[')
+      for(let i=0;i<value.length;i++){
+        if(i)out.push(',')
+        const stop=value[i]
+        if(!isPlainRecord(stop))throw LEGACY_KEY
+        out.push('{')
+        let sfirst=true
+        for(const skey of sortedKeys(stop)){
+          let svalue=skey==='color'?normalizeColorValue(stop[skey] as string|undefined):stop[skey]
+          if(skey==='toJSON'&&typeof svalue==='function')throw LEGACY_KEY
+          if(svalue===undefined||typeof svalue==='function'||typeof svalue==='symbol')continue
+          if(!sfirst)out.push(',')
+          sfirst=false
+          writeJsonString(skey,out);out.push(':')
+          if(!writeCanonical(svalue,out))throw LEGACY_KEY
+        }
+        out.push('}')
+      }
+      out.push(']')
+    }else if(key==='mesh'&&value){
+      if(!isPlainRecord(value))throw LEGACY_KEY
+      const mesh=value
+      if(!Object.hasOwn(mesh,'points'))throw LEGACY_KEY
+      out.push('{')
+      let mfirst=true
+      for(const mkey of sortedKeys(mesh)){
+        const mvalue=mesh[mkey]
+        if(mkey==='toJSON'&&typeof mvalue==='function')throw LEGACY_KEY
+        if(mvalue===undefined||typeof mvalue==='function'||typeof mvalue==='symbol')continue
+        if(!mfirst)out.push(',')
+        mfirst=false
+        writeJsonString(mkey,out);out.push(':')
+        if(mkey==='points'){
+          if(!Array.isArray(mvalue))throw LEGACY_KEY
+          out.push('[')
+          for(let i=0;i<mvalue.length;i++){
+            if(i)out.push(',')
+            const pt=mvalue[i]
+            if(!isPlainRecord(pt))throw LEGACY_KEY
+            out.push('{')
+            let pfirst=true
+            for(const pkey of sortedKeys(pt)){
+              const pvalue=pkey==='color'?normalizeColorValue(pt[pkey] as string|undefined):pt[pkey]
+              if(pkey==='toJSON'&&typeof pvalue==='function')throw LEGACY_KEY
+              if(pvalue===undefined||typeof pvalue==='function'||typeof pvalue==='symbol')continue
+              if(!pfirst)out.push(',')
+              pfirst=false
+              writeJsonString(pkey,out);out.push(':')
+              if(!writeCanonical(pvalue,out))throw LEGACY_KEY
+            }
+            out.push('}')
+          }
+          out.push(']')
+        }else if(!writeCanonical(mvalue,out))throw LEGACY_KEY
+      }
+      out.push('}')
+    }else if(!writeCanonical(value,out))throw LEGACY_KEY
+  }
+  out.push('}')
+}
+function writeBindings(bindings:Record<string,string>|undefined,prefix:string,out:string[]):void {
+  if(!bindings){out.push('null');return}
+  const entries:[string,string][]=[]
+  for(const key in bindings)if(Object.hasOwn(bindings,key)&&(key===prefix||key.startsWith(prefix+'.')))entries.push([key.slice(prefix.length),bindings[key]])
+  if(!entries.length){out.push('null');return}
+  entries.sort(([a],[b])=>a.localeCompare(b))
+  out.push('[')
+  for(let i=0;i<entries.length;i++){
+    if(i)out.push(',')
+    out.push('[')
+    if(!writeCanonical(entries[i][0],out))out.push('null')
+    out.push(',')
+    if(!writeCanonical(entries[i][1],out))out.push('null')
+    out.push(']')
+  }
+  out.push(']')
+}
+function writeStroke(s:Record<string,unknown>,out:string[]):void {
+  if(!isPlainRecord(s)||!Object.hasOwn(s,'paint'))throw LEGACY_KEY
+  out.push('{')
+  let first=true
+  for(const key of sortedKeys(s)){
+    const value=key==='paint'?s.paint:s[key]
+    if(key==='paint'){
+      if(!first)out.push(',')
+      first=false
+      writeJsonString(key,out);out.push(':')
+      if(value===undefined||typeof value==='function'||typeof value==='symbol')throw LEGACY_KEY
+      writePaint(value as Record<string,unknown>,out)
+      continue
+    }
+    if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
+    if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
+    if(!first)out.push(',')
+    first=false
+    writeJsonString(key,out);out.push(':')
+    if(!writeCanonical(value,out))throw LEGACY_KEY
+  }
+  out.push('}')
+}
+function writeEffect(e:Record<string,unknown>,out:string[]):void {
+  if(!isPlainRecord(e))throw LEGACY_KEY
+  out.push('{')
+  let first=true
+  for(const key of sortedKeys(e)){
+    const value=key==='color'?normalizeColorValue(e.color as string|undefined):e[key]
+    if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
+    if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
+    if(!first)out.push(',')
+    first=false
+    writeJsonString(key,out);out.push(':')
+    if(!writeCanonical(value,out))throw LEGACY_KEY
+  }
+  out.push('}')
+}
+function writeTextRun(r:Record<string,unknown>,out:string[]):void {
+  out.push('{')
+  let first=true
+  for(const key of sortedKeys(r)){
+    if(key==='start'||key==='end')continue
+    const value=r[key]
+    if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
+    if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
+    if(!first)out.push(',')
+    first=false
+    writeJsonString(key,out);out.push(':')
+    if(!writeCanonical(value,out))throw LEGACY_KEY
+  }
+  out.push('}')
+}
+function fastSelectionKey(n:DesignNode,kind:SelectionQuery):string|undefined {
+  try{
+    const out:string[]=[]
+    switch(kind){
+      case 'fill':{
+        const paints=n.fills
+        out.push('[')
+        let count=0
+        for(let i=0;i<paints.length;i++){
+          if(paints[i].visible===false)continue
+          if(count++)out.push(',')
+          out.push('[')
+          writePaint(paints[i] as unknown as Record<string,unknown>,out)
+          out.push(',')
+          writeBindings(n.bindings,`fills.${i}`,out)
+          out.push(']')
+        }
+        out.push(']')
+        const style=n.styleRefs?.fills
+        if(!count&&!style)return undefined
+        out.push(',')
+        if(!writeCanonical(style,out))out.push('null')
+        return '['+out.join('')+']'
+      }
+      case 'stroke':{
+        const strokes=n.strokes
+        out.push('[')
+        let count=0
+        for(let i=0;i<strokes.length;i++){
+          if(strokes[i].visible===false)continue
+          if(count++)out.push(',')
+          out.push('[')
+          writeStroke(strokes[i] as unknown as Record<string,unknown>,out)
+          out.push(',')
+          writeBindings(n.bindings,`strokes.${i}`,out)
+          out.push(']')
+        }
+        out.push(']')
+        const style=n.styleRefs?.strokes
+        if(!count&&!style)return undefined
+        out.push(',')
+        if(!writeCanonical(style,out))out.push('null')
+        return '['+out.join('')+']'
+      }
+      case 'effect':{
+        const effects=n.effects
+        out.push('[')
+        let count=0
+        for(let i=0;i<effects.length;i++){
+          if(effects[i].visible===false)continue
+          if(count++)out.push(',')
+          out.push('[')
+          writeEffect(effects[i] as unknown as Record<string,unknown>,out)
+          out.push(',')
+          writeBindings(n.bindings,`effects.${i}`,out)
+          out.push(']')
+        }
+        out.push(']')
+        const style=n.styleRefs?.effects
+        if(!count&&!style)return undefined
+        out.push(',')
+        if(!writeCanonical(style,out))out.push('null')
+        return '['+out.join('')+']'
+      }
+      case 'font':{
+        if(n.kind!=='text')return undefined
+        const baseFont=n.textStyle?.fontId||'default'
+        const baseWeight=n.textStyle?.weight||400
+        const baseItalic=!!n.textStyle?.italic
+        out.push('[')
+        if(!writeCanonical(baseFont,out))throw LEGACY_KEY
+        out.push(',');if(!writeCanonical(baseWeight,out))throw LEGACY_KEY
+        out.push(',');out.push(baseItalic?'true':'false')
+        out.push(',')
+        const runs=n.textRuns
+        if(!runs){out.push('null')}
+        else{
+          const changed:unknown[][]=[]
+          for(const r of runs){
+            const font=r.fontId||baseFont,weight=r.weight??baseWeight,italic=r.italic??baseItalic
+            if(font!==baseFont||weight!==baseWeight||italic!==baseItalic)changed.push([font,weight,italic])
+          }
+          if(!changed.length)out.push('null')
+          else{
+            out.push('[')
+            for(let i=0;i<changed.length;i++){
+              if(i)out.push(',')
+              out.push('[')
+              for(let j=0;j<3;j++){
+                if(j)out.push(',')
+                if(!writeCanonical(changed[i][j],out))throw LEGACY_KEY
+              }
+              out.push(']')
+            }
+            out.push(']')
+          }
+        }
+        out.push(']')
+        return out.join('')
+      }
+      case 'text':{
+        if(n.kind!=='text')return undefined
+        out.push('[')
+        if(!writeCanonical(n.fontSize,out))out.push('null')
+        out.push(',')
+        if(!writeCanonical(n.textStyle,out))out.push('null')
+        out.push(',')
+        if(!n.textRuns)out.push('null')
+        else{
+          out.push('[')
+          for(let i=0;i<n.textRuns.length;i++){
+            if(i)out.push(',')
+            const run=n.textRuns[i]
+            if(!run||typeof run!=='object')throw LEGACY_KEY
+            writeTextRun(run as unknown as Record<string,unknown>,out)
+          }
+          out.push(']')
+        }
+        out.push(']')
+        return out.join('')
+      }
+      case 'instance':{
+        const value=n.instance?.componentId
+        if(value===undefined)return undefined
+        if(!writeCanonical(value,out))return undefined
+        return out.join('')
+      }
+      default:{
+        out.push('[')
+        if(!writeCanonical(n.kind,out))throw LEGACY_KEY
+        out.push(',');if(!writeCanonical(n.opacity,out))throw LEGACY_KEY
+        out.push(',');if(!writeCanonical(n.blend,out))throw LEGACY_KEY
+        for(const [label,items] of [['fills',n.fills],['strokes',n.strokes],['effects',n.effects]] as const){
+          out.push(',[')
+          let first=true
+          for(const item of items as readonly Record<string,unknown>[]){
+            if(item.visible===false)continue
+            if(!first)out.push(',')
+            first=false
+            if(label==='fills')writePaint(item,out)
+            else if(label==='strokes')writeStroke(item,out)
+            else writeEffect(item,out)
+          }
+          out.push(']')
+        }
+        for(const value of [n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]){
+          out.push(',')
+          if(!writeCanonical(value,out))out.push('null')
+        }
+        out.push(']')
+        return out.join('')
+      }
+    }
+  }catch(error){
+    if(error!==LEGACY_KEY)throw error
+    return legacySelectionKey(n,kind)
   }
 }
 /** Matching objects share their named/type path below a top-level container.
@@ -167,8 +531,24 @@ function automaticallyNamedText(d: DesignDocument, id: string) {
   }
 }
 
+/** Visible scene order and inherited lock state without scene geometry: queries
+ * only inspect node appearance, never world matrices or bounds. */
+function visibleSelectionEntries(document:DesignDocument,pageId:string){
+  const view=kernelSpatialDocument(document),page=view.pages.find(item=>item.id===pageId)
+  const entries:{id:string;parent:string;locked:boolean}[]=[]
+  if(!page)return entries
+  const visit=(id:string,parent:string,inherited:boolean)=>{
+    const n=view.nodes[id]
+    if(!n||!n.visible)return
+    const locked=inherited||n.locked
+    entries.push({id,parent,locked})
+    for(let i=0;i<n.children.length;i++)visit(n.children[i],id,locked)
+  }
+  for(let i=0;i<page.children.length;i++)visit(page.children[i],page.id,false)
+  return entries
+}
 export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
-  const entries=scene(d,page).filter(e=>!e.locked),ids=new Set(selected),parents=allParents(d)
+  const entries=visibleSelectionEntries(d,page).filter(e=>!e.locked),ids=new Set(selected),parents=allParents(d)
   if(kind==='inverse'){
     // Invert inside the container the selection belongs to, not the page. A
     // locked or hidden selected child still scopes to its authored parent.
@@ -176,8 +556,11 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
     return entries.filter(e=>e.parent===scope&&!ids.has(e.id)).map(e=>e.id)
   }
   const cache=createMatchingKeyCache()
-  const key=(id:string, matchTextStyle = false)=>kind!=='matching' ? signature(d.nodes[id],kind)
-    : (mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
+  const key=(id:string, matchTextStyle = false):string|undefined=>{
+    if(kind!=='matching')return fastSelectionKey(d.nodes[id],kind)
+    const value=(mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
+    return value===undefined?undefined:JSON.stringify(value)
+  }
   const keys = new Set<string>(), textKeys = new Set<string>()
   for (const id of selected) {
     if (!d.nodes[id]) continue
@@ -186,16 +569,16 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
     // at the same relative level can match the same style.
     const textStyle = kind === 'matching' && mode === 'sketch' && automaticallyNamedText(d,id)
     const value = key(id,textStyle)
-    if (value !== undefined) (textStyle ? textKeys : keys).add(JSON.stringify(normalized(value)))
+    if (value !== undefined) (textStyle ? textKeys : keys).add(value)
   }
   if(!keys.size && !textKeys.size)return [...selected]
   return entries.filter(e=>{
     if (textKeys.size && d.nodes[e.id]?.kind === 'text') {
       const textKey = key(e.id,true)
-      if (textKey !== undefined && textKeys.has(JSON.stringify(normalized(textKey)))) return true
+      if (textKey !== undefined && textKeys.has(textKey)) return true
     }
     if (!keys.size) return false
     const value=key(e.id)
-    return value!==undefined&&keys.has(JSON.stringify(normalized(value)))
+    return value!==undefined&&keys.has(value)
   }).map(e=>e.id)
 }

@@ -61,3 +61,74 @@ test('matching layers follow hierarchy across named frames without matching unre
  expect(querySelection(d,d.pages[0].id,[children[0].id],'matching')).toEqual(children.map(n=>n.id))
  children[1].name='Other';expect(querySelection(d,d.pages[0].id,[children[0].id],'matching')).toEqual([children[0].id])
 })
+
+test('fill signatures canonicalize paint colors, stops, mesh points and keys regardless of order', () => {
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10),c=node('rectangle',40,0,10,10)
+ const base=paint('#ffffff')
+ const stopsA=[{position:0,color:'#AABBCC'},{position:1,color:'#ddeeff'}]
+ const stopsB=[{position:0,color:'#aabbcc'},{color:'#DDEEFF',position:1}]
+ const meshA={rows:2,cols:2,points:[{x:0,y:0,color:'#FF0000'},{x:1,y:1,color:'#00ff00'}]}
+ const meshB={points:[{y:0,x:0,color:'#ff0000'},{color:'#00FF00',x:1,y:1}],cols:2,rows:2}
+ a.fills=[{...base,id:'paint-a',kind:'linear',color:'#FFFFFF',stops:stopsA,mesh:meshA} as never]
+ b.fills=[Object.fromEntries(Object.entries({...base,id:'paint-b',kind:'linear',color:'#ffffff',stops:stopsB,mesh:meshB}).reverse()) as never]
+ c.fills=[{...base,id:'paint-c',kind:'linear',color:'#ffffff',stops:[stopsB[0],{color:'#000000',position:1}],mesh:meshB} as never]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id,b.id])
+})
+
+test('paint bindings match only their own layer index and suffix order', () => {
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10),c=node('rectangle',40,0,10,10)
+ for(const n of [a,b,c]) n.fills=[paint('#123456')]
+ a.bindings={'fills.0.opacity':'var:b','fills.0.color':'var:a'}
+ b.bindings={'fills.0.color':'var:a','fills.0.opacity':'var:b'}
+ c.bindings={'fills.10.color':'var:a','fills.10.opacity':'var:b'}
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id,b.id])
+})
+
+test('hidden fill signatures never match an empty style-only node', () => {
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10),c=node('rectangle',40,0,10,10)
+ a.fills=[{...paint('#ff0000'),visible:false}]
+ b.fills=[]; b.styleRefs={fills:'fill-style'}
+ c.fills=[]; c.styleRefs={fills:'fill-style'}
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id])
+ expect(querySelection(d,d.pages[0].id,[b.id],'fill')).toEqual([b.id,c.id])
+})
+
+test('text signatures ignore run offsets and ids while keeping run formatting', () => {
+ const d=blank(),a=node('text',0,0,40,20),b=node('text',0,30,40,20),c=node('text',0,60,40,20)
+ a.text=b.text=c.text='Hello'
+ for(const n of [a,b,c]) n.textStyle={...n.textStyle!,fontId:'Inter',weight:400}
+ a.textRuns=[{start:0,end:2,weight:700,color:'#111111'}]
+ b.textRuns=[{start:1,end:5,weight:700,color:'#111111',id:'run-b'} as never]
+ c.textRuns=[{start:0,end:2,weight:700,color:'#222222'}]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'text')).toEqual([a.id,b.id])
+})
+
+test('exotic toJSON signatures preserve legacy fallback behavior', () => {
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10),c=node('rectangle',40,0,10,10)
+ const paintWith=(color:string)=>({...paint('#ffffff'),toJSON:()=>({kind:'solid',color})}) as never
+ a.fills=[paintWith('#112233')];b.fills=[paintWith('#112233')];c.fills=[paintWith('#445566')]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id,b.id])
+ // Invalid missing-paint strokes keep the legacy error instead of matching silently.
+ const invalid=node('rectangle',60,0,10,10)
+ invalid.strokes=[{ width: 2 } as never]
+ d.nodes[invalid.id]=invalid;d.pages[0].children.push(invalid.id)
+ expect(()=>querySelection(d,d.pages[0].id,[invalid.id],'stroke')).toThrow(TypeError)
+})
+
+test('hidden groups and inherited locks stay out of matching queries', () => {
+ const d=blank(),frame=node('frame',0,0,200,200),group=node('group',0,0,200,200),hidden=node('group',0,0,100,100)
+ const inVisible=node('rectangle',10,10,20,20),inHidden=node('rectangle',10,10,20,20),inLocked=node('rectangle',50,10,20,20)
+ for(const n of [inVisible,inHidden,inLocked]) n.fills=[paint('#abcdef')]
+ hidden.visible=false
+ frame.children=[group.id];group.children=[inVisible.id,hidden.id,inLocked.id];hidden.children=[inHidden.id]
+ inLocked.locked=true
+ d.nodes={[frame.id]:frame,[group.id]:group,[hidden.id]:hidden,[inVisible.id]:inVisible,[inHidden.id]:inHidden,[inLocked.id]:inLocked}
+ d.pages[0].children=[frame.id]
+ expect(querySelection(d,d.pages[0].id,[inVisible.id],'fill')).toEqual([inVisible.id])
+ expect(querySelection(d,d.pages[0].id,[inVisible.id],'inverse')).toEqual([])
+})
