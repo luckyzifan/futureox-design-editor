@@ -284,3 +284,25 @@ test('static backend tool catalogs are validated once; dynamic backends still re
   await dynamicServer.wait(4)
   assert.equal(dynamicLists, 3)
 })
+
+test('static catalog cannot survive revocation or be restored by a late reply after close', async t => {
+  const terminal = new AbortController()
+  const live = fixture(t, { toolCatalogStatic: true, terminalSignal: terminal.signal })
+  const context = { signal: new AbortController().signal }
+  await live.server.listTools({}, context)
+  assert.ok(live.server.toolCatalogCache)
+  terminal.abort()
+  assert.equal(live.server.toolCatalogCache, null)
+  await assert.rejects(live.server.callTool({ name: descriptor.name }, context), /authorization session ended/)
+
+  let finish
+  const late = fixture(t, {
+    toolCatalogStatic: true,
+    listTools: () => new Promise(resolve => { finish = resolve }),
+  })
+  const pending = late.server.listTools({}, context)
+  await late.server.close()
+  finish([descriptor])
+  await pending
+  assert.equal(late.server.toolCatalogCache, null)
+})

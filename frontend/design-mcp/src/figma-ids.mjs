@@ -50,17 +50,20 @@ export function isMetadataNodeId(value) {
 }
 
 const SYNTHETIC_ID_CACHE_LIMIT = 8192
+// Keep arbitrary-length local ids valid without retaining their backing strings.
+const SYNTHETIC_ID_CACHE_MAX_UNITS = 256
 const syntheticIdCache = new Map()
 
 /** Stable non-page id for a local id that is not already a Figma guid. Session 0 is reserved for pages. */
 export function syntheticNodeId(localId) {
   const key = String(localId)
-  const cached = syntheticIdCache.get(key)
+  const cached = key.length <= SYNTHETIC_ID_CACHE_MAX_UNITS ? syntheticIdCache.get(key) : undefined
   if (cached !== undefined) return cached
   const hash = createHash('sha256').update(`futureox-node\0${key}`).digest()
   const session = hash.readUInt32BE(0) || 1
   const local = hash.readUInt32BE(4) || 1
   const id = `${session}:${local}`
+  if (key.length > SYNTHETIC_ID_CACHE_MAX_UNITS) return id
   if (syntheticIdCache.size >= SYNTHETIC_ID_CACHE_LIMIT) {
     const oldest = syntheticIdCache.keys().next().value
     if (oldest !== undefined) syntheticIdCache.delete(oldest)

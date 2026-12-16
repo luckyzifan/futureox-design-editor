@@ -301,16 +301,16 @@ export class DesignMcpServer {
   }
 
   async validatedToolCatalog(context) {
+    this.assertBackendSession()
     const cacheable = this.backend.toolCatalogStatic === true
     if (cacheable && this.toolCatalogCache) return this.toolCatalogCache
-    this.assertBackendSession()
     const tools = await this.backend.listTools(context)
     this.assertBackendSession()
     if (!Array.isArray(tools) || tools.length > 512 || tools.some(tool => !validTool(tool)) || new Set(tools.map(tool => tool.name)).size !== tools.length) {
       throw new ProtocolError(-32603, 'Backend returned an invalid tool catalog')
     }
     const catalog = { tools, names: new Set(tools.map(tool => tool.name)) }
-    if (cacheable) this.toolCatalogCache = catalog
+    if (cacheable && !this.closed && !context?.signal?.aborted) this.toolCatalogCache = catalog
     return catalog
   }
 
