@@ -2,8 +2,7 @@
 use crate::text_types::TextRun;
 
 fn run(start: usize, end: usize, color: &str) -> TextRun {
-    serde_json::from_value(serde_json::json!({"start":start,"end":end,"color":color}))
-        .expect("fixed text run")
+    TextRun { start, end, color: Some(color.to_owned()), ..TextRun::default() }
 }
 
 pub fn highlight(text: &str, language: &str) -> Result<Vec<TextRun>, String> {
@@ -169,10 +168,10 @@ pub fn highlight(text: &str, language: &str) -> Result<Vec<TextRun>, String> {
         r.start = boundaries[boundaries
             .partition_point(|b| *b <= r.start)
             .saturating_sub(1)];
-        r.end = *boundaries
-            .iter()
-            .find(|b| **b >= r.end)
-            .unwrap_or(boundaries.last().unwrap());
+        r.end = boundaries
+            .get(boundaries.partition_point(|b| *b < r.end))
+            .copied()
+            .unwrap_or(*boundaries.last().unwrap());
         if let Some(last) = normalized.last_mut()
             && last.end > r.start
         {
@@ -231,6 +230,19 @@ mod tests {
                 && r.color.as_deref() == Some("#a5d6ff")),
             "escaped char literal '\\n' must highlight: {runs:?}"
         );
+    }
+
+    #[test]
+    fn direct_run_construction_matches_serialized_shape() {
+        let run = run(2, 5, "#ff7b72");
+        assert_eq!(
+            serde_json::to_value(&run).unwrap(),
+            serde_json::json!({"start": 2, "end": 5, "color": "#ff7b72"})
+        );
+        let source = "const e\u{0301}x = 1;\nconst y = 2;";
+        let runs = highlight(source, "javascript").unwrap();
+        let len = source.encode_utf16().count();
+        assert!(runs.iter().all(|r| r.start <= r.end && r.end <= len));
     }
 
     #[test]
