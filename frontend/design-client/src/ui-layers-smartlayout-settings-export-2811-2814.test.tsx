@@ -784,8 +784,16 @@ test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font style
   const faceOptions = [...mount.querySelectorAll('select[aria-label="Face"] optgroup[label="Document fonts"] option')].map(o => o.textContent)
   expect(faceOptions).toEqual(['Inter · Regular', 'Inter · Bold'])
 
-  const targetOptions = [...mount.querySelectorAll('select[aria-label="Target font"] option')].map(o => o.textContent)
+  const targetTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="Target font"]')!
+  expect(targetTrigger).not.toBeNull()
+  expect(targetTrigger.getAttribute('role')).toBe('combobox')
+  expect(mount.querySelector('select[aria-label="Target font"]')).toBeNull()
+  await act(async () => targetTrigger.click())
+  const targetMenu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="Target font"]')!
+  expect(targetMenu).not.toBeNull()
+  const targetOptions = [...targetMenu.querySelectorAll('[role="option"]')].map(o => o.textContent)
   expect(targetOptions).toEqual(['Noto Sans SC · Built-in', 'Inter · Regular', 'Inter · Bold'])
+  await act(async () => targetTrigger.click())
   const missingSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Replacement font for MissingDisplay-Bold"]')!
   expect([...missingSelect.querySelectorAll('option')].map(o => o.textContent)).toEqual([
     'Noto Sans SC · Built-in',

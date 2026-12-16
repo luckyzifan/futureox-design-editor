@@ -103,7 +103,20 @@ async function type(input: HTMLInputElement | HTMLTextAreaElement, value: string
   await act(async () => { input.focus(); const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
 }
 async function key(target: EventTarget, value: string, options: KeyboardEventInit = {}) { await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', { key:value, bubbles:true, cancelable:true, ...options }))) }
-async function choose(name: string, value: string) { const select = field<HTMLSelectElement>(name); await act(async () => { select.value=value; select.dispatchEvent(new Event('change',{bubbles:true})) }) }
+async function choose(name: string, value: string) {
+  const control = field<HTMLElement>(name)
+  if (control.getAttribute('role') === 'combobox') {
+    await act(async () => control.click())
+    const menu = document.querySelector<HTMLElement>(`[role="listbox"][aria-label="${name}"]`)
+    expect(menu, `Missing listbox ${name}`).toBeTruthy()
+    const option = [...menu!.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.dataset.value === value)
+    expect(option, `Missing option ${value}`).toBeTruthy()
+    await act(async () => option!.click())
+    return
+  }
+  const select = control as HTMLSelectElement
+  await act(async () => { select.value=value; select.dispatchEvent(new Event('change',{bubbles:true})) })
+}
 async function settle(check: () => boolean) { for(let i=0;i<100&&!check();i++) await act(async()=>{await new Promise(resolve=>setTimeout(resolve,5))}); expect(check()).toBe(true) }
 async function oneHistory(before: DesignDocument) {
   const after=editor.state.doc; expect(editor.canUndo).toBe(true)
