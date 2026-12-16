@@ -29,6 +29,7 @@ import {
 } from './image-editing'
 import { NumberField } from './fields'
 import { MenuSelect, type MenuSelectOption } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
 import { setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
@@ -276,15 +277,14 @@ export function PaintEditor({
           max={100}
           onChange={(v) => onChange({ ...p, opacity: v / 100 })}
         />}
-        <label className="labeled-select">{tr("混合模式")}<select
-          aria-label={tr("填充混合模式")}
+        <label className="labeled-select">{tr("混合模式")}<AppSelect<Blend>
+          ariaLabel={tr("填充混合模式")}
           value={p.blend}
-          onChange={(e) => onChange({ ...p, blend: e.target.value as Blend })}
-        >
-          {PAINT_BLENDS.map((b) => (
-            <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-          ))}
-        </select></label>
+          triggerTestId="paint-blend-select"
+          menuTestId="paint-blend-menu"
+          options={PAINT_BLENDS.map((b) => ({ value: b, label: blendModeLabel(b, locale) }))}
+          onChange={(blend) => onChange({ ...p, blend })}
+        /></label>
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
@@ -478,16 +478,20 @@ export function PaintEditor({
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
-            <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
+            <AppSelect<'classic' | 'oklab' | 'oklch'>
+              ariaLabel={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
               value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
-              onChange={({currentTarget}) => {
-                const mode = currentTarget.value
+              triggerTestId="gradient-interpolation-select"
+              menuTestId="gradient-interpolation-menu"
+              options={[
+                { value: 'classic', label: locale === 'en' ? 'Classic' : '经典' },
+                { value: 'oklab', label: locale === 'en' ? 'Perceptual' : '感知' },
+                { value: 'oklch', label: locale === 'en' ? 'Vibrant' : '鲜艳' },
+              ]}
+              onChange={mode => {
                 onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
-              }}>
-              <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
-              <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
-              <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
-            </select>
+              }}
+            />
           </label>}
           <div className="angle-field-row">
             <AngleDial

@@ -150,11 +150,14 @@ test('Figma stroke options keep 填充类型 and 混合模式 on one line in the
   const options = document.querySelector('[data-property-section="stroke"] .paint-options')!
   expect(options).not.toBeNull()
   const kind = options.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!
-  const blend = options.querySelector<HTMLSelectElement>('select[aria-label="填充混合模式"]')!
+  const blend = options.querySelector<HTMLButtonElement>('button[aria-label="填充混合模式"]')!
   expect(kind).not.toBeNull()
   expect(blend).not.toBeNull()
   expect(kind.classList.contains('menu-select-trigger')).toBe(true)
   expect(kind.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(blend.classList.contains('app-select-trigger')).toBe(true)
+  expect(blend.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(options.querySelector('select[aria-label="填充混合模式"]')).toBeNull()
   expect(kind.closest('label.labeled-select')!.parentElement!.className).toContain('field-grid')
   expect(blend.closest('label.labeled-select')!.parentElement!.className).toContain('field-grid')
   expect(figmaWorkspaceCss).toMatch(/\.paint-options \.field-grid \{\s*grid-template-columns: minmax\(0, 1fr\);/)

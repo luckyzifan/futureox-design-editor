@@ -129,10 +129,19 @@ test('#1462: Fill options expose visible gradient/image type selector and locali
   act(() => { kindTrigger.click() })
   expect(document.querySelector('[role="listbox"][aria-label="填充类型"]')).toBeNull()
 
-  const fillBlend = details.querySelector('select[aria-label="填充混合模式"]') as HTMLSelectElement
+  // #3621: the fill blend mode is an in-app listbox, not a native <select>.
+  expect(details.querySelector('select[aria-label="填充混合模式"]')).toBeNull()
+  const fillBlend = details.querySelector<HTMLButtonElement>('button[aria-label="填充混合模式"]')!
   expect(fillBlend).toBeTruthy()
-  expect([...fillBlend.options][0].textContent).toBe('正常')
-  expect([...fillBlend.options][1].textContent).toBe('正片叠底')
+  expect(fillBlend.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(fillBlend.textContent).toContain('正常')
+  act(() => { fillBlend.click() })
+  const blendMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充混合模式"]')!
+  const blendOptions = [...blendMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(blendOptions[0].textContent).toBe('正常')
+  expect(blendOptions[1].textContent).toBe('正片叠底')
+  act(() => { fillBlend.click() })
+  expect(document.querySelector('[role="listbox"][aria-label="填充混合模式"]')).toBeNull()
 
   chooseKind('linear')
   expect(editor.state.doc.nodes[ellipse.id].fills[0].kind).toBe('linear')

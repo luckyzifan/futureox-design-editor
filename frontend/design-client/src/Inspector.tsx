@@ -2,6 +2,7 @@ import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1370,18 +1371,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {hasClosedVectorPath(n) && (
             <label className="labeled-select" data-testid="vector-fill-rule">
               {locale === 'en' ? 'Fill Rule' : '填充规则'}
-              <select
-                aria-label={locale === 'en' ? 'Fill Rule' : '填充规则'}
+              <AppSelect<VectorFillRule>
+                ariaLabel={locale === 'en' ? 'Fill Rule' : '填充规则'}
                 value={readVectorFillRule(n) ?? 'nonzero'}
                 disabled={layerLocked || s.busy || editor.interactionActive}
-                onChange={event => {
-                  const rule = event.currentTarget.value as VectorFillRule
-                  setSelectionFillRule(editor, rule)
-                }}
-              >
-                <option value="nonzero">{locale === 'en' ? 'Non-Zero' : '非零'}</option>
-                <option value="evenodd">{locale === 'en' ? 'Even-Odd' : '奇偶'}</option>
-              </select>
+                triggerTestId="vector-fill-rule-select"
+                menuTestId="vector-fill-rule-menu"
+                options={[
+                  { value: 'nonzero', label: locale === 'en' ? 'Non-Zero' : '非零' },
+                  { value: 'evenodd', label: locale === 'en' ? 'Even-Odd' : '奇偶' },
+                ]}
+                onChange={rule => setSelectionFillRule(editor, rule)}
+              />
             </label>
           )}
         </section>}

@@ -715,10 +715,16 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     // Closed vector shows Fill Rule in Sketch normal mode
     await act(async () => { editor.select([closedA.id]) })
     await renderInspector()
-    const selectA = document.querySelector<HTMLSelectElement>('[data-testid="vector-fill-rule"] select')!
+    // #3526: the single-layer inspector fill rule is an in-app listbox, not a native <select>.
+    expect(document.querySelector('[data-testid="vector-fill-rule"] select')).toBeNull()
+    const selectA = document.querySelector<HTMLButtonElement>('[data-testid="vector-fill-rule-select"]')!
     expect(selectA).not.toBeNull()
-    expect(selectA.value).toBe('nonzero')
-    await act(async () => { setNativeSelectValue(selectA, 'evenodd') })
+    expect(selectA.getAttribute('aria-haspopup')).toBe('listbox')
+    expect(selectA.textContent).toContain('非零')
+    await act(async () => { selectA.click() })
+    const evenOddOption = document.querySelector<HTMLButtonElement>('[data-testid="vector-fill-rule-menu"] [role="option"][data-value="evenodd"]')!
+    expect(evenOddOption).not.toBeNull()
+    await act(async () => { evenOddOption.click() })
     expect(editor.state.doc.nodes[closedA.id].network?.fillRule).toBe('evenodd')
 
     // Single-step undo/redo restores Fill Rule
