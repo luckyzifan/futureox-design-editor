@@ -3329,7 +3329,7 @@ else {
           // A store-open failure carries a canonical workspace/catalog code;
           // surface its bounded user message instead of the generic hint.
           detail: typeof startupError?.code === 'string' && /^(?:WORKSPACE_|CATALOG_)/.test(startupError.code)
-            ? resultError(startupError).message
+            ? resultError(startupError, interfaceLocale).message
             : desktopText[interfaceLocale].backendUnavailableDetail,
         })
       if (smoke) await runSmoke()

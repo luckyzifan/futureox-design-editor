@@ -54,6 +54,23 @@ export function createDesignMemoryHost({ storePath } = {}) {
     return { total: state.items.length, enabledCount, pinnedCount, categories }
   }
 
+  // At most 300 live items exist, so a WeakMap bounds cache lifetime naturally;
+  // comparing content/category also catches in-place mutation of an item object.
+  const itemAnalysisCache = new WeakMap()
+
+  function analyzeItem(item) {
+    const cached = itemAnalysisCache.get(item)
+    if (cached && cached.content === item.content && cached.category === item.category) return cached
+    const analysis = {
+      content: item.content,
+      category: item.category,
+      contentLower: item.content.toLowerCase(),
+      hay: tokenize(`${item.category} ${item.content}`),
+    }
+    itemAnalysisCache.set(item, analysis)
+    return analysis
+  }
+
   return {
     async list() {
       try {
@@ -179,13 +196,14 @@ export function createDesignMemoryHost({ storePath } = {}) {
           const ordered = [...active].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
           return { status: 'ok', hits: ordered.slice(0, limit) }
         }
+        const qLower = query.toLowerCase()
         const qTokens = tokenize(query)
         const scored = active
           .map(item => {
-            const hay = tokenize(`${item.category} ${item.content}`)
+            const analysis = analyzeItem(item)
             let score = item.pinned ? 1.5 : 0
-            if (item.content.toLowerCase().includes(query.toLowerCase())) score += 4
-            for (const tok of qTokens) if (hay.has(tok)) score += 1
+            if (analysis.contentLower.includes(qLower)) score += 4
+            for (const tok of qTokens) if (analysis.hay.has(tok)) score += 1
             return { item, score }
           })
           .filter(x => x.score > 0)

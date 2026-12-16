@@ -1,6 +1,7 @@
 import { editorMenuCommands } from '../src/application-menu.mjs'
 import { DOCUMENT_MEMORY_BYTES, DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from '../src/workspace-sqlite-worker-host.mjs'
+import { desktopText } from '../src/native-locale.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare, unixDomainSockets } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare, unixDomainSockets, workspaceFailure } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -53,6 +54,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     quitCalls: 0,
     stopCalls: 0,
     protocolRegistrations: 0,
+    workspaceFailure,
   }
   if (savedWindow) await writeFile(path.join(root, 'window-state-v1.json'), JSON.stringify(savedWindow))
   let ready
@@ -70,6 +72,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       },
     },
     setName() {},
+    setPath() {},
     setAppUserModelId() {},
     setUserTasks(tasks) { state.userTasks = tasks },
     enableSandbox() {},
@@ -1872,6 +1875,39 @@ test('workspace startup explicitly chooses original default, proves both SQLite 
     assert.equal(state.backends.at(-1).catalogDb, path.join(state.root, 'catalog-v1.sqlite3'))
     assert.equal((await state.invoke('workspace-root-status')).isDefault, true)
   } finally { await state.dispose() }
+})
+
+test('startup workspace backend error detail follows the saved interface locale', async () => {
+  const previousArgv = process.argv
+  const envKeys = ['FORMA_LOCAL_WORKSPACE_ROOT', 'FORMA_LOCAL_PRIMARY_PROFILE', 'FORMA_LOCAL_DOCUMENT_ID']
+  const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+  let state
+  try {
+    process.argv = [...previousArgv, '--local-peer=11111111-1111-4111-8111-111111111111']
+    state = await host({
+      workspaceFailure: 'WORKSPACE_INVALID',
+      prepare: async root => {
+        const primary = path.join(root, 'primary-profile')
+        await mkdir(primary, { recursive: true })
+        await writeFile(path.join(primary, 'interface-locale.txt'), 'en')
+        process.env.FORMA_LOCAL_WORKSPACE_ROOT = root
+        process.env.FORMA_LOCAL_PRIMARY_PROFILE = primary
+        process.env.FORMA_LOCAL_DOCUMENT_ID = '22222222-2222-4222-8222-222222222222'
+      },
+    })
+    await state.waitFor(() => state.prompts.some(prompt => prompt.title === desktopText.en.backendUnavailableTitle))
+    const prompt = state.prompts.find(item => item.title === desktopText.en.backendUnavailableTitle)
+    assert.equal(prompt.message, desktopText.en.backendUnavailableMessage)
+    assert.equal(prompt.detail, 'The local document library could not be read. The original database was kept.')
+    assert.equal(prompt.detail.includes('本机'), false)
+  } finally {
+    await state?.dispose()
+    process.argv = previousArgv
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = previousEnv[key]
+    }
+  }
 })
 
 test('native workspace stage and cancelled close never change the active or saved root', async () => {

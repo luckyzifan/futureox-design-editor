@@ -7,9 +7,10 @@ export function tokenizeTextTerms(text, { includeCjkUnigrams = false } = {}) {
   // the text joins words across spaces/punctuation ("圆角 字号" → "角字").
   const runs = lower.match(/[\u4e00-\u9fff]+/g) || []
   for (const run of runs) {
-    const chars = [...run]
-    if (includeCjkUnigrams || chars.length === 1) for (const ch of chars) out.push(ch)
-    for (let i = 0; i + 1 < chars.length; i += 1) out.push(chars[i] + chars[i + 1])
+    // The regex range is entirely BMP, so UTF-16 code units match code points.
+    const length = run.length
+    if (includeCjkUnigrams || length === 1) for (let i = 0; i < length; i += 1) out.push(run[i])
+    for (let i = 0; i + 1 < length; i += 1) out.push(run[i] + run[i + 1])
   }
   return out
 }
