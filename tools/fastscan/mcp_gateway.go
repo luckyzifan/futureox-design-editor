@@ -7,12 +7,12 @@
 // torn socket writes.
 //
 // Security & AGENTS.md invariants:
-// - Both `--listen` and `--upstream` are strictly validated via `parseLocalEndpoint`
-//   (Unix domain sockets or loopback `127.0.0.1` / `::1` only).
-// - Admission caps: at most `maxMcpClients` (32) concurrent client sessions and
-//   `maxMcpFrameBytes` (16 MiB) per JSON-RPC line; violations fail closed.
-// - Thin multiplexer: never inspects, caches, or mutates design document models,
-//   never widens permissions, and keeps `Stats()` 100% content-free.
+//   - Both `--listen` and `--upstream` are strictly validated via `parseLocalEndpoint`
+//     (Unix domain sockets or loopback `127.0.0.1` / `::1` only).
+//   - Admission caps: at most `maxMcpClients` (32) concurrent client sessions and
+//     `maxMcpFrameBytes` (16 MiB) per JSON-RPC line; violations fail closed.
+//   - Thin multiplexer: never inspects, caches, or mutates design document models,
+//     never widens permissions, and keeps `Stats()` 100% content-free.
 package main
 
 import (
@@ -49,14 +49,38 @@ type mcpClientSession struct {
 	writeMu sync.Mutex
 }
 
+const maxPooledLineBytes = 64 * 1024
+
+var (
+	lineFramePool = sync.Pool{
+		New: func() any {
+			buf := make([]byte, 0, 1024)
+			return &buf
+		},
+	}
+	newlineBytes = []byte{'\n'}
+)
+
+func writeFullLine(conn net.Conn, frame []byte) error {
+	if len(frame)+1 > maxPooledLineBytes {
+		// Large frames avoid an extra full-size copy; net.Buffers uses writev
+		// on local Unix/TCP connections and falls back to sequential writes.
+		_, err := (&net.Buffers{frame, newlineBytes}).WriteTo(conn)
+		return err
+	}
+	bufPtr := lineFramePool.Get().(*[]byte)
+	buf := append((*bufPtr)[:0], frame...)
+	buf = append(buf, '\n')
+	_, err := conn.Write(buf)
+	*bufPtr = buf[:0]
+	lineFramePool.Put(bufPtr)
+	return err
+}
+
 func (c *mcpClientSession) writeLine(frame []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if _, err := c.conn.Write(frame); err != nil {
-		return err
-	}
-	_, err := c.conn.Write([]byte{'\n'})
-	return err
+	return writeFullLine(c.conn, frame)
 }
 
 type pendingRoute struct {
@@ -137,11 +161,7 @@ func isValidJsonRpcID(raw json.RawMessage) bool {
 func (g *McpGateway) writeUpstreamLine(frame []byte) error {
 	g.upstreamMu.Lock()
 	defer g.upstreamMu.Unlock()
-	if _, err := g.upstream.Write(frame); err != nil {
-		return err
-	}
-	_, err := g.upstream.Write([]byte{'\n'})
-	return err
+	return writeFullLine(g.upstream, frame)
 }
 
 func (g *McpGateway) pumpUpstream() {

@@ -9,12 +9,23 @@ package main
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"math/bits"
 	"os"
 )
+
+const lowerHexDigits = "0123456789abcdef"
+
+func sumSha256Hex(sum []byte) string {
+	var encoded [sha256.Size * 2]byte
+	for i, b := range sum {
+		encoded[i*2] = lowerHexDigits[b>>4]
+		encoded[i*2+1] = lowerHexDigits[b&0x0f]
+	}
+	return string(encoded[:len(sum)*2])
+}
 
 const (
 	DefaultMinChunkBytes = 4 * 1024
@@ -114,19 +125,28 @@ func ChunkReader(r io.Reader, minSize, avgSize, maxSize int) (ChunkManifest, err
 		return ChunkManifest{}, err
 	}
 	maskS, maskL := fastCdcMasks(avgSize)
-	rootHasher := sha256.New()
+	rootHasher := sha256Pool.Get().(hash.Hash)
+	rootHasher.Reset()
+	defer sha256Pool.Put(rootHasher)
 	window := make([]byte, maxSize*2)
-	filled := 0
+	start, end := 0, 0
 	var offset int64
-	chunks := make([]ChunkDescriptor, 0, 16)
+	chunks := make([]ChunkDescriptor, 0, 32)
 	eof := false
 
 	for {
-		for !eof && filled < maxSize {
-			n, err := r.Read(window[filled:])
+		for !eof && end-start < maxSize {
+			if len(window)-end < maxSize && start > 0 {
+				// Compact only when the read tail can no longer hold a full scan
+				// window instead of shifting the leftover after every chunk.
+				copy(window, window[start:end])
+				end -= start
+				start = 0
+			}
+			n, err := r.Read(window[end:])
 			if n > 0 {
-				filled += n
-				if offset+int64(filled) > MaxChunkAssetBytes {
+				end += n
+				if offset+int64(end-start) > MaxChunkAssetBytes {
 					return ChunkManifest{}, errors.New("asset exceeds 512 MiB chunking budget")
 				}
 			}
@@ -138,35 +158,36 @@ func ChunkReader(r io.Reader, minSize, avgSize, maxSize int) (ChunkManifest, err
 				return ChunkManifest{}, err
 			}
 		}
-		if filled == 0 {
+		buffered := end - start
+		if buffered == 0 {
 			break
 		}
 		var cut int
-		if filled <= minSize && eof {
-			cut = filled
+		if buffered <= minSize && eof {
+			cut = buffered
 		} else {
-			sampleLen := filled
+			sampleLen := buffered
 			if sampleLen > maxSize {
 				sampleLen = maxSize
 			}
-			cut = nextFastCdcCut(window[:sampleLen], minSize, avgSize, maxSize, maskS, maskL)
+			cut = nextFastCdcCut(window[start:start+sampleLen], minSize, avgSize, maxSize, maskS, maskL)
 		}
-		part := window[:cut]
+		part := window[start : start+cut]
 		_, _ = rootHasher.Write(part)
 		sum := sha256.Sum256(part)
 		chunks = append(chunks, ChunkDescriptor{
 			Offset: offset,
 			Length: cut,
-			Sha256: hex.EncodeToString(sum[:]),
+			Sha256: sumSha256Hex(sum[:]),
 		})
 		offset += int64(cut)
-		copy(window, window[cut:filled])
-		filled -= cut
+		start += cut
 	}
 
+	var rootSum [sha256.Size]byte
 	return ChunkManifest{
 		TotalBytes: offset,
-		RootSha256: hex.EncodeToString(rootHasher.Sum(nil)),
+		RootSha256: sumSha256Hex(rootHasher.Sum(rootSum[:0])),
 		Chunks:     chunks,
 	}, nil
 }

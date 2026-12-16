@@ -1,17 +1,18 @@
 // Resident local CAS & FastCDC daemon (`fastscan --cas-daemon --listen <addr>`).
 //
 // Security & AGENTS.md invariants:
-// - Host-owned local-only binding: accepts ONLY Unix domain sockets or loopback
-//   TCP (`127.0.0.1:<port>` / `[::1]:<port>`). Any wildcard or external address
-//   is rejected fail-closed before opening a socket.
-// - Bounded memory: metadata-keyed SHA-256 cache is capped at `maxCasCacheEntries`
-//   (65,536 files) and RPC request lines are capped at `maxCasFrameBytes` (4 MiB).
-// - Content-free diagnostics: `stats` returns bounded numeric counters only
-//   (never file paths, document IDs, digests, or raw error strings).
+//   - Host-owned local-only binding: accepts ONLY Unix domain sockets or loopback
+//     TCP (`127.0.0.1:<port>` / `[::1]:<port>`). Any wildcard or external address
+//     is rejected fail-closed before opening a socket.
+//   - Bounded memory: metadata-keyed SHA-256 cache is capped at `maxCasCacheEntries`
+//     (65,536 files) and RPC request lines are capped at `maxCasFrameBytes` (4 MiB).
+//   - Content-free diagnostics: `stats` returns bounded numeric counters only
+//     (never file paths, document IDs, digests, or raw error strings).
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,51 +172,16 @@ func (d *CasDaemon) ScanBatch(root string, files []string) (map[string]string, e
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(files))
 	if len(files) == 0 {
-		return out, nil
+		return make(map[string]string), nil
 	}
-	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
-	}
-	sem := make(chan struct{}, workers)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var firstErr error
-	fail := func(err error) {
-		mu.Lock()
-		if firstErr == nil {
-			firstErr = err
+	return hashFilesParallel(files, func(rel string) (string, error) {
+		target, err := resolveContainedPath(rootAbs, rel)
+		if err != nil {
+			return "", err
 		}
-		mu.Unlock()
-	}
-	for _, rel := range files {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(rel string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			target, err := resolveContainedPath(rootAbs, rel)
-			if err != nil {
-				fail(err)
-				return
-			}
-			sum, err := d.HashOne(target)
-			if err != nil {
-				fail(err)
-				return
-			}
-			mu.Lock()
-			out[rel] = sum
-			mu.Unlock()
-		}(rel)
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	return out, nil
+		return d.HashOne(target)
+	})
 }
 
 func (d *CasDaemon) Stats() CasStats {
@@ -249,12 +214,12 @@ type casRpcError struct {
 }
 
 type casRpcResponse struct {
-	ID     json.RawMessage `json:"id,omitempty"`
-	Ok     bool            `json:"ok"`
+	ID     json.RawMessage   `json:"id,omitempty"`
+	Ok     bool              `json:"ok"`
 	Hashes map[string]string `json:"hashes,omitempty"`
-	Chunk  *ChunkManifest  `json:"chunk,omitempty"`
-	Stats  *CasStats       `json:"stats,omitempty"`
-	Error  *casRpcError    `json:"error,omitempty"`
+	Chunk  *ChunkManifest    `json:"chunk,omitempty"`
+	Stats  *CasStats         `json:"stats,omitempty"`
+	Error  *casRpcError      `json:"error,omitempty"`
 }
 
 func (d *CasDaemon) handleRpcLine(line []byte) casRpcResponse {
@@ -326,9 +291,25 @@ func (d *CasDaemon) handleRpcLine(line []byte) casRpcResponse {
 var errFrameTooLarge = errors.New("frame exceeds maximum byte allowance")
 
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	var buf []byte
+	frag, isPrefix, err := r.ReadLine()
+	if len(frag) > maxBytes {
+		return nil, errFrameTooLarge
+	}
+	if err != nil {
+		if err == io.EOF && len(frag) > 0 {
+			return frag, nil
+		}
+		return nil, err
+	}
+	if !isPrefix {
+		// Callers consume the line synchronously before the next read, so the
+		// common single-buffer line avoids a redundant copy.
+		return frag, nil
+	}
+	buf := make([]byte, 0, len(frag)+256)
+	buf = append(buf, frag...)
 	for {
-		frag, isPrefix, err := r.ReadLine()
+		frag, isPrefix, err = r.ReadLine()
 		if len(frag) > 0 {
 			if len(buf)+len(frag) > maxBytes {
 				return nil, errFrameTooLarge
@@ -362,7 +343,7 @@ func (d *CasDaemon) ServeConn(conn net.Conn) {
 			}
 			return
 		}
-		if len(strings.TrimSpace(string(line))) == 0 {
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		resp := d.handleRpcLine(line)
