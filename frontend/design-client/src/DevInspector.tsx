@@ -19,7 +19,13 @@ import {
   writeClipboardPlainText,
 } from './html-handoff'
 import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type Stroke } from './model'
-import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
+import { AppSelect } from './AppSelect'
+import {
+  DEFAULT_ANNOTATION_CATEGORIES,
+  PINNABLE_ANNOTATION_PROPERTIES,
+  annotationCategoryLabel,
+  annotationPropertyLabel,
+} from './annotation-constants'
 import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 import { useInterfacePreferences } from './interface-preference'
@@ -343,7 +349,9 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
                 <span className="annotation-category-badge" data-testid="annotation-category-badge"
                   style={{ borderColor: typeof ann.category === 'string' ? undefined : ann.category.color }}>
                   {typeof ann.category !== 'string' && <i style={{ background: ann.category.color }} aria-hidden="true" />}
-                  {typeof ann.category === 'string' ? ann.category : ann.category.label}
+                  {typeof ann.category === 'string'
+                    ? ann.category
+                    : annotationCategoryLabel(ann.category, en)}
                 </span>
               )}
               {ann.resolved && <span className="muted">{en ? 'Resolved' : '已解决'}</span>}
@@ -392,18 +400,22 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
     )}
     <form className="dev-annotation-composer" data-testid="dev-annotation-composer"
       onSubmit={e => { e.preventDefault(); addAnnotation() }}>
-      <select aria-label={en ? 'Annotation category' : '标注分类'} value={categoryId}
-        onChange={e => setCategoryId(e.target.value)}>
-        <option value="">{en ? 'No category' : '无分类'}</option>
-        {categories.map(cat => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
-      </select>
+      <AppSelect
+        ariaLabel={en ? 'Annotation category' : '标注分类'}
+        value={categoryId}
+        options={[
+          { value: '', label: en ? 'No category' : '无分类' },
+          ...categories.map(cat => ({ value: cat.id, label: annotationCategoryLabel(cat, en) })),
+        ]}
+        onChange={setCategoryId}
+      />
       {targetNodeId && (
         <div className="annotation-pin-selector" role="group" aria-label={en ? 'Pinned properties' : '钉选属性'}>
           {PINNABLE_ANNOTATION_PROPERTIES.map(prop => (
             <label key={prop}>
               <input type="checkbox" checked={pinnedProps.includes(prop)}
                 onChange={e => setPinnedProps(prev => e.target.checked ? [...prev, prop] : prev.filter(p => p !== prop))} />
-              {prop}
+              {annotationPropertyLabel(prop, en)}
             </label>
           ))}
         </div>
@@ -553,10 +565,13 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     <div className="dev-unit-bar">
       <label>
         <span>{en ? 'Units' : '单位'}</span>
-        <select data-testid="dev-unit-select" aria-label={en ? 'Dev Mode unit' : 'Dev Mode 单位'}
-          value={devUnit} onChange={e => devUnitPreference.set(e.target.value as DevUnit)}>
-          {DEV_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
-        </select>
+        <AppSelect<DevUnit>
+          ariaLabel={en ? 'Dev Mode unit' : 'Dev Mode 单位'}
+          triggerTestId="dev-unit-select"
+          value={devUnit}
+          options={DEV_UNITS.map(unit => ({ value: unit, label: unit }))}
+          onChange={unit => devUnitPreference.set(unit)}
+        />
       </label>
     </div>
   )
@@ -662,45 +677,47 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             onClick={() => { setMessage(''); setLanguage(id); onSyntaxChange?.(id) }}>{label}</button>)}
       </div>
       <div className="dev-codegen-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-        <select
-          data-testid="dev-code-lang"
-          aria-label={en ? 'Code language' : '代码语言'}
+        <AppSelect<DevCodePlatform>
+          ariaLabel={en ? 'Code language' : '代码语言'}
+          triggerTestId="dev-code-lang"
           value={language}
-          onChange={(e) => {
-            const nextLang = e.target.value as DevCodePlatform
+          options={[
+            { value: 'css', label: 'CSS' },
+            { value: 'scss', label: 'SCSS' },
+            { value: 'tailwind', label: 'Tailwind CSS' },
+            { value: 'swiftui', label: 'iOS (SwiftUI)' },
+            { value: 'compose', label: 'Android (Compose)' },
+          ]}
+          onChange={(nextLang) => {
             setLanguage(nextLang)
             if (nextLang === 'swiftui') setCodeUnit('pt')
             else if (nextLang === 'compose') setCodeUnit('dp')
             else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit('px')
           }}
-        >
-          <option value="css">CSS</option>
-          <option value="scss">SCSS</option>
-          <option value="tailwind">Tailwind CSS</option>
-          <option value="swiftui">iOS (SwiftUI)</option>
-          <option value="compose">Android (Compose)</option>
-        </select>
-        <select
-          data-testid="dev-code-unit"
-          aria-label={en ? 'Unit' : '代码单位'}
+        />
+        <AppSelect<DevCodeUnit>
+          ariaLabel={en ? 'Unit' : '代码单位'}
+          triggerTestId="dev-code-unit"
           value={codeUnit}
-          onChange={(e) => setCodeUnit(e.target.value as DevCodeUnit)}
-        >
-          <option value="px">px</option>
-          <option value="rem">rem</option>
-          <option value="pt">pt</option>
-          <option value="dp">dp</option>
-        </select>
-        <select
-          data-testid="dev-code-scale"
-          aria-label={en ? 'Unit scale' : '缩放倍率'}
+          options={[
+            { value: 'px', label: 'px' },
+            { value: 'rem', label: 'rem' },
+            { value: 'pt', label: 'pt' },
+            { value: 'dp', label: 'dp' },
+          ]}
+          onChange={setCodeUnit}
+        />
+        <AppSelect
+          ariaLabel={en ? 'Unit scale' : '缩放倍率'}
+          triggerTestId="dev-code-scale"
           value={String(unitScale)}
-          onChange={(e) => setUnitScale(Number(e.target.value))}
-        >
-          <option value="1">1x</option>
-          <option value="2">2x</option>
-          <option value="3">3x</option>
-        </select>
+          options={[
+            { value: '1', label: '1x' },
+            { value: '2', label: '2x' },
+            { value: '3', label: '3x' },
+          ]}
+          onChange={scale => setUnitScale(Number(scale))}
+        />
         <button type="button" data-testid="dev-generate-code" onClick={() => {
           try {
             const generated = language === 'css' && codeUnit === 'px' && unitScale === 1

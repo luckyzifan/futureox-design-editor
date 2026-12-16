@@ -143,7 +143,7 @@ describe('#2687 Dev Mode annotations, physical units, and measurement precision'
     act(() => { root!.render(<Host />) })
 
     expect(host.textContent).toContain('Use 48px touch target')
-    expect(host.querySelector('[data-testid="annotation-category-badge"]')?.textContent).toContain('Development')
+    expect(host.querySelector('[data-testid="annotation-category-badge"]')?.textContent).toContain('开发')
     expect(host.querySelector('[data-testid="annotation-pinned-properties"]')?.textContent).toContain('width: 120px')
 
     // Create a new annotation directly from DevInspector
