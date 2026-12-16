@@ -6,18 +6,34 @@ use crate::{
 use base64::Engine;
 use image::ImageDecoder;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{
+        HashMap, HashSet,
+        hash_map::{Entry as Slot, RandomState},
+    },
+    hash::{BuildHasher, Hash, Hasher},
     sync::Arc,
 };
 
 const UNMANAGED_IMAGE_PIXEL_LIMIT: u64 = 16_777_216;
 const MANAGED_IMAGE_PIXEL_LIMIT: u64 = 8_388_608;
+/// Slots in the address-keyed memo of asset hashes. The memo is copied with
+/// every `Images` clone, so it stays small.
+const HASH_MEMO_SLOTS: usize = 64;
 
 #[derive(Clone, Default)]
 pub struct Images {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) source: Option<crate::source_bitmap_pixels::Access>,
-    cache: HashMap<Arc<str>, CachedImage>,
+    /// Decoded assets grouped by the strong hash of their URI. Every member
+    /// is still compared as a whole URI, so a hash collision only lengthens
+    /// the bucket it lands in.
+    cache: HashMap<u64, Bucket>,
+    /// Per-process hasher keys: a document cannot choose which assets share
+    /// a bucket.
+    keys: RandomState,
+    /// Hashes remembered by address and length. A remembered hash only
+    /// proposes a bucket and is verified against the whole URI before use.
+    memo: HashMemo,
     pixels: usize,
     settings: Option<crate::color::ColorSettings>,
     /// The document explicitly declares encoded-sRGB compositing without a
@@ -42,6 +58,65 @@ impl CachedImage {
     fn resident_pixels(&self) -> usize {
         self.base.rect.pixels() + self.chain.iter().map(|l| l.rect.pixels()).sum::<usize>()
     }
+}
+#[derive(Clone)]
+struct Asset {
+    uri: Arc<str>,
+    image: CachedImage,
+}
+/// The assets whose URIs share one hash.
+#[derive(Clone)]
+enum Bucket {
+    One(Asset),
+    Many(Vec<Asset>),
+}
+impl Bucket {
+    fn find_mut(&mut self, uri: &str) -> Option<&mut Asset> {
+        match self {
+            Bucket::One(asset) => (asset.uri.as_ref() == uri).then_some(asset),
+            Bucket::Many(assets) => assets.iter_mut().find(|asset| asset.uri.as_ref() == uri),
+        }
+    }
+    fn insert(&mut self, asset: Asset) {
+        match self {
+            Bucket::One(first) => {
+                let first = first.clone();
+                *self = Bucket::Many(vec![first, asset]);
+            }
+            Bucket::Many(assets) => assets.push(asset),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct HashMemo {
+    slots: [MemoSlot; HASH_MEMO_SLOTS],
+}
+impl HashMemo {
+    const EMPTY: Self = Self {
+        slots: [MemoSlot::EMPTY; HASH_MEMO_SLOTS],
+    };
+    fn slot(uri: &str) -> usize {
+        let address = uri.as_ptr() as usize;
+        (address >> 4 ^ address >> 10 ^ uri.len().wrapping_mul(0x9E37_79B9)) & (HASH_MEMO_SLOTS - 1)
+    }
+}
+impl Default for HashMemo {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+#[derive(Clone, Copy)]
+struct MemoSlot {
+    address: usize,
+    len: usize,
+    hash: u64,
+}
+impl MemoSlot {
+    const EMPTY: Self = Self {
+        address: 0,
+        len: 0,
+        hash: 0,
+    };
 }
 impl Images {
     /// Keep only assets still authored by the next accepted document. Include
@@ -112,14 +187,24 @@ impl Images {
             }
         }
         let mut pixels = 0;
-        self.cache.retain(|uri, image| {
-            let keep = referenced.contains(uri.as_ref());
+        self.retain_assets(|asset| {
+            let keep = referenced.contains(asset.uri.as_ref());
             if keep {
-                pixels += image.resident_pixels();
+                pixels += asset.image.resident_pixels();
             }
             keep
         });
         self.pixels = pixels;
+    }
+    /// Keeps the assets `keep` accepts; buckets emptied by it are dropped.
+    fn retain_assets(&mut self, mut keep: impl FnMut(&mut Asset) -> bool) {
+        self.cache.retain(|_, bucket| match bucket {
+            Bucket::One(asset) => keep(asset),
+            Bucket::Many(assets) => {
+                assets.retain_mut(|asset| keep(asset));
+                !assets.is_empty()
+            }
+        });
     }
     pub fn set_color_settings(&mut self, settings: Option<crate::color::ColorSettings>) {
         if self.settings != settings {
@@ -174,18 +259,13 @@ impl Images {
         level: u32,
     ) -> Result<Arc<Surface>, String> {
         if level == 0 {
-            return Ok(self.base(data)?.base.clone());
+            return Ok(self.admitted(data)?.1.base.clone());
         }
-        let level = {
-            let cached = self.base(data)?;
-            level.min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1)
-        };
-        while {
-            let cached = self.cache.get_mut(data).expect("decoded above");
-            cached.chain.len() < level as usize
-        } {
+        let (hash, cached) = self.admitted(data)?;
+        let level = level.min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1);
+        while self.asset(hash, data).expect("decoded above").image.chain.len() < level as usize {
             let source = {
-                let cached = self.cache.get_mut(data).expect("decoded above");
+                let cached = &self.asset(hash, data).expect("decoded above").image;
                 cached.chain.last().unwrap_or(&cached.base).clone()
             };
             let [w, h] = crate::image_mipmap::level_dimensions([source.rect.w, source.rect.h], 1);
@@ -199,19 +279,56 @@ impl Images {
                 crate::image_mipmap::downsample_byte(&source)?
             };
             self.pixels += down.rect.pixels();
-            self.cache
-                .get_mut(data)
+            self.asset(hash, data)
                 .expect("decoded above")
+                .image
                 .chain
                 .push(Arc::new(down));
         }
-        let cached = self.cache.get(data).expect("decoded above");
+        let cached = &self.asset(hash, data).expect("decoded above").image;
         Ok(cached
             .chain
             .get(level as usize - 1)
             .map_or(cached.base.clone(), |l| l.clone()))
     }
-    fn base(&mut self, data: &str) -> Result<&mut CachedImage, String> {
+    /// The bucket entry for `uri` under `hash`, compared as a whole URI.
+    fn asset(&mut self, hash: u64, uri: &str) -> Option<&mut Asset> {
+        self.cache.get_mut(&hash)?.find_mut(uri)
+    }
+    /// Strong hash of the whole URI.
+    fn hash_of(&self, uri: &str) -> u64 {
+        let mut hasher = self.keys.build_hasher();
+        uri.hash(&mut hasher);
+        hasher.finish()
+    }
+    /// `admitted` without hashing: the bytes at this address were hashed
+    /// before and the bucket they index already holds them. Any difference
+    /// falls through to the full hash, so a reused address is never served
+    /// the previous asset.
+    fn remembered(&self, uri: &str) -> Option<u64> {
+        let slot = self.memo.slots[HashMemo::slot(uri)];
+        if slot.address != uri.as_ptr() as usize || slot.len != uri.len() {
+            return None;
+        }
+        self.position(slot.hash, uri).map(|_| slot.hash)
+    }
+    /// Where `uri` sits inside the bucket `hash` indexes, compared as a
+    /// whole URI.
+    fn position(&self, hash: u64, uri: &str) -> Option<usize> {
+        match self.cache.get(&hash)? {
+            Bucket::One(asset) => (asset.uri.as_ref() == uri).then_some(0),
+            Bucket::Many(assets) => assets
+                .iter()
+                .position(|asset| asset.uri.as_ref() == uri),
+        }
+    }
+    fn bucket_image(&mut self, hash: u64, index: usize) -> &mut CachedImage {
+        match self.cache.get_mut(&hash).expect("located above") {
+            Bucket::One(asset) => &mut asset.image,
+            Bucket::Many(assets) => &mut assets[index].image,
+        }
+    }
+    fn admitted(&mut self, data: &str) -> Result<(u64, &mut CachedImage), String> {
         #[cfg(not(target_arch = "wasm32"))]
         let asset = if crate::source_bitmap_pixels::is_source(data) {
             Some(
@@ -223,48 +340,67 @@ impl Images {
         } else {
             None
         };
-        if !self.cache.contains_key(data) {
-            let settings = self.settings;
-            let encoded_srgb = self.encoded_srgb;
-            let decode_owned = |resident| {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(asset) = &asset {
-                    return decode_bytes(asset.png()?, settings, encoded_srgb, resident);
-                }
-                decode(data, settings, encoded_srgb, resident)
-            };
-            let decoded = decode_owned(self.pixels);
-            let (surface, count) = match decoded {
-                Err(error)
-                    if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") =>
-                {
-                    let before = self.pixels;
-                    // This is derived residency, not a total-document quota.
-                    // GPU uploads already own their copied bytes. Keep every
-                    // CPU/fork borrower pinned, including borrowed mip levels,
-                    // and reclaim only cache-owned surfaces before one retry.
-                    self.reclaim_unborrowed()?;
-                    if self.pixels == before {
-                        return Err(error);
-                    }
-                    decode_owned(self.pixels)?
-                }
-                other => other?,
-            };
-            self.pixels += count;
-            self.cache.insert(
-                Arc::from(data),
-                CachedImage {
-                    base: Arc::new(surface),
-                    chain: Vec::new(),
-                },
-            );
+        if let Some(hash) = self.remembered(data) {
+            let index = self.position(hash, data).expect("remembered above");
+            return Ok((hash, self.bucket_image(hash, index)));
         }
-        Ok(self.cache.get_mut(data).expect("just inserted"))
+        let hash = self.hash_of(data);
+        self.memo.slots[HashMemo::slot(data)] = MemoSlot {
+            address: data.as_ptr() as usize,
+            len: data.len(),
+            hash,
+        };
+        if let Some(index) = self.position(hash, data) {
+            return Ok((hash, self.bucket_image(hash, index)));
+        }
+        let settings = self.settings;
+        let encoded_srgb = self.encoded_srgb;
+        let decode_owned = |resident| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(asset) = &asset {
+                return decode_bytes(asset.png()?, settings, encoded_srgb, resident);
+            }
+            decode(data, settings, encoded_srgb, resident)
+        };
+        let decoded = decode_owned(self.pixels);
+        let (surface, count) = match decoded {
+            Err(error)
+                if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") =>
+            {
+                let before = self.pixels;
+                // This is derived residency, not a total-document quota.
+                // GPU uploads already own their copied bytes. Keep every
+                // CPU/fork borrower pinned, including borrowed mip levels,
+                // and reclaim only cache-owned surfaces before one retry.
+                self.reclaim_unborrowed()?;
+                if self.pixels == before {
+                    return Err(error);
+                }
+                decode_owned(self.pixels)?
+            }
+            other => other?,
+        };
+        self.pixels += count;
+        let entry = Asset {
+            uri: Arc::from(data),
+            image: CachedImage {
+                base: Arc::new(surface),
+                chain: Vec::new(),
+            },
+        };
+        match self.cache.entry(hash) {
+            Slot::Occupied(mut bucket) => bucket.get_mut().insert(entry),
+            Slot::Vacant(vacant) => {
+                vacant.insert(Bucket::One(entry));
+            }
+        };
+        let index = self.position(hash, data).expect("just inserted");
+        Ok((hash, self.bucket_image(hash, index)))
     }
     fn reclaim_unborrowed(&mut self) -> Result<(), String> {
         let mut released = 0;
-        self.cache.retain(|_, image| {
+        self.retain_assets(|asset| {
+            let image = &mut asset.image;
             let borrowed = Arc::get_mut(&mut image.base).is_none()
                 || image
                     .chain
@@ -283,6 +419,7 @@ impl Images {
     }
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.memo = HashMemo::default();
         self.pixels = 0;
     }
 }
@@ -3949,6 +4086,124 @@ mod tests {
                 .contains("without loss")
         );
         assert_eq!(images.resident_pixels(), 16_777_215);
+        assert!(images.cache.is_empty());
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut value = !0u32;
+        for byte in bytes {
+            value ^= *byte as u32;
+            for _ in 0..8 {
+                value = if value & 1 == 1 { 0xEDB8_8320 ^ (value >> 1) } else { value >> 1 };
+            }
+        }
+        !value
+    }
+
+    fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc32(&out[start..]).to_be_bytes());
+    }
+
+    /// 2×2 grey PNG whose deflate stream is stored rather than compressed, so
+    /// two grey levels encode to exactly the same number of bytes.
+    fn grey_uri(grey: u8) -> String {
+        let raw = [0, grey, grey, 0, grey, grey];
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in raw {
+            a = (a + byte as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        let mut zlib = vec![0x78, 0x01, 0x01, 6, 0, 0xF9, 0xFF];
+        zlib.extend(raw);
+        zlib.extend(((b << 16) | a).to_be_bytes());
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png_chunk(&mut png, b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 2, 8, 0, 0, 0, 0]);
+        png_chunk(&mut png, b"IDAT", &zlib);
+        png_chunk(&mut png, b"IEND", &[]);
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        )
+    }
+
+    fn asset(uri: &str) -> Asset {
+        Asset {
+            uri: Arc::from(uri),
+            image: CachedImage {
+                base: Arc::new(decode(uri, None, false, 0).unwrap().0),
+                chain: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn an_address_reused_by_different_bytes_is_not_served_the_previous_asset() {
+        let mut bytes = grey_uri(40).into_bytes();
+        let mut images = Images::default();
+        let first = images.image(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let second = grey_uri(200);
+        assert_eq!(bytes.len(), second.len());
+        bytes.copy_from_slice(second.as_bytes());
+        let reused = images.image(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert_eq!(reused.pixels, Images::default().image(&second).unwrap().pixels);
+        assert_ne!(reused.pixels, first.pixels);
+        assert_eq!(images.cache.len(), 2);
+    }
+
+    #[test]
+    fn a_remembered_address_whose_asset_was_reclaimed_decodes_again() {
+        let uri = png_uri(4, 4);
+        let mut images = Images::default();
+        let pixels = images.image(&uri).unwrap().pixels.clone();
+        images.reclaim_unborrowed().unwrap();
+        assert!(images.cache.is_empty());
+        assert_eq!(images.resident_pixels(), 0);
+        assert_eq!(images.image(&uri).unwrap().pixels, pixels);
+        assert_eq!(images.cache.len(), 1);
+        assert_eq!(images.resident_pixels(), 16);
+    }
+
+    #[test]
+    fn a_decoded_asset_is_remembered_by_address() {
+        let uri = png_uri(4, 4);
+        let mut images = Images::default();
+        assert!(images.remembered(&uri).is_none());
+        images.image(&uri).unwrap();
+        let hash = images.remembered(&uri).expect("decoded above");
+        assert_eq!(hash, images.hash_of(&uri));
+        // The same bytes at another address are hashed again, not assumed.
+        let copy = uri.clone();
+        assert!(images.remembered(&copy).is_none());
+        assert!(images.image(&copy).is_ok());
+        assert_eq!(images.cache.len(), 1);
+        assert_eq!(images.remembered(&copy).expect("decoded above"), hash);
+    }
+
+    #[test]
+    fn assets_sharing_a_hash_stay_whole_uris_inside_one_bucket() {
+        let (a, b, c) = (png_uri(2, 2), png_uri(3, 3), png_uri(4, 4));
+        let mut bucket = Bucket::One(asset(&a));
+        bucket.insert(asset(&b));
+        assert_eq!(bucket.find_mut(&a).unwrap().uri.as_ref(), a);
+        assert_eq!(bucket.find_mut(&b).unwrap().uri.as_ref(), b);
+        assert!(bucket.find_mut(&c).is_none());
+        bucket.insert(asset(&c));
+        assert!(matches!(&bucket, Bucket::Many(assets) if assets.len() == 3));
+        let mut images = Images::default();
+        images.cache.insert(7, bucket);
+        images.retain_assets(|asset| asset.uri.as_ref() != b);
+        assert_eq!(images.cache.len(), 1);
+        assert_eq!(images.asset(7, &a).unwrap().uri.as_ref(), a);
+        assert_eq!(images.asset(7, &c).unwrap().uri.as_ref(), c);
+        assert!(images.asset(7, &b).is_none());
+        images.retain_assets(|_| false);
+        assert!(images.cache.is_empty());
+        images.cache.insert(9, Bucket::One(asset(&a)));
+        images.retain_assets(|asset| asset.uri.as_ref() != a);
         assert!(images.cache.is_empty());
     }
 
