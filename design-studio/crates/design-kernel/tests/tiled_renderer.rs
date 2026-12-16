@@ -63,6 +63,8 @@ fn instruction(engine: &Engine, viewport: [f64; 4], zoom: f64) -> RenderInstruct
 struct CountingSource {
     engine: Engine,
     rasterized: Arc<std::sync::atomic::AtomicUsize>,
+    spawned: std::sync::atomic::AtomicUsize,
+    direct: usize,
     prepared: usize,
 }
 
@@ -71,12 +73,22 @@ impl CountingSource {
         CountingSource {
             engine,
             rasterized: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            spawned: std::sync::atomic::AtomicUsize::new(0),
+            direct: 0,
             prepared: 0,
         }
     }
 
     fn rasterized(&self) -> usize {
         self.rasterized.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn spawned(&self) -> usize {
+        self.spawned.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn direct(&self) -> usize {
+        self.direct
     }
 }
 
@@ -85,6 +97,7 @@ impl TileRasterizer for CountingSource {
         &mut self,
         request: &futureox_design_kernel::tiled_renderer::TileRequest,
     ) -> Result<Vec<u8>, String> {
+        self.direct += 1;
         self.rasterized
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.engine.rasterize_tile(request)
@@ -102,6 +115,8 @@ impl TileRasterSource for CountingSource {
     }
 
     fn spawn_worker(&self) -> Option<Box<dyn TileRasterizer + Send>> {
+        self.spawned
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         struct CountingWorker {
             inner: Box<dyn TileRasterizer + Send>,
             rasterized: Arc<std::sync::atomic::AtomicUsize>,
@@ -2053,4 +2068,198 @@ fn settled_integer_pan_band_paints_only_exposed_strip_and_completes_on_payload_f
         .and_then(|r| r.level(futureox_design_kernel::tiled_renderer::level_index_for_scale(1.)))
         .expect("level 1.0x");
     assert!(level_after.tile_is_complete(&[2, 0]));
+}
+
+/// A small multi-tile band batch rasterises on the calling source instead of
+/// spawning worker snapshots. The selection is deterministic: no snapshot
+/// dispatch, calling-thread rasterisation, request-order commits, and bytes
+/// identical to both the explicit sequential path and a worker snapshot.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn small_band_batch_rasterises_on_calling_source_without_worker_snapshots() {
+    use futureox_design_kernel::tiled_renderer::{TileRequest, level_index_for_scale};
+
+    let doc = json!({
+        "schemaVersion": 1, "id": "d-band-batch", "name": "band-batch",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["cross", "low"]}],
+        "nodes": {
+            "cross": {"id": "cross", "kind": "rectangle", "transform": [1, 0, 0, 1, -96., 24.],
+                "width": 300., "height": 200., "fills": [{"kind": "solid", "color": "#3366aa"}]},
+            "low": {"id": "low", "kind": "ellipse", "transform": [1, 0, 0, 1, -40., 300.],
+                "width": 180., "height": 260., "fills": [{"kind": "solid", "color": "#cc6633"}]}
+        }
+    })
+    .to_string();
+
+    let first_options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        600,
+    );
+    let second_options = frame(
+        View {
+            x: 8.,
+            y: 0.,
+            zoom: 1.,
+        },
+        1024,
+        600,
+    );
+    let mut engine = Engine::new();
+    engine.load_document(&doc).expect("document");
+    let first = instruction(&engine, [0., 0., 1024., 600.], 1.);
+    let second = instruction(&engine, [-8., 0., 1024., 600.], 1.);
+    let mut source = CountingSource::new(engine);
+    let mut renderer = TiledRenderer::new(RenderFeatureFlags {
+        rasterize_concurrently: true,
+        single_threaded_content_rendering: false,
+        worker_limit: Some(2),
+    });
+    renderer.set_viewport_band_paint(true);
+
+    // Cold frame: four whole tiles (4 x 512^2 px) still fan out to workers.
+    renderer
+        .update_with_instruction(&mut source, &first_options, &first, None)
+        .expect("cold parallel batch");
+    assert_eq!(source.rasterized(), 4);
+    assert_eq!(source.spawned(), 2);
+    assert_eq!(source.direct(), 0);
+
+    // +8 px pan: two 8 px band strips (8 x 512 + 8 x 88 = 4,800 px) stay on
+    // the calling source; no worker snapshot is spawned.
+    let status = renderer
+        .update_with_instruction(&mut source, &second_options, &second, None)
+        .expect("small band batch");
+    assert_eq!(status, UpdateStatus::Completed);
+    assert_eq!(
+        source.spawned(),
+        2,
+        "small batch spawns no worker snapshots"
+    );
+    assert_eq!(
+        source.direct(),
+        2,
+        "both band strips rasterise on the caller"
+    );
+    assert_eq!(source.rasterized(), 6);
+    assert_eq!(
+        renderer.last_committed(),
+        &[[-1, 0], [-1, 1]][..],
+        "band tiles commit in request order"
+    );
+
+    // Explicit sequential path: same bytes and same commit order.
+    let mut reference_engine = Engine::new();
+    reference_engine
+        .load_document(&doc)
+        .expect("reference document");
+    let reference_first = instruction(&reference_engine, [0., 0., 1024., 600.], 1.);
+    let reference_second = instruction(&reference_engine, [-8., 0., 1024., 600.], 1.);
+    let mut reference_source = CountingSource::new(reference_engine);
+    let mut reference = TiledRenderer::new(RenderFeatureFlags {
+        rasterize_concurrently: false,
+        single_threaded_content_rendering: true,
+        worker_limit: Some(1),
+    });
+    reference.set_viewport_band_paint(true);
+    reference
+        .update_with_instruction(
+            &mut reference_source,
+            &first_options,
+            &reference_first,
+            None,
+        )
+        .expect("reference cold frame");
+    reference
+        .update_with_instruction(
+            &mut reference_source,
+            &second_options,
+            &reference_second,
+            None,
+        )
+        .expect("reference band batch");
+    assert_eq!(reference_source.spawned(), 0);
+    assert_eq!(reference_source.direct(), 6);
+    assert_eq!(renderer.last_committed(), reference.last_committed());
+
+    let level_index = level_index_for_scale(1.);
+    let level = renderer.level(level_index).expect("level");
+    let reference_level = reference.level(level_index).expect("reference level");
+    for address in [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 0], [-1, 1]] {
+        assert_eq!(
+            level.tile(&address).expect("tile").surface.bytes(),
+            reference_level
+                .tile(&address)
+                .expect("reference tile")
+                .surface
+                .bytes(),
+            "tile {address:?} bytes must match sequential rasterisation"
+        );
+    }
+
+    // A worker snapshot drawing the same band clips equals the caller's
+    // committed pixels: the small-batch bytes match the parallel path.
+    fn band_region(surface: &[u8], clip: (u32, u32, u32, u32)) -> Vec<u8> {
+        let side = TILE_SIZE as usize;
+        let (x, y, w, h) = clip;
+        let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+        let mut bytes = Vec::with_capacity(w * h * 4);
+        for row in y..y + h {
+            let start = (row * side + x) * 4;
+            bytes.extend_from_slice(&surface[start..start + w * 4]);
+        }
+        bytes
+    }
+    let mut worker_engine = Engine::new();
+    worker_engine.load_document(&doc).expect("worker document");
+    let mut worker = TileRasterSource::spawn_worker(&worker_engine).expect("worker snapshot");
+    let side = f64::from(TILE_SIZE);
+    let bands: [([i32; 2], (u32, u32, u32, u32), View); 2] = [
+        (
+            [-1, 0],
+            (504, 0, 8, 512),
+            View {
+                x: side,
+                y: 0.,
+                zoom: 1.,
+            },
+        ),
+        (
+            [-1, 1],
+            (504, 0, 8, 88),
+            View {
+                x: side,
+                y: -side,
+                zoom: 1.,
+            },
+        ),
+    ];
+    for (address, clip, view) in bands {
+        let world = [
+            f64::from(address[0]) * side,
+            f64::from(address[1]) * side,
+            side,
+            side,
+        ];
+        let request = TileRequest {
+            level: level_index,
+            address,
+            world,
+            options: frame(view, TILE_SIZE as u32, TILE_SIZE as u32),
+            pixel_count: u64::from(clip.2) * u64::from(clip.3),
+            clip: Some(clip),
+            band: true,
+        };
+        let worker_bytes = worker.rasterize_tile(&request).expect("worker band");
+        let surface = level.tile(&address).expect("band tile").surface.bytes();
+        assert_eq!(
+            worker_bytes,
+            band_region(surface, clip),
+            "worker snapshot must match caller pixels for {address:?}"
+        );
+    }
 }

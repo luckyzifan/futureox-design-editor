@@ -71,6 +71,14 @@ fn native_frame_worker_limit() -> usize {
     }
 }
 
+/// Smallest total batch pixel count that still fans out to worker snapshots.
+/// A multi-tile batch below half a tile pays more to clone the source's scene
+/// maps, enter the scope pool and synchronise workers than it spends painting;
+/// the calling source also keeps its flattened paths and straight-line bases
+/// warm across band pan frames. The count comes only from requested tile/clip
+/// geometry, never document content. Any two whole tiles stay parallel.
+const MIN_PARALLEL_BATCH_PIXELS: u64 = ((TILE_SIZE as u64) * (TILE_SIZE as u64)) / 2;
+
 /// One tile the renderer wants rasterised: level index, world-anchored
 /// address, the world rectangle it covers, and a ready-to-use per-tile
 /// `RenderOptions` whose camera isolates the tile
@@ -1261,8 +1269,13 @@ impl TiledRenderer {
 
     /// `_doParallelRasterisationOfScene:inRects:…` — sequential or bounded
     /// worker-pool rasterisation of the queued tiles, chosen by the feature
-    /// flags. Resident bytes do not depend on completion order. A parallel
-    /// batch commits each tile when it finishes and queues the center first.
+    /// flags and the batch's requested pixel work. Multi-tile batches below
+    /// [`MIN_PARALLEL_BATCH_PIXELS`] stay on the calling source: a worker
+    /// snapshot and scope dispatch cost more than painting a small band or
+    /// damage strip, and the calling engine keeps its flattened-path and
+    /// line-basis caches warm. Resident bytes do not depend on completion
+    /// order. A parallel batch commits each tile when it finishes and queues
+    /// the center first.
     fn rasterise_requests(
         &mut self,
         source: &mut dyn TileRasterSource,
@@ -1278,9 +1291,11 @@ impl TiledRenderer {
             crate::render_cancellation::checkpoint()?;
             source.admit_tile(request)?;
         }
+        let batch_pixels: u64 = requests.iter().map(|request| request.pixel_count).sum();
         let parallel = self.flags.rasterize_concurrently
             && !self.flags.single_threaded_content_rendering
-            && count > 1;
+            && count > 1
+            && batch_pixels >= MIN_PARALLEL_BATCH_PIXELS;
         if !parallel {
             return self.rasterise_sequential(source, level_index, revision, requests);
         }
