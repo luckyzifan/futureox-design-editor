@@ -969,21 +969,21 @@ pub(super) fn raw_object_units(
                         == Some("normalized")
             })
     });
-    let mut keys: HashSet<String> = before
+    let mut keys: HashSet<&str> = before
         .as_object()
         .ok_or_else(|| issue("Invalid baseline object"))?
         .keys()
-        .cloned()
+        .map(String::as_str)
         .collect();
     keys.extend(
         after
             .as_object()
             .ok_or_else(|| issue("Invalid edited object"))?
             .keys()
-            .cloned(),
+            .map(String::as_str),
     );
     for key in keys {
-        if source_field_equal(before, after, &key, normalized_source)? {
+        if source_field_equal(before, after, key, normalized_source)? {
             continue;
         }
         if key == "points"
@@ -991,7 +991,7 @@ pub(super) fn raw_object_units(
             && after.get("_class").and_then(Value::as_str) == Some("shapePath")
         {
             let raw = fields
-                .get(&key)
+                .get(key)
                 .ok_or_else(|| issue("Source curve points missing"))?;
             let originals: Vec<Box<RawValue>> = serde_json::from_str(raw.get()).map_err(issue)?;
             let mut old = source_curve_points(before, normalized_source)?;
@@ -1038,13 +1038,13 @@ pub(super) fn raw_object_units(
                 );
             }
             fields.insert(
-                key,
+                key.to_owned(),
                 RawValue::from_string(serde_json::to_string(&merged).map_err(issue)?)
                     .map_err(issue)?,
             );
         } else if key == "layers" {
             let originals: Vec<Box<RawValue>> = fields
-                .get(&key)
+                .get(key)
                 .map(|v| serde_json::from_str(v.get()))
                 .transpose()
                 .map_err(issue)?
@@ -1091,13 +1091,13 @@ pub(super) fn raw_object_units(
                 list.push_str(std::str::from_utf8(&bytes).map_err(issue)?);
             }
             list.push(']');
-            fields.insert(key, RawValue::from_string(list).map_err(issue)?);
-        } else if let Some(value) = after.get(&key) {
-            let merged = if let (Some(raw), Some(b)) = (fields.get(&key), before.get(&key)) {
+            fields.insert(key.to_owned(), RawValue::from_string(list).map_err(issue)?);
+        } else if let Some(value) = after.get(key) {
+            let merged = if let (Some(raw), Some(b)) = (fields.get(key), before.get(key)) {
                 if b.is_object() && value.is_object() {
                     String::from_utf8(raw_object(raw.get().as_bytes(), b, value)?).map_err(issue)?
                 } else if matches!(
-                    key.as_str(),
+                    key,
                     "fills" | "borders" | "shadows" | "innerShadows"
                 ) && b.is_array()
                     && value.is_array()
@@ -1109,9 +1109,9 @@ pub(super) fn raw_object_units(
             } else {
                 serde_json::to_string(value).map_err(issue)?
             };
-            fields.insert(key, RawValue::from_string(merged).map_err(issue)?);
+            fields.insert(key.to_owned(), RawValue::from_string(merged).map_err(issue)?);
         } else {
-            fields.remove(&key);
+            fields.remove(key);
         }
     }
     serde_json::to_vec(&fields).map_err(issue)
