@@ -3268,6 +3268,98 @@ test('#3239 Sketch Insert > Image primes renderer user activation before place-i
   }
 })
 
+test('#3635 #3653 #3654 Linux File menu Open and exports dispatch renderer commands and host dialogs stay host-owned', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    for (const mode of ['sketch', 'figma']) {
+      assert.equal((await state.invoke('set-interface-mode', mode)).status, 'ok')
+      const file = state.menu.find(item => item.label === 'File')?.submenu
+      assert.ok(file)
+      for (const [label, command] of [
+        ['Open…', 'open'],
+        ['Export Figma (.fig)', 'export-fig'],
+        ['Export Sketch (.sketch)', 'export-sketch'],
+      ]) {
+        const item = file.find(entry => entry.label === label)
+        assert.ok(item, `${mode} ${label}`)
+        state.sent.length = 0
+        item.click()
+        await state.waitFor(() => state.sent.length > 0)
+        assert.deepEqual(state.sent, [['design-desktop:command', command]])
+      }
+    }
+
+    const fixtureDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-linux-file-menu-')))
+    try {
+      const sketchPath = path.join(fixtureDir, '117.sketch')
+      await writeFile(sketchPath, 'sketch-fixture-bytes')
+      const openOptions = []
+      state.electron.dialog.showOpenDialog = async (...args) => {
+        openOptions.push(args.at(-1))
+        return state.open.shift() || { canceled: true, filePaths: [] }
+      }
+      state.open.push({ canceled: false, filePaths: [sketchPath] })
+      const opened = await state.invoke('open-file-dialog')
+      assert.equal(opened.status, 'ok')
+      assert.equal(opened.kind, 'import')
+      assert.equal(opened.displayName, '117.sketch')
+      assert.equal(new TextDecoder().decode(opened.bytes), 'sketch-fixture-bytes')
+      assert.equal(JSON.stringify(opened).includes(fixtureDir), false)
+      assert.equal(openOptions.at(-1).title, 'Open Futureox Design file')
+      assert.ok(openOptions.at(-1).filters.some(filter => filter.extensions.includes('sketch')))
+
+      // Negative controls: the renderer cannot supply a path or bypass the
+      // dialog; a cancelled dialog returns no bytes and performs no IO.
+      const dialogCallsBefore = openOptions.length
+      const rejectedPath = await state.invoke('open-file-dialog', { path: sketchPath })
+      assert.equal(rejectedPath.status, 'error')
+      assert.equal(rejectedPath.code, 'INVALID_REQUEST')
+      assert.equal(JSON.stringify(rejectedPath).includes(fixtureDir), false)
+      assert.equal(openOptions.length, dialogCallsBefore)
+      const before = state.requests.length
+      const cancelled = await state.invoke('open-file-dialog')
+      assert.deepEqual(cancelled, { status: 'cancelled' })
+      assert.equal(openOptions.at(-1).title, 'Open Futureox Design file')
+      assert.equal(state.requests.length, before)
+
+      // Blob export handler accepts only own-window .fig/.sketch downloads and
+      // keeps the host-owned save dialog filename/extension; other paths fail closed.
+      for (const [filename, extra, allowed] of [
+        ['117.fig', 32, true],
+        ['117.sketch', 32, true],
+        ['117.exe', 32, false],
+        ['117.fig', 65 * 1024 * 1024, false],
+      ]) {
+        let options, blocked = 0
+        const item = Object.assign(new EventEmitter(), {
+          getFilename: () => filename,
+          getURL: () => 'blob:design-app://app/11111111-1111-4111-8111-111111111111',
+          getInitiatorOrigin: () => 'design-app://app',
+          getReceivedBytes: () => 8,
+          getTotalBytes: () => extra,
+          setSaveDialogOptions(value) { options = value },
+          cancel() {},
+        })
+        state.session.emit('will-download', { preventDefault() { blocked += 1 } }, item, state.window.webContents)
+        assert.equal(blocked, allowed ? 0 : 1, filename)
+        if (allowed) {
+          assert.equal(options.defaultPath, filename)
+          assert.deepEqual(options.filters, [{
+            name: 'Design export',
+            extensions: [filename.endsWith('.fig') ? 'fig' : 'sketch'],
+          }])
+          assert.deepEqual(options.properties, ['showOverwriteConfirmation'])
+        } else {
+          assert.equal(options, undefined)
+        }
+      }
+    } finally {
+      await rm(fixtureDir, { recursive: true, force: true })
+    }
+  } finally { await state.dispose() }
+})
+
 test('#2888 a Linux host that blocks AF_UNIX skips the single-instance lock and still opens the window', async () => {
   const state = await host({ platform: 'linux', unixDomainSockets: { available: false, code: 'EPERM' } })
   try {
