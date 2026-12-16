@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
+import { AppSelect } from './AppSelect'
 import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
 import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
 import { modalKeyDown } from './modal-keyboard'
@@ -111,7 +112,16 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start} onChange={event => setStart(event.target.value)} /></label>
             <label>{tr('编号步长')}<input type="number" step={1} value={step} onChange={event => setStep(event.target.value)} /></label>
             <label>{tr('最少位数')}<input type="number" min={0} max={12} step={1} value={padding} onChange={event => setPadding(event.target.value)} /></label>
-            <label>{tr('编号位置')}<select value={position} onChange={event => setPosition(event.target.value as 'prefix' | 'suffix')}><option value="suffix">{tr('名称之后')}</option><option value="prefix">{tr('名称之前')}</option></select></label>
+            <label>{tr('编号位置')}<AppSelect<'prefix' | 'suffix'>
+              ariaLabel={tr('编号位置')}
+              disabled={stale}
+              value={position}
+              options={[
+                { value: 'suffix', label: tr('名称之后') },
+                { value: 'prefix', label: tr('名称之前') },
+              ]}
+              onChange={next => setPosition(next)}
+            /></label>
             <label>{tr('编号分隔符')}<input value={separator} maxLength={200} onChange={event => setSeparator(event.target.value)} /></label>
           </div>}</fieldset>
           <h3>{tr('预览')}</h3>

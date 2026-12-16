@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { MotionPathControls } from './MotionPathControls'
 import { useModalOwnership } from './modal-keyboard'
 import { MotionTextControls } from './MotionTextControls'
@@ -1620,22 +1621,19 @@ export function AnimationPanel({
     <section className="animation-panel" data-ui-mode={uiMode} aria-label={tr('动画时间轴')}>
       <div className="animation-heading">
         <strong>{tr('动画')}</strong>
-        <select
-          aria-label={tr('当前动画')}
+        <AppSelect
+          ariaLabel={tr('当前动画')}
           value={clip?.id || ''}
-          onChange={(e) => {
-            setSelected(e.target.value)
+          options={[
+            ...(!clips.length ? [{ value: '', label: tr('尚未创建动画') }] : []),
+            ...clips.map((c) => ({ value: c.id, label: c.name })),
+          ]}
+          onChange={(value) => {
+            setSelected(value)
             setSelectedKey(null)
             setExported(null)
           }}
-        >
-          {!clips.length && <option value="">{tr('尚未创建动画')}</option>}
-          {clips.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           disabled={!s.selection.length}

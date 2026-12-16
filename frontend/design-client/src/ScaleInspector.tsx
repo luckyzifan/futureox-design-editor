@@ -2,6 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { scaleInputFactor, selectionScaleFrame } from './selection-scale'
 import { lockedSelectionIds } from './canvas-menu-model'
 
@@ -50,11 +51,19 @@ export function ScaleInspector({ editor }: { editor: Editor }) {
           <label>{tr("宽度")}<DraftInput key={`${revision}-w`} aria-label={tr("缩放宽度")} disabled={disabled || frame.width === 0} value={format(width)} validate={v => valid(v, frame.width)} onCommit={v => { commit(scaleInputFactor(v, frame.width)) }} /></label>
           <label>{tr("高度")}<DraftInput key={`${revision}-h`} aria-label={tr("缩放高度")} disabled={disabled || frame.height === 0} value={format(height)} validate={v => valid(v, frame.height)} onCommit={v => { commit(scaleInputFactor(v, frame.height)) }} /></label>
           <label>{tr("倍率")}<DraftInput key={`${revision}-x`} onFocus={e => e.currentTarget.select()} aria-label={tr("缩放倍率")} disabled={disabled} value={`${format(multiplier)}x`} validate={v => valid(v)} onCommit={v => { commit(scaleInputFactor(v)) }} /></label>
-          <label>{tr("倍率预设")}<select aria-label={tr("倍率预设")} disabled={disabled} value="" onChange={e => {
-            const factor = Number(e.currentTarget.value)
-            if (factor) commit(factor)
-            e.currentTarget.value = ''
-          }}><option value="">{tr("预设")}</option>{presets.map(factor => <option value={factor} key={factor}>{format(factor)}x</option>)}</select></label>
+          <label>{tr("倍率预设")}<AppSelect
+            ariaLabel={tr("倍率预设")}
+            disabled={disabled}
+            value=""
+            options={[
+              { value: '', label: tr("预设") },
+              ...presets.map(factor => ({ value: String(factor), label: `${format(factor)}x` })),
+            ]}
+            onChange={value => {
+              const factor = Number(value)
+              if (factor) commit(factor)
+            }}
+          /></label>
           <div className="scale-anchor" role="radiogroup" aria-label={tr("缩放锚点")} onKeyDown={e => {
             const offset = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 } as Record<string, number>)[e.key]
             if (offset === undefined) return

@@ -1900,6 +1900,22 @@ footer button {
   border: 1px solid var(--workspace-border);
   border-radius: 5px;
 }
+.view-menu-body > label > .app-select {
+  min-width: 0;
+  flex: 1;
+  max-width: 140px;
+}
+.view-menu-body > label > .app-select > .app-select-trigger {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 6px;
+  gap: 4px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font-size: 11px;
+}
 .view-menu-body small {
   font-size: 9px;
   color: #999;
@@ -2313,6 +2329,8 @@ footer button {
 .scale-inspector h3 { display: flex; align-items: center; justify-content: space-between; }
 .scale-inspector .field-grid > label { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--workspace-muted); }
 .scale-inspector input { width: 100%; min-width: 0; padding: 8px; color: var(--workspace-text); }
+.scale-inspector .app-select { width: 100%; min-width: 0; }
+.scale-inspector .app-select-trigger { width: 100%; min-height: 29px; padding: 5px 6px; font-size: 10px; border-radius: 5px; }
 .scale-anchor { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--workspace-hover); border-radius: 6px; }
 .scale-anchor button { padding: 3px; min-height: 24px; color: var(--workspace-muted); }
 .scale-anchor [aria-checked=true] { color: var(--workspace-accent); }
@@ -2474,7 +2492,7 @@ footer button {
 .zoom-presets button[aria-pressed="true"] { background: var(--workspace-selected); color: var(--workspace-accent); font-weight: 600; }
 .context-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .local-reviews .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; }
-.editor-shell .view-menu-body .number-field, .editor-shell .view-menu-body select { background: var(--workspace-field); color: var(--workspace-text); }
+.editor-shell .view-menu-body .number-field, .editor-shell .view-menu-body select, .editor-shell .view-menu-body .app-select-trigger { background: var(--workspace-field); color: var(--workspace-text); }
 .zoom-steps { display: flex; gap: 8px; }
 .zoom-steps button { flex: 1; }
 .editor-shell > footer { position: absolute; grid-column: 3; grid-row: 3; bottom: calc(78px + var(--editor-bottom-chrome, 0px)); left: 14px; height: auto; max-width: min(360px, 46%); padding: 2px 8px; background: color-mix(in srgb, var(--workspace-panel) 92%, transparent); border: 0; border-radius: 8px; pointer-events: none; z-index: 6; }

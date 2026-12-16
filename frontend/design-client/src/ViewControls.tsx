@@ -14,6 +14,7 @@ import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { Check, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { AppSelect } from './AppSelect'
 export function ViewControls({
   editor,
   size,
@@ -201,14 +202,14 @@ export function ViewControls({
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
         const target = e.target as HTMLElement | null
         if (!target) return
-        // Leave nested pixel-preview submenu, native <select>, and numeric spinbutton/text inputs alone.
-        if (target.closest('.pixel-preview-submenu [role="menu"]') || target.tagName === 'SELECT') return
+        // Leave nested pixel-preview submenu, app-owned selects, and numeric spinbutton/text inputs alone.
+        if (target.closest('.pixel-preview-submenu [role="menu"], .app-select, .app-select-menu') || target.tagName === 'SELECT') return
         if (target.tagName === 'TEXTAREA' || target.getAttribute('role') === 'spinbutton' ||
             (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')) return
         const body = menu.current.querySelector<HTMLElement>('.view-menu-body')
         if (!body) return
         const items = [...body.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
-          .filter(el => !el.closest('.pixel-preview-submenu [role="menu"]'))
+          .filter(el => !el.closest('.pixel-preview-submenu [role="menu"], .app-select-menu'))
         if (!items.length) return
         e.preventDefault()
         e.stopPropagation()
@@ -318,15 +319,16 @@ export function ViewControls({
           <small>{platformModifierText(text.viewNavigationHelp, shortcut.platform)}</small>
           {sketch ? <label>
             {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
-            <select
-              aria-label={text.pixelPreview}
-              value={s.pixelPreview}
-              onChange={(e) => preview(Number(e.target.value) as 0 | 1 | 2)}
-            >
-              <option value={0}>{text.vectorPreview}</option>
-              <option value={1}>1×</option>
-              <option value={2}>2×</option>
-            </select>
+            <AppSelect<'0' | '1' | '2'>
+              ariaLabel={text.pixelPreview}
+              value={String(s.pixelPreview) as '0' | '1' | '2'}
+              options={[
+                { value: '0', label: text.vectorPreview },
+                { value: '1', label: '1×' },
+                { value: '2', label: '2×' },
+              ]}
+              onChange={(next) => preview(Number(next) as 0 | 1 | 2)}
+            />
           </label> : <div className="pixel-preview-submenu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPixelOpen(false)
           }}>
