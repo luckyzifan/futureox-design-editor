@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import * as kernelWasm from './generated/design-kernel/design_kernel'
+import { getNumberFormat } from './intl-text'
 
 export type RulerUnit = 'px' | 'pt' | 'pc' | 'mm' | 'cm' | 'in'
 export type DevUnit = 'px' | 'rem' | 'pt' | 'dp'
@@ -38,45 +39,34 @@ export function isDevUnit(value: unknown): value is DevUnit {
   return typeof value === 'string' && (DEV_UNITS as readonly string[]).includes(value)
 }
 
+const pxPerUnitCache = new Map<RulerUnit, number>()
+
 export function rulerPxPerUnit(unit: RulerUnit): number {
+  const cached = pxPerUnitCache.get(unit)
+  if (cached !== undefined) return cached
+  let factor = FALLBACK_PX_PER_UNIT[unit]
   const fn = wasmBindings().ruler_unit_px_per_unit
   if (typeof fn === 'function') {
     try {
       const value = fn(unit)
-      if (Number.isFinite(value) && value > 0) return value
+      if (Number.isFinite(value) && value > 0) factor = value
     } catch {
       // WASM not initialized yet; fall back to exact 96-DPI constants.
     }
   }
-  return FALLBACK_PX_PER_UNIT[unit]
+  pxPerUnitCache.set(unit, factor)
+  return factor
 }
 
+// The kernel's conversion is exactly `value * factor` / `px / factor` with
+// these f64 constants, so cached pure-JS arithmetic stays bit-identical while
+// avoiding per-tick Wasm boundary calls during camera updates.
 export function rulerUnitToPx(value: number, unit: RulerUnit): number {
-  if (unit === 'px') return value
-  const fn = wasmBindings().convert_ruler_unit_js
-  if (typeof fn === 'function') {
-    try {
-      const result = fn(value, unit, 'px')
-      if (Number.isFinite(result)) return result
-    } catch {
-      // Fall back to exact factor below.
-    }
-  }
-  return value * rulerPxPerUnit(unit)
+  return unit === 'px' ? value : value * rulerPxPerUnit(unit)
 }
 
 export function pxToRulerUnit(px: number, unit: RulerUnit): number {
-  if (unit === 'px') return px
-  const fn = wasmBindings().convert_ruler_unit_js
-  if (typeof fn === 'function') {
-    try {
-      const result = fn(px, 'px', unit)
-      if (Number.isFinite(result)) return result
-    } catch {
-      // Fall back to exact factor below.
-    }
-  }
-  return px / rulerPxPerUnit(unit)
+  return unit === 'px' ? px : px / rulerPxPerUnit(unit)
 }
 
 export function convertDevLength(px: number, unit: DevUnit, rootFontSize = 16): number {
@@ -86,9 +76,10 @@ export function convertDevLength(px: number, unit: DevUnit, rootFontSize = 16): 
   return pxToRulerUnit(px, 'pt')
 }
 
+const DEV_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 export function formatDevNumber(value: number, locale = 'en'): string {
   if (!Number.isFinite(value)) return '0'
-  return value.toLocaleString(locale, { maximumFractionDigits: 3 })
+  return getNumberFormat(locale, DEV_NUMBER_OPTIONS).format(value)
 }
 
 export function formatDevCssLength(px: number, unit: DevUnit, rootFontSize = 16): string {

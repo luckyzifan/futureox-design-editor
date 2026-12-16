@@ -11,7 +11,7 @@ import {useProfessionalDialogText} from './professional-dialog-messages'
 import { ActionContextMenu } from './ActionContextMenu'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { pxToRulerUnit, RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, rulerUnitToPx, useRulerUnit } from './ruler-units'
+import { RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, useRulerUnit } from './ruler-units'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 
 type GuideRef = { owner: string; id: string }
@@ -268,16 +268,17 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if (editor.state.busy || editor.interactionActive) return
     resetRulerOrigin(editor)
   }
-  const selectedFrame=editor.topSelection().length===1?doc.nodes[editor.topSelection()[0]]:null
+  const topSelection = editor.topSelection()
+  const selectedFrame=topSelection.length===1?doc.nodes[topSelection[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
   const targetUnitStep=80/(view.zoom*pxPerUnit),baseUnitStep=10**Math.floor(Math.log10(Math.max(1e-6,targetUnitStep))),tickUnitStep=([1,2,5,10].find(v=>v*baseUnitStep>=targetUnitStep)||10)*baseUnitStep,ticks=(axis:'x'|'y')=>{
     const offset=axis==='x'?view.x:view.y,length=axis==='x'?size.width:size.height,originPx=axis==='x'?rulerOrigin.x:rulerOrigin.y
     const minPx=-offset/view.zoom,maxPx=(length-offset)/view.zoom
-    const minUnits=pxToRulerUnit(minPx-originPx,rulerUnit),maxUnits=pxToRulerUnit(maxPx-originPx,rulerUnit)
+    const minUnits=(minPx-originPx)/pxPerUnit,maxUnits=(maxPx-originPx)/pxPerUnit
     const start=Math.floor(minUnits/tickUnitStep),count=Math.min(200,Math.ceil((maxUnits-minUnits)/tickUnitStep)+2)
     return Array.from({length:Math.max(0,count)},(_,i)=>{
       const unitValue=(start+i)*tickUnitStep
-      const worldPx=originPx+rulerUnitToPx(unitValue,rulerUnit)
+      const worldPx=originPx+unitValue*pxPerUnit
       return{value:worldPx,label:Number(unitValue.toFixed(4)),at:worldPx*view.zoom+offset}
     })
   }
@@ -331,7 +332,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     })()}
     {!guidesHidden&&selected&&selectedGuide&&(() => {
       const originOffset = selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y
-      const displayedPosition = Number(pxToRulerUnit(selectedGuide.position - originOffset, rulerUnit).toFixed(4))
+      const displayedPosition = Number(((selectedGuide.position - originOffset) / pxPerUnit).toFixed(4))
       return <div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>
         <NumberField
@@ -343,7 +344,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           value={displayedPosition}
           onChange={relativePosition=>{
             if(guidesLocked)return
-            const nextAbsolute = Number((rulerUnitToPx(relativePosition, rulerUnit) + originOffset).toFixed(4))
+            const nextAbsolute = Number((relativePosition * pxPerUnit + originOffset).toFixed(4))
             runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=nextAbsolute}))
           }}
         />

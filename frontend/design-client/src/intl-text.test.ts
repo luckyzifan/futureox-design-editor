@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import {
+  getDateTimeFormat,
   getGraphemeSegmenter,
   getNumberFormat,
   getWordSegmenter,
@@ -9,6 +10,7 @@ import {
   isGraphemeBoundaryAt,
   isPrintableAscii,
 } from './intl-text'
+import { formatReviewTimestamp } from './review-export'
 import { Editor } from './engine'
 import { importSvg } from './import-svg'
 import { blank, node, validateDocument } from './model'
@@ -90,6 +92,14 @@ test('Intl segmenters and NumberFormat are cached per module and options', () =>
   expect(zh).not.toBe(en)
   expect(getNumberFormat('en', { maximumFractionDigits: 3 })).not.toBe(en)
   expect(en.format(12.345)).toBe(new Intl.NumberFormat('en', { maximumFractionDigits: 2 }).format(12.345))
+  const dateOptions = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' } as const
+  const dateEn = getDateTimeFormat('en-US', dateOptions)
+  expect(dateEn).toBe(getDateTimeFormat('en-US', { minute: '2-digit', hour: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' }))
+  expect(getDateTimeFormat('zh-CN', dateOptions)).not.toBe(dateEn)
+  expect(dateEn.format(new Date(1700000000000))).toBe(new Date(1700000000000).toLocaleString('en-US', dateOptions))
+  expect(formatReviewTimestamp(1700000000000, 'en')).toBe(new Date(1700000000000).toLocaleString('en-US', dateOptions))
+  expect(formatReviewTimestamp(1700000000000, 'zh-CN')).toBe(new Date(1700000000000).toLocaleString('zh-CN', dateOptions))
+  expect(formatReviewTimestamp(0)).toBe('')
 })
 
 function textDocument(text: string, textRuns?: unknown) {

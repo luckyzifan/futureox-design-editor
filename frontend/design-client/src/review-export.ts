@@ -1,4 +1,5 @@
 import type { DesignDocument, LocalReview } from './model'
+import { getDateTimeFormat } from './intl-text'
 
 const AUTHOR_STORAGE_KEY = 'futureox-review-author-name'
 const EDITED_AT_STORAGE_KEY = 'futureox-review-edited-at'
@@ -22,16 +23,17 @@ export function csvEscapeCell(raw: string): string {
   return safe
 }
 
+const REVIEW_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+})
 export function formatReviewTimestamp(ms: number, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   try {
-    return new Date(ms).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
+    return getDateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', REVIEW_TIMESTAMP_OPTIONS).format(new Date(ms))
   } catch {
     return new Date(ms).toISOString()
   }

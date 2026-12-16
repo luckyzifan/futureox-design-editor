@@ -38,8 +38,9 @@ export function getWordSegmenter(): Intl.Segmenter {
 }
 
 const numberFormats = new Map<string, Intl.NumberFormat>()
+const dateTimeFormats = new Map<string, Intl.DateTimeFormat>()
 
-function numberFormatKey(locale: string, options: Intl.NumberFormatOptions | undefined): string {
+function formatterKey(locale: string, options: object | undefined): string {
   if (!options) return locale
   const keys = Object.keys(options).sort()
   return `${locale}\u0000${keys.map(key => `${key}=${JSON.stringify((options as Record<string, unknown>)[key])}`).join('\u0001')}`
@@ -47,11 +48,22 @@ function numberFormatKey(locale: string, options: Intl.NumberFormatOptions | und
 
 /** Shared NumberFormat cache keyed by locale and canonicalized options. */
 export function getNumberFormat(locale: string, options?: Intl.NumberFormatOptions): Intl.NumberFormat {
-  const key = numberFormatKey(locale, options)
+  const key = formatterKey(locale, options)
   let formatter = numberFormats.get(key)
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale, options)
     numberFormats.set(key, formatter)
+  }
+  return formatter
+}
+
+/** Shared DateTimeFormat cache keyed by locale and canonicalized options. */
+export function getDateTimeFormat(locale: string, options?: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = formatterKey(locale, options)
+  let formatter = dateTimeFormats.get(key)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options)
+    dateTimeFormats.set(key, formatter)
   }
   return formatter
 }
