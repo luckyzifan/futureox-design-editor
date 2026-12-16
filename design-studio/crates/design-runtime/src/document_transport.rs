@@ -356,8 +356,7 @@ mod tests {
             Some(b"hello".to_vec())
         );
         let padded =
-            br#"{"desktopChunk":{"version":1,"id":"a","total":5,"offset":0,"data":"aGVsbG8="}} 	
-"#;
+            b"{\"desktopChunk\":{\"version\":1,\"id\":\"a\",\"total\":5,\"offset\":0,\"data\":\"aGVsbG8=\"}} \t\n";
         assert_eq!(
             reader.accept(padded.to_vec(), 5).unwrap(),
             Some(b"hello".to_vec())
