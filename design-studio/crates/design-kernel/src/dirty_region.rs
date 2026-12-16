@@ -1259,28 +1259,51 @@ fn isolated_page_stroke(
     if patch.nodes.len() != 1 || before.pages.len() != after.pages.len() {
         return false;
     }
-    let Some((id, next)) = patch.nodes.first_key_value() else { return false };
-    let (short, long) = if next.is_some() { (before, after) } else { (after, before) };
-    let Some(stroke) = long.nodes.get(id) else { return false };
-    if short.nodes.contains_key(id) || stroke.kind != "vector" || stroke.network.is_none()
-        || !stroke.children.is_empty() || has_mask_semantic(stroke) || stroke.spatial.is_some()
-        || stroke.component.is_some() || stroke.component_set || stroke.connector.is_some()
+    let Some((id, next)) = patch.nodes.first_key_value() else {
+        return false;
+    };
+    let (short, long) = if next.is_some() {
+        (before, after)
+    } else {
+        (after, before)
+    };
+    let Some(stroke) = long.nodes.get(id) else {
+        return false;
+    };
+    if short.nodes.contains_key(id)
+        || stroke.kind != "vector"
+        || stroke.network.is_none()
+        || !stroke.children.is_empty()
+        || has_mask_semantic(stroke)
+        || stroke.spatial.is_some()
+        || stroke.component.is_some()
+        || stroke.component_set
+        || stroke.connector.is_some()
         || !stroke.effects.is_empty()
     {
         return false;
     }
     let mut found = false;
     for (old, new) in short.pages.iter().zip(&long.pages) {
-        if old == new { continue }
-        if found || new.children.last() != Some(id) || new.children.len() != old.children.len() + 1
+        if old == new {
+            continue;
+        }
+        if found
+            || new.children.last() != Some(id)
+            || new.children.len() != old.children.len() + 1
             || !new.children.starts_with(&old.children)
-            || old.children.iter().any(|root| short.nodes.get(root).is_none_or(has_mask_semantic))
+            || old
+                .children
+                .iter()
+                .any(|root| short.nodes.get(root).is_none_or(has_mask_semantic))
         {
             return false;
         }
         let mut prior = new.clone();
         prior.children.pop();
-        if &prior != old { return false }
+        if &prior != old {
+            return false;
+        }
         found = true;
     }
     found
@@ -2016,14 +2039,14 @@ fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) ->
             Some(&built)
         }
     } else if let Some(path) = path_cache.and_then(|paths| paths.get(id))
-        && matches!(path.as_ref(), LocalPaths::Owned(_))
+        && matches!(path.as_ref(), LocalPaths::Owned(_) | LocalPaths::Uniform(_))
     {
         Some(path.as_ref())
     } else {
-        let Ok(paths) = node.paths() else {
+        let Ok(paths) = node.local_paths() else {
             return None;
         };
-        built = LocalPaths::Owned(paths);
+        built = paths;
         Some(&built)
     };
     if let Some(paths) = paths {

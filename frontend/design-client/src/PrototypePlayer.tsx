@@ -525,13 +525,25 @@ export function PrototypePlayer({
   // A render of the next transition must never sample the previous (possibly
   // already freed) WASM session before its effect installs the new owner.
   const bakeSession = bake && bakeTarget && bake.document === bakeTarget.document && bake.from === bakeTarget.from && bake.to === bakeTarget.to ? bake.session : null
+  const bakeTargetJson = useMemo(() => {
+    if (!bakeTarget) return undefined
+    try {
+      return JSON.stringify(bakeTarget.document)
+    } catch {
+      return undefined
+    }
+  }, [bakeTarget])
   useEffect(() => {
     if (!bakeTarget) { setBake(null); return }
     const session = createAnimationBakeSession()
     if (!session) { setBake(null); return }
+    if (bakeTargetJson === undefined) {
+      session.free()
+      setBake(null)
+      return
+    }
     try {
-      const json = JSON.stringify(bakeTarget.document)
-      session.bake(json, json, bakeTarget.from, bakeTarget.to, kernelBakeRevision(bakeTarget.document))
+      session.bake(bakeTargetJson, bakeTargetJson, bakeTarget.from, bakeTarget.to, kernelBakeRevision(bakeTarget.document))
     } catch {
       session.free()
       setBake(null)
@@ -540,16 +552,16 @@ export function PrototypePlayer({
     setBake({ document: bakeTarget.document, from: bakeTarget.from, to: bakeTarget.to, session })
     // free() drops the session's guard, releasing the frame pair.
     return () => session.free()
-  }, [bakeTarget])
+  }, [bakeTarget, bakeTargetJson])
   const sampled = useMemo(() => {
     try {
-      if (!bakeTarget || progress >= 1) return { document: settled, error: '' }
+      if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
       const eased = prototypeEase(state.transitionEasing, progress)
       const parsed = JSON.parse(bakeSession
         ? bakeSession.sample_json(eased)
-        : animation_plan_sample_json(JSON.stringify(bakeTarget.document), bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
+        : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
       // Open interval only. Endpoints stay on the authored document so glass
       // and blur settle at their saved values. The cap is a preview composite,
       // not a document edit and not a raster-budget change.
@@ -557,7 +569,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, progress, bakeSession, state.transitionEasing])
+  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.

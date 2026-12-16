@@ -1,6 +1,6 @@
 use crate::{
     math::{Point, Rect, Transform},
-    path::{Command, Path, area},
+    path::{Command, LocalPaths, Path, area},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -961,7 +961,11 @@ impl GlassParameters {
     pub fn chromatic_aberration(&self) -> f32 {
         // Native Sketch custom glass separates the channels by ~9% of the
         // displacement per unit dispersion (measured 1x, dispersion 0.21).
-        let scale = if self.material.is_some() { 0.18_f32 } else { 0.2_f32 };
+        let scale = if self.material.is_some() {
+            0.18_f32
+        } else {
+            0.2_f32
+        };
         (self.dispersion as f32) * scale
     }
 }
@@ -1202,7 +1206,8 @@ impl Effect {
             return None;
         }
         let [x, y, width, height] = bounds;
-        (width > 0. && height > 0.).then(|| Rect::new(x as i32, y as i32, width as u32, height as u32))
+        (width > 0. && height > 0.)
+            .then(|| Rect::new(x as i32, y as i32, width as u32, height as u32))
     }
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
@@ -2248,6 +2253,13 @@ impl Node {
     }
 
     pub fn paths(&self) -> Result<(Path, Path), String> {
+        Ok(self.local_paths()?.into_pair())
+    }
+
+    /// Local fill/stroke paths with identical channels shared when possible.
+    /// Ordinary primitive and derived shapes keep one command list instead of
+    /// cloning it for both fill and stroke in long-lived geometry caches.
+    pub(crate) fn local_paths(&self) -> Result<LocalPaths, String> {
         if let Some(brush) = &self.vector_brush {
             let guide = self
                 .network
@@ -2260,22 +2272,66 @@ impl Node {
                 self.dynamic_stroke.as_deref(),
                 self.dynamic_base_width(),
             )?;
-            return Ok((path.clone(), path));
+            return Ok(LocalPaths::Uniform(path));
         }
-        let (fill, mut stroke) = self.base_paths()?;
-        if let Some(dyn_stroke) = &self.dynamic_stroke {
-            stroke = crate::vector_brush::apply_dynamic_stroke(
-                &stroke,
-                dyn_stroke,
-                self.dynamic_base_width(),
-            )?;
+        let base = self.base_local_paths()?;
+        let dynamic = self.dynamic_stroke.as_deref();
+        let trim = match self.motion_sample.as_deref() {
+            Some(crate::animation::MotionNodeSample::PathTrim(interval)) => Some(*interval),
+            _ => None,
+        };
+        if dynamic.is_none() && trim.is_none() {
+            return Ok(base);
         }
-        if let Some(crate::animation::MotionNodeSample::PathTrim(interval)) =
-            self.motion_sample.as_deref()
-        {
-            stroke = crate::animation_path_trim::trim(&stroke, *interval)?;
+        match base {
+            LocalPaths::Owned((fill, mut stroke)) => {
+                if let Some(dynamic) = dynamic {
+                    stroke = crate::vector_brush::apply_dynamic_stroke(
+                        &stroke,
+                        dynamic,
+                        self.dynamic_base_width(),
+                    )?;
+                }
+                if let Some(interval) = trim {
+                    stroke = crate::animation_path_trim::trim(&stroke, interval)?;
+                }
+                Ok(LocalPaths::Owned((fill, stroke)))
+            }
+            LocalPaths::Uniform(path) => {
+                if let Some(dynamic) = dynamic {
+                    let mut stroke = crate::vector_brush::apply_dynamic_stroke(
+                        &path,
+                        dynamic,
+                        self.dynamic_base_width(),
+                    )?;
+                    if let Some(interval) = trim {
+                        stroke = crate::animation_path_trim::trim(&stroke, interval)?;
+                    }
+                    Ok(LocalPaths::Owned((path, stroke)))
+                } else {
+                    // Only path trimming changes the stroke; the uniform fill
+                    // moves into the fill slot without cloning commands.
+                    let stroke = crate::animation_path_trim::trim(&path, trim.unwrap())?;
+                    Ok(LocalPaths::Owned((path, stroke)))
+                }
+            }
+            LocalPaths::Text(path) => {
+                let fill = path.as_ref().clone();
+                let mut stroke = if let Some(dynamic) = dynamic {
+                    crate::vector_brush::apply_dynamic_stroke(
+                        path.as_ref(),
+                        dynamic,
+                        self.dynamic_base_width(),
+                    )?
+                } else {
+                    fill.clone()
+                };
+                if let Some(interval) = trim {
+                    stroke = crate::animation_path_trim::trim(&stroke, interval)?;
+                }
+                Ok(LocalPaths::Owned((fill, stroke)))
+            }
         }
-        Ok((fill, stroke))
     }
 
     /// Centerline the strokes' `width_profile` is distributed along. A vector
@@ -2293,7 +2349,7 @@ impl Node {
         }
     }
 
-    fn base_paths(&self) -> Result<(Path, Path), String> {
+    fn base_local_paths(&self) -> Result<LocalPaths, String> {
         if self.path_offset != 0. {
             if !self.path_offset.is_finite() || self.path_offset.abs() > 10000. {
                 return Err("Invalid path offset".into());
@@ -2301,7 +2357,7 @@ impl Node {
             let mut source = self.clone();
             source.path_offset = 0.;
             source.dynamic_stroke = None;
-            let (fill, line) = source.base_paths()?;
+            let (fill, line) = source.base_local_paths()?.into_pair();
             let contours = fill.flatten(Transform::default(), 0.005)?;
             let lines = line.flatten(Transform::default(), 0.005)?;
             if contours.is_empty() {
@@ -2311,7 +2367,7 @@ impl Node {
                     false,
                     0.005,
                 )?;
-                return Ok((Path::default(), open));
+                return Ok(LocalPaths::Owned((Path::default(), open)));
             }
             let outline = crate::stroke::outline(
                 &lines,
@@ -2334,10 +2390,10 @@ impl Node {
                 path.commands
                     .extend(Path::polygon(&contour.points, true).commands)
             }
-            return Ok((path.clone(), path));
+            return Ok(LocalPaths::Uniform(path));
         }
         if let Some(path) = &self.derived_path {
-            return Ok((path.as_ref().clone(), path.as_ref().clone()));
+            return Ok(LocalPaths::Uniform(path.as_ref().clone()));
         }
         // A rectangle, frame, section, or slice with a stored corner radius
         // draws that radius on the fill. An imported sharp outline must not
@@ -2363,13 +2419,15 @@ impl Node {
             } else {
                 Path::rectangle(self.width, self.height, self.radii, self.smoothing)
             };
-            return Ok((path.clone(), path));
+            return Ok(LocalPaths::Uniform(path));
         }
         if let Some(g) = &self.network {
-            return g.paths();
+            let (fill, stroke) = g.paths()?;
+            return Ok(LocalPaths::Owned((fill, stroke)));
         }
         if let Some(geometry) = &self.vector_geometry {
-            return geometry.paths();
+            let (fill, stroke) = geometry.paths()?;
+            return Ok(LocalPaths::Owned((fill, stroke)));
         }
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
@@ -2421,14 +2479,11 @@ impl Node {
             }
             _ => return Err(format!("Unsupported node kind {}", self.kind)),
         };
-        Ok((
-            if self.kind == "line" {
-                Path::default()
-            } else {
-                p.clone()
-            },
-            p,
-        ))
+        if self.kind == "line" {
+            Ok(LocalPaths::Owned((Path::default(), p)))
+        } else {
+            Ok(LocalPaths::Uniform(p))
+        }
     }
 }
 impl Document {
@@ -2873,7 +2928,9 @@ impl Document {
                         || source_id.len() > 256
                         || source_id.chars().any(char::is_control))
                 {
-                    return Err("Pattern sourceNodeId requires a pattern paint and valid node id".into());
+                    return Err(
+                        "Pattern sourceNodeId requires a pattern paint and valid node id".into(),
+                    );
                 }
                 crate::color::pixel(self.color_management, &paint.color, 1.)?;
                 for stop in &paint.stops {
@@ -3789,8 +3846,8 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     // A retained PNG may be taller than a single texture. Admission only
     // requires an addressable decode row. Device allocation and full surface
     // decoding still enforce their own host-owned budgets.
-    let streamed = declared_encoded_srgb && !color_managed && mime == "image/png"
-        && bytes.get(28) == Some(&0);
+    let streamed =
+        declared_encoded_srgb && !color_managed && mime == "image/png" && bytes.get(28) == Some(&0);
     let mut limits = image::Limits::default();
     if !streamed {
         limits.max_image_width = Some(8192);

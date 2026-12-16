@@ -164,7 +164,7 @@ fn style_name(record: &Value, id: &str) -> Result<String, Error> {
 }
 
 fn build_style(
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     record: &Value,
     in_scene: bool,
     notes: &mut Vec<String>,
@@ -325,7 +325,7 @@ fn variant_map(name: &str) -> Option<BTreeMap<String, String>> {
 pub(super) fn import_styles(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
     let mut styles = BTreeMap::new();
@@ -561,7 +561,11 @@ pub(super) fn apply_component_sets(
         .collect();
     for id in set_ids {
         if !doc.nodes[&id].component_set {
-            doc.nodes.get_mut(&id).unwrap().component_set_properties.clear();
+            doc.nodes
+                .get_mut(&id)
+                .unwrap()
+                .component_set_properties
+                .clear();
             continue;
         }
         let child_set: BTreeSet<String> = doc.nodes[&id].children.iter().cloned().collect();
@@ -1884,12 +1888,20 @@ fn bind_shared_style_variables(
                         if let Some(target) = paint_color_target(paint, key_to_id, ids)
                             && is_var_kind(&target, "color")
                         {
-                            style_updates.push((style_id.clone(), format!("fills.{idx}.color"), target));
+                            style_updates.push((
+                                style_id.clone(),
+                                format!("fills.{idx}.color"),
+                                target,
+                            ));
                         }
                         if let Some(target) = paint_opacity_target(paint, key_to_id, ids)
                             && is_var_kind(&target, "number")
                         {
-                            style_updates.push((style_id.clone(), format!("fills.{idx}.opacity"), target));
+                            style_updates.push((
+                                style_id.clone(),
+                                format!("fills.{idx}.opacity"),
+                                target,
+                            ));
                         }
                         if let Some(stops_var) = paint.get("stopsVar").and_then(Value::as_array) {
                             for (stop_idx, stop) in stops_var.iter().take(64).enumerate() {
@@ -1908,7 +1920,8 @@ fn bind_shared_style_variables(
                     }
                 }
                 if let Some(paints) = record.get("strokePaints").and_then(Value::as_array) {
-                    for (idx, paint) in paints.iter().take(style.strokes.len().min(16)).enumerate() {
+                    for (idx, paint) in paints.iter().take(style.strokes.len().min(16)).enumerate()
+                    {
                         if let Some(target) = paint_color_target(paint, key_to_id, ids)
                             && is_var_kind(&target, "color")
                         {
@@ -1954,7 +1967,11 @@ fn bind_shared_style_variables(
                             && let Some(target) = var_alias_target(cvar, key_to_id, ids)
                             && is_var_kind(&target, "color")
                         {
-                            style_updates.push((style_id.clone(), format!("effects.{idx}.color"), target));
+                            style_updates.push((
+                                style_id.clone(),
+                                format!("effects.{idx}.color"),
+                                target,
+                            ));
                         }
                         for (fig_key, bv_key, out_field) in [
                             ("radiusVar", "radius", "radius"),
@@ -2004,18 +2021,15 @@ fn bind_shared_style_variables(
                         };
                         let data = unwrap_consumption_data(raw_data, false);
                         if let Some(target) = var_alias_target(data, key_to_id, ids)
-                            && system
-                                .variables
-                                .get(&target)
-                                .is_some_and(|v| {
-                                    crate::design_system::binding_accepts(path, &v.kind)
-                                        && (path != "textStyle.fontId"
-                                            || (!v.values.is_empty()
-                                                && v.values.values().all(|val| {
-                                                    val.as_str()
-                                                        .is_some_and(|fid| doc.fonts.contains_key(fid))
-                                                })))
-                                })
+                            && system.variables.get(&target).is_some_and(|v| {
+                                crate::design_system::binding_accepts(path, &v.kind)
+                                    && (path != "textStyle.fontId"
+                                        || (!v.values.is_empty()
+                                            && v.values.values().all(|val| {
+                                                val.as_str()
+                                                    .is_some_and(|fid| doc.fonts.contains_key(fid))
+                                            })))
+                            })
                         {
                             style_updates.push((style_id.clone(), path.to_string(), target));
                         }

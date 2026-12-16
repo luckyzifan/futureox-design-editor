@@ -536,7 +536,7 @@ pub async fn decode_with_verified_assets(
     id: &str,
     revision: i64,
 ) -> Result<(Value, BTreeSet<(String, Kind)>)> {
-    decode_with_pointer_assets(connection, bytes, encoding, id, revision)
+    decode_inner(connection, bytes, encoding, id, revision, false)
         .await
         .map(|(doc, verified, _)| (doc, verified))
 }
@@ -547,6 +547,21 @@ pub async fn decode_with_pointer_assets(
     encoding: i64,
     id: &str,
     revision: i64,
+) -> Result<(
+    Value,
+    BTreeSet<(String, Kind)>,
+    BTreeMap<String, (String, Kind)>,
+)> {
+    decode_inner(connection, bytes, encoding, id, revision, true).await
+}
+
+async fn decode_inner(
+    connection: &mut SqliteConnection,
+    bytes: &[u8],
+    encoding: i64,
+    id: &str,
+    revision: i64,
+    include_pointer_assets: bool,
 ) -> Result<(
     Value,
     BTreeSet<(String, Kind)>,
@@ -616,18 +631,24 @@ pub async fn decode_with_pointer_assets(
     .map_err(db)?
     .into_iter()
     .collect::<BTreeSet<_>>();
-    if references != resources.keys().cloned().collect::<BTreeSet<_>>() {
+    if references.len() != resources.len()
+        || resources.keys().any(|hash| !references.contains(hash))
+    {
         return Err(corrupt("Workspace revision resource index is inconsistent"));
     }
     let verified = resources
         .iter()
         .map(|(hash, (kind, _, _))| (hash.clone(), *kind))
         .collect::<BTreeSet<_>>();
-    let pointer_assets = envelope
-        .resources
-        .iter()
-        .map(|r| (r.pointer.clone(), (r.hash.clone(), r.kind)))
-        .collect::<BTreeMap<_, _>>();
+    let pointer_assets = if include_pointer_assets {
+        envelope
+            .resources
+            .iter()
+            .map(|r| (r.pointer.clone(), (r.hash.clone(), r.kind)))
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
     for reference in envelope.resources {
         let slot = envelope
             .document

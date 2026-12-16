@@ -2513,9 +2513,10 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
         .decode(encoded)
         .map_err(|_| "Invalid image data")?;
     let stream = |dictionary: String, data: Vec<u8>| {
-        let mut object =
-            format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
-        object.extend(data);
+        let header = format!("<< {dictionary} /Length {} >>\nstream\n", data.len());
+        let mut object = Vec::with_capacity(header.len() + data.len() + b"\nendstream".len());
+        object.extend_from_slice(header.as_bytes());
+        object.extend_from_slice(&data);
         object.extend_from_slice(b"\nendstream");
         object
     };
@@ -2557,18 +2558,27 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
     if width == 0 || height == 0 {
         return Err("Image has no pixels".into());
     }
-    let mut rgb = Vec::with_capacity(rgba.len() * 3);
-    let mut alpha = Vec::with_capacity(rgba.len());
-    let mut opaque = true;
+    let opaque = rgba.pixels().all(|pixel| pixel.0[3] == 255);
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    let mut rgb = Vec::with_capacity(pixel_count * 3);
+    let mut alpha = if opaque {
+        Vec::new()
+    } else {
+        Vec::with_capacity(pixel_count)
+    };
     for pixel in rgba.pixels() {
         rgb.extend_from_slice(&pixel.0[..3]);
-        alpha.push(pixel.0[3]);
-        opaque &= pixel.0[3] == 255;
+        if !opaque {
+            alpha.push(pixel.0[3]);
+        }
     }
+    drop(rgba);
     let smask = (!opaque).then(|| {
+        let compressed_alpha = miniz_oxide::deflate::compress_to_vec_zlib(&alpha, 6);
+        drop(alpha);
         pdf.add_object(stream(
             format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
-            miniz_oxide::deflate::compress_to_vec_zlib(&alpha, 6),
+            compressed_alpha,
         ))
     });
     let space = pdf.srgb_color_space()?;
@@ -2578,10 +2588,9 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
     if let Some(mask) = smask {
         dictionary.push_str(&format!(" /SMask {mask} 0 R"));
     }
-    let body = stream(
-        dictionary,
-        miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6),
-    );
+    let compressed_rgb = miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6);
+    drop(rgb);
+    let body = stream(dictionary, compressed_rgb);
     Ok((pdf.add_object(body), width, height))
 }
 

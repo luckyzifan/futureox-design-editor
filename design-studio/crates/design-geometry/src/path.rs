@@ -42,17 +42,27 @@ pub struct Path {
     /// Local-space center used only to orient [`SmoothCoverageBias`].
     pub coverage_center: Option<Point>,
 }
-/// Immutable local fill/stroke paths. Text may use one shared outline for
-/// both; device preparation never mutates these owners.
+/// Immutable local fill/stroke paths. Ordinary shapes may use one uniform path
+/// for both channels without cloning the command list; text may use one shared
+/// outline for both; device preparation never mutates these owners.
 pub enum LocalPaths {
     Owned((Path, Path)),
+    Uniform(Path),
     Text(std::sync::Arc<Path>),
 }
 impl LocalPaths {
     pub fn pair(&self) -> (&Path, &Path) {
         match self {
             Self::Owned((fill, stroke)) => (fill, stroke),
-            Self::Text(path) => (path, path),
+            Self::Uniform(path) => (path, path),
+            Self::Text(path) => (path.as_ref(), path.as_ref()),
+        }
+    }
+    pub fn into_pair(self) -> (Path, Path) {
+        match self {
+            Self::Owned((fill, stroke)) => (fill, stroke),
+            Self::Uniform(path) => (path.clone(), path),
+            Self::Text(path) => (path.as_ref().clone(), path.as_ref().clone()),
         }
     }
 }
@@ -376,12 +386,28 @@ fn flatten_cubic_guarded(
         t0: f64,
         t1: f64,
     }
-    let mut stack = [Frame { a, b, c, d, depth: 0, t0: 0., t1: 1. }; 32];
+    let mut stack = [Frame {
+        a,
+        b,
+        c,
+        d,
+        depth: 0,
+        t0: 0.,
+        t1: 1.,
+    }; 32];
     let mut len = 1usize;
     let band = cubic_flatness_band(tolerance);
     while len > 0 {
         len -= 1;
-        let Frame { a, b, c, d, depth, t0, t1 } = stack[len];
+        let Frame {
+            a,
+            b,
+            c,
+            d,
+            depth,
+            t0,
+            t1,
+        } = stack[len];
         if out.len() > 131072 {
             return Err("Curve subdivision budget exceeded".into());
         }
@@ -424,8 +450,24 @@ fn flatten_cubic_guarded(
         let bcd = bc.lerp(cd, 0.5);
         let mid = abc.lerp(bcd, 0.5);
         let tm = (t0 + t1) * 0.5;
-        stack[len] = Frame { a: mid, b: bcd, c: cd, d, depth: depth + 1, t0: tm, t1 };
-        stack[len + 1] = Frame { a, b: ab, c: abc, d: mid, depth: depth + 1, t0, t1: tm };
+        stack[len] = Frame {
+            a: mid,
+            b: bcd,
+            c: cd,
+            d,
+            depth: depth + 1,
+            t0: tm,
+            t1,
+        };
+        stack[len + 1] = Frame {
+            a,
+            b: ab,
+            c: abc,
+            d: mid,
+            depth: depth + 1,
+            t0,
+            t1: tm,
+        };
         len += 2;
     }
     Ok(())
@@ -744,13 +786,17 @@ impl Path {
         let mut first = pen;
         let mut local_first = local_pen;
         let center = coverage_bias
-            .then(|| self.coverage_center.or_else(|| {
-                let bounds = self.control_bounds(Transform::default());
-                (!bounds.empty()).then(|| Point::new(
-                    f64::from(bounds.x) + f64::from(bounds.w) * 0.5,
-                    f64::from(bounds.y) + f64::from(bounds.h) * 0.5,
-                ))
-            }))
+            .then(|| {
+                self.coverage_center.or_else(|| {
+                    let bounds = self.control_bounds(Transform::default());
+                    (!bounds.empty()).then(|| {
+                        Point::new(
+                            f64::from(bounds.x) + f64::from(bounds.w) * 0.5,
+                            f64::from(bounds.y) + f64::from(bounds.h) * 0.5,
+                        )
+                    })
+                })
+            })
             .flatten()
             .map(|center| m.point(center));
         for (index, c) in self.commands.iter().enumerate() {
@@ -794,9 +840,18 @@ impl Path {
                     let bias = coverage_bias
                         .then(|| self.coverage_bias.get(index).copied().flatten())
                         .flatten()
-                        .or_else(|| coverage_bias.then(|| {
-                            crate::rounded::infer_smooth_coverage_bias(local_start, b, c, local_pen)
-                        }).flatten());
+                        .or_else(|| {
+                            coverage_bias
+                                .then(|| {
+                                    crate::rounded::infer_smooth_coverage_bias(
+                                        local_start,
+                                        b,
+                                        c,
+                                        local_pen,
+                                    )
+                                })
+                                .flatten()
+                        });
                     let start = current.points.len();
                     let mut parameters = Vec::new();
                     // The residual is smaller than the ordinary chord budget, so a
@@ -834,7 +889,9 @@ impl Path {
                 Command::SmoothCorner(corner) => {
                     corner.flatten(m, tolerance, &mut current.points, &mut smooth_budget, clip)?;
                     pen = *current.points.last().unwrap();
-                    if let Ok(inverse) = m.inverse() { local_pen = inverse.point(pen); }
+                    if let Ok(inverse) = m.inverse() {
+                        local_pen = inverse.point(pen);
+                    }
                 }
                 Command::Close => {
                     current.closed = true;
@@ -1000,7 +1057,9 @@ mod smooth_fill_tests {
                 let mut pen = Point::default();
                 for (index, command) in path.commands.iter().enumerate() {
                     let Command::Cubic(b, c, d) = *command else {
-                        if let Command::Move(p) | Command::Line(p) = *command { pen = p; }
+                        if let Command::Move(p) | Command::Line(p) = *command {
+                            pen = p;
+                        }
                         continue;
                     };
                     let inferred = crate::rounded::infer_smooth_coverage_bias(pen, b, c, d);
@@ -1010,9 +1069,14 @@ mod smooth_fill_tests {
                     } else if let Some(stored) = stored {
                         let inferred = inferred.expect("smooth cubic lost its residual");
                         let bucket = |bias: SmoothCoverageBias| match bias {
-                            SmoothCoverageBias::Shoulder(s) | SmoothCoverageBias::Arc(s) => (s > 0.85, s > 0.95),
+                            SmoothCoverageBias::Shoulder(s) | SmoothCoverageBias::Arc(s) => {
+                                (s > 0.85, s > 0.95)
+                            }
                         };
-                        assert_eq!(std::mem::discriminant(&inferred), std::mem::discriminant(&stored));
+                        assert_eq!(
+                            std::mem::discriminant(&inferred),
+                            std::mem::discriminant(&stored)
+                        );
                         assert_eq!(bucket(inferred), bucket(stored));
                     }
                     pen = d;
@@ -1022,7 +1086,10 @@ mod smooth_fill_tests {
         let radius = 16.;
         let k = 0.5522847498307936 * radius;
         let circular = crate::rounded::infer_smooth_coverage_bias(
-            Point::new(0., radius), Point::new(0., radius - k), Point::new(radius - k, 0.), Point::new(radius, 0.),
+            Point::new(0., radius),
+            Point::new(0., radius - k),
+            Point::new(radius - k, 0.),
+            Point::new(radius, 0.),
         );
         assert!(matches!(circular, Some(SmoothCoverageBias::Arc(s)) if s == 0.));
         let authored = Path::rectangle(96., 72., [40., 0., 0., 0.], 0.6);
@@ -1031,10 +1098,19 @@ mod smooth_fill_tests {
         plain.coverage_center = None;
         let matrix = Transform([1., 0., 0., 1., 16., 28.]);
         let guard = Rect::new(0, 0, 128, 128);
-        let with_bias = authored.flatten_for_fill(matrix, 0.0001220703125, guard, true).unwrap();
-        let inferred = plain.flatten_for_fill(matrix, 0.0001220703125, guard, true).unwrap();
+        let with_bias = authored
+            .flatten_for_fill(matrix, 0.0001220703125, guard, true)
+            .unwrap();
+        let inferred = plain
+            .flatten_for_fill(matrix, 0.0001220703125, guard, true)
+            .unwrap();
         assert_eq!(with_bias[0].points.len(), inferred[0].points.len());
-        let worst = with_bias[0].points.iter().zip(&inferred[0].points).map(|(a, b)| (*a - *b).length()).fold(0., f64::max);
+        let worst = with_bias[0]
+            .points
+            .iter()
+            .zip(&inferred[0].points)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0., f64::max);
         assert!(worst < 1e-6, "curve-9 residual {worst}");
     }
 

@@ -1778,10 +1778,7 @@ mod conversion_tests {
             "blur",
         );
         assert!(layer.get("gradientBlur").is_none());
-        assert_eq!(
-            layer["note"],
-            "progressive-layer-blur-endpoints-missing"
-        );
+        assert_eq!(layer["note"], "progressive-layer-blur-endpoints-missing");
         assert!(
             progressive_background_import(
                 &json!({"type": "BACKGROUND_BLUR", "radius": 4}),
@@ -3116,7 +3113,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::from([("test".into(), png_1x1)]),
             kiwi_blobs: vec![],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         let value = json!({"fillPaints":[{"type":"IMAGE","image":{"dataRef":"test"},"imageScaleMode":"TILE","spacing":96.,"scale":2.5,"rotation":90.,"horizontalAlignment":"CENTER","verticalAlignment":"END"}]});
         importer
@@ -3175,7 +3172,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         let mut notes = Vec::new();
         let paint = importer
@@ -3204,7 +3201,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         let cases = [
             ("TITLE", crate::font::TextCase::Title),
@@ -3239,7 +3236,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         let mut untranslated = Vec::new();
         let paint=importer.paint(&json!({"type":"IMAGE","paintFilter":{
@@ -3595,7 +3592,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         let raw = json!({
             "type": "RECTANGLE",
@@ -3823,7 +3820,7 @@ mod conversion_tests {
             futureox_generator: false,
             images: BTreeMap::new(),
             kiwi_blobs: vec![vec![1, 2, 3]],
-            records: BTreeMap::new(),
+            records: &BTreeMap::new(),
         };
         assert_eq!(imp.kiwi_blob(0), Some(&[1u8, 2, 3][..]));
         assert_eq!(imp.kiwi_blob(u64::from(u32::MAX) + 1), None);

@@ -413,7 +413,7 @@ pub fn document_from_canvas_generated(
         images,
         kiwi_blobs,
         display_p3,
-        records: records.clone(),
+        records: &records,
         futureox_generator: generator == Some("futureox-design"),
     };
     let mut document_notes: Vec<String> = Vec::new();

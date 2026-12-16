@@ -958,7 +958,7 @@ pub fn svg_paths(
     let paths = if node.kind == "text" {
         crate::path::LocalPaths::Text(fonts.node_path_shared(node)?)
     } else {
-        crate::path::LocalPaths::Owned(node.paths()?)
+        node.local_paths()?
     };
     let (fill, stroke) = paths.pair();
     let mut layers = None;
