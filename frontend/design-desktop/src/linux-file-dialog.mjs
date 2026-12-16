@@ -48,6 +48,7 @@ const DIALOG_TEXT = {
     selectFolder: '选择此文件夹',
     save: '保存',
     emptyDir: '此文件夹为空',
+    noMatches: '没有匹配的文件',
     unreadableDir: '无法读取此目录',
     invalidName: '请输入有效名称',
     invalidPath: '路径不存在或不是文件夹',
@@ -89,6 +90,7 @@ const DIALOG_TEXT = {
     selectFolder: 'Select Folder',
     save: 'Save',
     emptyDir: 'This folder is empty',
+    noMatches: 'No matching files',
     unreadableDir: 'Unable to read this directory',
     invalidName: 'Enter a valid name',
     invalidPath: 'Path does not exist or is not a folder',
@@ -346,7 +348,7 @@ const DIALOG_JS = `(() => {
     if (!rows.length) {
       const empty = document.createElement('div')
       empty.className = 'empty'
-      empty.textContent = config.text.emptyDir
+      empty.textContent = entries.length ? config.text.noMatches : config.text.emptyDir
       list.append(empty)
       updateConfirmEnabled()
       return
@@ -416,6 +418,9 @@ const DIALOG_JS = `(() => {
     }
     currentDir = res.dir
     entries = res.entries
+    // The filter is scoped to one directory; carrying a parent query into the
+    // next folder hides every entry whose name does not repeat that query (#3726).
+    el('search-input').value = ''
     selectedPaths = new Set()
     activeIndex = -1
     renderBreadcrumbs()
