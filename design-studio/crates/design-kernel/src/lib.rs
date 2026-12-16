@@ -258,6 +258,21 @@ pub fn hit_test_fill_device(
     matrix: math::Transform,
 ) -> Result<bool, String> {
     validate_hit_device(point, matrix)?;
+    if matches!(node.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
+        && node.width.is_finite()
+        && node.height.is_finite()
+        && node.width > 0.
+        && node.height > 0.
+        && node.path_offset == 0.
+        && node.derived_path.is_none()
+        && node.network.is_none()
+        && node.vector_geometry.is_none()
+        && node.vector_brush.is_none()
+        && node.radii.iter().all(|radius| *radius == 0.)
+        && node.smoothing == 0.
+    {
+        return Ok(box_hit_device(node.width, node.height, point, matrix));
+    }
     let (fill, _) = node.paths()?;
     // Offscreen masks still constrain children, but need not exhaust curve
     // subdivision merely to reject a distant pointer. Keep bounds in f64:
@@ -361,6 +376,59 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
     Ok(false)
 }
 
+/// Axis-aligned box hit test without allocating a temporary rounded-path
+/// rectangle and flattened contour list. The four transformed corners are
+/// evaluated with the same winding and 1e-9 edge tolerance as
+/// `Path::rectangle(..., [0; 4], 0).flatten(matrix, ERROR)`.
+#[inline]
+fn box_hit_device(
+    width: f64,
+    height: f64,
+    point: math::Point,
+    matrix: math::Transform,
+) -> bool {
+    let points = [
+        matrix.point(math::Point::new(0., 0.)),
+        matrix.point(math::Point::new(width, 0.)),
+        matrix.point(math::Point::new(width, height)),
+        matrix.point(math::Point::new(0., height)),
+    ];
+    // `flatten_impl` drops the final duplicate when Close meets the first point.
+    let mut count = points.len();
+    if (points[points.len() - 1] - points[0]).length() < 1e-12 {
+        count -= 1;
+    }
+    let mut winding = 0i32;
+    for i in 0..count {
+        let a = points[i];
+        let b = points[(i + 1) % count];
+        let cross = (b - a).cross(point - a);
+        if a.y <= point.y && b.y > point.y && cross > 0. {
+            winding += 1;
+        } else if a.y > point.y && b.y <= point.y && cross < 0. {
+            winding -= 1;
+        }
+    }
+    if winding != 0 {
+        return true;
+    }
+    for i in 0..count {
+        let a = points[i];
+        let b = points[(i + 1) % count];
+        let d = b - a;
+        let length = d.dot(d);
+        let t = if length > 0. {
+            ((point - a).dot(d) / length).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if (point - a.lerp(b, t)).length() <= 1e-9 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Hit testing in CSS/device space keeps curve error and the pointer halo
 /// independent of zoom, nonuniform scale, reflection and shear. The caller may
 /// rebase the transform around the pointer to avoid large camera cancellation.
@@ -376,9 +444,7 @@ pub fn hit_test_device(
     let scale = validate_hit_device(point, matrix)?;
     const ERROR: f64 = HIT_DEVICE_ERROR;
     if ["slice", "frame", "section", "text"].contains(&node.kind.as_str()) {
-        let box_path = path::Path::rectangle(node.width, node.height, [0.; 4], 0.);
-        let contours = box_path.flatten(matrix, ERROR)?;
-        return Ok(path::winding(point, &contours) != 0 || near_contours(point, &contours, 1e-9));
+        return Ok(box_hit_device(node.width, node.height, point, matrix));
     }
     node.validate_strokes()?;
     let (fill_path, stroke_path) = node.paths()?;

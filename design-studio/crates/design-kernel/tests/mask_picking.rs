@@ -1,9 +1,259 @@
 use futureox_design_kernel::{
     hit_test_device, hit_test_fill_device,
     math::{Point, Transform},
+    path::{Contour, Path, winding},
     scene::Node,
 };
 use serde_json::json;
+
+fn near_contours_reference(point: Point, contours: &[Contour], distance: f64) -> bool {
+    contours.iter().any(|c| {
+        let count = if c.closed {
+            c.points.len()
+        } else {
+            c.points.len().saturating_sub(1)
+        };
+        (0..count).any(|i| {
+            let a = c.points[i];
+            let b = c.points[(i + 1) % c.points.len()];
+            let d = b - a;
+            let length = d.dot(d);
+            let t = if length > 0. {
+                ((point - a).dot(d) / length).clamp(0., 1.)
+            } else {
+                0.
+            };
+            (point - a.lerp(b, t)).length() <= distance
+        })
+    })
+}
+
+fn box_hit_device_reference(node: &Node, point: Point, matrix: Transform) -> bool {
+    let box_path = Path::rectangle(node.width, node.height, [0.; 4], 0.);
+    let contours = box_path.flatten(matrix, 1. / 64.).unwrap();
+    winding(point, &contours) != 0 || near_contours_reference(point, &contours, 1e-9)
+}
+
+fn plain_box_fill_reference(node: &Node, point: Point, matrix: Transform) -> bool {
+    let (fill, _) = node.paths().unwrap();
+    let Some(bounds) = futureox_design_kernel::bounds::path_bounds(&fill, matrix) else {
+        return false;
+    };
+    let right = bounds.x + bounds.width;
+    let bottom = bounds.y + bounds.height;
+    let magnitude = bounds
+        .x
+        .abs()
+        .max(bounds.y.abs())
+        .max(right.abs())
+        .max(bottom.abs());
+    let margin = 1. / 64. + magnitude * f64::EPSILON * 16.;
+    if point.x < bounds.x - margin
+        || point.x > right + margin
+        || point.y < bounds.y - margin
+        || point.y > bottom + margin
+    {
+        return false;
+    }
+    let contours = fill.flatten_for_point(matrix, 1. / 64., point).unwrap();
+    let winding = winding(point, &contours);
+    let inside = if node.fill_even_odd() {
+        winding.abs() % 2 != 0
+    } else {
+        winding != 0
+    };
+    inside || near_contours_reference(point, &contours, 1e-9)
+}
+
+#[test]
+fn plain_box_fill_device_hit_matches_full_path_reference() {
+    let mut node: Node = serde_json::from_value(json!({
+        "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
+    }))
+    .unwrap();
+    let matrices = [
+        Transform([1., 0., 0., 1., 0., 0.]),
+        Transform([32., 0., 0., 32., 0.125, -0.375]),
+        Transform([-32., 0., 0., 32., 120.125, 0.375]),
+        Transform([32., 8., 24., 32., -0.125, 0.375]),
+        Transform([32., 8., 15., 4., 3e9 + 0.125, -3e9 - 0.375]),
+        Transform([1., 0., 0., 0., 0., 0.]),
+    ];
+    let mut compared = 0usize;
+    for kind in ["slice", "frame", "section", "rectangle"] {
+        for (width, height) in [(100., 60.), (0.5, 0.25), (0., 10.), (10., 0.)] {
+            node.kind = kind.to_owned();
+            node.width = width;
+            node.height = height;
+            for matrix in matrices {
+                let corners = [
+                    matrix.point(Point::new(0., 0.)),
+                    matrix.point(Point::new(width, 0.)),
+                    matrix.point(Point::new(width, height)),
+                    matrix.point(Point::new(0., height)),
+                ];
+                let center = Point::new(
+                    corners.iter().map(|p| p.x).sum::<f64>() / 4.,
+                    corners.iter().map(|p| p.y).sum::<f64>() / 4.,
+                );
+                let mut samples = vec![center, Point::new(0., 0.)];
+                for corner in corners {
+                    samples.push(corner);
+                    samples.push(corner + Point::new(1e-10, -1e-10));
+                    samples.push(corner + Point::new(0.03, 0.02));
+                    samples.push(corner - Point::new(0.03, 0.02));
+                }
+                for point in samples {
+                    if !point.finite() || matrix.0.iter().any(|v| !v.is_finite() || v.abs() > 1e12)
+                    {
+                        continue;
+                    }
+                    let expected = plain_box_fill_reference(&node, point, matrix);
+                    let actual = hit_test_fill_device(&node, point, matrix).unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "{kind} {width}x{height} {matrix:?} {point:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 500, "compared {compared}");
+}
+
+#[test]
+#[ignore = "microbenchmark; run with --ignored --nocapture"]
+fn bench_box_device_hit_fast_path() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    let node: Node = serde_json::from_value(json!({
+        "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
+    }))
+    .unwrap();
+    let matrix = Transform([32., 8., 24., 32., -0.125, 0.375]);
+    let point = matrix.point(Point::new(25., 15.));
+    assert_eq!(
+        hit_test_device(&node, point, matrix, 5.).unwrap(),
+        box_hit_device_reference(&node, point, matrix)
+    );
+    let iterations = 200_000u32;
+    for (label, reference) in [("reference", true), ("fast", false)] {
+        let started = Instant::now();
+        let mut hits = 0u32;
+        for _ in 0..iterations {
+            let hit = if reference {
+                box_hit_device_reference(black_box(&node), black_box(point), black_box(matrix))
+            } else {
+                hit_test_device(black_box(&node), black_box(point), black_box(matrix), 5.).unwrap()
+            };
+            hits += hit as u32;
+        }
+        black_box(hits);
+        let elapsed = started.elapsed();
+        println!(
+            "box hit {label}: {} iterations, {:.3} ms total, {:.1} ns/call, hits={hits}",
+            iterations,
+            elapsed.as_secs_f64() * 1000.,
+            elapsed.as_nanos() as f64 / f64::from(iterations),
+        );
+    }
+    for (label, reference) in [("reference", true), ("fast", false)] {
+        let started = Instant::now();
+        let mut hits = 0u32;
+        for _ in 0..iterations {
+            let hit = if reference {
+                plain_box_fill_reference(black_box(&node), black_box(point), black_box(matrix))
+            } else {
+                hit_test_fill_device(black_box(&node), black_box(point), black_box(matrix)).unwrap()
+            };
+            hits += hit as u32;
+        }
+        black_box(hits);
+        let elapsed = started.elapsed();
+        println!(
+            "box fill hit {label}: {} iterations, {:.3} ms total, {:.1} ns/call, hits={hits}",
+            iterations,
+            elapsed.as_secs_f64() * 1000.,
+            elapsed.as_nanos() as f64 / f64::from(iterations),
+        );
+    }
+}
+
+#[test]
+fn box_device_hit_matches_path_reference_across_affine_and_degenerate_cases() {
+    let mut node: Node = serde_json::from_value(json!({
+        "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
+    }))
+    .unwrap();
+    let matrices = [
+        Transform([1., 0., 0., 1., 0., 0.]),
+        Transform([32., 0., 0., 32., 0.125, -0.375]),
+        Transform([-32., 0., 0., 32., 120.125, 0.375]),
+        Transform([32., 8., 24., 32., -0.125, 0.375]),
+        Transform([0.01, 0., 20., 32., -100., 40.]),
+        Transform([32., 8., 15., 4., 3e9 + 0.125, -3e9 - 0.375]),
+        Transform([-32., 8., 15., 4., -3e9 - 0.125, 3e9 + 0.375]),
+        Transform([1., 0., 0., 0., 0., 0.]),
+        Transform([0., 0., 0., 1., 0., 0.]),
+        Transform([1., 2., 3., 4., 5., 6.]),
+    ];
+    let mut compared = 0usize;
+    for kind in ["slice", "frame", "section", "text"] {
+        for (width, height) in [
+            (100., 60.),
+            (0., 0.),
+            (10., 0.),
+            (0., 10.),
+            (0.5, 0.25),
+            (1e5, 1e-3),
+        ] {
+            node.kind = kind.to_owned();
+            node.width = width;
+            node.height = height;
+            for matrix in matrices {
+                let corners = [
+                    matrix.point(Point::new(0., 0.)),
+                    matrix.point(Point::new(width, 0.)),
+                    matrix.point(Point::new(width, height)),
+                    matrix.point(Point::new(0., height)),
+                ];
+                let center = Point::new(
+                    corners.iter().map(|p| p.x).sum::<f64>() / 4.,
+                    corners.iter().map(|p| p.y).sum::<f64>() / 4.,
+                );
+                let mut samples = vec![center, Point::new(0., 0.)];
+                for corner in corners {
+                    samples.push(corner);
+                    samples.push(corner + Point::new(1e-10, -1e-10));
+                    samples.push(corner + Point::new(0.03, 0.02));
+                    samples.push(corner - Point::new(0.03, 0.02));
+                }
+                if width > 0. && height > 0. {
+                    samples.push(matrix.point(Point::new(width / 2., height / 2.)));
+                    samples.push(matrix.point(Point::new(width + 0.01, height / 2.)));
+                    samples.push(matrix.point(Point::new(-0.01, height / 2.)));
+                    samples.push(matrix.point(Point::new(width / 2., height + 0.01)));
+                    samples.push(matrix.point(Point::new(width / 2., -0.01)));
+                }
+                for point in samples {
+                    if !point.finite() || matrix.0.iter().any(|v| !v.is_finite() || v.abs() > 1e12)
+                    {
+                        continue;
+                    }
+                    let expected = box_hit_device_reference(&node, point, matrix);
+                    let actual = hit_test_device(&node, point, matrix, 5.).unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "{kind} {width}x{height} {matrix:?} {point:?}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 1000, "compared {compared}");
+}
 
 fn frame() -> Node {
     serde_json::from_value(json!({
