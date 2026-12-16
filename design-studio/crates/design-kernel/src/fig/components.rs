@@ -940,10 +940,9 @@ fn strokes_from_paints(
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && v.abs() <= 1e7)
                 .unwrap_or(dash_offset);
-            let entry_miter = authored_miter_limit(
-                entry.get("miterLimit").or_else(|| ov.get("miterLimit")),
-            )
-            .unwrap_or(miter_limit);
+            let entry_miter =
+                authored_miter_limit(entry.get("miterLimit").or_else(|| ov.get("miterLimit")))
+                    .unwrap_or(miter_limit);
             for paint in entry
                 .get("strokePaint")
                 .and_then(Value::as_array)
@@ -3475,17 +3474,11 @@ pub(super) fn import(
                         }
                     },
                     "arcData" => {
-                        let start = f64_of(Some(value), "startingAngle");
-                        let mut sweep = f64_of(Some(value), "endingAngle") - start;
-                        if sweep.abs() == (std::f64::consts::TAU as f32) as f64 {
-                            sweep = std::f64::consts::TAU.copysign(sweep);
-                        }
-                        let inner = f64_of(Some(value), "innerRadius");
-                        let arc = crate::scene::EllipseArc {
-                            start_angle: start,
-                            sweep_angle: sweep,
-                            inner_radius: inner,
-                        };
+                        let arc = super::fig_arc(
+                            f64_of(Some(value), "startingAngle"),
+                            f64_of(Some(value), "endingAngle"),
+                            f64_of(Some(value), "innerRadius"),
+                        );
                         if template.is_some_and(|node| node.kind == "ellipse")
                             && crate::authoring_shapes::validate("ellipse", Some(arc), 0., false)
                                 .is_ok()
