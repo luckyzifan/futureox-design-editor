@@ -2754,3 +2754,265 @@ fn issue_2657_fig_round_trips_all_opentype_variant_and_toggled_features() {
         .expect("per-run clear override should survive .fig round-trip");
     assert_eq!(cleared_run.features.as_deref(), Some(&[][..]));
 }
+
+#[test]
+fn issue_3713_fig_import_raises_italic_runs_to_schema_27_without_promoting_plain_text() {
+    let doc = import(json!({
+        "type": "TEXT", "name": "Italic",
+        "fontSize": 20, "size": {"x": 160, "y": 40},
+        "textData": {
+            "characters": "alpha beta",
+            "characterStyleIDs": [1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+            "styleOverrideTable": [{
+                "styleID": 1,
+                "fontName": {"family": "Inter", "style": "Italic", "postscript": "Inter-Italic"}
+            }]
+        }
+    }));
+    assert!(doc.schema_version >= 27, "{}", doc.schema_version);
+    let node = doc.nodes.values().find(|n| n.kind == "text").unwrap();
+    assert!(
+        node.text_runs
+            .iter()
+            .any(|run| run.italic && run.start == 0 && run.end == 5),
+        "{:?}",
+        node.text_runs
+    );
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert!(reopened.schema_version >= 27);
+    reopened.validate().unwrap();
+    let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+    assert!(
+        node.text_runs
+            .iter()
+            .any(|run| run.italic && run.start == 0 && run.end == 5)
+    );
+
+    let plain = import(json!({
+        "type": "TEXT", "name": "Plain", "fontSize": 20,
+        "textData": {"characters": "alpha beta"}
+    }));
+    assert!(
+        plain.schema_version < 27,
+        "plain text must not require italic schema 27: {}",
+        plain.schema_version
+    );
+    plain.validate().unwrap();
+
+    let style = json!({
+        "fontId": "default", "fallbacks": [], "weight": 400, "lineHeight": 1.35,
+        "letterSpacing": 0, "wrap": false, "align": "start", "direction": "auto"
+    });
+    let instance_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 27, "id": "instance-italic", "name": "Instance italic",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "instance"]}],
+        "nodes": {
+            "master": {"id": "master", "kind": "frame", "name": "Master", "width": 100, "height": 40,
+                "children": ["label"], "component": {"variants": {}, "properties": {}}},
+            "label": {"id": "label", "kind": "text", "name": "Label", "width": 100, "height": 40,
+                "text": "alpha", "fontSize": 16, "textStyle": style, "componentKey": "label"},
+            "instance": {"id": "instance", "kind": "frame", "name": "Instance", "width": 100, "height": 40,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"textRuns": [{"start": 0, "end": 5, "italic": true}]}
+                }}}
+        }
+    }))
+    .unwrap();
+    instance_doc.validate().unwrap();
+    let reopened = fig::import_fig_native(&fig::export_fig(&instance_doc).unwrap()).unwrap();
+    assert!(reopened.schema_version >= 27, "{}", reopened.schema_version);
+    reopened.validate().unwrap();
+    let instance = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Instance")
+        .unwrap();
+    let run = instance
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides
+        .values()
+        .flat_map(|fields| fields["textRuns"].as_array().into_iter().flatten())
+        .find(|run| run["start"] == json!(0) && run["end"] == json!(5))
+        .unwrap();
+    assert_eq!(run["italic"], json!(true));
+}
+
+#[test]
+fn issue_3713_fig_import_keeps_instance_override_run_spacing_at_schema_21() {
+    let style = json!({
+        "fontId": "default", "fallbacks": [], "weight": 400, "lineHeight": 1.35,
+        "letterSpacing": 0, "wrap": false, "align": "start", "direction": "auto"
+    });
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 21, "id": "instance-spacing", "name": "Instance spacing",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "spaced"]}],
+        "nodes": {
+            "master": {"id": "master", "kind": "frame", "name": "Master", "width": 100, "height": 40,
+                "children": ["label"], "component": {"variants": {}, "properties": {}}},
+            "label": {"id": "label", "kind": "text", "name": "Label", "width": 100, "height": 40,
+                "text": "alpha", "fontSize": 16, "textStyle": style, "componentKey": "label"},
+            "spaced": {"id": "spaced", "kind": "frame", "name": "Spaced", "width": 100, "height": 40,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"textRuns": [{"start": 0, "end": 5, "lineHeight": 1.5}]}
+                }}}
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let reopened = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    assert!(reopened.schema_version >= 21, "{}", reopened.schema_version);
+    reopened.validate().unwrap();
+    let spaced = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Spaced")
+        .unwrap();
+    let run = spaced
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides
+        .values()
+        .flat_map(|fields| fields["textRuns"].as_array().into_iter().flatten())
+        .find(|run| run["start"] == json!(0) && run["end"] == json!(5))
+        .unwrap();
+    assert_eq!(run["lineHeight"], json!(1.5));
+}
+
+#[test]
+fn issue_3710_fig_round_trip_preserves_explicit_instance_max_lines_clear() {
+    let style = json!({
+        "fontId": "default", "fallbacks": [], "weight": 400, "lineHeight": 1.35,
+        "letterSpacing": 0, "wrap": true, "align": "start", "direction": "auto",
+        "truncation": "ending", "maxLines": 1
+    });
+    let mut cleared = style.clone();
+    cleared.as_object_mut().unwrap().remove("maxLines");
+    let mut disabled = cleared.clone();
+    disabled.as_object_mut().unwrap().remove("truncation");
+    let mut two_lines = style.clone();
+    two_lines["maxLines"] = json!(2);
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 37, "id": "cleared-max-lines", "name": "Cleared max lines",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff",
+            "children": ["master", "cleared", "inherited", "two", "disabled"]}],
+        "nodes": {
+            "master": {"id": "master", "kind": "frame", "name": "Master", "width": 80, "height": 120,
+                "children": ["label"], "component": {"variants": {}, "properties": {}}},
+            "label": {"id": "label", "kind": "text", "name": "Label", "width": 80, "height": 120,
+                "text": "Alpha bravo charlie delta echo foxtrot golf hotel", "fontSize": 20,
+                "textStyle": style, "componentKey": "label"},
+            "cleared": {"id": "cleared", "kind": "frame", "name": "Cleared", "width": 80, "height": 120,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"textStyle": cleared}
+                }}},
+            "inherited": {"id": "inherited", "kind": "frame", "name": "Inherited", "width": 80, "height": 120,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"text": "Alpha bravo charlie delta echo foxtrot golf hotel!"}
+                }}},
+            "two": {"id": "two", "kind": "frame", "name": "ExplicitTwo", "width": 80, "height": 120,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"textStyle": two_lines}
+                }}},
+            "disabled": {"id": "disabled", "kind": "frame", "name": "Disabled", "width": 80, "height": 120,
+                "instance": {"componentId": "master", "propertyValues": {}, "overrides": {
+                    "label": {"textStyle": disabled}
+                }}}
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (tree, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let override_row = |name: &str| {
+        let row = rows.iter().find(|row| row["name"] == name).unwrap();
+        row["symbolData"]["symbolOverrides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ov| ov.get("textData").is_some())
+            .unwrap()
+    };
+    let cleared_row = override_row("Cleared");
+    assert_eq!(cleared_row["textTruncation"], json!("ENDING"));
+    assert_eq!(cleared_row["maxLines"], json!(0));
+    let inherited_row = override_row("Inherited");
+    assert_eq!(inherited_row["textTruncation"], json!("ENDING"));
+    assert_eq!(inherited_row["maxLines"], json!(1));
+    let two_row = override_row("ExplicitTwo");
+    assert_eq!(two_row["maxLines"], json!(2));
+    let disabled_row = override_row("Disabled");
+    assert_eq!(disabled_row["textTruncation"], json!("DISABLED"));
+    assert!(disabled_row.get("maxLines").is_none());
+
+    let mut reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let instance_ids: BTreeMap<String, String> = reopened
+        .nodes
+        .values()
+        .filter(|node| node.instance.is_some())
+        .map(|node| (node.name.clone(), node.id.clone()))
+        .collect();
+    futureox_design_kernel::components::resolve(&mut reopened).unwrap();
+    let generated = |name: &str| {
+        let owner = &instance_ids[name];
+        reopened
+            .nodes
+            .values()
+            .find(|node| {
+                node.kind == "text"
+                    && node
+                        .instance_origin
+                        .as_ref()
+                        .is_some_and(|origin| &origin.owner == owner)
+            })
+            .unwrap()
+    };
+    let cleared_node = generated("Cleared");
+    let cleared_style = cleared_node.text_style.as_ref().unwrap();
+    assert_eq!(cleared_style.truncation, "ending");
+    assert_eq!(cleared_style.max_lines, None);
+    let inherited_style = generated("Inherited").text_style.as_ref().unwrap();
+    assert_eq!(inherited_style.truncation, "ending");
+    assert_eq!(inherited_style.max_lines, Some(1));
+    assert_eq!(
+        generated("ExplicitTwo")
+            .text_style
+            .as_ref()
+            .unwrap()
+            .max_lines,
+        Some(2)
+    );
+    let disabled_style = generated("Disabled").text_style.as_ref().unwrap();
+    assert!(disabled_style.truncation.is_empty());
+    assert_eq!(disabled_style.max_lines, None);
+
+    let mut fonts = futureox_design_kernel::font::Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    let cleared_layout = fonts.node_layout(cleared_node, Some(80.)).unwrap();
+    let inherited_layout = fonts
+        .node_layout(generated("Inherited"), Some(80.))
+        .unwrap();
+    assert!(
+        cleared_layout.lines.len() > 1,
+        "cleared maxLines should wrap into multiple lines, got {}",
+        cleared_layout.lines.len()
+    );
+    assert_eq!(
+        inherited_layout.lines.len(),
+        1,
+        "control instance still inherits the component cap"
+    );
+}

@@ -1399,12 +1399,11 @@ pub fn document_from_canvas_generated(
     }) {
         version = version.max(15);
     }
-    if doc.nodes.values().any(|n| {
-        n.text_runs
-            .iter()
-            .any(|r| r.letter_spacing.is_some() || r.line_height.is_some())
-    }) {
+    if doc.requires_schema21() {
         version = version.max(21);
+    }
+    if doc.requires_schema27() {
+        version = version.max(27);
     }
     if doc.requires_schema37() || doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) {
         version = version.max(37);

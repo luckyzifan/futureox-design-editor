@@ -229,9 +229,13 @@ export function hasSchema18Features(d: DesignDocument): boolean {
 export function hasSchema19Features(d: DesignDocument): boolean {
   return !!findDocumentEffect(d, Object.values(d.nodes), usesZoomBlur)
 }
-export function hasSchema21Features(d: DesignDocument): boolean {
+export function hasSchema21Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const runs = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
-  return Object.values(d.nodes).some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
+  return nodes.some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
+}
+export function hasSchema27Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  const runs = (r: any) => Array.isArray(r) && r.some(run => run && run.italic === true)
+  return nodes.some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
 }
 export function hasSchema22Features(d: DesignDocument): boolean {
   return Object.values(d.nodes).some(node => node?.layout?.reverseFlow === true)
@@ -1250,7 +1254,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   }
   if (d.schemaVersion < 15 && hasSchema15Features(featureDoc)) throw new Error('此设计功能需要设计文件版本 15')
   if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc) || hasLayerExports(featureDoc))) throw new Error('描边端点需要设计文件版本 8')
-  if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
+  if (d.schemaVersion < 21 && hasSchema21Features(featureDoc, nodes)) throw new Error('片段字距或行高需要设计文件版本 21')
+  if (d.schemaVersion < 27 && hasSchema27Features(featureDoc, nodes)) throw new Error('斜体文字区间需要设计文件版本 27')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
   if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
   for (const style of Object.values(featureDoc.designSystem?.styles ?? {})) {
@@ -1487,7 +1492,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           run.start < end ||
           (run.paragraph !== undefined && !validTextParagraph(run.paragraph)) ||
           run.start >= run.end ||
-          (run.italic !== undefined && (typeof run.italic !== 'boolean' || (run.italic && d.schemaVersion < 27))) ||
+          (run.italic !== undefined && typeof run.italic !== 'boolean') ||
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||

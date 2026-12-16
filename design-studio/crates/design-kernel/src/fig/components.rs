@@ -1741,15 +1741,13 @@ fn apply_text(
             }
         }
     }
-    if ov.get("maxLines").is_some() && style.truncation == "ending" {
-        if let Some(lines) = ov.get("maxLines").and_then(Value::as_i64) {
-            if (1..=10_000).contains(&lines) {
-                style.max_lines = Some(lines as u32);
-                changed = true;
-            } else if lines == 0 {
-                style.max_lines = None;
-                changed = true;
-            }
+    if let Some(lines) = ov.get("maxLines").and_then(Value::as_i64) {
+        if lines == 0 {
+            style.max_lines = None;
+            changed = true;
+        } else if style.truncation == "ending" && (1..=10_000).contains(&lines) {
+            style.max_lines = Some(lines as u32);
+            changed = true;
         }
     }
     if let Some(value) = ov.get("lineHeight") {

@@ -23,6 +23,8 @@ import {
   hasLayerExports,
   hasLocalTools,
   hasSchema20Features,
+  hasSchema21Features,
+  hasSchema27Features,
   hasSchema33Features,
   hasSchema37Features,
   hasSchema38Features,
@@ -2979,7 +2981,6 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   let hasVectorGeometry = false
   let hasFilledFaces = false
   let hasTextCase = false
-  let hasRunSpacing = false
   let hasLayoutGridOrOverflow = false
   for (let i = 0; i < nodeList.length; i++) {
     const n = nodeList[i]
@@ -2996,8 +2997,6 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (n.network?.filledFaces !== undefined) hasFilledFaces = true
     if (!hasTextCase && ((n.textStyle?.textCase && n.textStyle.textCase !== 'original') || n.textRuns?.some(r => r.textCase !== undefined)))
       hasTextCase = true
-    if (!hasRunSpacing && n.textRuns?.some(r => r.letterSpacing !== undefined || r.lineHeight !== undefined))
-      hasRunSpacing = true
     if (!hasLayoutGridOrOverflow && (n.layoutGrids?.length || n.prototypeOverflow !== undefined))
       hasLayoutGridOrOverflow = true
   }
@@ -3018,7 +3017,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (nodeList.some(n => n.fills.some(p => p.colorInterpolation === 'oklch' || p.colorInterpolation === 'oklab') ||
       n.strokes.some(s => s.paint.colorInterpolation === 'oklch' || s.paint.colorInterpolation === 'oklab')))
     doc.schemaVersion = Math.max(38, doc.schemaVersion) as typeof doc.schemaVersion
-  if (hasRunSpacing) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema21Features(doc, nodeList)) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLocalTools(doc)) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
@@ -3030,6 +3029,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (Object.values(doc.designSystem?.variables || {}).some(variable => variable.kind === 'timing' || variable.kind === 'easing'))
     doc.schemaVersion = Math.max(36, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema20Features(doc, nodeList)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema27Features(doc, nodeList)) doc.schemaVersion = Math.max(27, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.fixedToViewport)) doc.schemaVersion = Math.max(PROTOTYPE_FIXED_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
@@ -3045,6 +3045,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const shared = nodeList.some(n => n.spatial?.preserve3d)
     doc.schemaVersion = Math.max(shared ? 25 : 24, doc.schemaVersion) as typeof doc.schemaVersion
   }
+  if (prototypeImport.schemaFloor > doc.schemaVersion)
+    doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
   retainFigTextBoxes(doc)
   const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
   return {
