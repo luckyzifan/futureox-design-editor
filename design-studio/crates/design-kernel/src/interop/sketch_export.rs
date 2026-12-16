@@ -554,6 +554,7 @@ pub(super) fn export_style_parts(
     images: &mut ExportedImages,
     size: [f64; 2],
     writes_modern_blurs: bool,
+    world: Transform,
 ) -> Result<SketchStyleParts> {
     let settings = images.color_settings.unwrap_or_default();
     // Native gradients share the fill encoding, including strict HDR/gamut
@@ -661,6 +662,26 @@ pub(super) fn export_style_parts(
                        "dashPattern": [], "startMarkerType": 0, "endMarkerType": 0,
                        "miterLimit": 10, "windingRule": 0}),
     };
+    // Ordinary `.fd` outer shadows keep a canvas-space light direction, while
+    // Sketch interprets both layer and ancestor flips/rotations on a layer's
+    // shadow offset. Convert back to the exported layer's local space so a
+    // mirrored parent does not reverse the shadow. Native Sketch shadows
+    // already carry a layer-space offset and stay untouched.
+    let shadow_offset = |e: &Effect| -> (f64, f64) {
+        if e.kind != "shadow" || e.sketch_shadow_offset {
+            return (e.x, e.y);
+        }
+        let world_offset = world.shadow_offset(e.x, e.y);
+        let [a, b, c, d, _, _] = world.0;
+        let determinant = a * d - b * c;
+        if !determinant.is_finite() || determinant.abs() < 1e-12 {
+            return (e.x, e.y);
+        }
+        (
+            (d * world_offset.x - c * world_offset.y) / determinant,
+            (-b * world_offset.x + a * world_offset.y) / determinant,
+        )
+    };
     // Shadow alpha lives in the color payload; kernel keeps it separately
     // in Effect.opacity, so export multiplies it back into the color.
     let shadow_json = |e: &Effect| -> Result<Value> {
@@ -671,9 +692,10 @@ pub(super) fn export_style_parts(
         } else {
             "shadow"
         };
+        let (offset_x, offset_y) = shadow_offset(e);
         Ok(
             json!({"_class": class, "isEnabled": e.visible, "blurRadius": e.radius,
-                "offsetX": e.x, "offsetY": e.y, "spread": e.spread,
+                "offsetX": offset_x, "offsetY": offset_y, "spread": e.spread,
                 "color": hex_to_rgba(&e.color, e.opacity.clamp(0., 1.), settings)?,
                 "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(e.effective_blend()), "opacity": 1., "isProgressive": false}}),
         )
@@ -1550,13 +1572,37 @@ pub(super) fn required_sketch_placement(node: &Node) -> Result<([f64; 4], f64, [
     )))
 }
 
-pub(super) fn export_layer(doc: &Document, id: &str, images: &mut ExportedImages) -> Result<Value> {
-    export_layer_impl(doc, id, images, true)
+fn sketch_parent_transform(doc: &Document, id: &str) -> Transform {
+    let parents = crate::render_index::Parents::new(doc);
+    let chain: Vec<_> = parents.ancestors(id).collect();
+    let mut matrix = Transform::default();
+    for ancestor in chain.into_iter().rev() {
+        if let Some(node) = doc.nodes.get(ancestor) {
+            matrix = matrix.concat(node.transform);
+        }
+    }
+    matrix
 }
 
-pub(super) fn export_layer_impl(
+pub(super) fn export_layer(doc: &Document, id: &str, images: &mut ExportedImages) -> Result<Value> {
+    let parent = sketch_parent_transform(doc, id);
+    export_layer_with_parent(doc, id, parent, images, true)
+}
+
+pub(super) fn export_layer_with_parent(
     doc: &Document,
     id: &str,
+    parent: Transform,
+    images: &mut ExportedImages,
+    descendants: bool,
+) -> Result<Value> {
+    export_layer_impl(doc, id, parent, images, descendants)
+}
+
+fn export_layer_impl(
+    doc: &Document,
+    id: &str,
+    parent: Transform,
     images: &mut ExportedImages,
     descendants: bool,
 ) -> Result<Value> {
@@ -1606,7 +1652,7 @@ pub(super) fn export_layer_impl(
                             "Independent FIG paths require a complete Sketch layer export".into(),
                         ));
                     }
-                    return export_independent_fig_paths(doc, n, &geometry, images);
+                    return export_independent_fig_paths(doc, n, &geometry, parent, images);
                 }
                 let stroke = !outline && (painted_stroke || geometry.fill.is_empty());
                 geometry
@@ -1616,7 +1662,7 @@ pub(super) fn export_layer_impl(
         };
         n.network = Some(network.into());
     }
-    export_prepared_layer(doc, id, node, images, descendants)
+    export_prepared_layer(doc, id, node, parent, images, descendants)
 }
 
 /// A native shapePath has one path for both its fills and borders. Layer
@@ -1626,6 +1672,7 @@ pub(super) fn export_independent_fig_paths(
     doc: &Document,
     source: &Node,
     geometry: &crate::vector_geometry::VectorGeometry,
+    parent: Transform,
     images: &mut ExportedImages,
 ) -> Result<Value> {
     if source.kind != "vector"
@@ -1650,7 +1697,8 @@ pub(super) fn export_independent_fig_paths(
     group.strokes.clear();
     group.radii = [0.; 4];
     group.smoothing = 0.;
-    let mut wrapper = export_prepared_layer(doc, &source.id, Some(group), images, false)?;
+    let source_world = parent.concat(source.transform);
+    let mut wrapper = export_prepared_layer(doc, &source.id, Some(group), parent, images, false)?;
     let new_part = |role: &str, kind: &str| -> Result<Node> {
         let id = sketch_id(&format!("{}/fig-independent-{role}", source.id));
         if doc.nodes.contains_key(&id) {
@@ -1697,7 +1745,7 @@ pub(super) fn export_independent_fig_paths(
     }
     let mut emit = |part: Node| {
         let id = part.id.clone();
-        export_prepared_layer(doc, &id, Some(part), images, false)
+        export_prepared_layer(doc, &id, Some(part), source_world, images, false)
     };
     let stroke_layer = if inside {
         // Figma clips inside borders against the fill outline even when the
@@ -1726,6 +1774,7 @@ pub(super) fn export_prepared_layer(
     doc: &Document,
     id: &str,
     node: Option<Node>,
+    parent: Transform,
     images: &mut ExportedImages,
     descendants: bool,
 ) -> Result<Value> {
@@ -1777,6 +1826,7 @@ pub(super) fn export_prepared_layer(
         })
         .transpose()?;
     let node = restored_node.as_ref();
+    let world = parent.concat(node.map_or_else(Transform::default, |n| n.transform));
     let mut layer = Map::new();
     // Class refinement beyond pure kind (21 号 P1-5/P1-9): component frames
     // are symbol masters (as are native-imported masters, which carry their
@@ -2387,6 +2437,7 @@ pub(super) fn export_prepared_layer(
             images,
             [n.width, n.height],
             true,
+            world,
         )?;
         if let Some(weights) = crate::individual_stroke::active_weights(n) {
             for (border, stroke) in borders.iter_mut().zip(&n.strokes) {
@@ -2655,9 +2706,6 @@ pub(super) fn export_prepared_layer(
             || (class == "rectangle"
                 && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some()))
         {
-            if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
-                note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
-            }
             let corner_radii: Vec<f64> = if class == "rectangle" {
                 sketch_corner_list(n.radii)
             } else {
@@ -3183,6 +3231,7 @@ pub(super) fn export_prepared_layer(
                             images,
                             [1., 1.],
                             false,
+                            Transform::default(),
                         )?;
                         let override_miter = border_options
                             .get("miterLimit")
@@ -4162,7 +4211,7 @@ pub(super) fn export_prepared_layer(
                             .get(id)
                             .is_some_and(|child| child.instance_origin.is_some()))
             })
-            .map(|c| export_layer(doc, c, images))
+            .map(|c| export_layer_with_parent(doc, c, world, images, true))
             .collect::<Result<Vec<_>>>()?;
         if class == "shapeGroup"
             && let Some(operation) = n.boolean_operation
@@ -4699,7 +4748,8 @@ pub fn export_sketch_layer_fields_with_links(
         entries: Vec::new(),
         seen: Default::default(),
     };
-    export_layer_impl(doc, id, &mut images, false)
+    let parent = sketch_parent_transform(doc, id);
+    export_layer_impl(doc, id, parent, &mut images, false)
 }
 
 /// Existing-source edits for which the current native Sketch codec has no
@@ -5445,6 +5495,7 @@ pub(super) fn sync_foreign_paint_styles(
             images,
             [1., 1.],
             false,
+            Transform::default(),
         )?;
         if !lossy.is_empty() {
             return Err(Error::Unsupported(format!(
@@ -5651,7 +5702,8 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
     let (native_pages, current_index) = foreign_sets::export_pages(doc);
     for page in native_pages {
         let page_json = {
-            let mut page_layer = export_layer(doc, &page.id, &mut images)?;
+            let mut page_layer =
+                export_layer_with_parent(doc, &page.id, Transform::default(), &mut images, true)?;
             if let Value::Object(map) = &mut page_layer {
                 map.insert("_class".into(), json!("page"));
                 map.insert("name".into(), json!(page.name));
@@ -5665,7 +5717,15 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                                     sketch_binding(doc, n, "sketchForeignLibraryID").is_none()
                                 })
                             })
-                            .map(|id| export_layer(doc, id, &mut images))
+                            .map(|id| {
+                                export_layer_with_parent(
+                                    doc,
+                                    id,
+                                    Transform::default(),
+                                    &mut images,
+                                    true,
+                                )
+                            })
                             .collect::<Result<Vec<_>>>()?,
                     ),
                 );
@@ -5759,6 +5819,7 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                         &mut images,
                         [1., 1.],
                         true,
+                        Transform::default(),
                     )?;
                     let controls = shared.effects.iter().find(|e|e.kind=="color-controls").and_then(|e|e.color_controls.map(|c|
                         json!({"_class":"colorControls","isEnabled":e.visible,"brightness":c.brightness,

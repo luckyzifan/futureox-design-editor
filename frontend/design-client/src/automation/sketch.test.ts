@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
-import { blank, defaultTextStyle, node, validateDocument } from '../model'
+import { blank, defaultTextStyle, effect, node, validateDocument } from '../model'
 import { Editor } from '../engine'
 import { createEditorDesignAutomation } from './index'
 import { exportSketchDocument, importSketchDocument, SKETCH_LIMITS } from './sketch'
@@ -172,6 +172,45 @@ describe('real local Sketch binary automation', () => {
       rectangle.transform = transform as typeof rectangle.transform
       expect(() => exportSketchDocument(document)).toThrow('could not export')
     }
+  })
+
+  it('exports ordinary shadows in mirrored parent local space and preserves native offsets (#3728)', () => {
+    const document = blank('Mirror'), board = node('frame', 0, 0, 240, 180), rect = node('rectangle', 0, 0, 100, 70)
+    board.name = 'Board'; board.transform = [-1, 0, 0, 1, 240, 0]; board.clip = true
+    rect.name = 'ShadowedRect'; rect.transform = [1, 0, 0, 1, 40, 30]
+    rect.effects = [{ ...effect('shadow'), radius: 5, x: 4, y: 3, spread: 0, color: '#000000', opacity: 0.6 }]
+    board.children = [rect.id]
+    document.nodes[board.id] = board; document.nodes[rect.id] = rect; document.pages[0].children.push(board.id)
+    const shadow = () => {
+      const files = unzipSync(bytes(exportSketchDocument(document).base64))
+      const pageKey = Object.keys(files).find(name => name.startsWith('pages/') && name.endsWith('.json'))!
+      const page = JSON.parse(strFromU8(files[pageKey]))
+      return page.layers[0].layers[0].style.shadows[0]
+    }
+    expect(shadow()).toMatchObject({ offsetX: -4, offsetY: 3 })
+    rect.effects = [{ ...effect('shadow'), radius: 5, x: 4, y: 3, spread: 0, color: '#000000', opacity: 0.6, sketchShadowOffset: true }]
+    expect(shadow()).toMatchObject({ offsetX: 4, offsetY: 3 })
+    rect.effects = [{ ...effect('shadow'), radius: 5, x: 4, y: 3, spread: 0, color: '#000000', opacity: 0.6 }]
+    board.transform = [1, 0, 0, 1, 0, 0]
+    expect(shadow()).toMatchObject({ offsetX: 4, offsetY: 3 })
+    const reopened = JSON.parse(import_sketch_json(bytes(exportSketchDocument(document).base64))).document
+    expect(reopened.nodes[rect.id].effects[0]).toMatchObject({ x: 4, y: 3, sketchShadowOffset: true })
+  })
+
+  it('preserves exact Sketch corner smoothing without a false quantization warning (#3712)', () => {
+    const document = blank('Smoothing'), rect = node('rectangle', 0, 0, 81, 63)
+    rect.name = 'Rounded'; rect.radii = [12, 12, 12, 12]; rect.smoothing = 0.2
+    document.nodes[rect.id] = rect; document.pages[0].children.push(rect.id)
+    const exported = exportSketchDocument(document)
+    expect(exported.warnings.some(warning => warning.message.includes('corner-smoothing-quantized-to-sketch-smooth'))).toBe(false)
+    const files = unzipSync(bytes(exported.base64))
+    const pageKey = Object.keys(files).find(name => name.startsWith('pages/') && name.endsWith('.json'))!
+    const layer = JSON.parse(strFromU8(files[pageKey])).layers[0]
+    expect(layer.style.corners).toMatchObject({ style: 1, smoothing: 0.2 })
+    expect(layer.userInfo?.['com.futureox.design-kernel']?.lossy ?? []).not.toContain('corner-smoothing-quantized-to-sketch-smooth')
+    const reopened = JSON.parse(import_sketch_json(bytes(exported.base64))).document
+    expect(reopened.nodes[rect.id].smoothing).toBe(0.2)
+    expect(reopened.nodes[rect.id].radii).toEqual([12, 12, 12, 12])
   })
 
   it('rejects fake formats, malformed base64 and corrupt or unsafe archives without changing the destination', () => {
