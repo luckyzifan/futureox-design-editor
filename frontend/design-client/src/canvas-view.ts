@@ -15,13 +15,47 @@ export function localBounds(n: DesignNode): Bounds {
  * children in the group's own axes instead of rotating a world AABB twice.
  * Boolean groups resolve their own `vectorGeometry`, not the unclipped operand union. */
 export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
-  const n=doc.nodes[id]
-  if(n.kind!=='group' || n.booleanOperation || hasSketchSmartLayout(doc, n))return localBounds(n)
-  const points=n.children.filter(id=>doc.nodes[id]?.visible).flatMap(id=>{
-    const child=doc.nodes[id]
-    return boxPoints(selectionLocalBounds(doc,id)).map(p=>apply(child.transform,p))
-  })
-  return points.length?bounds(points):localBounds(n)
+  const n = doc.nodes[id]
+  if (n.kind !== 'group' || n.booleanOperation || hasSketchSmartLayout(doc, n)) return localBounds(n)
+  return selectionGroupLocalBounds(doc, n)
+}
+/** Allocation-free scalar corner accumulation over visible descendants. Each
+ * child's local box is mapped through its transform in the exact corner and
+ * arithmetic order of boxPoints().map(apply) + bounds(), without allocating
+ * corner points or filter/flatMap arrays. */
+function selectionGroupLocalBounds(doc: DesignDocument, n: DesignNode): Bounds {
+  const children = n.children
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity
+  let hasVisibleChild = false
+  for (let i = 0; i < children.length; i++) {
+    const child = doc.nodes[children[i]]
+    if (!child?.visible) continue
+    let bx: number, by: number, bw: number, bh: number
+    if (child.kind === 'group' && !child.booleanOperation && !hasSketchSmartLayout(doc, child)) {
+      const b = selectionGroupLocalBounds(doc, child)
+      bx = b.x; by = b.y; bw = b.width; bh = b.height
+    } else {
+      const kernel = (child.network || child.vectorGeometry || child.textPath || child.pathOffset || child.dynamicStroke)
+        ? kernelBounds(child) : null
+      if (kernel) {
+        bx = kernel.x; by = kernel.y; bw = kernel.width; bh = kernel.height
+      } else {
+        bx = 0; by = 0; bw = child.width; bh = child.height
+      }
+    }
+    const m = child.transform
+    let px = m[0] * bx + m[2] * by + m[4], py = m[1] * bx + m[3] * by + m[5]
+    x = Math.min(x, px); y = Math.min(y, py); right = Math.max(right, px); bottom = Math.max(bottom, py)
+    const x1 = bx + bw, y1 = by + bh
+    px = m[0] * x1 + m[2] * by + m[4]; py = m[1] * x1 + m[3] * by + m[5]
+    x = Math.min(x, px); y = Math.min(y, py); right = Math.max(right, px); bottom = Math.max(bottom, py)
+    px = m[0] * x1 + m[2] * y1 + m[4]; py = m[1] * x1 + m[3] * y1 + m[5]
+    x = Math.min(x, px); y = Math.min(y, py); right = Math.max(right, px); bottom = Math.max(bottom, py)
+    px = m[0] * bx + m[2] * y1 + m[4]; py = m[1] * bx + m[3] * y1 + m[5]
+    x = Math.min(x, px); y = Math.min(y, py); right = Math.max(right, px); bottom = Math.max(bottom, py)
+    hasVisibleChild = true
+  }
+  return hasVisibleChild ? { x, y, width: right - x, height: bottom - y } : localBounds(n)
 }
 /** Selection chrome box (outline, transform handles, hit targets and size-chip
  * anchor). Text can paint outside its authored box when a substituted font lays
