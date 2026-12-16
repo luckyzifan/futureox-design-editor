@@ -14,7 +14,7 @@ export function previewImage(response, maxBytes = 256 * 1024) {
   const prefix = `data:${preview.mimeType};base64,`
   if (!preview.dataUrl.startsWith(prefix)) return
   const data = preview.dataUrl.slice(prefix.length)
-  if (!data || !validBase64(data)) return
+  if (!data || data.length > maxBytes || !validBase64(data)) return
   const image = { type: 'image', data, mimeType: preview.mimeType }
   if (jsonBytes(image) > maxBytes) return
   return image

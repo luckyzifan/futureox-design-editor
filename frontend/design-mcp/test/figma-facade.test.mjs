@@ -172,6 +172,29 @@ test('get_metadata returns the page list for an unknown Figma node id', async ()
   assert.equal(triple.unresolvedNodeId, 'T1:2;3:4;5:6')
 })
 
+test('get_metadata byte budget counts exact UTF-8 bytes for multibyte names', async () => {
+  const nodes = Array.from({ length: 900 }, (_, index) => ({
+    id: `1:${index + 1}`, name: `图层${'设计'.repeat(70)}-${index}`, kind: 'rectangle', parentId: 'page-1',
+  }))
+  const { api } = facade({ 'node.find': () => ({ nodes, total: nodes.length, nextCursor: null }) })
+  const result = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: '0:1' })).result
+  assert.equal(result.scope, 'page')
+  assert.equal(result.truncated, true)
+  assert.equal(result.nodesOmitted, true)
+  assert.ok(result.nodeCount > 1 && result.nodeCount < nodes.length + 1)
+  const { modelText, ...structured } = result
+  const text = Buffer.byteLength(modelText) <= 65536 ? modelText : JSON.stringify({
+    ok: true, method: 'get_metadata', documentId: 'doc-1', session: 3, revision: 4,
+    summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.',
+  })
+  const envelope = {
+    content: [{ type: 'text', text }],
+    structuredContent: { ok: true, method: 'get_metadata', documentId: 'doc-1', session: 3, revision: 4, result: structured },
+    isError: false,
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(envelope)) <= 248 * 1024)
+})
+
 test('get_metadata accepts connected instance and three-part T ids and speaks them unchanged', async () => {
   const connected = FIGMA_GUID_PATTERNS.map(pattern => new RegExp(pattern))
   const accepts = id => connected.some(pattern => pattern.test(id))
