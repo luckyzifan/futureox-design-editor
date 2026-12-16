@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { svgAbsoluteLength, svgNumber, svgNumberList } from './svg-values'
+import { svgAbsoluteLength, svgNumber, svgNumberList, svgStrokeDasharray } from './svg-values'
 import { svgTransform } from './import-svg'
 import { apply } from './geometry'
 
@@ -32,6 +32,21 @@ test('attribute transforms accept adjacent signed numbers and preserve order/rot
 
 test.each(['translate()', 'translate(1 2 3)', 'scale()', 'scale(1,2,3)', 'rotate(45 10)', 'rotate(1 2 3 4)', 'skewX()', 'skewY(1 2)', 'matrix(1 2 3)', 'translate(0x10 0)', 'scale(1e309)', 'scale(1e308) scale(1e308)', 'translate(1,,2)', 'translate(1,)', ',scale(1)', 'scale(1),,scale(2)', 'scale(1),', 'scale(1) garbage', 'scaleX(1)', 'constructor(1)', 'toString(1)'])('invalid transform %s never emits an invalid matrix', source => {
   expect(() => svgTransform(source)).toThrow(/SVG/)
+})
+
+test('dasharray resolves percentage and mixed tokens against the normalized diagonal and stays fail-closed', () => {
+  expect(svgStrokeDasharray('10% 5%', 100)).toBe('10 5')
+  expect(svgStrokeDasharray('10 5%', 100)).toBe('10 5')
+  expect(svgStrokeDasharray('1.5pt, 2px 0.5pc', 100)).toBe('2 2 8')
+  expect(svgStrokeDasharray('none', undefined)).toBe('')
+  expect(svgStrokeDasharray('50% 0', 100)).toBe('50 0')
+  for (const source of ['10%', '10 5%', '-5% 2', '1e309%', '1px%', '1em', '1rem', '1 %', '100000001%'])
+    expect(() => svgStrokeDasharray(source, undefined)).toThrow(/stroke-dasharray/)
+  for (const base of [Number.NaN, Number.POSITIVE_INFINITY])
+    expect(() => svgStrokeDasharray('10%', base)).toThrow(/stroke-dasharray/)
+  expect(() => svgStrokeDasharray('-5%', 100)).toThrow(/stroke-dasharray/)
+  expect(() => svgStrokeDasharray('1e-9%', 100)).toThrow(/stroke-dasharray/)
+  expect(() => svgStrokeDasharray('100000001%', 100)).toThrow(/stroke-dasharray/)
 })
 
 test('transform count and function argument budget reject bounded adversarial inputs', () => {

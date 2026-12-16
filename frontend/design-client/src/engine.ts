@@ -159,6 +159,7 @@ import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { documentForSchema, hasAutoCorners, pageEditScope, singlePageScope } from './page-edit-scope'
 import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
@@ -1215,7 +1216,7 @@ export class Editor {
    * here instead of letting the next React render throw from picking. */
   private admitSpatial(document: DesignDocument) {
     if (document.schemaVersion < 24) return
-    if (!Object.values(document.nodes).some(node => node.spatial !== undefined)) return
+    if (!documentHasSpatial(document)) return
     kernelSpatialDocument(document)
   }
 
@@ -1406,33 +1407,48 @@ export class Editor {
         // ancestor group/frame moves or transforms without explicitly editing
         // `connector`, so `connectors::resolve` never snaps it back.
         const syncConnectorIds: string[] = []
-        for (const id in authored.nodes) {
+        for (const id of documentFreeConnectorIds(before.doc)) {
           const cur = authored.nodes[id]
           const prev = before.doc.nodes[id]
           if (
-            cur.connector &&
+            cur?.connector &&
             prev?.connector &&
             cur.connector === prev.connector &&
             (!cur.connector.from.nodeId || !cur.connector.to.nodeId)
           ) {
             syncConnectorIds.push(id)
           }
-          if (cur.board?.kind === 'code-block') {
-            let codeChanged = cur.width !== prev?.width
-            for (const cid of cur.children) {
-              const childCur = authored.nodes[cid]
-              const childPrev = before.doc.nodes[cid]
-              if (childCur?.kind === 'text' && childCur.text !== childPrev?.text) {
-                codeChanged = true
-                if (cur.board.language && draft.nodes[cid]?.textRuns?.length) {
-                  draft.nodes[cid].textRuns = []
-                }
+        }
+        const syncCodeBlock = (id: string) => {
+          const cur = authored.nodes[id]
+          const prev = before.doc.nodes[id]
+          const board = cur?.board
+          if (!cur || board?.kind !== 'code-block') return
+          let codeChanged = cur.width !== prev?.width
+          for (const cid of cur.children) {
+            const childCur = authored.nodes[cid]
+            const childPrev = before.doc.nodes[cid]
+            if (childCur?.kind === 'text' && childCur.text !== childPrev?.text) {
+              codeChanged = true
+              if (board.language && draft.nodes[cid]?.textRuns?.length) {
+                draft.nodes[cid].textRuns = []
               }
             }
-            if (codeChanged) {
-              syncCodeBlockHeight(draft as DesignDocument, id)
-            }
           }
+          if (codeChanged) {
+            syncCodeBlockHeight(draft as DesignDocument, id)
+          }
+        }
+        // Unchanged code blocks can still need a height sync when only their
+        // text child changed, so inspect cached code blocks plus the exact
+        // changed-node witness; an absent witness keeps the full scan.
+        const authoredChanged = documentTransitionNodeIds(before.doc, authored)
+        if (authoredChanged) {
+          const codeBlockCandidates = new Set(documentCodeBlockIds(before.doc))
+          for (const id of authoredChanged) codeBlockCandidates.add(id)
+          for (const id of codeBlockCandidates) syncCodeBlock(id)
+        } else {
+          for (const id in authored.nodes) syncCodeBlock(id)
         }
         if (syncConnectorIds.length) {
           const beforeParents = allParents(before.doc)

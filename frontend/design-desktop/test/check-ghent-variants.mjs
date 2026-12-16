@@ -184,7 +184,7 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(toggleFile)
   await expect(row(3)).toHaveAttribute('aria-label','Toggle')
   if(await notice.isVisible())await notice.click()
-  await page.locator('[data-locale-switch] select').selectOption('en')
+  await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator('.menu-select-menu [data-value="en"]').click()
   await row(3).click()
   await expect(row(3)).toHaveAttribute('aria-description','Variant Set')
   await manage.click()

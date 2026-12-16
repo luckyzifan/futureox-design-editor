@@ -296,11 +296,27 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
         return Some(1.);
     }
     let extent = extent?;
+    if extent.iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return None;
+    }
     let size = tile.resolve(extent);
     let x = size[0] / extent[0];
     let y = size[1] / extent[1];
-    (x.is_finite() && x > 0. && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON)
-        .then_some(x)
+    if x.is_finite() && x > 0. && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON {
+        return Some(x);
+    }
+    // Imported Sketch tiles store their native whole-pixel cell
+    // (`ceil(extent * scale)`), which is not a uniform ratio of the image
+    // extent. Recover a scale inside the ceil interval that re-imports to the
+    // same cell.
+    if size.iter().all(|v| *v >= 1. && v.fract() == 0.) {
+        let lo = ((size[0] - 1.) / extent[0]).max((size[1] - 1.) / extent[1]);
+        let hi = x.min(y);
+        if lo.is_finite() && hi.is_finite() && lo < hi {
+            return Some((lo + hi) * 0.5);
+        }
+    }
+    None
 }
 
 fn kind_for_class(class: &str) -> &'static str {
@@ -503,14 +519,15 @@ impl<'a> Importer<'a> {
             .get(reference)
             .or_else(|| self.source_bitmaps.get(&format!("images/{reference}")))
     }
-    fn pattern_size(&self, part: &Value) -> Option<[f64; 2]> {
+    fn pattern_tile_scale(&self, part: &Value) -> Option<f64> {
         let scale = part
             .get("patternTileScale")
             .and_then(Value::as_f64)
             .unwrap_or(1.);
-        if !scale.is_finite() || scale <= 0. {
-            return None;
-        }
+        (scale.is_finite() && scale > 0.).then_some(scale)
+    }
+    fn pattern_exact_size(&self, part: &Value) -> Option<[f64; 2]> {
+        let scale = self.pattern_tile_scale(part)?;
         if scale == 1. {
             return Some([0., 0.]);
         }
@@ -521,7 +538,14 @@ impl<'a> Importer<'a> {
             let (_, bytes) = lookup_archive_image(self.files, reference)?;
             bitmap_extent(bytes)?
         };
-        let size = extent.map(|value| value * scale);
+        Some(extent.map(|value| value * scale))
+    }
+    fn pattern_size(&self, part: &Value) -> Option<[f64; 2]> {
+        // Native Sketch rasterizes a tiled image into a whole-pixel pattern
+        // cell, so the cell extends to ceil(imageExtent * patternTileScale).
+        // Sampling the source at a fractional period drifts against native.
+        let exact = self.pattern_exact_size(part)?;
+        let size = exact.map(f64::ceil);
         size.iter()
             .all(|v| v.is_finite() && *v > 0. && *v <= 1e7)
             .then_some(size)
@@ -1671,13 +1695,25 @@ impl<'a> Importer<'a> {
                         );
                     }
                     if part.get("patternFillType").and_then(Value::as_i64) == Some(0)
-                        && self.pattern_size(part).is_none()
-                        && let Some(scale) = part
-                            .get("patternTileScale")
-                            .and_then(Value::as_f64)
-                            .filter(|s| *s != 1.)
+                        && let Some(scale) = self.pattern_tile_scale(part).filter(|s| *s != 1.)
                     {
-                        pattern_scale.insert(format!("{parts_key}-{admitted}"), json!(scale));
+                        match self.pattern_exact_size(part) {
+                            None => {
+                                pattern_scale
+                                    .insert(format!("{parts_key}-{admitted}"), json!(scale));
+                            }
+                            Some(exact) => {
+                                let cell = exact.map(f64::ceil);
+                                if cell != exact && self.pattern_size(part).is_some() {
+                                    // Whole-pixel cell is modeled; keep the authored
+                                    // scale for a byte-faithful unedited export.
+                                    pattern_scale.insert(
+                                        format!("{parts_key}-{admitted}"),
+                                        json!({"scale": scale, "size": cell}),
+                                    );
+                                }
+                            }
+                        }
                     }
                     admitted += 1;
                 }
@@ -1694,11 +1730,14 @@ impl<'a> Importer<'a> {
                 import_lossy.push("noise-fill-not-modeled;source-retained".into());
             }
             if !pattern_scale.is_empty() {
+                let unmodeled = pattern_scale.values().any(Value::is_number);
                 node.bindings.insert(
                     "sketchSourcePatternScale".into(),
                     json!(pattern_scale).to_string(),
                 );
-                import_lossy.push("pattern-tile-scale-not-modeled;source-retained".into());
+                if unmodeled {
+                    import_lossy.push("pattern-tile-scale-not-modeled;source-retained".into());
+                }
             }
             if let Some(controls) = layer
                 .pointer("/style/colorControls")

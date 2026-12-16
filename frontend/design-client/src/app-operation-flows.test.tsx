@@ -1934,12 +1934,19 @@ test('Sketch stack percentage modes persist, reflow with the parent and undo wit
   doc.nodes = Object.fromEntries([frame, fixed, child, fill].map(layer => [layer.id, layer]))
   doc.pages[0].children = [frame.id]
   const patch = () => editor!.authoredDocument.nodes[child.id]
-  const choose = (label: string, value: string) => act(async () => {
-    const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
-    expect(select.querySelector(`option[value="${value}"]`)).not.toBeNull()
-    select.value = value
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const choose = async (label: string, value: string) => {
+    await act(async () => {
+      const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
+      trigger.click()
+    })
+    await act(async () => {
+      const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
+      expect(option).not.toBeNull()
+      expect(option.disabled).toBe(false)
+      option.click()
+    })
+  }
   const enter = (label: string, value: string) => act(async () => {
     const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
     input.focus()
@@ -2078,11 +2085,25 @@ test.each([
     await act(async () => rootRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
   }
   const layerNames = () => Array.from(document.querySelectorAll('[role="treeitem"][aria-level="2"]'), row => row.getAttribute('aria-label'))
-  const order = (value: string) => act(async () => {
-    const select = document.querySelector<HTMLSelectElement>('select[aria-label="重叠顺序"]')!
-    select.value = value
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const order = async (value: string) => {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="重叠顺序"]')
+    if (trigger) {
+      await act(async () => { trigger.click() })
+      await act(async () => {
+        const option = document.querySelector<HTMLButtonElement>(
+          `[role="listbox"][aria-label="重叠顺序"] [role="option"][data-value="${value}"]`)!
+        expect(option).not.toBeNull()
+        option.click()
+      })
+      return
+    }
+    // Sketch stack controls keep their own native select.
+    await act(async () => {
+      const select = document.querySelector<HTMLSelectElement>('select[aria-label="重叠顺序"]')!
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  }
   const authored = () => editor!.authoredDocument
   const initial = authored()
   const revision = editor!.state.version

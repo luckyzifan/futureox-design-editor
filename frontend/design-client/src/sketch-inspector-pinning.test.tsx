@@ -140,12 +140,15 @@ test('Figma keeps its existing default and Shift transitions', async () => {
 
 test('Sketch fixed children can keep their width when switching to relative in a plain frame', async () => {
   const model = await mount()
-  const width = document.querySelector<HTMLSelectElement>('select[aria-label="宽度模式"]')!
-  expect(width.querySelector<HTMLOptionElement>('option[value="relative"]')?.disabled).toBe(false)
-  await act(async () => {
-    width.value = 'relative'
-    width.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="宽度模式"]')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
+  await click(trigger)
+  const relative = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="宽度模式"] [role="option"][data-value="relative"]')!
+  expect(relative).not.toBeNull()
+  expect(relative.disabled).toBe(false)
+  await click(relative)
+  expect(document.querySelector('[role="listbox"][aria-label="宽度模式"]')).toBeNull()
   const edited = model.editor.authoredDocument.nodes[model.childId]
   expect(edited.sizing).toMatchObject({ width: 'relative', widthRatio: 40 / 300 })
   expect(edited.width).toBe(40)
@@ -154,8 +157,15 @@ test('Sketch fixed children can keep their width when switching to relative in a
 
 test('Figma plain frames keep the existing ordinary sizing choices', async () => {
   await mount({ uiMode: 'figma' })
-  const width = document.querySelector<HTMLSelectElement>('select[aria-label="宽度模式"]')!
-  expect(width.querySelector('option[value="relative"]')).toBeNull()
+  expect(document.querySelector('select[aria-label="宽度模式"]')).toBeNull()
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="宽度模式"]')!
+  expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
+  await click(trigger)
+  const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="宽度模式"]')!
+  expect(menu).not.toBeNull()
+  expect(menu.querySelector('[data-value="relative"]')).toBeNull()
+  await act(async () => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('[role="listbox"][aria-label="宽度模式"]')).toBeNull()
 })
 
 test.each([

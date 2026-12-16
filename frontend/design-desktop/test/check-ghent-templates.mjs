@@ -88,9 +88,9 @@ try {
   await shortcut('Meta+Shift+z')
   await expect(page.getByTestId('layer-'+badge)).toBeVisible()
   await install(files.Updated,2)
-  await page.locator('[data-locale-switch] select').selectOption('en')
+  await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator('.menu-select-menu [data-value="en"]').click()
   const updated=await insert('f','Card',true)
-  await page.locator('[data-locale-switch] select').selectOption('zh-CN')
+  await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator('.menu-select-menu [data-value="zh-CN"]').click()
   const written=path.join(scratch.root,'Templates.sketch')
   await app.evaluate(({BrowserWindow},dest)=>{
     globalThis.ghentDownload=new Promise((resolve,reject)=>{

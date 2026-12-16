@@ -7,6 +7,7 @@ import type { Editor } from './engine'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
+import { MenuSelect } from './MenuSelect'
 import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyLayerStyle, resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { defaultSharedCorners } from './sketch-shared-corners'
@@ -113,9 +114,16 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     <label>
       {labelText}
       {isText ? <Type size={14} className="style-icon" aria-hidden /> : <Paintbrush size={14} className="style-icon" aria-hidden />}
-      <select aria-label={labelText} data-testid={isText ? 'sketch-text-style-select' : 'sketch-layer-style-select'} value={current?.[0] || ''} disabled={!canEdit()}
-        onChange={event => {
-          const id = event.target.value
+      <MenuSelect
+        label={labelText}
+        testId={isText ? 'sketch-text-style-select' : 'sketch-layer-style-select'}
+        value={current?.[0] || ''}
+        disabled={!canEdit()}
+        options={[
+          { value: '', label: emptyText },
+          ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+        ]}
+        onChange={id => {
           if (!id) { detach(); return }
           if (isText) {
             change('应用字符样式', (draft, selected) => {
@@ -131,10 +139,8 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
               applySketchLayerStyle(selected, id, style, draft)
             })
           }
-        }}>
-        <option value="">{emptyText}</option>
-        {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-      </select>
+        }}
+      />
     </label>
     <div className="sketch-layer-style-actions">
       <button type="button" aria-label={createLabel} title={createLabel} disabled={!canEdit()}
@@ -224,12 +230,20 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     </button>}
     {choosingUpdateTarget && <div className="sketch-layer-style-update">
       <label>{isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')}
-        <select aria-label={isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')} value="" disabled={!canEdit()}
-          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setChoosingUpdateTarget(false) } }}
-          onChange={event => { if (event.target.value) update(event.target.value) }}>
-          <option value="" disabled>{labelText}</option>
-          {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-        </select>
+        <MenuSelect
+          label={isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')}
+          value=""
+          disabled={!canEdit()}
+          options={[
+            {
+              value: '',
+              label: labelText,
+              disabled: true,
+            },
+            ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+          ]}
+          onChange={id => { if (id) update(id) }}
+        />
       </label>
       <button type="button" onClick={() => setChoosingUpdateTarget(false)}>{en ? 'Cancel' : '取消'}</button>
     </div>}

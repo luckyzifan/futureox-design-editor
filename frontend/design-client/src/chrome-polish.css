@@ -285,7 +285,7 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .editor-shell[data-ui-mode] .editor-header .header-right .save-status.error {
   color: #ffb6b8;
 }
-.editor-shell .editor-header .header-right :is(.locale-switch select, .local-window-control > button) {
+.editor-shell .editor-header .header-right :is(.locale-switch select, .locale-switch .menu-select-trigger, .local-window-control > button) {
   color: var(--chrome-text);
   background: var(--chrome-raised);
   border-color: var(--chrome-line);
@@ -502,7 +502,7 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .editor-shell[data-ui-mode="sketch"] .editor-header .header-right .save-status.error {
   color: #bf3d34;
 }
-.editor-shell[data-ui-mode="sketch"] .editor-header .header-right :is(.locale-switch select, .local-window-control > button) {
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right :is(.locale-switch select, .locale-switch .menu-select-trigger, .local-window-control > button) {
   color: var(--workspace-text);
   background: var(--workspace-panel);
   border-color: var(--workspace-border);

@@ -937,7 +937,7 @@ export class KernelClient {
         this.navigationJournal.record(8, { requestId: e.data.id, compileMs: e.data.tile?.compileMs ?? e.data.compileMs,
           graphMs: e.data.tile?.graphMs ?? e.data.graphMs, finishMs: e.data.tile?.finishMs ?? e.data.finishMs })
       if (e.data.tile) {
-        this.terminalDiagnostics.record('tile',{...sanitizeRecordFields(e.data.tile),requestId:e.data.id})
+        if (this.terminalDiagnostics.enabled) this.terminalDiagnostics.record('tile',{...sanitizeRecordFields(e.data.tile),requestId:e.data.id})
         recordRenderProfile(e.data.tile.prefetch ? '预取瓦片' : '可见瓦片', e.data.tile)
         p.gpuBuild=undefined
         this.renewPreviewWatchdogs()
@@ -960,7 +960,7 @@ export class KernelClient {
         }
         return
       }
-      this.terminalDiagnostics.record(e.data.error ? 'error' : 'result',{...sanitizeRecordFields(e.data),requestId:e.data.id,reasonCode:renderResultReason(e.data.error),milliseconds:performance.now()-p.started})
+      if (this.terminalDiagnostics.enabled) this.terminalDiagnostics.record(e.data.error ? 'error' : 'result',{...sanitizeRecordFields(e.data),requestId:e.data.id,reasonCode:renderResultReason(e.data.error),milliseconds:performance.now()-p.started})
       clearTimeout(p.timer)
       this.pending.delete(e.data.id)
       if (e.data.error) {

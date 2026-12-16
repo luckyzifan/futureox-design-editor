@@ -45,7 +45,7 @@ function probeHtml() {
         <div class="section-title" id="title-row">
           <h3 id="heading">导出</h3>
           <span class="node-export-title-actions" id="actions">
-            <select id="preset" aria-label="导出预设"><option value="">预设…</option><option>iOS</option></select>
+            <button type="button" class="menu-select-trigger" id="preset" aria-label="导出预设" aria-haspopup="listbox" aria-expanded="false"><span class="menu-select-value">预设…</span><svg class="menu-select-chevron" width="12" height="12" aria-hidden="true"></svg></button>
             <button type="button" class="text-button create-slice-button" id="slice">创建切片</button>
             <button type="button" id="plus" aria-label="添加图层导出设置">＋</button>
           </span>
@@ -56,7 +56,7 @@ function probeHtml() {
             <div class="number-field" id="scale"><input aria-label="导出倍率 1" value="1"><span>×</span></div>
             <select id="affix" aria-label="前后缀模式 1"><option>后缀</option></select>
             <input id="suffix" aria-label="导出后缀 1" value="@2x">
-            <select id="format" aria-label="导出格式 1"><option>PNG</option></select>
+            <button type="button" class="menu-select-trigger" id="format" aria-label="导出格式 1" aria-haspopup="listbox" aria-expanded="false"><span class="menu-select-value">PNG</span><svg class="menu-select-chevron" width="12" height="12" aria-hidden="true"></svg></button>
             <button type="button" id="remove" aria-label="删除导出设置 1">−</button>
           </div>
         </div>

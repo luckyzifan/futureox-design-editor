@@ -80,9 +80,11 @@ function declarations(sheetRoot: postcss.Root, selector: string) {
     .map(item => [item.prop, item.value]))
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
-  select.dispatchEvent(new window.Event('change', { bubbles: true }))
+async function chooseMenuValue(trigger: HTMLButtonElement, value: string) {
+  await act(async () => { trigger.click() })
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!
+  expect(option, value).not.toBeNull()
+  await act(async () => { option.click() })
 }
 
 test('#3220/#3240 line height and letter spacing own a single visible unit in both layouts', async () => {
@@ -95,29 +97,29 @@ test('#3220/#3240 line height and letter spacing own a single visible unit in bo
     const lineHeight = inspector.querySelector<HTMLElement>('.figma-line-height-cell')!
     const letterSpacing = inspector.querySelector<HTMLElement>('.letter-spacing-field-group')!
     expect(lineHeight.querySelector<HTMLInputElement>('input[aria-label="行高（%）"]')!.value).toBe('135')
-    expect(lineHeight.querySelector<HTMLSelectElement>('select[aria-label="行高模式"]')!.value).toBe('percent')
+    expect(lineHeight.querySelector<HTMLButtonElement>('button[aria-label="行高模式"]')!.dataset.value).toBe('percent')
     // The %/px unit select is the single visible unit; the value field keeps
     // its unit semantics and aria-description but does not paint another suffix.
     expect(lineHeight.querySelector('.number-unit')).toBeNull()
     expect(letterSpacing.querySelector('.number-unit')).toBeNull()
-    expect(letterSpacing.querySelector<HTMLSelectElement>('select[data-testid="letter-spacing-unit"]')!.value).toBe('px')
+    expect(letterSpacing.querySelector<HTMLButtonElement>('button[data-testid="letter-spacing-unit"]')!.dataset.value).toBe('px')
     expect(letterSpacing.querySelector<HTMLInputElement>('input[aria-label="字间距"]')!.value).toBe('0')
 
     // Switching the owning selects must still switch the field semantics and
     // keep the duplicate suffix gone for pixels, px and %.
-    const lineMode = lineHeight.querySelector<HTMLSelectElement>('select[aria-label="行高模式"]')!
-    await act(async () => { setSelectValue(lineMode, 'pixels') })
+    const lineMode = lineHeight.querySelector<HTMLButtonElement>('button[aria-label="行高模式"]')!
+    await chooseMenuValue(lineMode, 'pixels')
     const pixelLineHeight = inspector.querySelector<HTMLElement>('.figma-line-height-cell')!
     expect(pixelLineHeight.querySelector<HTMLInputElement>('input[aria-label="行高（px）"]')).not.toBeNull()
     expect(pixelLineHeight.querySelector('.number-unit')).toBeNull()
-    expect(pixelLineHeight.querySelector<HTMLSelectElement>('select[aria-label="行高模式"]')!.value).toBe('pixels')
+    expect(pixelLineHeight.querySelector<HTMLButtonElement>('button[aria-label="行高模式"]')!.dataset.value).toBe('pixels')
 
-    const spacingUnit = letterSpacing.querySelector<HTMLSelectElement>('select[data-testid="letter-spacing-unit"]')!
-    await act(async () => { setSelectValue(spacingUnit, 'percent') })
+    const spacingUnit = letterSpacing.querySelector<HTMLButtonElement>('button[data-testid="letter-spacing-unit"]')!
+    await chooseMenuValue(spacingUnit, 'percent')
     const percentSpacing = inspector.querySelector<HTMLElement>('.letter-spacing-field-group')!
     expect(percentSpacing.querySelector<HTMLInputElement>('input[aria-label="字间距（%）"]')).not.toBeNull()
     expect(percentSpacing.querySelector('.number-unit')).toBeNull()
-    expect(percentSpacing.querySelector<HTMLSelectElement>('select[data-testid="letter-spacing-unit"]')!.value).toBe('percent')
+    expect(percentSpacing.querySelector<HTMLButtonElement>('button[data-testid="letter-spacing-unit"]')!.dataset.value).toBe('percent')
 
     act(() => root?.unmount())
     root = undefined

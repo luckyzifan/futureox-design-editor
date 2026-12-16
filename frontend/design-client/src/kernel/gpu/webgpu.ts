@@ -4668,6 +4668,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       throw error
     }
   }
+  /** Pass timings alone, without walking every live texture. */
+  profilePassTimings() { return this.passTimings }
   /** Byte-level GPU memory accounting. Frame fields refer to the most recent
    * begin/finish cycle; capacity fields are current high-water allocations. */
   stats() {

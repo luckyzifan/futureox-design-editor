@@ -63,7 +63,7 @@ describe('Batch 4 UI, CSS, dialog, keyboard & shortcut regressions (#3174–#319
     const figmaCss = readCss('figma-editor-workspace.css')
     expect(styles).toMatch(/\.layout-flow\s*\{[^}]*flex-wrap:\s*wrap/)
     expect(figmaCss).toMatch(/\.figma-type-align-row\s*\{[^}]*flex-wrap:\s*wrap/)
-    expect(figmaCss).toContain('.figma-type-align-row:has(.property-control-caption) > select')
+    expect(figmaCss).toMatch(/\.figma-type-align-row:has\(\.property-control-caption\) > \.menu-select-trigger\s*\{[^}]*flex:\s*1 1 100%/)
   })
 
   test('#3189 sketch-dialog-actions wraps buttons cleanly on narrow English dialogs', () => {

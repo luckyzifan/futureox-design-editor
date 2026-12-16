@@ -479,3 +479,82 @@ fn sketch_glass_frost_uses_the_lens_aperture_at_one_and_two_x() {
         }
     }
 }
+
+#[test]
+fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
+    // #2676: the same 200x140 board rendered by sketchtool 2026.4.1 (238420)
+    // 1x (the 2026.4.2 reference reported the identical 5,004 differing
+    // pixels before the native refraction and rim-highlight profile).
+    let mut doc = glass_2676_document();
+    doc["schemaVersion"] = json!(25);
+    let glass = &mut doc["nodes"]["glass"]["effects"][0];
+    glass["sketchBackdrop"] = json!(true);
+    glass["colorControls"] = json!({
+        "space": "srgb", "brightness": 0.18, "contrast": 1., "saturation": 1.22, "hue": 0.,
+    });
+    glass["glass"]["material"] = json!("custom");
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let rgba = engine.render(&opts).unwrap();
+    let mut max = 0i32;
+    let mut worst = None;
+    for (x, y, expected) in [
+        (100, 39, [222, 99, 127, 255]),
+        (100, 40, [243, 81, 92, 255]),
+        (100, 45, [119, 86, 168, 255]),
+        (100, 48, [117, 86, 168, 255]),
+        (100, 52, [155, 85, 146, 255]),
+        (100, 60, [236, 82, 99, 255]),
+        (100, 70, [220, 83, 108, 255]),
+        (48, 70, [236, 96, 125, 255]),
+        (49, 70, [218, 79, 108, 255]),
+        (50, 70, [218, 80, 110, 255]),
+        (52, 70, [217, 80, 111, 255]),
+        (54, 70, [216, 80, 111, 255]),
+        (58, 70, [215, 80, 112, 255]),
+        (62, 70, [215, 80, 112, 255]),
+        (151, 70, [255, 127, 87, 255]),
+        (150, 70, [255, 114, 65, 255]),
+        (148, 70, [255, 118, 64, 255]),
+        (146, 70, [255, 119, 64, 255]),
+        (142, 70, [255, 120, 64, 255]),
+        (100, 100, [253, 98, 118, 255]),
+        (100, 99, [192, 82, 128, 255]),
+        (100, 94, [57, 88, 203, 255]),
+        (100, 90, [58, 88, 203, 255]),
+        (52, 42, [223, 95, 126, 255]),
+        (148, 42, [239, 164, 79, 255]),
+        (148, 97, [239, 171, 90, 255]),
+        (70, 60, [232, 80, 102, 255]),
+        (70, 85, [59, 79, 204, 255]),
+        (110, 50, [185, 115, 122, 255]),
+        (130, 70, [255, 119, 64, 255]),
+        (135, 90, [255, 203, 61, 255]),
+        (120, 80, [244, 162, 79, 255]),
+    ] {
+        let index = (y * 200 + x) * 4;
+        let delta = (0..4)
+            .map(|c| (i32::from(rgba[index + c]) - expected[c]).abs())
+            .max()
+            .unwrap();
+        if delta > max {
+            max = delta;
+            worst = Some((x, y, expected, [rgba[index], rgba[index + 1], rgba[index + 2], rgba[index + 3]]));
+        }
+    }
+    assert!(max <= 24, "native Sketch glass sample differs by {max}: {worst:?}");
+    // Remaining #2676 gap: the rounded-corner arc still diverges from native
+    // Sketch's corner refraction direction (5,004 -> 4,940 differing pixels
+    // overall; straight edges and interior are within 13 codes).
+    let index = (44 * 200 + 55) * 4;
+    let corner = (0..4)
+        .map(|c| (i32::from(rgba[index + c]) - [216, 78, 112, 255][c]).abs())
+        .max()
+        .unwrap();
+    assert!(corner <= 96, "corner arc residual grew to {corner}");
+}

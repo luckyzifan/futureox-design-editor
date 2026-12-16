@@ -2048,6 +2048,7 @@ export class DesktopSession {
         handle: this.handle,
         documentDeflate,
         saveAs,
+        documentName: document.name,
       })
     } else {
       const snapshot = await materializeDocumentJson(encoding)
@@ -2056,6 +2057,7 @@ export class DesktopSession {
         handle: this.handle,
         documentJson: snapshot,
         saveAs,
+        documentName: document.name,
       })
     }
     if (result.status === 'cancelled') return false

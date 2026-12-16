@@ -84,6 +84,12 @@
   border-color: var(--workspace-border);
   color: var(--workspace-text);
 }
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .locale-switch .menu-select-trigger {
+  padding-inline: 7px 22px;
+  background-color: #ffffff;
+  border-color: var(--workspace-border);
+  color: var(--workspace-text);
+}
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }
@@ -863,8 +869,10 @@
   gap: 2px;
 }
 /* The wide-gamut sRGB badge and the eyedropper leave the readout less room
-   than the 82px minimum. Compact the fixed controls without shrinking the
-   swatch or the readout, so 1 0.541 0.282 stays complete (#3287). */
+   than its minimum. Compact the fixed controls without shrinking the swatch or
+   the readout, match Sketch's 11px tabular readout, and reserve 96px so
+   1 0.541 0.282 stays complete instead of clipping its last digit into the
+   eyedropper (#3287, #3472). */
 .editor-shell[data-ui-mode="figma"] .selection-color-row .color-input > button {
   flex: none;
   width: 21px;
@@ -881,10 +889,12 @@
   flex-shrink: 0;
 }
 .editor-shell[data-ui-mode="figma"] .selection-color-row input.color-readout {
-  flex: 1 1 82px;
+  flex: 1 1 96px;
   width: auto;
-  min-width: 82px;
+  min-width: 96px;
   padding-inline: 4px;
+  font-size: 11px;
+  letter-spacing: normal;
   font-variant-numeric: tabular-nums;
 }
 .property-color-blend {
@@ -1484,7 +1494,7 @@
   gap: 5px;
   min-width: 0;
 }
-.figma-constraints-selects select {
+.figma-constraints-selects .menu-select-trigger {
   width: 100%;
   min-width: 0;
 }
@@ -1518,6 +1528,11 @@
   min-width: 0;
 }
 .editor-shell[data-ui-mode="figma"] .inspector .labeled-select select {
+  min-width: 0;
+  flex: 1 1 72px;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .labeled-select .menu-select-trigger {
   min-width: 0;
   flex: 1 1 72px;
   max-width: 100%;
@@ -1800,13 +1815,16 @@
   color: var(--workspace-muted);
   font-size: 11px;
 }
-.figma-sizing-mode-field > select {
+.figma-sizing-mode-field > .menu-select-trigger {
   width: 100%;
   min-width: 0;
-  border: 0 !important;
-  background: transparent !important;
-  padding-inline: 2px !important;
   height: 26px;
+  padding-inline: 2px;
+  gap: 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
 }
 .figma-autolayout-align-gap {
   display: grid;
@@ -1888,7 +1906,7 @@
   gap: 4px;
   min-width: 0;
 }
-.figma-line-height-cell > select {
+.figma-line-height-cell > .menu-select-trigger {
   flex: 0 1 52px;
   min-width: 0;
   height: 28px;
@@ -1910,7 +1928,7 @@
   flex: 1 1 auto;
   min-width: 0;
 }
-.letter-spacing-field-group > select {
+.letter-spacing-field-group > .menu-select-trigger {
   flex: 0 1 52px;
   min-width: 0;
   height: 28px;
@@ -1929,7 +1947,7 @@
   flex-wrap: wrap;
   min-width: 0;
 }
-.figma-type-align-row > select {
+.figma-type-align-row > .menu-select-trigger {
   flex: 1 1 88px;
   min-width: 72px;
   height: 28px;
@@ -1937,7 +1955,7 @@
   line-height: 26px;
   box-sizing: border-box;
 }
-.figma-type-align-row:has(.property-control-caption) > select {
+.figma-type-align-row:has(.property-control-caption) > .menu-select-trigger {
   flex: 1 1 100%;
 }
 .editor-shell[data-ui-mode="figma"] .inspector .text-style-panel .number-field > span {

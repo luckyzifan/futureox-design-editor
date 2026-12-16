@@ -2,6 +2,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
+import { base64ToBytes } from './png-rgba'
 import type { DesignDocument } from './model'
 
 export type DesignCodeResult = ReturnType<typeof exportDesignCode>
@@ -58,7 +59,7 @@ export function codeExportZip(result: DesignCodeResult): Uint8Array {
     if (!/^assets\/[a-zA-Z0-9._-]+$/.test(asset.path)) throw new Error('Invalid asset output path')
     const base64 = asset.dataUrl.split(',')[1]
     if (!base64) throw new Error('Invalid embedded asset')
-    files[asset.path] = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+    files[asset.path] = base64ToBytes(base64)
   }
   return zipSync(files)
 }

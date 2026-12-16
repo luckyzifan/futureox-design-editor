@@ -82,7 +82,7 @@ try {
   if(await notice.isVisible())await notice.click()
   const label=()=>app.evaluate(({Menu})=>Menu.getApplicationMenu().getMenuItemById('sketch-copy-css')?.label)
   for (const [i,locale] of ['zh-CN','en'].entries()) {
-    await page.locator('[data-locale-switch] select').selectOption(locale)
+    await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator(`.menu-select-menu [data-value="${locale}"]`).click()
     await row.click()
     await page.getByTestId('canvas').focus()
     await expect.poll(label).toMatch(i===0?/拷贝.*CSS/:/Copy.*CSS/)

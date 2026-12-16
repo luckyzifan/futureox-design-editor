@@ -23,11 +23,14 @@ import { splitFamilyAndStyle } from './font-family-groups'
 import { FigmaFontPicker, FigmaFontStyleSelect, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { resolveListedFace } from './font-catalog'
 import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
+import { pickedFilesToFiles } from './host-picked-files'
+import { desktopBridge } from './desktop'
 import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
+import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
@@ -175,8 +178,9 @@ export function TextStylePanel({
   const [detachFontStyle, setDetachFontStyle] = useState(false)
   const fontTargetsKey = ids.join('\0')
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
-  const file = useRef<HTMLInputElement>(null),
-    style = { ...defaultTextStyle(), ...node.textStyle }
+  const file = useRef<HTMLInputElement>(null)
+  const pickingFonts = useRef(false)
+  const style = { ...defaultTextStyle(), ...node.textStyle }
   const textCase = wholeTextCase(node)
   const lineHeightMode: LineHeightMode = style.lineHeightAuto ? 'auto' : style.lineHeightPixels !== undefined ? 'pixels' : 'percent'
   // Drafts for the comma-list fields stay local until blur; the effect
@@ -373,12 +377,32 @@ export function TextStylePanel({
       request.finish()
     }
   }
+  // Import TTF / OTF (#3430): desktop routes through the host's localized
+  // picker; the hidden input stays for the browser and test fallback.
+  const pickFontFiles = async () => {
+    const pick = desktopBridge()?.pickFontFiles
+    if (!pick) { file.current?.click(); return }
+    if (pickingFonts.current) return
+    pickingFonts.current = true
+    const pickSession = editor.sessionGeneration
+    const pickPage = editor.state.page
+    try {
+      const picked = await pick()
+      if (editor.sessionGeneration !== pickSession || editor.state.page !== pickPage) return
+      if (picked.status === 'cancelled') return
+      if (picked.status !== 'ok') { editor.notify(picked.message); return }
+      if (!picked.files.length) return
+      await importFontFiles(pickedFilesToFiles(picked.files))
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error))
+    } finally { pickingFonts.current = false }
+  }
   const hint = (text: string) =>
     text ? <p role="alert" style={{ color: '#bf3d34', margin: 0 }}>{text}</p> : null
   const fontToolsControls = <>
       <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={detachFontStyle} />
       <details><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
-      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); file.current?.click() } }}>{tr("导入 TTF / OTF 字体")}</button>
+      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
       <input
         ref={file}
         type="file"
@@ -440,15 +464,16 @@ export function TextStylePanel({
           onChange={(letterSpacing) => update({ letterSpacing })}
         />
       )}
-      <select
-        data-testid="letter-spacing-unit"
-        aria-label={locale === 'en' ? 'Letter spacing unit' : '字间距单位'}
+      <MenuSelect<'px' | 'percent'>
+        testId="letter-spacing-unit"
+        label={locale === 'en' ? 'Letter spacing unit' : '字间距单位'}
         value={letterSpacingUnit}
-        onChange={(e) => setLetterSpacingUnit(e.currentTarget.value as 'px' | 'percent')}
-      >
-        <option value="px">px</option>
-        <option value="percent">%</option>
-      </select>
+        options={[
+          { value: 'px', label: 'px' },
+          { value: 'percent', label: '%' },
+        ]}
+        onChange={setLetterSpacingUnit}
+      />
     </div>
   )
   const letterSpacingField = uiMode === 'figma' ? (
@@ -547,15 +572,15 @@ export function TextStylePanel({
         {(() => {
           const lineHeightCell = (
             <div className="figma-line-height-cell">
-              <select aria-label={tr('行高模式')} value={lineHeightMode}
-                onChange={event => {
-                  const mode = event.currentTarget.value as LineHeightMode
+              <MenuSelect<LineHeightMode> label={tr('行高模式')} value={lineHeightMode}
+                options={[
+                  { value: 'auto', label: tr('自动') },
+                  { value: 'percent', label: '%' },
+                  { value: 'pixels', label: 'px' },
+                ]}
+                onChange={mode => {
                   if (commitPendingEdits(editor)) updateLineHeight(mode)
-                }}>
-                <option value="auto">{tr('自动')}</option>
-                <option value="percent">%</option>
-                <option value="pixels">px</option>
-              </select>
+                }} />
               {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
                 unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
                 hideUnitSuffix
@@ -587,13 +612,13 @@ export function TextStylePanel({
             {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
           </button>)}
         </div>
-        <select
-          aria-label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
-          onChange={e=>update({verticalAlign:e.target.value as TextStyle['verticalAlign']})}>
-          <option value="top">{locale === 'en' ? 'Top' : '顶部'}</option>
-          <option value="center">{locale === 'en' ? 'Center' : '居中'}</option>
-          <option value="bottom">{locale === 'en' ? 'Bottom' : '底部'}</option>
-        </select>
+        <MenuSelect label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
+          options={[
+            { value: 'top', label: locale === 'en' ? 'Top' : '顶部' },
+            { value: 'center', label: locale === 'en' ? 'Center' : '居中' },
+            { value: 'bottom', label: locale === 'en' ? 'Bottom' : '底部' },
+          ]}
+          onChange={verticalAlign => update({ verticalAlign: verticalAlign as TextStyle['verticalAlign'] })} />
       </div>
       {(() => {
         const secondaryTypeControls = <>
@@ -605,18 +630,16 @@ export function TextStylePanel({
               checked={style.wrap}
               onChange={(e) => update({ wrap: e.target.checked })}
             />{tr("按文本框宽度换行")}</label>
-          {(uiMode === 'figma' || style.wrapStyle === 'balance' || style.wrapStyle === 'pretty') && style.wrap && <label className="labeled-select">{tr('换行方式')}<select
-            aria-label={tr('换行方式')}
+          {(uiMode === 'figma' || style.wrapStyle === 'balance' || style.wrapStyle === 'pretty') && style.wrap && <label className="labeled-select">{tr('换行方式')}<MenuSelect
+            label={tr('换行方式')}
             value={style.wrapStyle ?? 'auto'}
-            onChange={(event) => {
-              const value = event.currentTarget.value
-              update({ wrapStyle: value === 'balance' || value === 'pretty' ? value : undefined })
-            }}
-          >
-            <option value="auto">{tr('自动')}</option>
-            <option value="balance">{tr('平衡')}</option>
-            <option value="pretty">{tr('避免末行孤词')}</option>
-          </select></label>}
+            options={[
+              { value: 'auto', label: tr('自动') },
+              { value: 'balance', label: tr('平衡') },
+              { value: 'pretty', label: tr('避免末行孤词') },
+            ]}
+            onChange={value => update({ wrapStyle: value === 'balance' || value === 'pretty' ? value : undefined })}
+          /></label>}
           {(uiMode === 'figma' || style.truncation === 'ending') && <label className="check-row">
             <input
               type="checkbox"
@@ -655,19 +678,20 @@ export function TextStylePanel({
           </>}
           <label className="labeled-select">
             {locale === 'en' ? 'Vertical trim' : '垂直裁切'}
-            <select
-              data-testid="text-leading-trim"
-              aria-label={locale === 'en' ? 'Vertical trim' : '垂直裁切'}
+            <MenuSelect
+              testId="text-leading-trim"
+              label={locale === 'en' ? 'Vertical trim' : '垂直裁切'}
               value={style.leadingTrim ?? 'standard'}
-              onChange={(event) =>
+              options={[
+                { value: 'standard', label: locale === 'en' ? 'Standard' : '标准行框' },
+                { value: 'cap-height', label: locale === 'en' ? 'Cap height to baseline' : '大写高度至基线' },
+              ]}
+              onChange={value =>
                 update({
-                  leadingTrim: event.currentTarget.value === 'cap-height' ? 'cap-height' : undefined,
+                  leadingTrim: value === 'cap-height' ? 'cap-height' : undefined,
                 })
               }
-            >
-              <option value="standard">{locale === 'en' ? 'Standard' : '标准行框'}</option>
-              <option value="cap-height">{locale === 'en' ? 'Cap height to baseline' : '大写高度至基线'}</option>
-            </select>
+            />
           </label>
           <label className="check-row">
             <input
@@ -692,13 +716,18 @@ export function TextStylePanel({
             <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
           <>
-            <label className="labeled-select">{tr('列表样式')}<select data-layer-list-type aria-label={tr('列表样式')} value={style.list ?? ''}
-              onChange={event => update({ list: (event.target.value || undefined) as TextStyle['list'],
-                listLevel: event.target.value ? style.listLevel : undefined })}>
-              <option value="">{tr('无')}</option>
-              <option value="bullet">{tr('项目符号列表')}</option>
-              <option value="ordered">{tr('编号列表')}</option>
-            </select></label>
+            <label className="labeled-select">{tr('列表样式')}<MenuSelect
+              testId="data-layer-list-type"
+              label={tr('列表样式')}
+              value={style.list ?? ''}
+              options={[
+                { value: '', label: tr('无') },
+                { value: 'bullet', label: tr('项目符号列表') },
+                { value: 'ordered', label: tr('编号列表') },
+              ]}
+              onChange={value => update({ list: (value || undefined) as TextStyle['list'],
+                listLevel: value ? style.listLevel : undefined })}
+            /></label>
             {style.list && (() => {
               const level = clampListLevel(style.listLevel ?? 0)
               return (
@@ -744,27 +773,41 @@ export function TextStylePanel({
             )}
           </>
           {paragraphs.length > 0 && <details><summary>{tr('分段样式')}</summary>
-            <label>{tr('段落')}<select aria-label={tr('选择段落')} value={Math.min(paragraphIndex,paragraphs.length-1)} onChange={e=>setParagraphIndex(Number(e.target.value))}>
-              {paragraphs.map((p,i)=><option key={p.start} value={i}>{i+1} · {p.text.trim().slice(0,24) || tr('空段落')}</option>)}
-            </select></label>
-            <label>{tr('对齐')}<select aria-label={tr('段落对齐')} value={paragraph.align} onChange={e=>updateParagraph({align:e.target.value as TextParagraph['align']})}>
-              <option value="start">{tr('起始')}</option><option value="center">{tr('居中')}</option><option value="end">{tr('末尾')}</option><option value="justify">{tr('两端对齐')}</option>
-            </select></label>
-            <label>{locale === 'en' ? 'Paragraph list' : '本段列表'}<select
-              aria-label={locale === 'en' ? 'Paragraph list style' : '本段列表样式'}
+            <label>{tr('段落')}<MenuSelect
+              label={tr('选择段落')}
+              value={String(Math.min(paragraphIndex, paragraphs.length - 1))}
+              options={paragraphs.map((p, i) => ({
+                value: String(i),
+                label: `${i + 1} · ${p.text.trim().slice(0, 24) || tr('空段落')}`,
+              }))}
+              onChange={value => setParagraphIndex(Number(value))}
+            /></label>
+            <label>{tr('对齐')}<MenuSelect
+              label={tr('段落对齐')}
+              value={paragraph.align}
+              options={[
+                { value: 'start', label: tr('起始') },
+                { value: 'center', label: tr('居中') },
+                { value: 'end', label: tr('末尾') },
+                { value: 'justify', label: tr('两端对齐') },
+              ]}
+              onChange={align => updateParagraph({ align: align as TextParagraph['align'] })}
+            /></label>
+            <label>{locale === 'en' ? 'Paragraph list' : '本段列表'}<MenuSelect
+              label={locale === 'en' ? 'Paragraph list style' : '本段列表样式'}
               value={paragraph.list ?? ''}
-              onChange={e => {
-                const raw = e.currentTarget.value
-                if (!raw) updateParagraph({ list: undefined, listLevel: undefined })
-                else if (raw === 'none') updateParagraph({ list: 'none', listLevel: undefined })
-                else updateParagraph({ list: raw as 'bullet' | 'ordered', listLevel: paragraph.listLevel })
+              options={[
+                { value: '', label: locale === 'en' ? 'Inherit layer' : '继承图层' },
+                { value: 'none', label: tr('无') },
+                { value: 'bullet', label: tr('项目符号列表') },
+                { value: 'ordered', label: tr('编号列表') },
+              ]}
+              onChange={value => {
+                if (!value) updateParagraph({ list: undefined, listLevel: undefined })
+                else if (value === 'none') updateParagraph({ list: 'none', listLevel: undefined })
+                else updateParagraph({ list: value as 'bullet' | 'ordered', listLevel: paragraph.listLevel })
               }}
-            >
-              <option value="">{locale === 'en' ? 'Inherit layer' : '继承图层'}</option>
-              <option value="none">{tr('无')}</option>
-              <option value="bullet">{tr('项目符号列表')}</option>
-              <option value="ordered">{tr('编号列表')}</option>
-            </select></label>
+            /></label>
             {(() => {
               const effectiveList = paragraph.list === 'none' ? undefined : (paragraph.list ?? style.list)
               if (!effectiveList) return null
@@ -803,37 +846,41 @@ export function TextStylePanel({
             <NumberField label="本段段后间距" value={paragraph.spacing} min={0} max={10000} onChange={spacing=>updateParagraph({spacing})}/>
             <NumberField label="本段首行缩进" value={paragraph.indent} min={-10000} max={10000} onChange={indent=>updateParagraph({indent})}/>
           </details>}
-          <label className="labeled-select">{tr("方向")}<select
-              aria-label={tr("文字方向")}
+          <label className="labeled-select">{tr("方向")}<MenuSelect
+              label={tr("文字方向")}
               value={style.direction}
-              onChange={(e) => update({ direction: e.target.value as TextStyle['direction'] })}
-            >
-              <option value="auto">{tr("自动")}</option>
-              <option value="ltr">{tr("从左到右")}</option>
-              <option value="rtl">{tr("从右到左")}</option>
-            </select>
-          </label>
-          <label className="labeled-select">{tr('文字大小写')}<select aria-label={tr('文字大小写')} value={textCase}
-            onChange={event => update({ textCase: event.target.value as TextStyle['textCase'] })}>
-            {textCase === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
-            <option value="original">{tr('按原文')}</option>
-            <option value="upper">{tr('全部大写')}</option>
-            <option value="lower">{tr('全部小写')}</option>
-            <option value="title">{tr('词首大写')}</option>
-            {(uiMode === 'figma' || textCase === 'smallCaps' || textCase === 'smallCapsForced') && <>
-              <option value="smallCaps">{tr('小型大写')}</option>
-              <option value="smallCapsForced">{tr('强制小型大写')}</option>
-            </>}
-          </select></label>
-          <label className="labeled-select">{tr("排版走向")}<select
-              aria-label={tr("文字排版走向")}
+              options={[
+                { value: 'auto', label: tr("自动") },
+                { value: 'ltr', label: tr("从左到右") },
+                { value: 'rtl', label: tr("从右到左") },
+              ]}
+              onChange={direction => update({ direction: direction as TextStyle['direction'] })}
+            /></label>
+          <label className="labeled-select">{tr('文字大小写')}<MenuSelect
+            label={tr('文字大小写')}
+            value={textCase}
+            options={[
+              ...(textCase === 'mixed' ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+              { value: 'original', label: tr('按原文') },
+              { value: 'upper', label: tr('全部大写') },
+              { value: 'lower', label: tr('全部小写') },
+              { value: 'title', label: tr('词首大写') },
+              ...(uiMode === 'figma' || textCase === 'smallCaps' || textCase === 'smallCapsForced' ? [
+                { value: 'smallCaps', label: tr('小型大写') },
+                { value: 'smallCapsForced', label: tr('强制小型大写') },
+              ] : []),
+            ]}
+            onChange={value => update({ textCase: value as TextStyle['textCase'] })}
+          /></label>
+          <label className="labeled-select">{tr("排版走向")}<MenuSelect
+              label={tr("文字排版走向")}
               value={style.writingMode ?? 'horizontal'}
-              onChange={(e) => update({ writingMode: e.target.value === 'vertical' ? 'vertical' : undefined })}
-            >
-              <option value="horizontal">{tr("水平")}</option>
-              <option value="vertical">{tr("竖排")}</option>
-            </select>
-          </label>
+              options={[
+                { value: 'horizontal', label: tr("水平") },
+                { value: 'vertical', label: tr("竖排") },
+              ]}
+              onChange={writingMode => update({ writingMode: writingMode === 'vertical' ? 'vertical' : undefined })}
+            /></label>
           <div className="opentype-visual-panel" data-testid="opentype-visual-panel">
             <div className="opentype-visual-header">
               <span>{locale === 'en' ? 'OpenType features' : 'OpenType 特性面板'}</span>
@@ -896,12 +943,16 @@ export function TextStylePanel({
                 {fvarTable.instances.length > 0 && (
                   <label className="labeled-select">
                     <span>{locale === 'en' ? 'Named instance' : '命名实例'}</span>
-                    <select
-                      data-testid="fvar-instance-select"
-                      aria-label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
+                    <MenuSelect
+                      testId="fvar-instance-select"
+                      label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
                       value=""
-                      onChange={(e) => {
-                        const inst = fvarTable.instances[Number(e.currentTarget.value)]
+                      options={[
+                        { value: '', label: locale === 'en' ? 'Select instance…' : '选择命名实例…' },
+                        ...fvarTable.instances.map((inst, idx) => ({ value: String(idx), label: inst.name })),
+                      ]}
+                      onChange={value => {
+                        const inst = fvarTable.instances[Number(value)]
                         if (!inst) return
                         const patch: Partial<TextStyle> = {}
                         const nextVars: { tag: string; value: number }[] = []
@@ -912,12 +963,7 @@ export function TextStylePanel({
                         patch.variations = nextVars.length ? nextVars : undefined
                         update(patch)
                       }}
-                    >
-                      <option value="">{locale === 'en' ? 'Select instance…' : '选择命名实例…'}</option>
-                      {fvarTable.instances.map((inst, idx) => (
-                        <option key={`${inst.name}-${idx}`} value={idx}>{inst.name}</option>
-                      ))}
-                    </select>
+                    />
                   </label>
                 )}
                 {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {

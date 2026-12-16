@@ -117,14 +117,14 @@ try {
   let downloads=0
   page.on('download',()=>downloads++)
   for(const locale of ['zh-CN','en']){
-    await page.locator('[data-locale-switch] select').selectOption(locale)
+    await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator(`.menu-select-menu [data-value="${locale}"]`).click()
     await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"],button[aria-label="File menu"],button[aria-label="More workspace actions"]').first().click()
     await page.getByRole('button',{name:/导出 Sketch（兼容格式）|Export Sketch \(compatibility\)/}).click()
     await expect(footer).toContainText(locale==='en'?'content assigned to a slot':'插槽内容')
     await expect(footer).toContainText('.fd')
   }
   assert.equal(downloads,0)
-  await page.locator('[data-locale-switch] select').selectOption('zh-CN')
+  await page.locator('[data-locale-switch] .menu-select-trigger').click(); await page.locator('.menu-select-menu [data-value="zh-CN"]').click()
   const incompatible=structuredClone(doc)
   incompatible.nodes[id(60)].name='Different path'
   const mismatch=path.join(scratch.root,'Mismatch.fd')

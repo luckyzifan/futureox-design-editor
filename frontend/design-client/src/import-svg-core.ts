@@ -1974,7 +1974,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               s.paint = makePaint(strokeVal, target, localBox, svgFraction(paintStyle['stroke-opacity'] || '1', 'stroke-opacity'))
               s.cap = (paintStyle['stroke-linecap'] || 'butt').trim().toLowerCase() as typeof s.cap
               s.join = (paintStyle['stroke-linejoin'] || 'miter').trim().toLowerCase() as typeof s.join
-              const rawDash = svgStrokeDasharray(paintStyle['stroke-dasharray'] || '')
+              const rawDash = svgStrokeDasharray(paintStyle['stroke-dasharray'] || '', viewportDiagonal)
               s.dash = strokeScale !== 1 ? scaleDashString(rawDash, 1 / strokeScale) : rawDash
               s.dashOffset =
                 svgLength(paintStyle['stroke-dashoffset'] || '0', 'stroke-dashoffset', {
@@ -2246,7 +2246,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           }
         }
       }
-      s.dash = svgStrokeDasharray(style['stroke-dasharray'] || '')
+      s.dash = svgStrokeDasharray(style['stroke-dasharray'] || '', viewportDiagonal)
       s.dashOffset = svgLength(style['stroke-dashoffset'] || '0', 'stroke-dashoffset', {
         percentBase: viewportDiagonal,
         emBase: elFontSize,

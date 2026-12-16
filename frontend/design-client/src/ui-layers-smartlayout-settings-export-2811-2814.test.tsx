@@ -684,11 +684,12 @@ test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-
   const docRadio = mount.querySelectorAll<HTMLInputElement>('input[name="all-assets-scope"]')[1]
   const pageRadio = mount.querySelectorAll<HTMLInputElement>('input[name="all-assets-scope"]')[0]
   await act(async () => { docRadio.click() })
-  const fmtSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="按格式筛选资产"]')!
-  await act(async () => { fmtSelect.value = 'webp'; fmtSelect.dispatchEvent(new Event('change', { bubbles: true })) })
-  expect(fmtSelect.value).toBe('webp')
+  const fmtSelect = mount.querySelector<HTMLButtonElement>('button[aria-label="按格式筛选资产"]')!
+  await act(async () => { fmtSelect.click() })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="webp"]')!.click() })
+  expect(fmtSelect.querySelector('.app-select-label')!.textContent).toBe('WebP')
   await act(async () => { pageRadio.click() })
-  expect(fmtSelect.value).toBe('all')
+  expect(fmtSelect.querySelector('.app-select-label')!.textContent).toBe('全部格式')
   expect(mount.querySelectorAll('.all-assets-task')).toHaveLength(2)
 
   // Select listed skips blocked EPS.

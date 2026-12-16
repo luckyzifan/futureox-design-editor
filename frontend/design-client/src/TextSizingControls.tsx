@@ -3,6 +3,7 @@ import { defaultSizing, type DesignNode, type Sizing } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { commonValue } from './selection-properties'
 import { applyWholeTextStyle } from './text'
+import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 
 export function TextSizingControls({ editor, nodes, sketch = false }: {
   editor: Editor
@@ -24,28 +25,30 @@ export function TextSizingControls({ editor, nodes, sketch = false }: {
       {(['width', 'height'] as const).map(axis => {
         const mode = commonValue(nodes.map(node => node.sizing?.[axis] ?? 'fixed'))
         const label = tr(axis === 'width' ? '宽度模式' : '高度模式')
+        const options: MenuSelectOption[] = [
+          ...(mode === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
+          { value: 'fixed', label: tr('固定') },
+          { value: 'hug', label: tr('适应') },
+          ...((allowFill || mode === 'fill') ? [{ value: 'fill', label: tr('填满'), disabled: !allowFill }] : []),
+        ]
         return <label key={axis}><span>{tr(axis === 'width' ? '宽度' : '高度')}</span>
-          <select aria-label={label} value={mode ?? ''} onChange={event => setSizing({ [axis]: event.target.value as Sizing['width'] })}>
-            {mode === undefined && <option value="" disabled>{tr('混合')}</option>}
-            <option value="fixed">{tr('固定')}</option>
-            <option value="hug">{tr('适应')}</option>
-            {(allowFill || mode === 'fill') && <option value="fill" disabled={!allowFill}>{tr('填满')}</option>}
-          </select>
+          <MenuSelect label={label} value={mode ?? ''} options={options}
+            onChange={value => setSizing({ [axis]: value as Sizing['width'] })} />
         </label>
       })}
     </div>
   }
   const mode = commonValue(nodes.map(node => node.sizing?.width === 'hug' ? 'width' :
     node.sizing?.height === 'hug' ? 'height' : 'fixed'))
+  const options: MenuSelectOption[] = [
+    ...(mode === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
+    { value: 'width', label: tr('自动宽度') },
+    { value: 'height', label: tr('自动高度') },
+    { value: 'fixed', label: tr('固定尺寸') },
+  ]
   return <label className="labeled-select">{tr('文字尺寸')}
-    <select aria-label={tr('文字尺寸模式')} value={mode ?? ''} onChange={event => {
-      const next = event.target.value
+    <MenuSelect label={tr('文字尺寸模式')} value={mode ?? ''} options={options} onChange={next => {
       setSizing({ width: next === 'width' ? 'hug' : 'fixed', height: next === 'fixed' ? 'fixed' : 'hug' })
-    }}>
-      {mode === undefined && <option value="" disabled>{tr('混合')}</option>}
-      <option value="width">{tr('自动宽度')}</option>
-      <option value="height">{tr('自动高度')}</option>
-      <option value="fixed">{tr('固定尺寸')}</option>
-    </select>
+    }} />
   </label>
 }

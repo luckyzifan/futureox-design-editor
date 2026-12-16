@@ -112,7 +112,7 @@ test('#2990 the Sketch letter-spacing label keeps a full-width metrics row', asy
   expect(letterSpacing.classList.contains('letter-spacing-field-group')).toBe(true)
   expect(letterSpacing.querySelector('.number-scrub')?.textContent).toBe('字间距')
   expect(letterSpacing.querySelector<HTMLInputElement>('input[aria-label="字间距"]')!.value).toBe('1')
-  expect(letterSpacing.querySelector('select[data-testid="letter-spacing-unit"]')).not.toBeNull()
+  expect(letterSpacing.querySelector('button[data-testid="letter-spacing-unit"]')).not.toBeNull()
 
   const sketchCss = sheet('./sketch-workspace.css')
   expect(declarations(sketchCss,
