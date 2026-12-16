@@ -89,11 +89,15 @@ export function spokenNodeId(localId, pages) {
   let pagesOnly
   if (pages && pages.localToFigma instanceof Map) pagesOnly = pages
   else if (Array.isArray(pages)) {
-    pagesOnly = pageMapCache.get(pages)
-    if (!pagesOnly) {
-      pagesOnly = pageIdMap(pages)
-      pageMapCache.set(pages, pagesOnly)
+    // A live array can be reordered or retain a page whose ID changed.
+    // Only the ordered IDs affect the ordinal mapping.
+    let cached = pageMapCache.get(pages)
+    if (!cached || cached.ids.length !== pages.length ||
+        !cached.ids.every((id, i) => id === pages[i]?.id)) {
+      cached = { ids: Array.from(pages, page => page?.id), map: pageIdMap(pages) }
+      pageMapCache.set(pages, cached)
     }
+    pagesOnly = cached.map
   } else pagesOnly = pageIdMap(pages)
   if (pagesOnly.localToFigma.has(localId)) return pagesOnly.localToFigma.get(localId)
   if (isSimpleNodeId(localId)) return normalizeNodeId(localId)

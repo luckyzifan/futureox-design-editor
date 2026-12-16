@@ -1335,6 +1335,7 @@ function initials(text: string): string {
 }
 
 type FoldedCommandEntry = {
+  source: Pick<CommandSearchEntry, 'label' | 'aliases' | 'shortcut' | 'combo'>
   label: string
   aliases: string[]
   shortcut: string
@@ -1346,8 +1347,11 @@ type FoldedCommandEntry = {
 const foldedEntryCache = new WeakMap<CommandSearchEntry, FoldedCommandEntry>()
 function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
   const cached = foldedEntryCache.get(entry)
-  if (cached) return cached
+  if (cached && cached.source.label === entry.label && cached.source.shortcut === entry.shortcut &&
+      cached.source.combo === entry.combo && cached.source.aliases.length === entry.aliases.length &&
+      cached.source.aliases.every((alias, i) => alias === entry.aliases[i])) return cached
   const folded: FoldedCommandEntry = {
+    source: { label: entry.label, aliases: [...entry.aliases], shortcut: entry.shortcut, combo: entry.combo },
     label: fold(entry.label),
     aliases: entry.aliases.map(fold),
     shortcut: fold(entry.shortcut ?? '').replace(/ /g, ''),

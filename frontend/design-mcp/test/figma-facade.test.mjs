@@ -1079,3 +1079,14 @@ test('resolveNode paginates past 2,000 nodes and falls back to node.get when tru
   assert.equal(truncatedCalls.some(c => c.method === 'node.get' && c.params.id === 'n-4999'), true)
   assert.equal(truncatedCalls.some(c => c.method === 'node.get' && c.params.id === '4999:1'), true)
 })
+
+test('spoken page IDs follow in-place reorders, mutations and reserved ordinals', () => {
+  const pages = [{ id: 'A' }, { id: 'B' }]
+  assert.equal(spokenNodeId('A', pages), '0:1')
+  pages.reverse()
+  assert.equal(spokenNodeId('A', pages), '0:2')
+  pages[0].id = '0:2'
+  assert.equal(spokenNodeId('A', pages), '0:1')
+  pages.push({ id: '0:1' })
+  assert.equal(spokenNodeId('A', pages), '0:3')
+})

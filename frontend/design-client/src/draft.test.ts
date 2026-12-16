@@ -20,6 +20,14 @@ function expectSameCloneError(value: unknown) {
   expect(actualName).toBe(expectedName)
 }
 
+test('mixed objects read each getter once and nested non-Immer proxies remain uncloneable', () => {
+  let reads = 0
+  const input = { get counter() { return ++reads }, later: new Date(0) }
+  expect(cloneValue(input).counter).toBe(1)
+  expect(reads).toBe(1)
+  expectSameCloneError({ nested: new Proxy({ ok: true }, {}) })
+})
+
 test('clones primitives with structuredClone semantics', () => {
   for (const value of [
     undefined,

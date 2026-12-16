@@ -522,3 +522,17 @@ test('AI selection actions are discoverable from ⌘K and image actions stay fai
   expect(String(received[0].prompt)).toContain('重命名')
   expect(String(received[0].prompt)).toContain('标题')
 })
+
+test('search follows renamed rows, modified aliases and updated shortcuts', () => {
+  const row = { id: 'mutable', label: 'Orchid', aliases: ['Brown'], shortcut: 'Cmd+3', order: 0,
+    group: 'test', disabled: false, action: { kind: 'find-color' as const } }
+  expect(filterCommandSearch([row], 'Orchid')).toEqual([row])
+  row.label = 'Paris'
+  expect(filterCommandSearch([row], 'Orchid')).toEqual([])
+  row.aliases[0] = 'Velocity'
+  expect(filterCommandSearch([row], 'Velocity')).toEqual([row])
+  expect(filterCommandSearch([row], 'Brown')).toEqual([])
+  row.shortcut = 'Cmd+4'
+  expect(filterCommandSearch([row], 'Cmd+4')).toEqual([row])
+  expect(filterCommandSearch([row], 'Cmd+3')).toEqual([])
+})

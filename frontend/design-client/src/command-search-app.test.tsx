@@ -147,10 +147,10 @@ test('the Sketch blank canvas opens View and Command Bar and restores canvas foc
   await openBlankMenu()
   await act(async () => [...menu().querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '命令栏…')!.click())
   expect(menu()).toBeNull()
-  const search = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  const search = document.querySelector<HTMLInputElement>('.command-search-dialog input[role="combobox"]')!
   expect(document.activeElement).toBe(search)
   await key(search, 'Escape')
-  expect(document.querySelector('[role="combobox"]')).toBeNull()
+  expect(document.querySelector('.command-search-dialog input[role="combobox"]')).toBeNull()
   expect(document.activeElement).toBe(canvas)
   expect(activeEditor.effectiveView().zoom).toBe(zoom)
   expect(activeEditor.state.doc).toBe(before)
@@ -169,7 +169,7 @@ test('sketch layout opens command search from Mod+K without editing, and keeps t
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click())
   expect(button('运行…').textContent).toContain('K')
   await act(async () => button('运行…').click())
-  expect(document.querySelector('[role="combobox"]')?.getAttribute('placeholder')).toBe('搜索命令…')
+  expect(document.querySelector('.command-search-dialog input[role="combobox"]')?.getAttribute('placeholder')).toBe('搜索命令…')
   await act(async () => { document.querySelector<HTMLElement>('[aria-label="关闭命令搜索"]')!.click() })
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('.sketch-window-tools button[aria-label="工具"]')!.click())
@@ -181,13 +181,13 @@ test('sketch layout opens command search from Mod+K without editing, and keeps t
   const design = document.querySelector<HTMLElement>('[aria-label="设计系统与交互"]')!
   expect(design).not.toBeNull()
   expect(design.textContent).not.toContain('交互原型')
-  expect(document.querySelector('[role="combobox"]')).toBeNull()
+  expect(document.querySelector('.command-search-dialog input[role="combobox"]')).toBeNull()
   await act(async () => [...design.querySelectorAll('button')].find(item => item.textContent === '关闭')!.click())
   expect(document.querySelector('[aria-label="设计系统与交互"]')).toBeNull()
   const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')!
   canvas.focus()
   await key(canvas, 'k', /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true })
-  const search = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  const search = document.querySelector<HTMLInputElement>('.command-search-dialog input[role="combobox"]')!
   expect(search.placeholder).toBe('搜索命令…')
   expect(editor!.state.doc).toBe(before)
   expect(editor!.state.version).toBe(version)
@@ -210,7 +210,7 @@ test('sketch layout opens command search from Mod+K without editing, and keeps t
   await key(canvas, 's')
   expect(editor!.state.tool).toBe('slice')
   expect(editor!.state.doc).toBe(before)
-  expect(document.querySelector('[role="combobox"]')).toBeNull()
+  expect(document.querySelector('.command-search-dialog input[role="combobox"]')).toBeNull()
   expect(document.querySelector('[aria-label="排列与编辑"]')).not.toBeNull()
   expect(document.querySelector('[aria-label="搜索图层"]')).not.toBeNull()
 })
