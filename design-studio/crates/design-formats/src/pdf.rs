@@ -395,6 +395,7 @@ pub struct PdfFile<'a> {
     root: Option<(u32, u32)>,
     cache: HashMap<u32, Rc<PdfObject>>,
     decoded: HashMap<u32, DecodedStream>,
+    object_streams: HashMap<u32, (usize, Vec<Option<usize>>)>,
     busy: Vec<u32>,
     version: String,
 }
@@ -438,6 +439,7 @@ impl<'a> PdfFile<'a> {
             root: None,
             cache: HashMap::new(),
             decoded: HashMap::new(),
+            object_streams: HashMap::new(),
             busy: Vec::new(),
             version,
         };
@@ -753,43 +755,61 @@ impl<'a> PdfFile<'a> {
     fn object_in_stream(&mut self, stream: u32, index: u32) -> Result<Rc<PdfObject>, String> {
         let payload = self.decoded_stream(stream)?;
         let (dict, data) = (&payload.0, &payload.1);
-        let count = dict
-            .get("N")
-            .and_then(Obj::integer)
-            .and_then(|v| usize::try_from(v).ok())
-            .ok_or("pdf object stream missing /N")?;
-        if count as u64 > MAX_XREF_ENTRIES {
-            return Err("pdf object stream entry budget exceeded".into());
-        }
-        let first = dict
-            .get("First")
-            .and_then(Obj::integer)
-            .and_then(|v| usize::try_from(v).ok())
-            .ok_or("pdf object stream missing /First")?;
-        let mut parser = Parser::new(data);
-        let mut found = None;
-        for member in 0..count {
-            parser.skip_ws();
-            let num = parser.number()?;
-            parser.skip_ws();
-            let off = parser.number()?;
-            if member as u32 == index
-                && num.is_finite()
-                && num.fract() == 0.
-                && num >= 0.
-                && off.is_finite()
-                && off.fract() == 0.
-                && off >= 0.
-                && off <= usize::MAX as f64
-            {
-                found = Some(off as usize);
+        let cached = self
+            .object_streams
+            .get(&stream)
+            .map(|(first, offsets)| (*first, offsets.get(index as usize).copied().flatten()));
+        let pos = match cached {
+            Some((first, Some(off))) => first
+                .checked_add(off)
+                .filter(|&pos| pos <= data.len())
+                .ok_or("pdf object stream member out of range")?,
+            Some((_, None)) => return Err("pdf object stream index out of range".into()),
+            None => {
+                let count = dict
+                    .get("N")
+                    .and_then(Obj::integer)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or("pdf object stream missing /N")?;
+                if count as u64 > MAX_XREF_ENTRIES {
+                    return Err("pdf object stream entry budget exceeded".into());
+                }
+                let first = dict
+                    .get("First")
+                    .and_then(Obj::integer)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or("pdf object stream missing /First")?;
+                let mut parser = Parser::new(data);
+                let mut offsets = vec![None; count];
+                for member in 0..count {
+                    parser.skip_ws();
+                    let num = parser.number()?;
+                    parser.skip_ws();
+                    let off = parser.number()?;
+                    if num.is_finite()
+                        && num.fract() == 0.
+                        && num >= 0.
+                        && off.is_finite()
+                        && off.fract() == 0.
+                        && off >= 0.
+                        && off <= usize::MAX as f64
+                    {
+                        offsets[member] = Some(off as usize);
+                    }
+                }
+                let off = offsets
+                    .get(index as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or("pdf object stream index out of range")?;
+                self.object_streams.insert(stream, (first, offsets));
+                first
+                    .checked_add(off)
+                    .filter(|&pos| pos <= data.len())
+                    .ok_or("pdf object stream member out of range")?
             }
-        }
-        let off = found.ok_or("pdf object stream index out of range")?;
-        let pos = first
-            .checked_add(off)
-            .filter(|&pos| pos <= data.len())
-            .ok_or("pdf object stream member out of range")?;
+        };
+        let mut parser = Parser::new(data);
         parser.p = pos;
         let object = parser.parse_object()?;
         Ok(Rc::new(PdfObject::Plain(object)))
@@ -1305,6 +1325,79 @@ mod tests {
         );
         let mut file = PdfFile::new(&out).unwrap();
         assert!(file.object_in_stream(3, 0).is_err());
+    }
+
+    #[test]
+    fn repeated_object_stream_lookups_match_each_member_and_cache_offsets() {
+        let n = 4usize;
+        let mut bodies = Vec::new();
+        let mut header = String::new();
+        let mut off = 0usize;
+        for i in 0..n {
+            header.push_str(&format!("{} {} ", 3 + i, off));
+            let body = format!("<< /V {} >>", i);
+            off += body.len();
+            bodies.push(body);
+        }
+        let first = header.len();
+        let mut payload = header.into_bytes();
+        for body in &bodies {
+            payload.extend_from_slice(body.as_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.5\n");
+        let off1 = out.len();
+        out.extend_from_slice(
+            format!(
+                "1 0 obj\n<< /Type /ObjStm /N {} /First {} /Length {} >>\nstream\n",
+                n,
+                first,
+                payload.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&payload);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+        let off2 = out.len();
+        let size = n + 3;
+        let mut xref = Vec::new();
+        let mut push = |kind: u8, f1: u32, f2: u16| {
+            xref.push(kind);
+            xref.extend_from_slice(&f1.to_be_bytes());
+            xref.extend_from_slice(&f2.to_be_bytes());
+        };
+        push(0, 0, 0);
+        push(1, off1 as u32, 0);
+        push(1, off2 as u32, 0);
+        for i in 0..n {
+            push(2, 1, i as u16);
+        }
+        out.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Root 3 0 R /Length {} >>\nstream\n",
+                size,
+                xref.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&xref);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+        out.extend_from_slice(format!("startxref\n{}\n%%EOF\n", off2).as_bytes());
+        let mut file = PdfFile::new(&out).unwrap();
+        for i in 0..n {
+            let object = file.object(3 + i as u32).unwrap();
+            let PdfObject::Plain(Obj::Dict(pairs)) = &*object else {
+                panic!("expected plain object {i}");
+            };
+            let value = pairs
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "V")
+                .and_then(|(_, value)| value.number());
+            assert_eq!(value, Some(i as f64));
+        }
+        assert!(file.object_in_stream(1, n as u32).is_err());
+        assert!(file.object_in_stream(1, n as u32).is_err());
     }
 
     fn png_predict_rows(raw: &[u8], width: usize, bpp: usize, row_filters: &[u8]) -> Vec<u8> {
