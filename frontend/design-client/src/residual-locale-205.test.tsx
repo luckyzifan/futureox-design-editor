@@ -406,9 +406,23 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(await fillKindOptionText('noise-image')).toBe('Noise image preset')
     if (uiMode === 'sketch') {
-      expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe('Layer blur')
-      expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe('Motion & Zoom Blur')
-      expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe('Zoom Blur')
+      expect(document.querySelector('select[aria-label="Add effect"]')).toBeNull()
+      const addEffect = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="Add effect"]')!
+      expect(addEffect).not.toBeNull()
+      await act(async () => addEffect.click())
+      const addMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Add effect"]')!
+      expect(addMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('Layer blur')
+      expect(addMenu.querySelector('[role="option"][data-value="motion-blur"]')?.textContent).toBe('Motion & Zoom Blur')
+      await act(async () => addEffect.click())
+      expect(document.querySelector('[role="listbox"][aria-label="Add effect"]')).toBeNull()
+      expect(document.querySelector('select[aria-label="Blur type"]')).toBeNull()
+      const typeTriggers = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')]
+      expect(typeTriggers).toHaveLength(2)
+      await act(async () => typeTriggers[0].click())
+      const typeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Blur type"]')!
+      expect(typeMenu.querySelector('[role="option"][data-value="zoom-blur"]')?.textContent).toBe('Zoom Blur')
+      expect(typeMenu.querySelector('[role="option"][aria-selected="true"]')?.getAttribute('data-value')).toBe('zoom-blur')
+      await act(async () => typeTriggers[0].click())
       const adjustments = document.querySelector('section[aria-label="Color Adjust"]')
       expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="Enable color adjust"]')?.checked).toBe(false)
     } else {
@@ -423,8 +437,9 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('Outline')
     if (uiMode === 'sketch') {
-      const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="Blur type"]')]
-      expect(types.map(select => select.value)).toEqual(['zoom-blur', 'motion-blur'])
+      const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')]
+        .map(trigger => trigger.querySelector('.app-select-label')?.textContent)
+      expect(types).toEqual(['Zoom Blur', 'Motion Blur'])
     }
     const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
     expect(triggers).toHaveLength(2)
@@ -446,9 +461,9 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(await fillKindOptionText('noise-image')).toBe('噪声图片预设')
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('轮廓')
     if (uiMode === 'sketch') {
-      const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="模糊类型"]')]
-      expect(types.map(select => select.value)).toEqual(['zoom-blur', 'motion-blur'])
-      expect(types[0].selectedOptions[0].textContent).toBe('缩放模糊')
+      expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
+      const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="模糊类型"]')]
+      expect(types.map(trigger => trigger.querySelector('.app-select-label')?.textContent)).toEqual(['缩放模糊', '动感模糊'])
       const adjustments = document.querySelector('section[aria-label="色彩调整"]')
       expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="启用色彩调整"]')?.checked).toBe(false)
     }

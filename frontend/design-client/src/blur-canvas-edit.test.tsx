@@ -377,16 +377,28 @@ test('Sketch adds one motion and zoom effect and preserves angle and canvas orig
   const shape = node('rectangle', 12, 24, 100, 60)
   await show([shape], [shape.id])
   await act(async () => editor.select([shape.id]))
-  const add = mount.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!
-  expect(add.querySelectorAll('option[value="zoom-blur"]')).toHaveLength(0)
-  await act(async () => {
-    add.value = 'motion-blur'
-    add.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const addTrigger = () => mount.querySelector<HTMLButtonElement>('button[aria-label="添加效果"]')!
+  const add = addTrigger()
+  expect(add).not.toBeNull()
+  expect(add.classList.contains('app-select-trigger')).toBe(true)
+  expect(mount.querySelector('select[aria-label="添加效果"]')).toBeNull()
+  const openAdd = async () => {
+    await act(async () => addTrigger().click())
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="添加效果"]')!
+    expect(menu).not.toBeNull()
+    return menu
+  }
+  let addMenu = await openAdd()
+  expect(addMenu.querySelectorAll('[role="option"][data-value="zoom-blur"]')).toHaveLength(0)
+  await act(async () => addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="motion-blur"]')!.click())
+  expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
   const fx = () => editor.state.doc.nodes[shape.id].effects[0]
   expect(fx()).toMatchObject({kind: 'motion-blur', radius: 10})
-  expect(add.querySelector<HTMLOptionElement>('option[value="background-blur"]')!.disabled).toBe(true)
-  expect(add.querySelector<HTMLOptionElement>('option[value="motion-blur"]')!.disabled).toBe(true)
+  addMenu = await openAdd()
+  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="background-blur"]')!.disabled).toBe(true)
+  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="motion-blur"]')!.disabled).toBe(true)
+  await act(async () => addTrigger().click())
+  expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
   await changeField('角度', 45)
   const zoom = () => mount.querySelector<HTMLButtonElement>('.blur-settings-modes button:last-child')!
   const motion = () => mount.querySelector<HTMLButtonElement>('.blur-settings-modes button:first-child')!

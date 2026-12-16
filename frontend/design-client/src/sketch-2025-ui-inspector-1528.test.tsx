@@ -433,10 +433,18 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     for (const section of ['shadows', 'inner-shadows', 'blur', 'color-adjust']) {
       expect(document.querySelector(`[data-property-section="${section}"]`), section).not.toBeNull()
     }
-    const blurSelect = document.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!
-    const blurOptions = [...blurSelect.options].map(opt => opt.value)
+    expect(document.querySelector('select[aria-label="添加效果"]')).toBeNull()
+    const blurAddTrigger = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="添加效果"]')!
+    expect(blurAddTrigger).not.toBeNull()
+    await act(async () => blurAddTrigger.click())
+    const blurAddMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="添加效果"]')!
+    expect(blurAddMenu).not.toBeNull()
+    const blurOptions = [...blurAddMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .map(opt => opt.dataset.value)
     expect(blurOptions).not.toContain('noise')
     expect(blurOptions).not.toContain('texture')
+    await act(async () => blurAddTrigger.click())
+    expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
 
     // Add outer shadow and inner shadow via dedicated + buttons.
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="添加阴影"]')!.click())
@@ -448,8 +456,10 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="添加模糊"]')!.click())
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.at(-1)?.kind).toBe('gaussian-blur')
-    const blurTypeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="模糊类型"]')!
-    await setSelect(blurTypeSelect, 'zoom-blur')
+    expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
+    const blurTypeTrigger = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="模糊类型"]')!
+    expect(blurTypeTrigger).not.toBeNull()
+    await chooseMenu(blurTypeTrigger, 'zoom-blur')
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.at(-1)?.kind).toBe('zoom-blur')
 
@@ -647,7 +657,9 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   })
   const layer = () => editor.state.doc.nodes[rect.id]
   await render()
-  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!, 'fade')
+  const addEffectTrigger = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="添加效果"]')!
+  expect(addEffectTrigger).not.toBeNull()
+  await chooseMenu(addEffectTrigger, 'fade')
   expect(layer().sketchFade?.enabled).toBe(true)
   await click('反转淡化')
   expect(layer().sketchFade?.stops[0].alpha).toBe(0)
