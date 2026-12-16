@@ -41,6 +41,12 @@ def material_source(source):
     Preserve WGSL's four planes, index order and early exits in the generated
     function. Reject other nested shapes in translate() as before.
     """
+    # WGSL combines boolean vectors with |. GLSL ES compares vectors as a
+    # whole, so test each byte separately before reducing all four lanes.
+    source = source.replace(
+        'all((p==vec4<u32>(0u))|(p==vec4<u32>(255u)))',
+        '&&'.join(f'(p.{axis}==0u||p.{axis}==255u)' for axis in 'xyzw'),
+    )
     quad = 'array<vec4<u32>,4>'
     planes = 'array<' + quad + ',4>'
     source = source.replace(planes, 'ColorPlanes').replace(quad, 'ColorTaps')
