@@ -256,6 +256,51 @@ impl GraphApi {
         self.replace_document_with_scope(document_json, Some(scope))
     }
 
+    /// Append a leaf to an augmented editor graph. A page has two projections:
+    /// document metadata and an addressable node. Stage both in one undo entry.
+    pub fn append_page_leaf_scoped(
+        &mut self,
+        page_id: &str,
+        index: usize,
+        node_json: &str,
+        scope: EditScope,
+    ) -> Result<(), Error> {
+        let scope = self.authorize_write(self.scope_for_commit(Some(scope))?)?;
+        let node: Node = serde_json::from_str(node_json).map_err(|e| Error::Json(e.to_string()))?;
+        if node.id.is_empty()
+            || node.kind == "page"
+            || !node.children.is_empty()
+            || self.base.pages.iter().any(|p| p.id == node.id)
+        {
+            return Err(Error::Protocol("Expected a new page leaf".into()));
+        }
+        let mut next = self.snapshot(scope.source);
+        let page = Arc::make_mut(&mut next.base)
+            .pages
+            .iter_mut()
+            .find(|page| page.id == page_id)
+            .ok_or_else(|| Error::Protocol("Missing page for leaf insertion".into()))?;
+        if page.children.len() != index
+            || !next.store.get(page_id).is_some_and(|projection| {
+                projection.id == page_id
+                    && projection.kind == "page"
+                    && projection.children == page.children
+            })
+        {
+            return Err(Error::Protocol("Stale page projection".into()));
+        }
+        page.children.push(node.id.clone());
+        Op::InsertNode {
+            parent: page_id.to_owned(),
+            index,
+            node,
+        }
+        .apply(&mut next.store)
+        .map_err(Error::Op)?;
+        self.commit_scoped(next, scope);
+        Ok(())
+    }
+
     fn replace_document_with_scope(
         &mut self,
         document_json: &str,
@@ -769,6 +814,52 @@ mod tests {
         doc.nodes.insert("p1".into(), page);
         doc.nodes.insert("f1".into(), sample_node("f1", "frame"));
         serde_json::to_string(&doc).unwrap()
+    }
+
+    #[test]
+    fn page_leaf_append_matches_replacement_and_preserves_the_journal() {
+        let mut api = GraphApi::new(&document_json()).unwrap();
+        let original = api.document_json();
+        let frame = api.store.arc_ptr("f1");
+        let leaf = sample_node("ink", "vector");
+        let mut expected: Document = serde_json::from_str(&original).unwrap();
+        expected.pages[0].children.push(leaf.id.clone());
+        expected
+            .nodes
+            .get_mut("p1")
+            .unwrap()
+            .children
+            .push(leaf.id.clone());
+        expected.nodes.insert(leaf.id.clone(), leaf.clone());
+        let json = serde_json::to_string(&leaf).unwrap();
+        let scope = EditScope {
+            source: EditSource::Ai,
+            ..Default::default()
+        };
+        api.append_page_leaf_scoped("p1", 1, &json, scope).unwrap();
+        let committed = api.document_json();
+        assert_eq!(committed, serde_json::to_string(&expected).unwrap());
+        assert_eq!(api.store.arc_ptr("f1"), frame);
+        assert_eq!(api.last_commit_scope().unwrap().source, EditSource::Ai);
+        assert_eq!(api.undo_depth(), 1);
+        assert!(api.append_page_leaf_scoped("p1", 2, &json, scope).is_err());
+        assert_eq!(api.document_json(), committed);
+        assert!(api.undo().unwrap());
+        assert_eq!(api.document_json(), original);
+        let revision = api.revision;
+        assert!(api.append_page_leaf_scoped("p1", 0, &json, scope).is_err());
+        assert!(api.append_page_leaf_scoped("p1", 1, "{", scope).is_err());
+        assert!(api.append_page_leaf_scoped("f1", 1, &json, scope).is_err());
+        api.set_document_readonly(true);
+        assert!(matches!(
+            api.append_page_leaf_scoped("p1", 1, &json, scope),
+            Err(Error::ReadOnly)
+        ));
+        api.set_document_readonly(false);
+        assert_eq!(api.revision, revision);
+        assert_eq!(api.document_json(), original);
+        assert!(api.redo().unwrap());
+        assert_eq!(api.document_json(), committed);
     }
 
     #[test]

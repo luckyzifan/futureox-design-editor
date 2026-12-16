@@ -234,8 +234,9 @@ export function breakOpenPageMaskChain(
   document: DesignDocument,
   pageChildren: readonly string[],
   created: DesignNode,
+  siblings: Pick<DesignDocument, 'nodes'> = document,
 ) {
-  if (!hasOpenSiblingMaskChain(document, pageChildren, created.id)) return
+  if (!hasOpenSiblingMaskChain(siblings, pageChildren, created.id)) return
   created.maskChain = 'break'
   if (document.schemaVersion < 4) document.schemaVersion = 4
 }

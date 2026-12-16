@@ -87,6 +87,10 @@ export class Graph {
     return this.api.replace_document_scoped(documentJson, JSON.stringify(scope))
   }
 
+  appendPageLeaf(pageId: string, index: number, nodeJson: string, scope: EditScope): void {
+    this.api.append_page_leaf_scoped(pageId, index, nodeJson, JSON.stringify(scope))
+  }
+
   documentJson(): string {
     return this.api.document_json()
   }

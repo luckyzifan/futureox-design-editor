@@ -1,7 +1,7 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
-import { augmentedDocumentJson, compileEditOps } from './op-sync'
-import { documentPatch, shareDocument, type DocumentPatch, type EditResult } from '../document-patch'
+import { augmentedDocumentJson, compileEditOps, PAGES_ROOT_ID } from './op-sync'
+import { documentPatch, equalValue, shareDocument, type DocumentPatch, type EditResult } from '../document-patch'
 import type { EditScope, Op } from './graph'
 import type { DesignDocument } from '../model'
 
@@ -16,6 +16,7 @@ export interface SyncFrameConsumer {
 export interface EditingGraph {
   free(): void
   replaceDocument(json: string, scope?: EditScope): number
+  appendPageLeaf?(pageId: string, index: number, nodeJson: string, scope: EditScope): void
   undo(): boolean
   redo(): boolean
   undoDepth(): number
@@ -23,6 +24,29 @@ export interface EditingGraph {
   opsFrame(ops: Op[], revision: number, lz4: boolean): Uint8Array
   decodeOpsFrame(frame: Uint8Array, lz4: boolean): { revision: number; ops: Op[] }
   applyOps(ops: Op[], scope?: EditScope): void
+}
+
+// A root stroke changes both the node map and page metadata. Only the complete
+// publication diff may prove an append. All other edits keep the normal compiler.
+function pageLeafAppend(before: DesignDocument, after: DesignDocument, patch: DocumentPatch) {
+  if (patch.fields.pages !== after.pages || Object.keys(patch.fields).length !== 1 ||
+      before.pages.length !== after.pages.length) return
+  const ids = Object.keys(patch.nodes)
+  if (ids.length !== 1) return
+  const id = ids[0], node = patch.nodes[id]
+  if (!node || node.id !== id || node !== after.nodes[id] || node.children.length ||
+      Object.hasOwn(before.nodes, id) || id === PAGES_ROOT_ID || Object.hasOwn(before.nodes, PAGES_ROOT_ID)) return
+  let appended
+  for (let i = 0; i < before.pages.length; i++) {
+    const prev = before.pages[i], next = after.pages[i]
+    if (prev.id === id || Object.hasOwn(before.nodes, prev.id)) return
+    if (prev === next) continue
+    if (appended || next.children.length !== prev.children.length + 1 ||
+        next.children.at(-1) !== id || !prev.children.every((child, j) => next.children[j] === child) ||
+        !equalValue(prev, { ...next, children: prev.children })) return
+    appended = { pageId: prev.id, index: prev.children.length, node }
+  }
+  return appended
 }
 
 export function createGraphHistoryState(
@@ -64,7 +88,17 @@ export function createGraphHistoryState(
   /** Exactly one successful kernel commit per edit. GraphApi stages op
    * failures atomically and replaceDocument shares the same undo timeline.
    * The edit scope declares the batch's provenance (default: user). */
-  const commitOps = (after: DesignDocument, scope: EditScope): void => {
+  const commitOps = (after: DesignDocument, scope: EditScope, patch: DocumentPatch): void => {
+    const append = graph.appendPageLeaf
+    if (append && !syncFrames) {
+      const leaf = pageLeafAppend(current, after, patch)
+      if (leaf) {
+        const json = measureCpuStage(CpuStage.serialize, () => JSON.stringify(leaf.node))
+        measureCpuStage(CpuStage.historyApply, () => append.call(graph, leaf.pageId, leaf.index, json, scope))
+        mode = 'document'; frameBytes = 0
+        return
+      }
+    }
     const batch = measureCpuStage(CpuStage.historyCompile, () => compileEditOps(current, after))
     if (batch.mode === 'replace') {
       const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
@@ -135,7 +169,7 @@ export function createGraphHistoryState(
       const after = shareDocument(current, candidate)
       if (after === current) return result()
       const changed = documentPatch(current, after)
-      commitOps(after, scope)
+      commitOps(after, scope, changed)
       if (!scope.ignoreUndoRedo) {
         undoSnaps.push(current)
         if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())

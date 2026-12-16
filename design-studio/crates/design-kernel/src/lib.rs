@@ -3798,6 +3798,20 @@ mod wasm {
                 .map_err(err)
         }
 
+        pub fn append_page_leaf_scoped(
+            &mut self,
+            page_id: &str,
+            index: u32,
+            node_json: &str,
+            scope_json: &str,
+        ) -> Result<(), JsValue> {
+            let scope =
+                serde_json::from_str(scope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.inner
+                .append_page_leaf_scoped(page_id, index as usize, node_json, scope)
+                .map_err(err)
+        }
+
         pub fn set_edit_scope_strict(&mut self, strict: bool) {
             self.inner.set_edit_scope_strict(strict);
         }

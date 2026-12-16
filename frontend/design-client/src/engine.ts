@@ -2563,6 +2563,14 @@ export class Editor {
     this.change(
       '绘制铅笔路径',
       (d) => {
+        // change() has settled any pending property edit. A newly appended leaf
+        // cannot add a drop target or change the preceding mask chain. Walk the
+        // source hierarchy without materializing every sibling as a draft proxy.
+        const source = this.state.doc
+        const sourcePage = !this.propertyPreviewWrite && !Object.hasOwn(source.nodes, n.id) &&
+          !n.children.length && (n.kind === 'vector' || n.kind === 'ellipse')
+          ? source.pages.find(page => page.id === this.state.page) : undefined
+        const dropIndex = sourcePage && createCanvasDropIndex(source, sourcePage.id)
         d.nodes[n.id] = cloneValue(n)
         const page = d.pages.find((p) => p.id === this.state.page)!
         page.children.push(n.id)
@@ -2570,12 +2578,12 @@ export class Editor {
         // Freehand strokes nest like every other created layer and must not be
         // swallowed by an unrelated open page mask.
         const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
-        const parent = canvasDropFrame(d, page.id, [n.id], center)
+        const parent = canvasDropFrame(d, page.id, [n.id], center, false, dropIndex)
         if (parent) {
           page.children.splice(page.children.indexOf(n.id), 1)
           d.nodes[parent].children.push(n.id)
-          d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
-        } else breakOpenPageMaskChain(d, page.children, d.nodes[n.id])
+          d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent, dropIndex?.parents)), n.transform)
+        } else breakOpenPageMaskChain(d, sourcePage?.children ?? page.children, d.nodes[n.id], sourcePage ? source : d)
         // change() upgrades the authored schema (including tilt and corner
         // metadata), then validates the resolved publication before history.
         // Walking every node through the draft proxy here repeated that work
