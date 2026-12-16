@@ -30,6 +30,7 @@ import {
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { TransparentOverlay } from './TransparentOverlay'
+import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
@@ -1509,17 +1510,19 @@ export function PrototypePlayer({
       <div className="prototype-figma-options-menu" onClick={event => event.stopPropagation()}>
         <label className="prototype-option-field">
           <span>{locale === 'en' ? 'Scale' : '缩放'}</span>
-          <select
-            aria-label={locale === 'en' ? 'Scale mode' : '缩放模式'}
-            data-testid="prototype-scale-select"
+          <AppSelect<FigmaScaleMode>
+            ariaLabel={locale === 'en' ? 'Scale mode' : '缩放模式'}
+            triggerTestId="prototype-scale-select"
+            menuTestId="prototype-scale-select-menu"
             value={figmaScaleMode}
-            onChange={event => { setResponsive(false); setFigmaScaleMode(event.currentTarget.value as FigmaScaleMode) }}
-          >
-            <option value="actual">{locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)'}</option>
-            <option value="fit">{locale === 'en' ? 'Fit to screen' : '适应屏幕'}</option>
-            <option value="width">{locale === 'en' ? 'Fit width' : '适应宽度'}</option>
-            <option value="fill">{locale === 'en' ? 'Fill screen' : '填满屏幕'}</option>
-          </select>
+            options={[
+              { value: 'actual', label: locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)' },
+              { value: 'fit', label: locale === 'en' ? 'Fit to screen' : '适应屏幕' },
+              { value: 'width', label: locale === 'en' ? 'Fit width' : '适应宽度' },
+              { value: 'fill', label: locale === 'en' ? 'Fill screen' : '填满屏幕' },
+            ]}
+            onChange={next => { setResponsive(false); setFigmaScaleMode(next) }}
+          />
         </label>
         {inline && <label className="prototype-option-check">
           <input type="checkbox" data-testid="prototype-responsive-toggle" checked={responsive}
@@ -1533,29 +1536,33 @@ export function PrototypePlayer({
         </label>}
         <label className="prototype-option-field">
           <span>{locale === 'en' ? 'Device' : '设备'}</span>
-          <select
-            aria-label={locale === 'en' ? 'Device frame' : '设备外框'}
-            data-testid="prototype-device-select"
+          <AppSelect<DeviceFramePresetId>
+            ariaLabel={locale === 'en' ? 'Device frame' : '设备外框'}
+            triggerTestId="prototype-device-select"
+            menuTestId="prototype-device-select-menu"
             value={devicePreset}
-            onChange={event => setDeviceOverride(event.currentTarget.value as DeviceFramePresetId)}
-          >
-            <option value="none">{locale === 'en' ? 'No device' : '无外框'}</option>
-            <option value="auto">{locale === 'en' ? 'Auto device' : '自动外框'}</option>
-            {DEVICE_FRAME_PRESETS.filter(preset => preset.id !== 'none').map(preset =>
-              <option key={preset.id} value={preset.id}>{locale === 'en' ? preset.en : preset.zh}</option>)}
-          </select>
+            options={[
+              { value: 'none', label: locale === 'en' ? 'No device' : '无外框' },
+              { value: 'auto', label: locale === 'en' ? 'Auto device' : '自动外框' },
+              ...DEVICE_FRAME_PRESETS.filter(preset => preset.id !== 'none').map(preset => ({
+                value: preset.id,
+                label: locale === 'en' ? preset.en : preset.zh,
+              })),
+            ]}
+            onChange={next => setDeviceOverride(next)}
+          />
         </label>
         {presentMode && (
           <label className="prototype-option-field">
             <span>{locale === 'en' ? 'Background' : '背景'}</span>
-            <select
-              aria-label={locale === 'en' ? 'Stage background' : '演示背景'}
-              data-testid="prototype-stage-background"
+            <AppSelect
+              ariaLabel={locale === 'en' ? 'Stage background' : '演示背景'}
+              triggerTestId="prototype-stage-background"
+              menuTestId="prototype-stage-background-menu"
               value={stageBackdrop}
-              onChange={event => setStageBackdrop(event.currentTarget.value as PresentationBackdropId)}
-            >
-              {PRESENTATION_BACKDROPS.map(item => <option key={item.id} value={item.id}>{locale === 'en' ? item.en : item.zh}</option>)}
-            </select>
+              options={PRESENTATION_BACKDROPS.map(item => ({ value: item.id, label: locale === 'en' ? item.en : item.zh }))}
+              onChange={setStageBackdrop}
+            />
           </label>
         )}
         {inline && pageFlows.length > 1 && (
