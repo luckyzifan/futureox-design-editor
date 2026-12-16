@@ -1248,6 +1248,18 @@ fn has_mask_semantic(n: &Node) -> bool {
     n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n)
 }
 
+fn isolated_stroke_leaf(stroke: &Node) -> bool {
+    stroke.kind == "vector"
+        && stroke.network.is_some()
+        && stroke.children.is_empty()
+        && !has_mask_semantic(stroke)
+        && stroke.spatial.is_none()
+        && stroke.component.is_none()
+        && !stroke.component_set
+        && stroke.connector.is_none()
+        && stroke.effects.is_empty()
+}
+
 // Freehand commits append a new root and undo removes that same final root.
 // Only its own paint can change when the existing stack is identical. Leave
 // masks, reparenting, and mixed edits on the structural invalidation path.
@@ -1270,17 +1282,7 @@ fn isolated_page_stroke(
     let Some(stroke) = long.nodes.get(id) else {
         return false;
     };
-    if short.nodes.contains_key(id)
-        || stroke.kind != "vector"
-        || stroke.network.is_none()
-        || !stroke.children.is_empty()
-        || has_mask_semantic(stroke)
-        || stroke.spatial.is_some()
-        || stroke.component.is_some()
-        || stroke.component_set
-        || stroke.connector.is_some()
-        || !stroke.effects.is_empty()
-    {
+    if short.nodes.contains_key(id) || !isolated_stroke_leaf(stroke) {
         return false;
     }
     let mut found = false;
@@ -1307,6 +1309,71 @@ fn isolated_page_stroke(
         found = true;
     }
     found
+}
+
+// Appending one painted vector to an existing plain artboard (or undoing
+// that append) changes the parent's child list, not its own pixels. Omit
+// only that structural record. The existing leaf bounds, background readers,
+// pattern consumers, transform and dependency checks still run below.
+fn stroke_list_only_frame<'a>(
+    before: &Document,
+    after: &Document,
+    patch: &'a crate::editing::DocumentPatch,
+) -> Option<&'a str> {
+    if patch.nodes.len() != 2 || !patch.fields.is_empty() {
+        return None;
+    }
+    let (id, next) = patch
+        .nodes
+        .iter()
+        .find(|(id, _)| before.nodes.contains_key(*id) != after.nodes.contains_key(*id))?;
+    let (short, long) = if next.is_some() {
+        (before, after)
+    } else {
+        (after, before)
+    };
+    let stroke = long.nodes.get(id)?;
+    if short.nodes.contains_key(id) || !isolated_stroke_leaf(stroke) || stroke.instance.is_some() {
+        return None;
+    }
+    let frame_id = patch.nodes.keys().find(|key| *key != id)?;
+    let old = short.nodes.get(frame_id)?;
+    let new = long.nodes.get(frame_id)?;
+    if old.kind != "frame"
+        || !old.visible
+        || !old.clip
+        || old.opacity != 1.
+        || old.blend != "normal"
+        || has_mask_semantic(old)
+        || old.boolean_operation.is_some()
+        || old.component.is_some()
+        || old.component_set
+        || old.instance.is_some()
+        || old.spatial.is_some()
+        || old.layout.is_some()
+        || old.sizing.is_some()
+        || !old.effects.is_empty()
+        || old.children.is_empty()
+        || new.children.len() != old.children.len() + 1
+        || new.children.last() != Some(id)
+        || !short
+            .pages
+            .iter()
+            .any(|p| p.children.len() == 1 && p.children.first() == Some(frame_id))
+        || crate::sketch_smart_layout::has_model(short, old)
+        || crate::sketch_smart_layout::has_model(long, new)
+        || old.children.iter().any(|key| {
+            short
+                .nodes
+                .get(key)
+                .is_none_or(|node| has_mask_semantic(node) || crate::sketch_masks::starts(node))
+        })
+    {
+        return None;
+    }
+    let mut expected = old.clone();
+    expected.children.push(id.clone());
+    (&expected == new).then_some(frame_id.as_str())
 }
 
 fn patch_damage_impl(
@@ -1380,7 +1447,11 @@ fn patch_damage_impl(
         }
     }
     let mut expanded_node_ids: Vec<String> = page_reordered_roots;
+    let stroke_parent = stroke_list_only_frame(before, after, patch);
     for (id, next_opt) in &patch.nodes {
+        if stroke_parent == Some(id.as_str()) {
+            continue;
+        }
         if let (Some(old), Some(next)) = (before.nodes.get(id), next_opt.as_ref())
             && old.children != next.children
             && old
@@ -3788,6 +3859,82 @@ mod tests {
         );
         doc.nodes.get_mut("far").unwrap().effects[0].sketch_backdrop = false;
         assert!(analytic_display_damage(&doc, &parents, "a", moved, 1., &fonts).is_none());
+    }
+
+    #[test]
+    fn artboard_stroke_append_and_undo_keep_the_same_local_paint_footprint() {
+        let mut before = document(json!(["board"]));
+        before.nodes.insert(
+            "board".into(),
+            serde_json::from_value(json!({
+                "id":"board","kind":"frame","width":1600.,"height":900.,"clip":true,
+                "fills":[{"kind":"solid","color":"#ffffff"}],"children":["a","b"],
+                "transform":[1.,0.,0.,1.,40.,60.]
+            }))
+            .unwrap(),
+        );
+        let mut after = before.clone();
+        after.nodes.insert(
+            "ink".into(),
+            serde_json::from_value(json!({
+                "id":"ink","kind":"vector","width":24.,"height":20.,
+                "transform":[1.,0.,0.,1.,200.,100.],
+                "network":{"vertices":[{"id":"s","x":0.,"y":0.},{"id":"e","x":24.,"y":20.}],
+                    "edges":[{"id":"edge","from":"s","to":"e"}]},
+                "strokes":[{"paint":{"kind":"solid","color":"#000000"},"width":4.,
+                    "cap":"round","align":"center","join":"round"}]
+            }))
+            .unwrap(),
+        );
+        after
+            .nodes
+            .get_mut("board")
+            .unwrap()
+            .children
+            .push("ink".into());
+        let mut prior = None;
+        for (a, b) in [(&before, &after), (&after, &before)] {
+            let delta = patch(a, b);
+            assert_eq!(stroke_list_only_frame(a, b, &delta), Some("board"));
+            let damage = patch_damage(a, b, &delta);
+            assert!(!damage.full);
+            let [x, y, w, h] = damage.bounds.unwrap();
+            assert!(x <= 240. && y <= 160. && x + w >= 264. && y + h >= 180.);
+            assert!(w < 200. && h < 200.);
+            if let Some(old) = prior {
+                assert_eq!(damage.bounds, old);
+            }
+            prior = Some(damage.bounds);
+        }
+        // Any simultaneous change to the board, or an existing mask chain,
+        // must retain the ordinary structural invalidation.
+        for variant in 0..5 {
+            let mut a = before.clone();
+            let mut b = after.clone();
+            match variant {
+                0 => b.nodes.get_mut("board").unwrap().width += 10.,
+                1 => b.nodes.get_mut("board").unwrap().children.swap(0, 2),
+                2 => {
+                    for doc in [&mut a, &mut b] {
+                        doc.nodes.get_mut("a").unwrap().mask = true;
+                    }
+                }
+                3 => {
+                    for doc in [&mut a, &mut b] {
+                        doc.nodes.get_mut("board").unwrap().clip = false;
+                    }
+                }
+                _ => {
+                    for doc in [&mut a, &mut b] {
+                        doc.nodes.get_mut("board").unwrap().opacity = 0.5;
+                    }
+                }
+            }
+            let delta = patch(&a, &b);
+            assert!(stroke_list_only_frame(&a, &b, &delta).is_none());
+            let damage = patch_damage(&a, &b, &delta);
+            assert!(damage.full || damage.bounds.is_some_and(|r| r[2] >= 1600.));
+        }
     }
 
     #[test]
