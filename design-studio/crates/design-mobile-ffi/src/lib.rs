@@ -11,10 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use futureox_design_geometry::smart_guides;
-use futureox_design_kernel::{
-    Engine, RenderOptions, View,
-    scene::Document,
-};
+use futureox_design_kernel::{Engine, RenderOptions, View};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub const FUTUREOX_MOBILE_OK: i32 = 0;
@@ -143,10 +140,18 @@ impl FutureoxTouchSample {
     }
 }
 
+/// Metadata the mobile bridge needs from the engine-owned document model.
+/// Keeping only this summary avoids storing a second full `Document` copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MobileDocumentSummary {
+    node_count: u32,
+    first_page_id: Option<String>,
+}
+
 pub struct FutureoxMobileSession {
     policy: FutureoxMobileHostPolicy,
     engine: Engine,
-    document: Option<Document>,
+    document: Option<MobileDocumentSummary>,
     camera: FutureoxMobileCamera,
     last_committed_touch: Option<(u32, f64, f64)>,
     committed_arclength: f64,
@@ -176,7 +181,7 @@ impl FutureoxMobileSession {
         let Some(doc) = self.document.as_ref() else {
             return Err(FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID);
         };
-        let Some(page) = doc.pages.first() else {
+        let Some(page_id) = doc.first_page_id.as_ref() else {
             return Err(FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID);
         };
         if !self.camera.valid(self.policy.max_frame_pixels) {
@@ -184,7 +189,7 @@ impl FutureoxMobileSession {
         }
         let options = RenderOptions {
             animation: None,
-            page_id: page.id.clone(),
+            page_id: page_id.clone(),
             width: self.camera.viewport_width,
             height: self.camera.viewport_height,
             view: View {
@@ -270,16 +275,16 @@ pub unsafe extern "C" fn futureox_mobile_session_load_document(
         let Ok(json) = core::str::from_utf8(bytes) else {
             return FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID;
         };
-        let Ok(doc) = serde_json::from_str::<Document>(json) else {
+        // Kernel admission parses and validates once and installs the model
+        // atomically: on any rejection the previous document and frame stay
+        // intact. Keep only the small summary instead of a second Document.
+        let Ok(summary) = sess.engine.load_document_with_summary(json) else {
             return FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID;
         };
-        if doc.validate().is_err() {
-            return FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID;
-        }
-        if sess.engine.load_document(json).is_err() {
-            return FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID;
-        }
-        sess.document = Some(doc);
+        sess.document = Some(MobileDocumentSummary {
+            node_count: u32::try_from(summary.node_count).unwrap_or(u32::MAX),
+            first_page_id: summary.first_page_id,
+        });
         FUTUREOX_MOBILE_OK
     }))
     .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
@@ -297,7 +302,7 @@ pub unsafe extern "C" fn futureox_mobile_session_node_count(
         let sess = unsafe { &*session };
         sess.document
             .as_ref()
-            .map_or(0, |d| u32::try_from(d.nodes.len()).unwrap_or(u32::MAX))
+            .map_or(0, |summary| summary.node_count)
     }))
     .unwrap_or(0)
 }
@@ -607,6 +612,262 @@ mod tests {
             }
         }
     }"##;
+
+    const MULTIPAGE_DOC: &str = r##"{
+        "schemaVersion": 1,
+        "id": "mobile-multipage",
+        "name": "Mobile Multi Page",
+        "pages": [
+            {
+                "id": "p1",
+                "name": "Page 1",
+                "background": "#102030",
+                "children": ["r1"]
+            },
+            {
+                "id": "p2",
+                "name": "Page 2",
+                "background": "#ff00ff",
+                "children": ["r2"]
+            }
+        ],
+        "nodes": {
+            "r1": {
+                "id": "r1",
+                "kind": "rectangle",
+                "name": "Card",
+                "width": 32,
+                "height": 24,
+                "fills": [{"kind": "solid", "color": "#ff4080"}]
+            },
+            "r2": {
+                "id": "r2",
+                "kind": "rectangle",
+                "name": "Other",
+                "width": 16,
+                "height": 16,
+                "fills": [{"kind": "solid", "color": "#00ff00"}]
+            }
+        }
+    }"##;
+
+    const REPLACEMENT_DOC: &str = r##"{
+        "schemaVersion": 1,
+        "id": "mobile-replacement",
+        "name": "Replacement",
+        "pages": [{
+            "id": "p9",
+            "name": "Only",
+            "background": "#203040",
+            "children": ["r9"]
+        }],
+        "nodes": {
+            "r9": {
+                "id": "r9",
+                "kind": "rectangle",
+                "name": "Replacement Card",
+                "width": 20,
+                "height": 18,
+                "fills": [{"kind": "solid", "color": "#40c0ff"}]
+            }
+        }
+    }"##;
+
+    const INVALID_DOC: &str = r##"{
+        "schemaVersion": 1,
+        "id": "invalid",
+        "name": "Invalid",
+        "pages": [{"id": "p1", "name": "Page 1", "background": "#102030", "children": ["missing"]}],
+        "nodes": {}
+    }"##;
+
+    const INVALID_IMAGE_DOC: &str = r##"{
+        "schemaVersion": 1,
+        "id": "invalid-image",
+        "name": "Invalid Image",
+        "pages": [{"id": "p1", "name": "Page 1", "background": "#102030", "children": ["r1"]}],
+        "nodes": {
+            "r1": {
+                "id": "r1",
+                "kind": "rectangle",
+                "name": "Bad Image",
+                "width": 32,
+                "height": 24,
+                "fills": [{"kind": "image", "color": "#ffffff", "image": "data:image/png;base64,!!!!"}]
+            }
+        }
+    }"##;
+
+    fn kernel_frame(json: &str, page_id: &str, width: u32, height: u32) -> Vec<u8> {
+        let mut engine = Engine::new();
+        engine.load_document(json).unwrap();
+        let options = RenderOptions {
+            animation: None,
+            page_id: page_id.into(),
+            width,
+            height,
+            view: View {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            raster_profile: Default::default(),
+            interactive_effects: false,
+            checkerboard: false,
+        };
+        engine.render(&options).unwrap()
+    }
+
+    #[test]
+    fn mobile_multipage_load_renders_first_page_and_matches_kernel_bytes() {
+        unsafe {
+            let session = futureox_mobile_session_create(core::ptr::null());
+            assert!(!session.is_null());
+            assert_eq!(
+                futureox_mobile_session_load_document(
+                    session,
+                    MULTIPAGE_DOC.as_ptr(),
+                    MULTIPAGE_DOC.len()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(futureox_mobile_session_node_count(session), 2);
+            let cam = FutureoxMobileCamera {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+                viewport_width: 48,
+                viewport_height: 36,
+            };
+            assert_eq!(
+                futureox_mobile_session_set_camera(session, &cam),
+                FUTUREOX_MOBILE_OK
+            );
+            let mut rgba = vec![0_u8; 48 * 36 * 4];
+            assert_eq!(
+                futureox_mobile_session_render_rgba8(session, rgba.as_mut_ptr(), rgba.len()),
+                FUTUREOX_MOBILE_OK
+            );
+            // Multi-page documents render page 1 (`p1`), byte-identical to the
+            // direct kernel render of that same page.
+            assert_eq!(rgba, kernel_frame(MULTIPAGE_DOC, "p1", 48, 36));
+            let inside = ((10 * 48 + 10) * 4) as usize;
+            assert_eq!(&rgba[inside..inside + 4], &[0xff, 0x40, 0x80, 0xff]);
+            let outside = ((30 * 48 + 40) * 4) as usize;
+            assert_eq!(&rgba[outside..outside + 4], &[0x10, 0x20, 0x30, 0xff]);
+            futureox_mobile_session_destroy(session);
+        }
+    }
+
+    #[test]
+    fn mobile_rejected_load_preserves_document_summary_and_exact_frame() {
+        unsafe {
+            let policy = FutureoxMobileHostPolicy {
+                max_document_bytes: 2048,
+                max_frame_pixels: 4096,
+                max_touch_batch: 16,
+                flags: 0,
+            };
+            let session = futureox_mobile_session_create(&policy);
+            assert!(!session.is_null());
+            assert_eq!(
+                futureox_mobile_session_load_document(
+                    session,
+                    MULTIPAGE_DOC.as_ptr(),
+                    MULTIPAGE_DOC.len()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(futureox_mobile_session_node_count(session), 2);
+            let cam = FutureoxMobileCamera {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+                viewport_width: 48,
+                viewport_height: 36,
+            };
+            assert_eq!(
+                futureox_mobile_session_set_camera(session, &cam),
+                FUTUREOX_MOBILE_OK
+            );
+            let mut frame = vec![0_u8; 48 * 36 * 4];
+            assert_eq!(
+                futureox_mobile_session_render_rgba8(session, frame.as_mut_ptr(), frame.len()),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(frame, kernel_frame(MULTIPAGE_DOC, "p1", 48, 36));
+
+            // Invalid document, malformed JSON and non-UTF-8 payloads all fail
+            // closed without touching the prior summary or frame bytes.
+            for bytes in [
+                INVALID_DOC.as_bytes(),
+                INVALID_IMAGE_DOC.as_bytes(),
+                b"{not json".as_slice(),
+                &[0xff, 0xfe, 0x00][..],
+            ] {
+                assert_eq!(
+                    futureox_mobile_session_load_document(session, bytes.as_ptr(), bytes.len()),
+                    FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID
+                );
+                assert_eq!(futureox_mobile_session_node_count(session), 2);
+                let mut after = vec![0_u8; frame.len()];
+                assert_eq!(
+                    futureox_mobile_session_render_rgba8(session, after.as_mut_ptr(), after.len()),
+                    FUTUREOX_MOBILE_OK
+                );
+                assert_eq!(after, frame);
+            }
+
+            // Accepted replacement renders its own document with its own node
+            // count; the previous model is not retained a second time.
+            assert_eq!(
+                futureox_mobile_session_load_document(
+                    session,
+                    REPLACEMENT_DOC.as_ptr(),
+                    REPLACEMENT_DOC.len()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(futureox_mobile_session_node_count(session), 1);
+            let mut replaced = vec![0_u8; frame.len()];
+            assert_eq!(
+                futureox_mobile_session_render_rgba8(
+                    session,
+                    replaced.as_mut_ptr(),
+                    replaced.len()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(replaced, kernel_frame(REPLACEMENT_DOC, "p9", 48, 36));
+            let inside = ((5 * 48 + 5) * 4) as usize;
+            assert_eq!(&replaced[inside..inside + 4], &[0x40, 0xc0, 0xff, 0xff]);
+            let outside = ((30 * 48 + 40) * 4) as usize;
+            assert_eq!(&replaced[outside..outside + 4], &[0x20, 0x30, 0x40, 0xff]);
+
+            // Over-budget payloads are rejected before parsing and keep the
+            // replacement summary and frame byte-identical.
+            let oversized = "x".repeat(4096);
+            assert_eq!(
+                futureox_mobile_session_load_document(session, oversized.as_ptr(), oversized.len()),
+                FUTUREOX_MOBILE_ERR_BUDGET_EXCEEDED
+            );
+            assert_eq!(futureox_mobile_session_node_count(session), 1);
+            let mut after_budget = vec![0_u8; frame.len()];
+            assert_eq!(
+                futureox_mobile_session_render_rgba8(
+                    session,
+                    after_budget.as_mut_ptr(),
+                    after_budget.len()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(after_budget, replaced);
+            futureox_mobile_session_destroy(session);
+        }
+    }
 
     #[test]
     fn mobile_c_abi_enforces_host_policy_renders_rgba_and_iosurface() {

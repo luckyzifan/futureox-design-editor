@@ -1310,6 +1310,22 @@ impl ExactViewportKey {
     }
 }
 
+/// Small metadata summary of a JSON document admitted through
+/// [`Engine::load_document_with_summary`].
+///
+/// Presentation-only hosts (for example the mobile C ABI) keep this summary
+/// instead of retaining a second full [`Document`] copy while the engine owns
+/// the installed model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedDocumentSummary {
+    /// Number of nodes in the admitted document.
+    pub node_count: usize,
+    /// Id of the first page (`pages[0]`), the page single-page hosts present.
+    /// Validation requires at least one page, so successful admission yields
+    /// `Some`; the option mirrors the authored page list without panicking.
+    pub first_page_id: Option<String>,
+}
+
 pub struct Engine {
     pub(crate) source_doc: Option<SharedDocument>,
     source_doc_bytes: Option<usize>,
@@ -1656,6 +1672,29 @@ impl Engine {
     /// Compatibility hook: normal display no longer memoises quality loss.
     pub fn clear_degraded_scopes(&mut self) {}
     pub fn load_document(&mut self, json: &str) -> Result<(), String> {
+        self.admit_document_json(json, true).map(|_| ())
+    }
+    /// Parse, validate and install a JSON document in one pass and return a
+    /// small summary for hosts that need page/node metadata without retaining
+    /// a second [`Document`] copy.
+    ///
+    /// Input acceptance and atomicity are identical to [`Self::load_document`]:
+    /// the same JSON byte capacity check, full-document validation (including
+    /// fonts and embedded resources), and rejection-leaves-prior-state rule
+    /// apply. Unlike `load_document`, this presentation-oriented entry point
+    /// skips the serialized-size receipt used only by later edit fast paths;
+    /// edits measure it lazily when needed.
+    pub fn load_document_with_summary(
+        &mut self,
+        json: &str,
+    ) -> Result<LoadedDocumentSummary, String> {
+        self.admit_document_json(json, false)
+    }
+    fn admit_document_json(
+        &mut self,
+        json: &str,
+        measure_size: bool,
+    ) -> Result<LoadedDocumentSummary, String> {
         crate::capacity::check_document_bytes(json.len())?;
         // A foreign ID is only a cache hint. Keep the entire admitted scene,
         // source and revision until the replacement passes every fallible step.
@@ -1665,7 +1704,15 @@ impl Engine {
             self.evict_document_caches();
         }
         let doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        self.install_document(doc)
+        let summary = LoadedDocumentSummary {
+            node_count: doc.nodes.len(),
+            first_page_id: doc.pages.first().map(|page| page.id.clone()),
+        };
+        self.install_document_policy(DocumentInstall::Load {
+            document: doc,
+            measure_size,
+        })?;
+        Ok(summary)
     }
     /// Drop per-document residency only at the commit point, preserving
     /// fonts, decoded images, the GPU ledger and the revision counter.
@@ -13025,6 +13072,10 @@ mod plain_root_cull_tests;
 #[cfg(test)]
 #[path = "renderer_tests/exact_viewport.rs"]
 mod exact_viewport_tests;
+
+#[cfg(test)]
+#[path = "renderer_tests/document_admission.rs"]
+mod document_admission_tests;
 
 #[cfg(test)]
 mod image_payload_owner_tests {

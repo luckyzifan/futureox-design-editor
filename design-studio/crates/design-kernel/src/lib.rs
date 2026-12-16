@@ -205,7 +205,7 @@ pub mod tiled_renderer;
 mod vector_offset_edit;
 pub mod vector_tools;
 pub use futureox_design_geometry::zoom_in_preview;
-pub use renderer::{Engine, RenderOptions, View};
+pub use renderer::{Engine, LoadedDocumentSummary, RenderOptions, View};
 
 /// Stateless authored-document admission. No renderer, font or history state is created.
 pub fn validate_document_json(json: &str) -> Result<(), String> {
