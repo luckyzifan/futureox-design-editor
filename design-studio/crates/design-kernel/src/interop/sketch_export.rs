@@ -2946,6 +2946,10 @@ pub(super) fn export_prepared_layer(
                     );
                     layer.insert("scale".into(), json!(1.));
                     layer.insert("preservesSpaceWhenHidden".into(), json!(false));
+                    let fill_color_overrides: BTreeMap<String, Value> =
+                        sketch_binding(doc, n, "sketchFillColorOverrides")
+                            .and_then(|raw| serde_json::from_str(raw).ok())
+                            .unwrap_or_default();
                     let mut values = Vec::new();
                     let mut paint_overrides: BTreeMap<String, BTreeMap<String, Value>> =
                         BTreeMap::new();
@@ -2973,6 +2977,44 @@ pub(super) fn export_prepared_layer(
                                 {
                                     note_lossy(&mut lossy, "component-overrides-in-userInfo");
                                 }
+                                continue;
+                            }
+                            if field == "fills"
+                                && let Some(receipt) = fill_color_overrides.get(path)
+                                && !fields.contains_key("strokes")
+                                && !fields.contains_key("effects")
+                            {
+                                let Some(native_path) =
+                                    exported_override_path(doc, &inst.component_id, path, Some(n))
+                                else {
+                                    note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                                    continue;
+                                };
+                                let Some(paint) =
+                                    serde_json::from_value::<Vec<Paint>>(value.clone())
+                                        .ok()
+                                        .and_then(|mut paints| {
+                                            paints.drain(..).find(|paint| paint.kind == "solid")
+                                        })
+                                else {
+                                    note_lossy(&mut lossy, "component-overrides-in-userInfo");
+                                    continue;
+                                };
+                                let mut color = hex_to_rgba(
+                                    &paint.color,
+                                    paint.opacity,
+                                    images.color_settings.unwrap_or_default(),
+                                )?;
+                                if let Some(swatch) =
+                                    receipt.get("swatchID").and_then(Value::as_str)
+                                {
+                                    color["swatchID"] = json!(swatch);
+                                }
+                                values.push(json!({
+                                    "_class": "overrideValue",
+                                    "overrideName": format!("{native_path}_fillColor"),
+                                    "value": color,
+                                }));
                                 continue;
                             }
                             if matches!(field.as_str(), "fills" | "strokes" | "effects") {
