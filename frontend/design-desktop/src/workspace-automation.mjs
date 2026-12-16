@@ -122,11 +122,14 @@ export class WorkspaceAutomationHost {
     if ('rootHandle' in params && params.rootHandle !== grant.rootHandle) throw fail('WRONG_ROOT', 'This root handle belongs to another workspace grant')
     if (request.documentId !== payload.documentId || request.session !== payload.session) throw fail('STALE_SESSION', 'The selected editor session changed')
     if (method.mutates && !integer(request.expectedRevision)) throw fail('REVISION_REQUIRED', 'The observed editor revision is required')
-    const fingerprint = createHash('sha256').update(JSON.stringify({ method: method.name, params, documentId: request.documentId, session: request.session, expectedRevision: request.expectedRevision })).digest('hex')
-    if (method.mutates && grant.receipts.has(params.mutationId)) {
-      const receipt = grant.receipts.get(params.mutationId)
-      if (receipt.fingerprint !== fingerprint) throw fail('MUTATION_CONFLICT', 'mutationId was already used with different arguments')
-      return receipt.promise
+    let fingerprint
+    if (method.mutates) {
+      fingerprint = createHash('sha256').update(JSON.stringify({ method: method.name, params, documentId: request.documentId, session: request.session, expectedRevision: request.expectedRevision })).digest('hex')
+      if (grant.receipts.has(params.mutationId)) {
+        const receipt = grant.receipts.get(params.mutationId)
+        if (receipt.fingerprint !== fingerprint) throw fail('MUTATION_CONFLICT', 'mutationId was already used with different arguments')
+        return receipt.promise
+      }
     }
     const work = async () => {
       const call = (name, value = {}) => this.dispatch({ ...payload, kind: 'host', hostOperation: { method: name, params: value } }, signal)
