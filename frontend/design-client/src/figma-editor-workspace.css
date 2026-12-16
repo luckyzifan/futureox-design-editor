@@ -1783,6 +1783,18 @@
   min-width: 0;
   height: 28px;
 }
+.figma-stroke-primary-grid > .app-select {
+  width: 100%;
+  min-width: 0;
+}
+.figma-stroke-primary-grid > .app-select > .app-select-trigger {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+}
 .figma-stroke-advanced-body {
   display: flex;
   flex-direction: column;

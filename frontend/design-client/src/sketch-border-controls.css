@@ -13,12 +13,20 @@
   flex: 0 0 40px;
   align-items: center;
 }
-.sketch-border-picker select {
+.sketch-border-picker > .app-select {
+  flex: 1 1 auto;
   width: 100%;
-  text-indent: -999px;
+  min-width: 0;
 }
-.sketch-border-picker option { text-indent: 0; }
-.sketch-border-picker span {
+.sketch-border-picker > .app-select > .app-select-trigger {
+  width: 100%;
+  height: 25px;
+  min-height: 25px;
+  padding: 0 4px;
+  justify-content: flex-end;
+}
+.sketch-border-picker > .app-select .app-select-label { display: none; }
+.sketch-border-picker > span {
   position: absolute;
   inset-inline-start: 7px;
   pointer-events: none;

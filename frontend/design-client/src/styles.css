@@ -947,6 +947,30 @@ main {
 .field-grid .app-select > .app-select-trigger {
   font-size: 10px;
 }
+/* Stroke inspector controls are app-owned listboxes (#3516 #3517 #3520 #3521 #3558). */
+.stroke-advanced-fields > .app-select,
+.stroke-marker-fields > label > .app-select,
+.stroke-profile > label > .app-select {
+  width: 100%;
+  min-width: 0;
+}
+.stroke-advanced-fields > .app-select > .app-select-trigger,
+.stroke-marker-fields > label > .app-select > .app-select-trigger,
+.stroke-profile > label > .app-select > .app-select-trigger {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.stroke-marker-fields > label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.stroke-marker-fields > label > .app-select { flex: 1 1 auto; min-width: 0; }
 .node-name {
   width: 100%;
   background: transparent;

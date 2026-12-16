@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
+import { AppSelect, type AppSelectOption } from './AppSelect'
 import { type DesignNode, type Stroke, supportsIndividualStrokes } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { commonValue } from './selection-properties'
@@ -60,6 +61,10 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
     (expanded && nodes.every(n => !!individualStrokeWeights(n, n.strokes[index])))
   const active = custom && expanded ? 'custom' : commonValue(modes)
   const label = locale === 'en' ? `Border ${index + 1} sides` : `边框 ${index + 1} 边`
+  const sideOptions: AppSelectOption<IndividualStrokeSide | ''>[] = [
+    ...(!active ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
+    ...sides.map(([key, text]) => ({ value: key, label: tr(text) })),
+  ]
   return (
     <div className="sketch-border-controls">
       <div className="sketch-border-main">
@@ -67,19 +72,23 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
         {positionField}
         <label className="sketch-border-picker" title={label}>
           <span data-side={active ?? 'mixed'} aria-hidden="true" />
-          <select aria-label={label} value={active ?? ''} onChange={event => {
-            const side = event.currentTarget.value as IndividualStrokeSide
-            setExpanded(side === 'custom')
-            update(n => {
-              const stroke = n.strokes[index]
-              if (!stroke || !supportsIndividualStrokes(n)) return
-              const weights = individualStrokeWeights(n, stroke)
-              setPreset(n, stroke, side, weights ? Math.max(...weights) : stroke.width)
-            }, '修改四边描边')
-          }}>
-            {!active && <option disabled value="">{tr('混合')}</option>}
-            {sides.map(([key, text]) => <option key={key} value={key}>{tr(text)}</option>)}
-          </select>
+          <AppSelect<IndividualStrokeSide | ''>
+            ariaLabel={label}
+            value={active ?? ''}
+            options={sideOptions}
+            minMenuWidth={120}
+            onChange={next => {
+              if (!next) return
+              const side = next as IndividualStrokeSide
+              setExpanded(side === 'custom')
+              update(n => {
+                const stroke = n.strokes[index]
+                if (!stroke || !supportsIndividualStrokes(n)) return
+                const weights = individualStrokeWeights(n, stroke)
+                setPreset(n, stroke, side, weights ? Math.max(...weights) : stroke.width)
+              }, '修改四边描边')
+            }}
+          />
         </label>
       </div>
       {custom && <div className="sketch-border-weights">

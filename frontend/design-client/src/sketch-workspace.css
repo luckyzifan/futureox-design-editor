@@ -251,6 +251,17 @@
     line-height: 23px;
     box-sizing: border-box;
   }
+  .inspector .app-select { min-width: 0; }
+  .inspector .app-select > .app-select-trigger {
+    width: 100%;
+    height: var(--sketch-row);
+    min-height: var(--sketch-row);
+    padding: 0 7px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--workspace-field);
+    font-size: 11px;
+  }
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { height: 100%; padding-block: 0; line-height: normal; box-sizing: border-box; text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); box-shadow: none; background: #fff; }

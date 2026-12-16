@@ -92,9 +92,13 @@ test('#1969 English stroke join renders Round instead of Corner radius in Inspec
       </PendingEditContext.Provider>,
     )
   })
-  const joinSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Join"]')
-  expect(joinSelect).not.toBeNull()
-  const joinOptions = [...joinSelect!.options].map(option => [option.value, option.textContent])
+  const joinTrigger = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Join"]')
+  expect(joinTrigger).not.toBeNull()
+  expect(document.querySelector('select[aria-label="Join"]')).toBeNull()
+  await act(async () => { joinTrigger!.click() })
+  const joinMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Join"]')!
+  expect(joinMenu).not.toBeNull()
+  const joinOptions = [...joinMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => [option.dataset.value, option.textContent])
   expect(joinOptions).toEqual([
     ['round', 'Round'],
     ['miter', 'Miter'],

@@ -1417,48 +1417,45 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </PropertyVariableSlot>
             ) : rawWeightField
             const alignSelect = (
-              <select
-                aria-label={tr("描边位置")}
+              <AppSelect<Stroke['align']>
+                ariaLabel={tr("描边位置")}
                 value={st.align}
-                onChange={(e) =>
-                  update((n) => {
-                    if (n.strokes[i]) n.strokes[i].align = e.target.value as Stroke['align']
-                  })
-                }
-              >
-                <option value="center">{tr("居中")}</option>
-                <option value="inside">{tr("内部")}</option>
-                <option value="outside">{tr("外部")}</option>
-              </select>
+                options={[
+                  { value: 'center', label: tr("居中") },
+                  { value: 'inside', label: tr("内部") },
+                  { value: 'outside', label: tr("外部") },
+                ]}
+                onChange={(align) => update((n) => {
+                  if (n.strokes[i]) n.strokes[i].align = align
+                })}
+              />
             )
             const advancedStrokeBody = <>
-              <div className="field-grid">
-                <select
-                  aria-label={tr("端点")}
+              <div className="field-grid stroke-advanced-fields">
+                <AppSelect<Stroke['cap']>
+                  ariaLabel={tr("端点")}
                   value={st.cap}
-                  onChange={(e) =>
-                    update((n) => {
-                      if (n.strokes[i]) n.strokes[i].cap = e.target.value as Stroke['cap']
-                    })
-                  }
-                >
-                  <option value="butt">{tr("平头")}</option>
-                  <option value="round">{tr("圆头")}</option>
-                  <option value="square">{tr("方头")}</option>
-                </select>
-                <select
-                  aria-label={tr("连接")}
+                  options={[
+                    { value: 'butt', label: tr("平头") },
+                    { value: 'round', label: tr("圆头") },
+                    { value: 'square', label: tr("方头") },
+                  ]}
+                  onChange={(cap) => update((n) => {
+                    if (n.strokes[i]) n.strokes[i].cap = cap
+                  })}
+                />
+                <AppSelect<Stroke['join']>
+                  ariaLabel={tr("连接")}
                   value={st.join}
-                  onChange={(e) =>
-                    update((n) => {
-                      if (n.strokes[i]) n.strokes[i].join = e.target.value as Stroke['join']
-                    })
-                  }
-                >
-                  <option value="round">{tr("圆角连接")}</option>
-                  <option value="miter">{tr("尖角")}</option>
-                  <option value="bevel">{tr("斜角")}</option>
-                </select>
+                  options={[
+                    { value: 'round', label: tr("圆角连接") },
+                    { value: 'miter', label: tr("尖角") },
+                    { value: 'bevel', label: tr("斜角") },
+                  ]}
+                  onChange={(join) => update((n) => {
+                    if (n.strokes[i]) n.strokes[i].join = join
+                  })}
+                />
                 {st.join === 'miter' && (
                   <label className="number-field">
                     <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
@@ -1483,13 +1480,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </label>
                 )}
               </div>
-              {['line', 'vector'].includes(n.kind) && <div className="field-grid">
+              {['line', 'vector'].includes(n.kind) && <div className="field-grid stroke-marker-fields">
                 {(['startMarker', 'endMarker'] as const).map(field => <label key={field}>
                   {field === 'startMarker' ? tr("起点") : tr("终点")}
-                  <select aria-label={tr(field === 'startMarker' ? '起点箭头' : '终点箭头')} value={st[field] ?? 'none'}
-                    onChange={event => update(n => { if (n.strokes[i]) n.strokes[i][field] = event.target.value as NonNullable<Stroke[typeof field]> })}>
-                    {([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value,label]) => <option key={value} value={value}>{tr(label)}</option>)}
-                  </select>
+                  <AppSelect<NonNullable<Stroke[typeof field]>>
+                    ariaLabel={tr(field === 'startMarker' ? '起点箭头' : '终点箭头')}
+                    value={st[field] ?? 'none'}
+                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
+                    onChange={marker => update(n => { if (n.strokes[i]) n.strokes[i][field] = marker })}
+                  />
                 </label>)}
                 <button type="button" className="stroke-marker-swap" aria-label={tr('交换起点终点箭头')}
                   title={tr('交换起点终点箭头')}
