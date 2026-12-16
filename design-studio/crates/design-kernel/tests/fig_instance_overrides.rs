@@ -293,6 +293,43 @@ fn instance_override_fields_execute_or_stay_reported() {
 }
 
 #[test]
+fn legacy_stack_counter_align_override_executes() {
+    let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+    let changes = vec![
+        json!({"guid": g(1, 1), "type": "DOCUMENT", "name": "Doc"}),
+        json!({"guid": g(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": g(1, 1), "position": "a"}}),
+        json!({
+            "guid": g(1, 3), "type": "SYMBOL", "name": "Card",
+            "parentIndex": {"guid": g(1, 2), "position": "a"},
+            "size": {"x": 120., "y": 40.}, "stackMode": "HORIZONTAL"
+        }),
+        json!({
+            "guid": g(1, 4), "type": "RECTANGLE", "name": "Child",
+            "parentIndex": {"guid": g(1, 3), "position": "a"},
+            "size": {"x": 20., "y": 10.}
+        }),
+        json!({
+            "guid": g(1, 5), "type": "INSTANCE", "name": "Card Instance",
+            "parentIndex": {"guid": g(1, 2), "position": "b"},
+            "size": {"x": 120., "y": 40.},
+            "symbolData": {
+                "symbolID": g(1, 3),
+                "symbolOverrides": [{"guidPath": {"guids": [g(1, 4)]}, "stackCounterAlign": "CENTER"}]
+            }
+        }),
+    ];
+    let doc = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+    let notes = notes(&doc);
+    assert!(!notes.contains("stackCounterAlign"), "{notes}");
+    let mut resolved = doc.clone();
+    resolve(&mut resolved).unwrap();
+    assert_eq!(
+        generated(&resolved, "fig-1-4").sizing.as_ref().unwrap().align_self,
+        Some(futureox_design_kernel::layout::Align::Center)
+    );
+}
+
+#[test]
 fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
     let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
     let placed = |kind: &str, session: u64, local: u64, parent: (u64, u64), position: &str| {

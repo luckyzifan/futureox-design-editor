@@ -3477,13 +3477,23 @@ impl FigImporter {
             if !matches!(node.kind.as_str(), "frame" | "group" | "section") {
                 return Err(layout_unsupported("stackMode", node.kind.as_str()));
             }
+            // Legacy stackCounterAlign is the older spelling of
+            // stackChildAlignSelf (self alignment inside the parent stack), so
+            // validate its vocabulary here and map it in the child section.
+            if let Some(value) = record.get("stackCounterAlign")
+                && !value.is_null()
+            {
+                let Some(token) = value.as_str() else {
+                    return Err(layout_unsupported(
+                        "stackCounterAlign",
+                        &value.to_string(),
+                    ));
+                };
+                stack_self_align("stackCounterAlign", token)?;
+            }
             // Older layout generations have different contracts; only the
             // neutral legacy values (or absence) may be ignored (TS :279-290).
-            let legacy_neutral: [(&str, bool); 5] = [
-                (
-                    "stackCounterAlign",
-                    matches!(str_of(record, "stackCounterAlign"), None | Some("MIN")),
-                ),
+            let legacy_neutral: [(&str, bool); 4] = [
                 (
                     "stackJustify",
                     matches!(str_of(record, "stackJustify"), None | Some("MIN")),
@@ -3722,13 +3732,21 @@ impl FigImporter {
                 .get("stackChildPrimaryGrow")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.);
-            let self_align = match enum_str(record, "stackChildAlignSelf") {
-                Some("MIN") => Some(Align::Start),
-                Some("CENTER") => Some(Align::Center),
-                Some("MAX") => Some(Align::End),
-                Some("STRETCH") => Some(Align::Stretch),
-                Some("AUTO") | None => None,
-                Some(other) => return Err(layout_unsupported("stackChildAlignSelf", other)),
+            let (self_field, self_value) = match record.get("stackChildAlignSelf") {
+                Some(value) if !value.is_null() => ("stackChildAlignSelf", Some(value)),
+                _ => (
+                    "stackCounterAlign",
+                    record.get("stackCounterAlign").filter(|value| !value.is_null()),
+                ),
+            };
+            let self_align = match self_value {
+                Some(value) => {
+                    let Some(token) = value.as_str() else {
+                        return Err(layout_unsupported(self_field, &value.to_string()));
+                    };
+                    stack_self_align(self_field, token)?
+                }
+                None => None,
             };
             if !grow.is_finite() || grow < 0. || grow > 1e5 {
                 return Err(layout_unsupported(

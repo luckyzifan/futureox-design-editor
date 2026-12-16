@@ -226,6 +226,42 @@ test('in-file auto-layout and font variants execute while missing targets stay r
   expect(receipts.get(instance.id)?.figOverrideVariableConsumption).toContain('RECTANGLE_TOP_LEFT_CORNER_RADIUS')
 })
 
+test.each([
+  ['CENTER', 'center'],
+  ['STRETCH', 'stretch'],
+])('legacy stackCounterAlign=%s instance override maps to child self alignment', (source, target) => {
+  const doc = blank('旧自对齐')
+  const main = node('frame', 0, 0, 200, 100)
+  const child = node('rectangle', 0, 0, 20, 10)
+  const instance = node('frame', 0, 120, 200, 100)
+  main.children = [child.id]
+  doc.nodes = { [main.id]: main, [child.id]: child, [instance.id]: instance }
+  const records = new Map<string, any>([
+    ['sym', { type: 'SYMBOL', stackMode: 'HORIZONTAL' }],
+    ['child', { type: 'RECTANGLE', parentIndex: { guid: 'sym' } }],
+    ['inst', {
+      type: 'INSTANCE',
+      symbolData: {
+        symbolID: 'sym',
+        symbolOverrides: [{ guidPath: { guids: ['child'] }, stackCounterAlign: source }],
+      },
+    }],
+  ])
+  const ids = new Map([['sym', main.id], ['child', child.id], ['inst', instance.id]])
+  const warnings = new Set<string>()
+  importFigComponents(doc, records, ids, () => paint('#000000'), () => [], {
+    add: (message) => warnings.add(message),
+  })
+  const fields = doc.nodes[instance.id].instance!.overrides[child.id]
+  expect(fields.sizing).toEqual(
+    expect.objectContaining({
+      alignSelf: target,
+      ...(source === 'STRETCH' ? { height: 'fill' } : {}),
+    }),
+  )
+  expect([...warnings]).toEqual([])
+})
+
 test('instance override variable modes select a mode from the imported collection', () => {
   const doc = blank('模式')
   const main = node('frame', 0, 0, 40, 24)

@@ -681,6 +681,19 @@ pub(super) fn align_of_stack_align(v: &str) -> Result<Align, Error> {
     })
 }
 
+/// Self alignment inside a stack parent: old `stackCounterAlign` and modern
+/// `stackChildAlignSelf` share the same `StackCounterAlign` vocabulary.
+pub(super) fn stack_self_align(field: &str, v: &str) -> Result<Option<Align>, Error> {
+    Ok(match v {
+        "MIN" => Some(Align::Start),
+        "CENTER" => Some(Align::Center),
+        "MAX" => Some(Align::End),
+        "STRETCH" => Some(Align::Stretch),
+        "AUTO" => None,
+        other => return Err(layout_unsupported(field, other)),
+    })
+}
+
 pub(super) fn anchor_of_constraint(v: &str) -> Result<Anchor, Error> {
     Ok(match v {
         "MIN" => Anchor::Start,

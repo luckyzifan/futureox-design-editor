@@ -1715,3 +1715,65 @@ fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_imp
         futureox_design_kernel::interop::import_sketch_report(&sketch_bytes).unwrap();
     sketch_reopened.document.validate().unwrap();
 }
+
+#[test]
+fn legacy_stack_counter_align_centers_nested_layout_through_kernel_layout() {
+    use futureox_design_kernel::layout::{Align, Flow};
+    let guid = |s: u32, l: u32| json!({"sessionID": s, "localID": l});
+    let input = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Doc", "documentColorProfile": "SRGB"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {
+            "guid": guid(1, 3), "type": "FRAME", "name": "Layout",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 200., "y": 100.},
+            "stackMode": "HORIZONTAL",
+            "stackPrimarySizing": "FIXED", "stackCounterSizing": "FIXED",
+            "fillPaints": [{"type": "SOLID", "color": {"r": 1., "g": 1., "b": 1., "a": 1.}}]
+        },
+        {
+            "guid": guid(1, 4), "type": "FRAME", "name": "Legacy Center",
+            "parentIndex": {"guid": guid(1, 3), "position": "a"},
+            "size": {"x": 40., "y": 10.},
+            "stackMode": "HORIZONTAL",
+            "stackPrimarySizing": "FIXED", "stackCounterSizing": "FIXED",
+            "stackCounterAlign": "CENTER",
+            "fillPaints": [{"type": "SOLID", "color": {"r": 1., "g": 0., "b": 0., "a": 1.}}]
+        }
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+    let child = &doc.nodes["fig-1-4"];
+    assert_eq!(child.layout.as_ref().unwrap().mode, Flow::Horizontal);
+    assert_eq!(
+        child.sizing.as_ref().unwrap().align_self,
+        Some(Align::Center)
+    );
+    let fonts = futureox_design_kernel::font::Fonts::new();
+    futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
+    doc.validate().unwrap();
+    assert!((doc.nodes["fig-1-4"].transform.0[5] - 45.).abs() < 1e-9);
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(
+        reopened.nodes["fig-1-4"].sizing.as_ref().unwrap().align_self,
+        Some(Align::Center)
+    );
+
+    // Negative control: unsupported legacy tokens still reject the file.
+    let mut rejected = input.clone();
+    let target = rejected["nodeChanges"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["name"] == "Legacy Center")
+        .unwrap();
+    target["stackCounterAlign"] = json!("BASELINE");
+    let err = fig::document_from_canvas(&rejected, BTreeMap::new(), Vec::new())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("stackCounterAlign") && err.contains("BASELINE"),
+        "{err}"
+    );
+}

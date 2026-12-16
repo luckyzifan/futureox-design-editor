@@ -615,12 +615,19 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   let hasLayout = mode !== 'none'
   const align = { MIN: 'start', CENTER: 'center', MAX: 'end' } as const
   const stackAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end' } as const
+  const stackSelfAlign = { ...align, STRETCH: 'stretch', AUTO: null } as const
+  // Legacy stackCounterAlign is the older spelling of stackChildAlignSelf
+  // (the layer's own alignment inside its parent), not a container counter
+  // axis value. Validate it when the layer has an active layout so unsupported
+  // tokens still fail closed even when its parent is not a stack.
+  if (hasLayout && r.stackCounterAlign !== undefined) {
+    choice('stackCounterAlign', stackSelfAlign, null)
+  }
   // Older layout generations have different sizing/alignment contracts. Do not
   // apply a modern interpretation to a non-default legacy value.
   let gridFixedHeight = false
   if (hasLayout) {
     for (const [field, neutral] of Object.entries({
-      stackCounterAlign: 'MIN',
       stackJustify: 'MIN',
       stackAlign: 'MIN',
       stackWidth: 'FIXED',
@@ -759,11 +766,9 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     ])
       if (r[field] !== undefined && r[field] !== 0) unsupported(field, r[field])
     const grow = r.stackChildPrimaryGrow ?? 0,
-      self = choice(
-        'stackChildAlignSelf',
-        { ...align, STRETCH: 'stretch', AUTO: null } as const,
-        null,
-      )
+      selfField =
+        r.stackChildAlignSelf !== undefined ? 'stackChildAlignSelf' : 'stackCounterAlign',
+      self = choice(selfField, stackSelfAlign, null)
     if (typeof grow === 'number' && Number.isFinite(grow) && grow > 1) {
       note?.(`stackChildPrimaryGrow=${grow} mapped to equal fill`)
       sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'

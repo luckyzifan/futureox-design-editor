@@ -474,6 +474,120 @@ test('legacy stackPadding, dormant non-wrap SPACE_BETWEEN, and weighted stackChi
   expect(weighted.child.sizing?.width).toBe('fill')
 })
 
+test('legacy stackCounterAlign=CENTER on an auto-layout layer imports instead of rejecting the file (#3658 #3665)', () => {
+  const { document, frame, warnings } = imported({
+    stackMode: 'HORIZONTAL',
+    size: { x: 200, y: 100 },
+    stackCounterAlign: 'CENTER',
+  })
+  expect(frame.layout?.mode).toBe('horizontal')
+  expect(frame.sizing?.alignSelf ?? null).toBeNull()
+  expect(warnings).toEqual([])
+  expect(() => validateDocument(JSON.parse(JSON.stringify(document)))).not.toThrow()
+})
+
+test.each([
+  ['MIN', 'start', 0, 10],
+  ['CENTER', 'center', 45, 10],
+  ['MAX', 'end', 90, 10],
+  ['STRETCH', 'stretch', 0, 100],
+])(
+  'legacy stackCounterAlign=%s maps to child self alignment %s through kernel layout',
+  (source, target, expectedY, expectedHeight) => {
+    const { document, child, warnings } = imported(
+      { stackMode: 'HORIZONTAL', size: { x: 200, y: 100 }, stackCounterAlign: 'CENTER' },
+      { stackCounterAlign: source },
+    )
+    expect(child.sizing).toEqual(
+      expect.objectContaining({
+        alignSelf: target,
+        ...(source === 'STRETCH' ? { height: 'fill' } : { height: 'fixed' }),
+      }),
+    )
+    expect(warnings).toEqual([])
+    expect(() => validateDocument(JSON.parse(JSON.stringify(document)))).not.toThrow()
+    const resolved = kernelLayout(document)
+    const resolvedChild = required(
+      Object.values(resolved.nodes).find((n) => n.name === 'Child'),
+      'Child',
+    )
+    expect(resolvedChild.transform[5]).toBeCloseTo(expectedY, 5)
+    expect(resolvedChild.height).toBeCloseTo(expectedHeight, 5)
+  },
+)
+
+test('legacy stackCounterAlign=CENTER on a nested layout layer centers and renders it through WASM (#3658 #3665)', () => {
+  const changes = [
+    {
+      guid: guid(4),
+      type: 'FRAME',
+      name: 'Legacy Center',
+      parentIndex: { guid: guid(2), position: 'b' },
+      size: { x: 40, y: 10 },
+      stackMode: 'HORIZONTAL',
+      stackPrimarySizing: 'FIXED',
+      stackCounterSizing: 'FIXED',
+      stackCounterAlign: 'CENTER',
+      fillPaints: [{ type: 'SOLID', color: { r: 1, g: 0, b: 0, a: 1 } }],
+    },
+  ]
+  const { document, warnings } = importFig(
+    fixture(
+      {
+        stackMode: 'HORIZONTAL',
+        size: { x: 200, y: 100 },
+        stackPrimarySizing: 'FIXED',
+        stackCounterSizing: 'FIXED',
+        fillPaints: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 } }],
+      },
+      {},
+      changes,
+    ),
+  )
+  expect(warnings).toEqual([])
+  const resolved = kernelLayout(document)
+  const nested = required(
+    Object.values(resolved.nodes).find((n) => n.name === 'Legacy Center'),
+    'Legacy Center',
+  )
+  expect(nested.transform[4]).toBeCloseTo(20, 5)
+  expect(nested.transform[5]).toBeCloseTo(45, 5)
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(resolved))
+    const width = 200,
+      height = 100
+    const pixels = engine.render_rgba(
+      JSON.stringify({
+        pageId: resolved.pages[0].id,
+        width,
+        height,
+        view: { x: 0, y: 0, zoom: 1 },
+        rasterProfile: 'figma',
+      }),
+    )
+    const pixel = (x: number, y: number) =>
+      Array.from(pixels.slice((y * width + x) * 4, (y * width + x) * 4 + 4))
+    expect(pixel(30, 50)).toEqual([255, 0, 0, 255])
+    expect(pixel(30, 5)).toEqual([255, 255, 255, 255])
+  } finally {
+    engine.free()
+  }
+})
+
+test('modern stackChildAlignSelf takes precedence over legacy stackCounterAlign', () => {
+  const auto = imported(
+    { stackMode: 'HORIZONTAL' },
+    { stackChildAlignSelf: 'AUTO', stackCounterAlign: 'CENTER' },
+  )
+  expect(auto.child.sizing?.alignSelf ?? null).toBeNull()
+  const explicit = imported(
+    { stackMode: 'HORIZONTAL' },
+    { stackChildAlignSelf: 'MAX', stackCounterAlign: 'CENTER' },
+  )
+  expect(explicit.child.sizing?.alignSelf).toBe('end')
+})
+
 test.each([
   ['stackChildPrimaryGrow', -1],
   ['stackChildAlignSelf', 'BASELINE'],

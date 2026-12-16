@@ -1101,6 +1101,95 @@ mod conversion_tests {
     }
 
     #[test]
+    fn legacy_stack_counter_align_maps_to_child_self_alignment() {
+        // A layer with its own active layout and legacy stackCounterAlign=CENTER
+        // imports even when its parent is not a stack (Carbon/Bootstrap #3658 #3665).
+        let mut changes = canvas_only();
+        let mut frame = base_change("FRAME", 1, 2);
+        frame["stackMode"] = json!("HORIZONTAL");
+        frame["stackCounterAlign"] = json!("CENTER");
+        changes.push(frame);
+        let doc = doc_with(changes).unwrap();
+        assert_eq!(
+            node_of(&doc, 1, 2)
+                .sizing
+                .as_ref()
+                .and_then(|sizing| sizing.align_self),
+            None
+        );
+
+        for (source, expected, fill_cross) in [
+            ("MIN", Align::Start, false),
+            ("CENTER", Align::Center, false),
+            ("MAX", Align::End, false),
+            ("STRETCH", Align::Stretch, true),
+        ] {
+            let mut changes = canvas_only();
+            let mut frame = base_change("FRAME", 1, 2);
+            frame["stackMode"] = json!("HORIZONTAL");
+            let mut child = base_change("RECTANGLE", 1, 3);
+            child["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+            child["stackCounterAlign"] = json!(source);
+            changes.extend([frame, child]);
+            let doc = doc_with(changes).unwrap();
+            let sizing = node_of(&doc, 1, 3).sizing.as_ref().unwrap();
+            assert_eq!(sizing.align_self, Some(expected), "{source}");
+            assert_eq!(
+                sizing.height,
+                if fill_cross {
+                    SizeMode::Fill
+                } else {
+                    SizeMode::Fixed
+                },
+                "{source}"
+            );
+        }
+
+        // Modern stackChildAlignSelf is authoritative when both generations are present.
+        for (modern, expected) in [("AUTO", None), ("MAX", Some(Align::End))] {
+            let mut changes = canvas_only();
+            let mut frame = base_change("FRAME", 1, 2);
+            frame["stackMode"] = json!("HORIZONTAL");
+            let mut child = base_change("RECTANGLE", 1, 3);
+            child["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+            child["stackCounterAlign"] = json!("CENTER");
+            child["stackChildAlignSelf"] = json!(modern);
+            changes.extend([frame, child]);
+            let doc = doc_with(changes).unwrap();
+            assert_eq!(
+                node_of(&doc, 1, 3)
+                    .sizing
+                    .as_ref()
+                    .and_then(|sizing| sizing.align_self),
+                expected,
+                "{modern}"
+            );
+        }
+
+        // Unsupported legacy tokens still fail closed, naming the source field.
+        for own_layout in [true, false] {
+            let mut changes = canvas_only();
+            let mut frame = base_change("FRAME", 1, 2);
+            frame["stackMode"] = json!("HORIZONTAL");
+            if own_layout {
+                frame["stackCounterAlign"] = json!("BASELINE");
+                changes.push(frame);
+            } else {
+                changes.push(frame);
+                let mut child = base_change("RECTANGLE", 1, 3);
+                child["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+                child["stackCounterAlign"] = json!("BASELINE");
+                changes.push(child);
+            }
+            let err = doc_with(changes).unwrap_err().to_string();
+            assert!(
+                err.contains("stackCounterAlign") && err.contains("BASELINE"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn grid_stack_mode_rejects_explicitly() {
         let mut changes = canvas_only();
         let mut frame = base_change("FRAME", 1, 2);
