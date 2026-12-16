@@ -10,6 +10,7 @@ import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
 import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { AppSelect } from './AppSelect'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
@@ -64,9 +65,17 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
           editor.updateProperties(nodes.map(node => node.id), node => {
             if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
           }, `移除全部${names[field]}`)
-      }}>−</button> : field === 'effects' ? <select aria-label={tr("添加效果")} value="" onChange={e => { if (e.target.value) add(e.target.value as Effect['kind']) }}>
-      <option value="">{tr("＋ 添加")}</option>{Object.entries(effectNames).map(([kind, label]) => <option key={kind} value={kind}>{tr(label)}</option>)}
-    </select> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(names[field]).toLowerCase()} to selection` : `批量添加${names[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
+      }}>−</button> : field === 'effects' ? <AppSelect
+      ariaLabel={tr("添加效果")}
+      value=""
+      triggerTestId="multi-effect-add"
+      menuTestId="multi-effect-add-menu"
+      options={[
+        { value: '', label: tr("＋ 添加") },
+        ...Object.entries(effectNames).map(([kind, label]) => ({ value: kind, label: tr(label) })),
+      ]}
+      onChange={next => { if (next) add(next as Effect['kind']) }}
+    /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(names[field]).toLowerCase()} to selection` : `批量添加${names[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
   </h3>{styleSlots(nodes, field).map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
     const title = `${names[field]} ${slot.index + 1}`, displayTitle = `${tr(names[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''

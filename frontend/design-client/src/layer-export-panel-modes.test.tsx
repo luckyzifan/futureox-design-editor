@@ -146,11 +146,15 @@ test('a multi-selection can add the same Figma scale preset', async () => {
   await act(async () => { render() })
   expect(document.querySelector('[data-property-section="export"]')).not.toBeNull()
   expect(document.querySelector('select[aria-label="所选图层导出预设"]')).toBeNull()
-  const scale = document.querySelector<HTMLSelectElement>('select[aria-label="所选图层导出倍率"]')!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(scale, '512w')
-    scale.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  expect(document.querySelector('select[aria-label="所选图层导出倍率"]')).toBeNull()
+  const scale = document.querySelector<HTMLButtonElement>('button[aria-label="所选图层导出倍率"]')!
+  expect(scale.getAttribute('role')).toBe('combobox')
+  await act(async () => { scale.click() })
+  const option = document.querySelector<HTMLButtonElement>(
+    '[role="listbox"][aria-label="所选图层导出倍率"] [role="option"][data-value="512w"]',
+  )!
+  expect(option).not.toBeNull()
+  await act(async () => { option.click() })
   for (const id of [a.id, b.id]) {
     const setting = editor.state.doc.nodes[id].exportSettings?.[0]
     expect(setting?.scale).toBe(0)
