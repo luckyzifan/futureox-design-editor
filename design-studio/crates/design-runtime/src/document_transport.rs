@@ -3,12 +3,12 @@
 #[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futureox_design_native_accel::{
-    base64_encode, canonical_base64_decode_slice,
+    base64_encode_slice, base64_encoded_len, canonical_base64_decode_slice,
 };
 #[cfg(test)]
-use futureox_design_native_accel::canonical_base64_decoded_len;
+use futureox_design_native_accel::{base64_encode, canonical_base64_decoded_len};
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write as _};
 pub const CHUNK_BYTES: usize = 1024 * 1024;
 pub fn transfer_byte_limit() -> usize {
     crate::capacity::document_byte_limit()
@@ -141,21 +141,52 @@ pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     let end = offset.saturating_add(CHUNK_BYTES).min(bytes.len());
-    let mut frame = serde_json::to_vec(&Envelope {
-        desktop_chunk: Chunk {
-            version: 1,
-            id: id.into(),
-            total: bytes.len(),
-            offset,
-            data: base64_encode(&bytes[offset..end]),
-        },
-    })?;
-    frame.push(b'\n');
+    let data = &bytes[offset..end];
+    let encoded = base64_encoded_len(data.len()).ok_or_else(invalid)?;
+    let mut frame = Vec::with_capacity(96 + encoded + 8);
+    frame.extend_from_slice(b"{\"desktopChunk\":{\"version\":1,\"id\":");
+    serde_json::to_writer(&mut frame, id)?;
+    write!(
+        &mut frame,
+        ",\"total\":{},\"offset\":{},\"data\":\"",
+        bytes.len(),
+        offset
+    )?;
+    let start = frame.len();
+    frame.resize(start + encoded, 0);
+    let written = base64_encode_slice(data, &mut frame[start..]).ok_or_else(invalid)?;
+    frame.truncate(start + written);
+    frame.extend_from_slice(b"\"}}\n");
     Ok(frame)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunk_bytes_match_envelope_serialization_for_special_ids_and_lengths() {
+        for id in ["a", "quote\"slash\\tab\t", "emoji😀/"] {
+            for len in [1usize, 2, 3, CHUNK_BYTES + 2] {
+                let bytes = vec![0xa5; len];
+                for offset in [0usize, len - 1] {
+                    let end = offset.saturating_add(CHUNK_BYTES).min(len);
+                    let actual = chunk(&bytes, offset, id).unwrap();
+                    let mut expected = serde_json::to_vec(&Envelope {
+                        desktop_chunk: Chunk {
+                            version: 1,
+                            id: id.into(),
+                            total: bytes.len(),
+                            offset,
+                            data: base64_encode(&bytes[offset..end]),
+                        },
+                    })
+                    .unwrap();
+                    expected.push(b'\n');
+                    assert_eq!(actual, expected, "id={id:?} len={len} offset={offset}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn malformed_sequences_and_limits_never_complete() {
         let bytes = vec![b'x'; CHUNK_BYTES + 17];
