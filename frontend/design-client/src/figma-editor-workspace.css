@@ -578,6 +578,11 @@
   flex: 1;
   width: auto;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .paint-options .labeled-select .app-select {
+  min-width: 96px;
+  flex: 1;
+  width: auto;
+}
 .editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card {
   padding: 5px 6px;
   margin: 4px 0;
@@ -1543,6 +1548,9 @@
   flex: 1 1 72px;
   max-width: 100%;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .labeled-select .app-select > .app-select-trigger {
+  width: 100%;
+}
 .figma-appearance-row .layer-opacity-field {
   margin-bottom: 0;
 }
@@ -2055,6 +2063,14 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select .app-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select .app-select > .app-select-trigger {
+  width: 100%;
 }
 
 .editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body {

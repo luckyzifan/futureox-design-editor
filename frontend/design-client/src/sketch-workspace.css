@@ -1280,7 +1280,7 @@
   background: var(--workspace-field);
   font-size: 11px;
 }
-/* Font-management labeled rows use AppSelect (#3540 #3541 #3542). Keep the
+/* Inspector and font-management rows share AppSelect styling. Keep the
    25px Sketch field shape and let the trigger fill the row's remaining width. */
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .app-select {
   flex: 1 1 auto;
@@ -1297,6 +1297,11 @@
   border-radius: 8px;
   background: var(--workspace-field);
   font-size: 11px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .paint-options .labeled-select .app-select {
+  width: auto;
+  flex: 1;
+  min-width: 0;
 }
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .paint-options .labeled-select .menu-select-trigger {
   width: auto;
