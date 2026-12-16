@@ -314,6 +314,26 @@ impl ColorSettings {
             adaptation: if d50(space) { inverse(D50_TO_D65) } else { IDENTITY },
         }
     }
+    /// Frame-owned exact source-to-working transform. Fixed matrices and HDR
+    /// constants are prepared once; the per-pixel path keeps the original
+    /// multiply order so every f64 bit matches `to_working`.
+    pub fn prepare_to_working(&self, space: ColorSpace) -> ToWorkingTransform {
+        let encoded_p3 = self.uses_encoded_p3();
+        ToWorkingTransform {
+            settings: *self,
+            space,
+            encoded_p3,
+            inverse_p3: if encoded_p3 { inverse(P3) } else { IDENTITY },
+            inverse_srgb: inverse(SRGB),
+            matrix_space: matrix(space),
+            d50: d50(space),
+            hlg_gamma: if space == ColorSpace::Hlg {
+                1.2 + 0.42 * (self.peak_luminance_nits / 1000.).log10()
+            } else {
+                0.
+            },
+        }
+    }
     pub fn from_working(&self, rgb: [f64; 3], space: ColorSpace) -> [f64; 3] {
         self.prepare_from_working(space).apply(rgb)
     }
@@ -341,6 +361,57 @@ impl ColorSettings {
 /// Frame-owned exact transform. Keep the separate matrix multiplies in their
 /// original order: composing matrices or approximating transfer curves would
 /// change rounding. No inverse or allocation occurs in the per-pixel path.
+#[derive(Clone, Copy)]
+pub struct ToWorkingTransform {
+    settings: ColorSettings,
+    space: ColorSpace,
+    encoded_p3: bool,
+    inverse_p3: Matrix,
+    inverse_srgb: Matrix,
+    matrix_space: Matrix,
+    d50: bool,
+    hlg_gamma: f64,
+}
+impl ToWorkingTransform {
+    pub fn apply(&self, rgb: [f64; 3]) -> [f64; 3] {
+        if self.encoded_p3 && self.space == ColorSpace::DisplayP3 {
+            return rgb;
+        }
+        let linear = if self.space == ColorSpace::LinearSrgb {
+            rgb
+        } else if self.space == ColorSpace::Srgb {
+            rgb.map(srgb_decode)
+        } else {
+            let mut v = rgb.map(|c| decode(c, self.space));
+            if self.space == ColorSpace::Pq {
+                v = v.map(|c| c * 10000. / self.settings.reference_white_nits);
+            }
+            if self.space == ColorSpace::Hlg {
+                let y = mul(REC2020, v)[1].max(0.);
+                let gain = if y > 0. {
+                    y.powf(self.hlg_gamma - 1.) * self.settings.peak_luminance_nits
+                        / self.settings.reference_white_nits
+                } else {
+                    0.
+                };
+                v = v.map(|c| c * gain);
+            }
+            let mut xyz = mul(self.matrix_space, v);
+            if self.d50 {
+                xyz = mul(D50_TO_D65, xyz);
+            }
+            mul(self.inverse_srgb, xyz)
+        };
+        self.apply_linear_srgb(linear)
+    }
+    pub fn apply_linear_srgb(&self, rgb: [f64; 3]) -> [f64; 3] {
+        if self.encoded_p3 {
+            mul(self.inverse_p3, mul(SRGB, rgb)).map(srgb_encode)
+        } else {
+            rgb
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub struct FromWorkingTransform {
     settings: ColorSettings,

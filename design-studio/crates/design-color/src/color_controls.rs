@@ -149,13 +149,13 @@ impl ColorControls {
         let matrix = self.matrix();
         let conversion = settings.zip(self.space)
             .filter(|(settings, space)| settings.compositing_space != Some(*space))
-            .map(|(settings, space)| (settings, space, settings.prepare_from_working(space)));
+            .map(|(settings, space)| (settings.prepare_from_working(space), settings.prepare_to_working(space)));
         for pixel in &mut surface.pixels {
-            if let Some((settings, space, transform)) = &conversion {
+            if let Some((from_working, to_working)) = &conversion {
                 let alpha=pixel.0[3];if alpha==0. {continue}
-                let input=transform.apply([0,1,2].map(|i|f64::from(pixel.0[i])/f64::from(alpha)));
+                let input=from_working.apply([0,1,2].map(|i|f64::from(pixel.0[i])/f64::from(alpha)));
                 let encoded=apply_matrix(Pixel([input[0] as f32,input[1] as f32,input[2] as f32,1.]),&matrix);
-                let output=settings.to_working([0,1,2].map(|i|f64::from(encoded.0[i])),*space);
+                let output=to_working.apply([0,1,2].map(|i|f64::from(encoded.0[i])));
                 *pixel=Pixel([output[0] as f32*alpha,output[1] as f32*alpha,output[2] as f32*alpha,alpha]);
             } else { *pixel = apply_matrix(*pixel, &matrix); }
         }
@@ -196,5 +196,33 @@ mod tests {
         }
         let p=Pixel([2.,-0.25,0.5,1.]);
         assert_eq!(apply_matrix(p,&ColorControls::default().matrix()),p);
+    }
+    #[test]
+    fn converted_space_matches_legacy_to_working_bits() {
+        let settings = ColorSettings::default();
+        for space in [crate::color::ColorSpace::Srgb, crate::color::ColorSpace::DisplayP3] {
+            let control = ColorControls { space: Some(space), brightness: 0.05, contrast: 1.1, saturation: 0.9, hue: 0.2 };
+            let mut actual = Surface::new(crate::math::Rect::new(0, 0, 4, 3)).unwrap();
+            for (i, pixel) in actual.pixels.iter_mut().enumerate() {
+                let v = (i % 17) as f32 / 16.;
+                *pixel = Pixel([v * 0.8, v * 0.6, v * 0.4, if i % 5 == 0 { 0. } else if i % 3 == 0 { 0.5 } else { 1. }]);
+            }
+            let mut expected = Surface::new(crate::math::Rect::new(0, 0, 4, 3)).unwrap();
+            expected.pixels.clone_from_slice(&actual.pixels);
+            control.apply(&mut actual, Some(settings));
+            let matrix = control.matrix();
+            let from = settings.prepare_from_working(space);
+            for pixel in &mut expected.pixels {
+                let alpha = pixel.0[3];
+                if alpha == 0. { continue; }
+                let input = from.apply([0, 1, 2].map(|i| f64::from(pixel.0[i]) / f64::from(alpha)));
+                let encoded = apply_matrix(Pixel([input[0] as f32, input[1] as f32, input[2] as f32, 1.]), &matrix);
+                let output = settings.to_working([0, 1, 2].map(|i| f64::from(encoded.0[i])), space);
+                *pixel = Pixel([output[0] as f32 * alpha, output[1] as f32 * alpha, output[2] as f32 * alpha, alpha]);
+            }
+            for (a, e) in actual.pixels.iter().zip(&expected.pixels) {
+                assert_eq!(a.0.map(f32::to_bits), e.0.map(f32::to_bits));
+            }
+        }
     }
 }

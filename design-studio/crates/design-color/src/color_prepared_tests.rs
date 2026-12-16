@@ -81,3 +81,55 @@ fn encoded_p3_composites_before_converting_to_the_output_space() {
     assert_eq!(settings.from_working(p3, ColorSpace::DisplayP3), p3);
     assert_eq!(settings.from_working(p3, ColorSpace::LinearSrgb), linear);
 }
+
+#[test]
+fn prepared_to_working_matches_original_word_for_word() {
+    let spaces = [
+        ColorSpace::Srgb,
+        ColorSpace::LinearSrgb,
+        ColorSpace::DisplayP3,
+        ColorSpace::LinearP3,
+        ColorSpace::Rec2020,
+        ColorSpace::LinearRec2020,
+        ColorSpace::Pq,
+        ColorSpace::Hlg,
+        ColorSpace::A98,
+        ColorSpace::ProPhoto,
+        ColorSpace::XyzD50,
+        ColorSpace::XyzD65,
+    ];
+    let settings_list = [
+        ColorSettings::default(),
+        ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            compositing_space: Some(ColorSpace::DisplayP3),
+            ..Default::default()
+        },
+        ColorSettings {
+            reference_white_nits: 100.,
+            peak_luminance_nits: 400.,
+            ..Default::default()
+        },
+    ];
+    let values = [-2., -0.25, -0.0, 0., 0.0031308, 0.04045, 0.125, 0.5, 1., 2.];
+    for settings in settings_list {
+        for space in spaces {
+            let transform = settings.prepare_to_working(space);
+            for &r in &values {
+                for &g in &values {
+                    for &b in &values {
+                        let rgb = [r, g, b];
+                        assert_eq!(
+                            transform.apply(rgb).map(f64::to_bits),
+                            settings.to_working(rgb, space).map(f64::to_bits)
+                        );
+                        assert_eq!(
+                            transform.apply_linear_srgb(rgb).map(f64::to_bits),
+                            settings.linear_srgb_to_working(rgb).map(f64::to_bits)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
