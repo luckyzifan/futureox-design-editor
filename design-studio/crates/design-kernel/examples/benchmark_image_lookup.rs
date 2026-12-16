@@ -143,7 +143,7 @@ fn measure_scene(
         "solidRects": solids,
         "zoom": zoom,
         "mips": mips,
-        "p50Ms": (samples[samples.len()/2 - 1] + samples[samples.len()/2]) / 2.,
+        "p50Ms": samples[samples.len()/2],
         "p95Ms": samples[(samples.len()*95).div_ceil(100) - 1],
         "maxMs": samples[samples.len() - 1],
         "samples": samples.len(),

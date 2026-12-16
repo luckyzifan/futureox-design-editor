@@ -338,11 +338,8 @@ test('#3488 #3490 LayoutPanel auto-layout and constraint selects are app listbox
   const host = await show(<LiveLayoutPanel instance={editor} id={frame.id} uiMode="figma" />)
   const panel = host.querySelector<HTMLElement>('.layout-panel')!
   expect(panel).not.toBeNull()
-  // The artboard sizing-mode selects belong to open PR #3492 (#3486); every
-  // other dropdown in LayoutPanel is an app listbox now.
-  const native = [...panel.querySelectorAll<HTMLSelectElement>('select')]
-  expect(native.map(select => select.getAttribute('aria-label')).sort()).toEqual(['宽度模式', '高度模式'])
-  for (const label of ['换行间距模式', '排列方式', '重叠顺序', '主轴分布', '交叉轴对齐']) {
+  expect(panel.querySelectorAll('select')).toHaveLength(0)
+  for (const label of ['宽度模式', '高度模式', '换行间距模式', '排列方式', '重叠顺序', '主轴分布', '交叉轴对齐']) {
     const trigger = panel.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
     expect(trigger, label).not.toBeNull()
     expect(trigger!.classList.contains('menu-select-trigger'), label).toBe(true)
