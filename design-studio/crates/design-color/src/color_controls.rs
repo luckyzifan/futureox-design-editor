@@ -117,10 +117,14 @@ impl ColorControls {
         } else {
             ColorSpace::LinearSrgb
         };
+        let to_working = settings.prepare_to_working(working);
+        let from_control = settings.prepare_from_working(control);
+        let to_control = settings.prepare_to_working(control);
+        let from_working = settings.prepare_from_working(working);
         for col in 0..3 {
             let basis = std::array::from_fn(|i| f64::from(i == col));
-            let pre = settings.from_working(settings.to_working(basis, working), control);
-            let post = settings.from_working(settings.to_working(basis, control), working);
+            let pre = from_control.apply(to_working.apply(basis));
+            let post = from_working.apply(to_control.apply(basis));
             for row in 0..3 {
                 result[16 + row * 4 + col] = pre[row] as f32;
                 result[28 + row * 4 + col] = post[row] as f32;

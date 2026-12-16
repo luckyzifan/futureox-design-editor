@@ -2341,24 +2341,24 @@ impl Compositor<'_, '_, '_> {
         p: &GpuPaint,
         sample: usize,
     ) -> Result<(), String> {
-        u[20..24].copy_from_slice(
-            &n.inverse.0[..4]
-                .iter()
-                .map(|v| *v as f32)
-                .collect::<Vec<_>>(),
-        );
+        u[20..24].copy_from_slice(&[
+            n.inverse.0[0] as f32,
+            n.inverse.0[1] as f32,
+            n.inverse.0[2] as f32,
+            n.inverse.0[3] as f32,
+        ]);
         u[24..28].copy_from_slice(&[
             n.inverse.0[4] as f32,
             n.inverse.0[5] as f32,
             n.size[0] as f32,
             n.size[1] as f32,
         ]);
-        u[180..184].copy_from_slice(
-            &n.matrix.0[..4]
-                .iter()
-                .map(|v| *v as f32)
-                .collect::<Vec<_>>(),
-        );
+        u[180..184].copy_from_slice(&[
+            n.matrix.0[0] as f32,
+            n.matrix.0[1] as f32,
+            n.matrix.0[2] as f32,
+            n.matrix.0[3] as f32,
+        ]);
         u[184..186].copy_from_slice(
             &[
                 [-0.125, -0.375],
@@ -2433,21 +2433,32 @@ impl Compositor<'_, '_, '_> {
             u[200..204].copy_from_slice(&[plane[0] as f32, plane[1] as f32, plane[2] as f32, 1.]);
             u[204..208].copy_from_slice(&[n.rect.x as f32, n.rect.y as f32, 0., 0.]);
         }
-        let mut stops: Vec<_> = p.stops.iter().collect();
-        stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        for (i, s) in stops
-            .iter()
-            .enumerate()
-            .take(if stops.len() <= 32 { 32 } else { 0 })
-        {
-            let color = rgb(self.scene, &s.color)?;
-            u[208 + i] = self.scene.colors.get(&s.color).map_or(1., |c| c[3]);
-            u[52 + i * 4..56 + i * 4].copy_from_slice(&[
-                s.offset as f32,
-                color[0],
-                color[1],
-                color[2],
-            ]);
+        let stop_count = p.stops.len();
+        if stop_count <= 32 {
+            let already_sorted = p
+                .stops
+                .windows(2)
+                .all(|pair| pair[0].offset.total_cmp(&pair[1].offset).is_le());
+            let order = (!already_sorted).then(|| {
+                let mut order = [0usize; 32];
+                for (index, slot) in order.iter_mut().take(stop_count).enumerate() {
+                    *slot = index;
+                }
+                order[..stop_count]
+                    .sort_by(|&a, &b| p.stops[a].offset.total_cmp(&p.stops[b].offset));
+                order
+            });
+            for i in 0..stop_count {
+                let s = &p.stops[order.as_ref().map_or(i, |order| order[i])];
+                let color = rgb(self.scene, &s.color)?;
+                u[208 + i] = self.scene.colors.get(&s.color).map_or(1., |c| c[3]);
+                u[52 + i * 4..56 + i * 4].copy_from_slice(&[
+                    s.offset as f32,
+                    color[0],
+                    color[1],
+                    color[2],
+                ]);
+            }
         }
         let spread_non_pad = p
             .spread_method

@@ -1727,12 +1727,10 @@ impl NativeGpu {
             } else {
                 &[]
             };
-            if let Some((rel_first, rel_end)) =
-                futureox_design_kernel::native_accel::diff_f32_words(
-                    mirror_slice,
-                    &words[r_start..r_end],
-                )
-            {
+            if let Some((rel_first, rel_end)) = futureox_design_kernel::native_accel::diff_f32_words(
+                mirror_slice,
+                &words[r_start..r_end],
+            ) {
                 spans.push((r_start + rel_first, r_start + rel_end));
             }
         };
@@ -4239,14 +4237,14 @@ pub(crate) fn present_bytes(
         return Err("Non-finite GPU float output".into());
     }
     if let Some(settings) = color {
+        let transform = settings.prepare_output(Default::default());
         let bytes = values
             .chunks_exact(4)
             .flat_map(|p| {
-                settings
-                    .output(
-                        futureox_design_kernel::blend::Pixel([p[0], p[1], p[2], p[3]]),
-                        Default::default(),
-                    )
+                transform
+                    .apply(futureox_design_kernel::blend::Pixel([
+                        p[0], p[1], p[2], p[3],
+                    ]))
                     .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
             })
             .collect();

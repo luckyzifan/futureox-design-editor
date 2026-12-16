@@ -1,5 +1,6 @@
 //! FRB1 responses carry raw pixels. Explicit legacy JSON uses Base64.
 use crate::frame_shm::FrameShm;
+#[cfg(test)]
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -123,9 +124,9 @@ impl ChunkedLoadAssembler {
         if chunk_b64.is_empty() || chunk_b64.len() > max_b64 {
             return Err("Chunked load chunk exceeds per-frame chunk limit".into());
         }
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(chunk_b64.as_bytes())
-            .map_err(|_| "Invalid base64 in chunked load")?;
+        let decoded =
+            futureox_design_kernel::native_accel::canonical_base64_decode(chunk_b64.as_bytes())
+                .ok_or("Invalid base64 in chunked load")?;
         if decoded.is_empty() || decoded.len() > MAX_LOAD_CHUNK_BYTES {
             return Err("Decoded load chunk exceeds per-chunk byte limit".into());
         }
@@ -142,9 +143,12 @@ impl ChunkedLoadAssembler {
                 if extra.len() > MAX_EXTRA_FONT_BYTES.div_ceil(3) * 4 {
                     return Err("Extra font payload exceeds limit".into());
                 }
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(extra.as_bytes())
-                    .map_err(|_| "Invalid extra font base64")?;
+                let bytes = if extra.is_empty() {
+                    Vec::new()
+                } else {
+                    futureox_design_kernel::native_accel::canonical_base64_decode(extra.as_bytes())
+                        .ok_or("Invalid extra font base64")?
+                };
                 if bytes.len() > MAX_EXTRA_FONT_BYTES {
                     return Err("Extra font payload exceeds limit".into());
                 }
