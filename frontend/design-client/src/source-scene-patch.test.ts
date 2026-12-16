@@ -79,6 +79,40 @@ test('only the active source page swatch and node edits can share a metadata tra
   expect(()=>sourceSceneEdits(before,after)).toThrow()
 })
 
+test('source prototype interactions share the existing layer edit transaction without widening document settings', async () => {
+ const { sourceSceneEdits } = await import('./source-scene-patch')
+ const { blank, node } = await import('./model')
+ const before = blank('Prototype source'), image = node('rectangle'), target = node('frame')
+ before.schemaVersion = 41
+ before.nodes[image.id] = image
+ before.nodes[target.id] = target
+ before.pages[0].children = [image.id, target.id]
+ before.prototype = { interactions: { [image.id]: [
+  { trigger: 'click', actions: [{ kind: 'navigate', target: target.id, transitionStyle: 'none' }] },
+  { trigger: 'while-hovering', actions: [{ kind: 'set-visibility', target: image.id, value: 'show' }] },
+ ] } }
+ const after = structuredClone(before)
+ after.prototype!.interactions[image.id][0].actions[0].transitionPreserveScroll = true
+ after.prototype!.interactions[image.id][1].actions[0].value = 'hide'
+ after.nodes[image.id].fixedToViewport = true
+ expect(sourceSceneEdits(before, after)).toEqual({
+  nodes: { [image.id]: { patch: { fixedToViewport: true } } },
+  prototypeInteractions: after.prototype!.interactions,
+ })
+ const removed = structuredClone(before)
+ delete removed.prototype
+ expect(sourceSceneEdits(before, removed)).toEqual({
+  nodes: { [image.id]: { patch: {} } },
+  prototypeInteractions: {},
+ })
+ const start = structuredClone(after)
+ start.prototype!.startNode = target.id
+ expect(() => sourceSceneEdits(before, start)).toThrow()
+ const otherHeader = structuredClone(after)
+ otherHeader.pages[0].name = 'unauthorized'
+ expect(() => sourceSceneEdits(before, otherHeader)).toThrow()
+})
+
 test('a source swap sends the actual symbol link without inserting or deleting generated children',async()=>{
   const {matchingVariantFixture,variantId:id}=await import('../scripts/ghent-variant-fixture')
   const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')

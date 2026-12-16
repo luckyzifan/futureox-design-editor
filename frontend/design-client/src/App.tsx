@@ -1169,7 +1169,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => window.removeEventListener('keydown', closeUnfocused, true)
   }, [editor, variablesExpanded, returnFromVariables])
   const sketchHotspotArmed = uiMode === 'sketch' && s.tool === 'hotspot'
-  const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
+  const activeProperties = uiMode === 'figma' ? propertiesTab : sourceBrowsing ? 'design' : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
   const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0] ?? sketchPreview?.from) : undefined,
     [uiMode, s.doc, s.page, s.selection[0], sketchPreview?.from])
   useEffect(() => {
@@ -3373,7 +3373,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               disabled={toolbarDisabled || !sketchStart}
               onClick={() => requestSketchPreview()}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
-              aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
+              aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled || sourceBrowsing}
               title={activeProperties === 'prototype'
                 ? `${panelText.design} · ${formatShortcutCombo('Mod+Shift+1', shortcutContext.platform)}`
                 : `${panelText.prototype} · ${formatShortcutCombo('Mod+Shift+2', shortcutContext.platform)}`}
@@ -3956,12 +3956,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
           tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
-          onTab={uiMode === 'figma' ? setPropertiesTab : source ? undefined : switchSketchProperties}
+          onTab={uiMode === 'figma' ? setPropertiesTab : sourceBrowsing ? undefined : switchSketchProperties}
           titles={panelText} inspect={uiMode === 'figma' && figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
-          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
+          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !sourceBrowsing && !uiMinimized
             ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
                 preview={sketchStart ? () => requestSketchPreview() : undefined}
                 playStart={requestSketchPreview}

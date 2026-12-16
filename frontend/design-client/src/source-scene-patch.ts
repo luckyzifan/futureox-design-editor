@@ -99,8 +99,8 @@ function swapChildren(doc:DesignDocument, owners:Set<string>) {
   return generated
 }
 
-/** Persist only known property changes. Compare all remaining document
- * metadata with the baseline before sending anything to the source host. */
+/** Persist known property and prototype interaction changes. Compare all
+ * remaining document metadata with the baseline before sending anything to the source host. */
 export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) {
   const changes:Record<string,SourceNodeEdit> = {}
   const edits = Object.entries(peekChangedNodes(before,after))
@@ -137,7 +137,19 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
     }
     if (edit) changes[id] = edit
   }
-  const {nodes:_a,...old} = before, {nodes:_b,...next} = after
+  const {nodes:_a,prototype:_pa,...old} = before, {nodes:_b,prototype:_pb,...next} = after
+  if (before.prototype?.startNode !== after.prototype?.startNode || !equalValue(before.prototype?.flows, after.prototype?.flows))
+    throw Error(structureError)
+  const interactionsChanged = !equalValue(before.prototype?.interactions, after.prototype?.interactions)
+  if (interactionsChanged) {
+    const beforeInteractions = before.prototype?.interactions ?? {}
+    const afterInteractions = after.prototype?.interactions ?? {}
+    for (const id of new Set([...Object.keys(beforeInteractions), ...Object.keys(afterInteractions)])) {
+      if (equalValue(beforeInteractions[id], afterInteractions[id])) continue
+      if (!before.nodes[id] || !after.nodes[id]) throw Error(structureError)
+      changes[id] ??= { patch: {} }
+    }
+  }
   const oldNodes = old.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
   const newNodes = next.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
   if (oldNodes && newNodes && oldNodes !== newNodes) {
@@ -160,11 +172,12 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
     const [oldNorm, nextNorm] = normalizeSchemaVersion(withoutPageColor(old, page.id), withoutPageColor(next, page.id))
     if (!equalValue(oldNorm, nextNorm)) throw Error(structureError)
     const value = sketchPageColor(after,page)
-    return { nodes: changes, pageColor:{ pageId:page.id, background:page.background, value:b || value.enabled ? value : null } }
+    return { nodes: changes, pageColor:{ pageId:page.id, background:page.background, value:b || value.enabled ? value : null },
+      ...(interactionsChanged ? { prototypeInteractions: after.prototype?.interactions ?? {} } : {}) }
   }
   const [oldNorm, nextNorm] = normalizeSchemaVersion(old, next)
   if (!equalValue(oldNorm,nextNorm) && JSON.stringify(oldNorm)!==JSON.stringify(nextNorm)) throw Error(structureError)
-  return changes
+  return interactionsChanged ? { nodes: changes, prototypeInteractions: after.prototype?.interactions ?? {} } : changes
 }
 
 

@@ -160,6 +160,36 @@ test('source edits and undo are saved automatically without a save button or exp
  } finally { vi.useRealTimers() }
 })
 
+test('source prototype controls autosave interactions and scroll behavior in the same scene transaction',async()=>{
+ const f=sourceFixture(), target=node('frame',300,0,320,480)
+ f.doc.schemaVersion=41
+ f.doc.nodes[target.id]=target
+ f.doc.pages[0].children.push(target.id)
+ const editor=await loadFixture(f)
+ const [{setSketchNavigation},{setSketchVisibility},{assignFixedToViewport}]=await Promise.all([
+  import('./sketch-prototype-actions'),import('./sketch-visibility'),import('./prototype'),
+ ])
+ vi.useFakeTimers()
+ try {
+  await act(async()=>{editor.select([f.layer.id]);editor.change('编辑原型交互',draft=>{
+   setSketchNavigation(draft,[f.layer.id],target.id)
+   setSketchVisibility(draft,f.layer.id,{mode:'hide',trigger:'hover'})
+   assignFixedToViewport(draft.nodes[f.layer.id],true)
+  })})
+  await act(async()=>vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS+50))
+  expect(f.sceneCommit).toHaveBeenCalledTimes(1)
+  const wire=JSON.parse(f.sceneCommit.mock.calls[0][0].json)
+  expect(wire.nodes[f.layer.id].patch.fixedToViewport).toBe(true)
+  expect(wire.prototypeInteractions[f.layer.id]).toEqual(expect.arrayContaining([
+   expect.objectContaining({trigger:'click',actions:expect.arrayContaining([
+    expect.objectContaining({kind:'navigate',target:target.id}),
+   ])}),
+   expect.objectContaining({trigger:'while-hovering',actions:[expect.objectContaining({kind:'set-visibility',value:'hide'})]}),
+  ]))
+  expect(binding.source!.dirty).toBe(false)
+ } finally { vi.useRealTimers() }
+})
+
 test('a source edit arriving during autosave follows the acknowledged revision in a second automatic commit',async()=>{
  const f=sourceFixture(),editor=await loadFixture(f)
  let finish!:(value:any)=>void

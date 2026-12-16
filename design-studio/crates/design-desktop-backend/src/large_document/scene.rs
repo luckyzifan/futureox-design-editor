@@ -1,6 +1,7 @@
 //! Derived page working sets. Original JSON and assets remain in source storage;
 //! conversion windows and ordinary live-scene admission are independent bounds.
 use super::*;
+use std::collections::BTreeSet;
 use futureox_design_kernel::{capacity, fidelity::RasterProfile, interop, scene::Document};
 
 pub(super) struct Scene {
@@ -28,7 +29,10 @@ struct NodeEdit {
 #[serde(rename_all="camelCase", deny_unknown_fields)]
 struct PageEdit {
     nodes: BTreeMap<String,NodeEdit>,
-    page_color: page_color::Change,
+    #[serde(default)]
+    page_color: Option<page_color::Change>,
+    #[serde(default)]
+    prototype_interactions: Option<BTreeMap<String,Vec<futureox_design_kernel::prototype::Interaction>>>,
 }
 
 // The shared Editor mirrors an instance resize into its $root overrides.
@@ -734,6 +738,8 @@ fn promote_schema_version(doc: &mut Document) {
     }
     if doc.schema_version < 38
         && (doc.requires_schema38()
+            || doc.prototype.as_ref().is_some_and(|prototype| prototype.interactions.values()
+                .flatten().flat_map(|event| &event.actions).any(|action| action.kind == "set-visibility"))
             || doc.nodes.values().any(|n| {
                 n.layout.as_deref().is_some_and(|l| {
                     l.align_content.is_some()
@@ -914,16 +920,40 @@ pub(super) fn commit_nodes(
         }
         // Keep the established node-only message. Color edits additionally
         // carry the working page ID, never a filename or a source offset.
-        let (updates,page_edit)=match serde_json::from_str::<BTreeMap<String,NodeEdit>>(text){
-            Ok(nodes) => (nodes,None),
+        let (updates,page_edit,prototype_interactions)=match serde_json::from_str::<BTreeMap<String,NodeEdit>>(text){
+            Ok(nodes) => (nodes,None,None),
             Err(err) => {
                 let edit:PageEdit=serde_json::from_str(text).map_err(|_|issue(err))?;
-                (edit.nodes,Some(edit.page_color))
+                (edit.nodes,edit.page_color,edit.prototype_interactions)
             }
         };
         let (p, root) = location(s, request.key.as_deref())?;
         let root_id = s.parts[p].index.entries[root].id.clone();
         let page_edit=page_edit.map(|change|page_color::stage(s,p,&mut scene.document,change)).transpose()?;
+        if let Some(interactions) = prototype_interactions {
+            let prototype = scene.document.prototype.get_or_insert_with(Default::default);
+            prototype.interactions = interactions;
+            if prototype.interactions.is_empty() && prototype.start_node.is_none()
+                && prototype.flows.as_ref().is_none_or(|flows| flows.is_empty())
+            {
+                scene.document.prototype = None;
+            }
+        }
+        let prototype_changed = scene.document.prototype != baseline.prototype;
+        let mut prototype_layers = BTreeSet::new();
+        if prototype_changed {
+            let before = baseline.prototype.as_ref().map(|prototype| &prototype.interactions);
+            let after = scene.document.prototype.as_ref().map(|prototype| &prototype.interactions);
+            let ids = before.into_iter().flat_map(|values| values.keys())
+                .chain(after.into_iter().flat_map(|values| values.keys())).collect::<BTreeSet<_>>();
+            for id in ids {
+                if before.and_then(|values| values.get(id)) == after.and_then(|values| values.get(id)) { continue; }
+                if !baseline.nodes.contains_key(id) || !scene.document.nodes.contains_key(id) || !updates.contains_key(id) {
+                    return Err(issue("Prototype interaction edits must name each changed source layer"));
+                }
+                prototype_layers.insert(id.clone());
+            }
+        }
         let mut source_nodes = Vec::new();
         let mut override_swaps = BTreeMap::new();
         let mut hierarchy = BTreeMap::new();
@@ -1067,7 +1097,7 @@ pub(super) fn commit_nodes(
         for (id, n) in source_nodes {
             check_cancel(cancel).map_err(issue)?;
             let (before,after)=if let Some(pair)=variant_changes.remove(&id){pair}else{
-                if baseline.nodes[&id] == scene.document.nodes[&id] { continue; }
+                if baseline.nodes[&id] == scene.document.nodes[&id] && !prototype_layers.contains(&id) { continue; }
                 futureox_design_kernel::interop::export_sketch_layer_edit_with_links(codec_before, codec_after, &id, Some(&links)).map_err(issue)?
             };
             let (mut original,mut omitted) = properties(s, p, n)?;
