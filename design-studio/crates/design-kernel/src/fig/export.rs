@@ -4576,6 +4576,15 @@ impl<'a> FigExporter<'a> {
                 {
                     ov.insert("textTruncation".into(), json!("DISABLED"));
                 }
+                // Omitting maxLines means "inherit the component cap". An
+                // explicit clear must be distinguishable from inheritance.
+                if scratch_style.max_lines.is_none()
+                    && target_style.max_lines.is_some()
+                    && scratch_style.truncation == target_style.truncation
+                    && !ov.contains_key("maxLines")
+                {
+                    ov.insert("maxLines".into(), json!(0));
+                }
             }
             if has_layout {
                 // Root sizing/positioning depends on the instance's real parent

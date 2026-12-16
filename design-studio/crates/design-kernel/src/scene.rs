@@ -2569,7 +2569,22 @@ impl Document {
                     return Err("Per-vertex corner smoothing requires schema 41".into());
                 }
             }
-            if self.schema_version < 27 && n.text_runs.iter().any(|run| run.italic) {
+            if self.schema_version < 27
+                && (n.text_runs.iter().any(|run| run.italic)
+                    || n.instance.as_ref().is_some_and(|instance| {
+                        instance.overrides.values().any(|fields| {
+                            fields
+                                .get("textRuns")
+                                .and_then(serde_json::Value::as_array)
+                                .is_some_and(|runs| {
+                                    runs.iter().any(|run| {
+                                        run.get("italic").and_then(serde_json::Value::as_bool)
+                                            == Some(true)
+                                    })
+                                })
+                        })
+                    }))
+            {
                 return Err("Italic text runs require schema 27".into());
             }
             if self.schema_version < 16
@@ -3311,6 +3326,22 @@ impl Document {
                 })
         })
     }
+    pub fn requires_schema27(&self) -> bool {
+        let runs = |v: &serde_json::Value| {
+            v.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|run| run.get("italic").and_then(serde_json::Value::as_bool) == Some(true))
+            })
+        };
+        self.nodes.values().any(|n| {
+            n.text_runs.iter().any(|r| r.italic)
+                || n.instance.as_ref().is_some_and(|i| {
+                    i.overrides
+                        .values()
+                        .any(|o| o.get("textRuns").is_some_and(runs))
+                })
+        })
+    }
     pub fn requires_schema20(&self) -> bool {
         fn extended(a: &crate::prototype::Action) -> bool {
             a.transition_style.is_some()
@@ -3590,6 +3621,9 @@ impl Document {
         }
         if self.schema_version < GRADIENT_SPREAD_SCHEMA && self.requires_schema42() {
             return Err("Gradient spread methods require document schema 42".into());
+        }
+        if self.schema_version < 27 && self.requires_schema27() {
+            return Err("Italic text runs require schema 27".into());
         }
         if self.schema_version < 21 && self.requires_schema21() {
             return Err("Per-run letter spacing and line height require schema 21".into());
