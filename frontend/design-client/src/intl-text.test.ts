@@ -100,6 +100,11 @@ test('Intl segmenters and NumberFormat are cached per module and options', () =>
   expect(formatReviewTimestamp(1700000000000, 'en')).toBe(new Date(1700000000000).toLocaleString('en-US', dateOptions))
   expect(formatReviewTimestamp(1700000000000, 'zh-CN')).toBe(new Date(1700000000000).toLocaleString('zh-CN', dateOptions))
   expect(formatReviewTimestamp(0)).toBe('')
+  const numericOptions = { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' } as const
+  for (const locale of ['en-US', 'zh-CN'] as const) {
+    expect(getDateTimeFormat(locale, numericOptions).format(new Date(1700000000000)))
+      .toBe(new Date(1700000000000).toLocaleString(locale))
+  }
 })
 
 function textDocument(text: string, textRuns?: unknown) {
