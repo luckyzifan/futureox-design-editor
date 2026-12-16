@@ -85,22 +85,25 @@ test('Sketch UI mode selects shape outline mask and alpha chain start cleanly', 
     )
   })
 
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="蒙版类型"]')
-  expect(select).not.toBeNull()
-  expect(select!.value).toBe('shape')
-  expect([...select!.options].map((o) => o.value)).toEqual(['alpha', 'shape'])
+  expect(document.querySelector('select[aria-label="蒙版类型"]')).toBeNull()
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="蒙版类型"]')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('role')).toBe('combobox')
+  expect(trigger.querySelector('.app-select-label')?.textContent).toBe('轮廓')
 
-  await act(async () => {
-    select!.value = 'alpha'
-    select!.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  await act(async () => trigger.click())
+  const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="蒙版类型"]')!
+  expect(menu).not.toBeNull()
+  expect([...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(o => [o.dataset.value, o.textContent]))
+    .toEqual([['alpha', '透明度'], ['shape', '轮廓']])
+  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-value="alpha"]')!.click() })
   expect(editor.state.doc.nodes[mask.id].maskType).toBe('alpha')
   expect(editor.state.doc.nodes[mask.id].maskChain).toBe('start')
+  expect(trigger.querySelector('.app-select-label')?.textContent).toBe('透明度')
 
-  await act(async () => {
-    select!.value = 'shape'
-    select!.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  await act(async () => trigger.click())
+  const reopened = document.querySelector<HTMLElement>('[role="listbox"][aria-label="蒙版类型"]')!
+  await act(async () => { reopened.querySelector<HTMLButtonElement>('[data-value="shape"]')!.click() })
   expect(editor.state.doc.nodes[mask.id].maskType).toBe('shape')
 })
 

@@ -536,7 +536,24 @@
 .editor-shell .sketch-color-options { display: flex; align-items: center; margin-inline-start: auto; gap: 5px; }
 .editor-shell .sketch-selection-sort { display: grid; place-items: center; position: relative; min-width: 22px; height: 22px; }
 .editor-shell .sketch-selection-sort select { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.editor-shell .sketch-selection-sort .app-select { position: absolute; inset: 0; min-width: 0; }
+.editor-shell .sketch-selection-sort .app-select > .app-select-trigger {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; opacity: 0; cursor: pointer;
+}
 .editor-shell .sketch-selection-sort:focus-within { outline: 2px solid var(--workspace-accent); }
+
+/* Inspector mask type uses the in-app listbox (#3529, #3530) at the same
+   25px Sketch field height as the native select it replaces. */
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .mask-type-field {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .mask-type-field .app-select {
+  flex: 0 1 auto; min-width: 0; max-width: 160px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .mask-type-field .app-select-trigger {
+  width: 100%; height: 25px; min-height: 25px; padding: 0 7px; border: 0; border-radius: 8px;
+  background: var(--workspace-field); color: var(--workspace-text); font-size: 11px;
+}
 .editor-shell .sketch-selection-color-previews { display: flex; align-items: center; gap: 3px; padding-block: 4px; overflow-x: auto; }
 .editor-shell .sketch-selection-color-previews span { flex: 0 0 13px; height: 13px; border-radius: 50%; border: 1px solid var(--workspace-border); }
 .editor-shell .sketch-selection-color-settings { position: relative; }

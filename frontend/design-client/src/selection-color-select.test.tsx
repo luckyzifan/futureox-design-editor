@@ -337,7 +337,7 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
   interfacePreference.set({ sketchSelectionColorsCombineOpacity: true })
   await render()
   const expandAllColors = async () => {
-    const expandBtn = mount.querySelector<HTMLButtonElement>('section[aria-label="选区颜色"] h3 button[aria-expanded="false"]')
+    const expandBtn = mount.querySelector<HTMLButtonElement>('section[aria-label="选区颜色"] h3 .sketch-color-options > button[aria-expanded="false"]')
     if (expandBtn) await click(expandBtn)
     const showAllBtn = mount.querySelector<HTMLButtonElement>('.sketch-selection-colors-show-all')
     if (showAllBtn) await click(showAllBtn)
@@ -394,13 +394,20 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
   expect(editor.state.sketchColorHover).toContain(faded.id)
   expect(editor.state.sketchColorHover).not.toContain(outside.id)
   expect(editor.state.selection).toEqual([frame.id, solid.id])
-  const sort = mount.querySelector<HTMLSelectElement>('.sketch-selection-sort select')!
-  await act(async () => { sort.value = 'hue'; sort.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(mount.querySelector('.sketch-selection-sort select')).toBeNull()
+  const sort = mount.querySelector<HTMLButtonElement>('.sketch-selection-sort button[aria-label="颜色排序"]')!
+  expect(sort).not.toBeNull()
+  expect(sort.getAttribute('role')).toBe('combobox')
+  await act(async () => sort.click())
+  const sortMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="颜色排序"]')!
+  expect(sortMenu).not.toBeNull()
+  await act(async () => { sortMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="hue"]')!.click() })
   expect(first().dataset.selectionColor).not.toBe(BLUE)
   expect(editor.state.sketchColorHover).toBeUndefined()
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
   expect(mount.querySelector('.sketch-selection-sort')).not.toBeNull()
-  expect(mount.querySelector<HTMLSelectElement>('.sketch-selection-sort select')?.value).toBe('hue')
+  expect(mount.querySelector('.sketch-selection-sort select')).toBeNull()
+  expect(mount.querySelector('.sketch-selection-sort .app-select-label')?.textContent).toBe('色相')
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(history)
 })

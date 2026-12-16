@@ -2680,6 +2680,12 @@ footer button {
 .properties-content .inspector h3 { margin-bottom: 12px; }
 .properties-content .inspector h4 { color: var(--workspace-muted); font-size: 11px; }
 .properties-content .inspector select, .properties-content .property-card > input:not([type="color"]), .properties-content .paint-row select { font-size: 11px; }
+.properties-content .inspector .mask-type-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.properties-content .inspector .mask-type-field .app-select { flex: 0 1 auto; min-width: 0; max-width: 160px; }
+.properties-content .inspector .mask-type-field .app-select > .app-select-trigger {
+  width: 100%; height: 28px; min-height: 28px; padding: 0 8px; border-color: transparent;
+  background: var(--workspace-hover); color: var(--workspace-text); font-size: 11px;
+}
 .properties-content .text-button, .properties-content .selection-actions button { font-size: 11px; }
 .properties-tabs button[aria-selected=true] { background: transparent; color: var(--workspace-selected-ink, var(--workspace-accent)); border-radius: 0; box-shadow: inset 0 -2px 0 var(--workspace-accent); font-weight: 600; }
 .floating-toolbar { box-shadow: 0 6px 24px #18233014, 0 1px 4px #1823300a; }
