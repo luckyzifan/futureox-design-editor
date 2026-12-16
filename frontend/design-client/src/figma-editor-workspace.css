@@ -1668,6 +1668,37 @@
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] .color-input {
   gap: 2px;
 }
+/* #3559: the fixed readout track left three-decimal sRGB triples such as
+   `0.592 0.592 0.592` clipped in Figma too. Keep the swatch + sRGB badge and
+   opacity on the first line and let the numeric readout wrap below at a
+   width that fits the full triple; wider inspectors can keep one line. */
+.editor-shell[data-ui-mode="figma"] .inspector .paint-color-row[data-inline-solid] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-color-row[data-inline-solid] .color-input {
+  flex: none;
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-color-row[data-inline-solid] .color-gamut-badge {
+  flex: none;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-color-row[data-inline-solid] .paint-inline-color {
+  order: 2;
+  flex: 1 1 120px;
+  width: auto;
+  min-width: min(120px, 100%);
+  padding-inline: 6px;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .paint-color-row[data-inline-solid] .paint-inline-alpha {
+  order: 1;
+  flex: 0 0 52px;
+  width: 52px;
+  margin-inline-start: auto;
+}
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {
   gap: 1px;
