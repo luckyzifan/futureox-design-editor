@@ -824,14 +824,16 @@ for (const { radius, clipped, original } of [
     for (const pass of effects) {
       expect(pass.target.width).toBe(1024)
       expect(pass.target.height).toBe(1024)
-      expect(pass.inputs).toHaveLength(4)
+      expect(pass.inputs).toHaveLength(clipped ? 4 : 3)
       expect(pass.inputs[0].width).toBe(1024)
       expect(pass.inputs[1].width).toBe(original ? 512 : 1024)
       expect(pass.uniforms[37]).toBe(clipped ? 1 : 0)
       expect(pass.uniforms[38]).toBe(original ? 1 : 0)
       expect(mock.metadata.has(pass.inputs[2])).toBe(true)
-      expect(pass.inputs[3].width).toBe(1024)
-      expect(pass.inputs[3].height).toBe(1024)
+      if (clipped) {
+        expect(pass.inputs[3].width).toBe(1024)
+        expect(pass.inputs[3].height).toBe(1024)
+      }
     }
     for (const pass of copybacks) {
       expect(pass.over).toBe(true)
@@ -847,12 +849,71 @@ for (const { radius, clipped, original } of [
     expect(mock.passes.filter((p) => p.mode === 45)).toHaveLength(original ? 16 : 8)
     expect(mock.passes.some((p) => p.mode === 8)).toBe(false)
     expect(mock.uploads.filter((u) => !u.parameters && u.height === 2)).toHaveLength(1)
-    expect(mock.uploads.filter((u) => !u.parameters && u.height === 1024)).toHaveLength(1)
+    expect(mock.uploads.filter((u) => !u.parameters && u.height === 1024)).toHaveLength(clipped ? 1 : 0)
     for (const texture of mock.metadata) expect(mock.live.has(texture)).toBe(false)
     renderer.dispose()
     expect(mock.live.size).toBe(0)
   })
 }
+
+test('unclipped texture replay never prepares or uploads the clip atlas', async () => {
+  const kernel = await import('../../generated/design-kernel/design_kernel')
+  const atlas = vi.spyOn(kernel, 'texture_clip_math_atlas')
+  const mock = textureReplayDriver()
+  const renderer = new GpuRenderer(mock.driver, undefined, undefined, undefined, undefined, undefined, 256)
+  try {
+    for (let frame = 0; frame < 2; frame++) {
+      const before = mock.passes.filter((p) => p.mode === 43).length
+      await renderer.render(textureReplayScene(2, false))
+      expect(mock.passes.filter((p) => p.mode === 43).length - before).toBe(8)
+      expect(mock.uploads.filter((u) => !u.parameters && u.height === 1024)).toHaveLength(0)
+      expect(atlas).not.toHaveBeenCalled()
+    }
+  } finally {
+    atlas.mockRestore()
+    renderer.dispose()
+  }
+  expect(mock.live.size).toBe(0)
+})
+
+test('mixed clipped and unclipped replay tiles share one lazily uploaded clip atlas', async () => {
+  const kernel = await import('../../generated/design-kernel/design_kernel')
+  const atlas = vi.spyOn(kernel, 'texture_clip_math_atlas')
+  const scene = textureReplayScene(2, false)
+  const leaf = scene.nodes.leaf
+  scene.nodes.clipped = {
+    ...leaf,
+    id: 'clipped',
+    effects: [{ ...leaf.effects[0], texture: { noiseSize: [5, 11], clipToShape: true } }],
+    textureReplay: { ...leaf.textureReplay!, clipped: true },
+  }
+  scene.nodes.frame.children = ['leaf', 'clipped']
+  const mock = textureReplayDriver()
+  const renderer = new GpuRenderer(mock.driver, undefined, undefined, undefined, undefined, undefined, 256)
+  try {
+    await renderer.render(scene)
+    const effects = mock.passes.filter((p) => p.mode === 43)
+    expect(effects).toHaveLength(16)
+    const unclipped = effects.filter((p) => p.uniforms[37] === 0)
+    const clipped = effects.filter((p) => p.uniforms[37] === 1)
+    expect(unclipped).toHaveLength(8)
+    expect(clipped).toHaveLength(8)
+    // The unclipped leaf owns the first eight tiles and omits the fourth input.
+    expect(effects.slice(0, 8).every((p) => p.inputs.length === 3)).toBe(true)
+    for (const pass of clipped) {
+      expect(pass.inputs).toHaveLength(4)
+      expect(pass.inputs[3].width).toBe(1024)
+      expect(pass.inputs[3].height).toBe(1024)
+    }
+    expect(new Set(clipped.map((p) => p.inputs[3])).size).toBe(1)
+    expect(atlas).toHaveBeenCalledTimes(1)
+    expect(mock.uploads.filter((u) => !u.parameters && u.height === 1024)).toHaveLength(1)
+  } finally {
+    atlas.mockRestore()
+    renderer.dispose()
+  }
+  expect(mock.live.size).toBe(0)
+})
 
 test('transient material fields skip key generation and retained fields distinguish signed zero', () => {
   const { driver } = textureReplayDriver()

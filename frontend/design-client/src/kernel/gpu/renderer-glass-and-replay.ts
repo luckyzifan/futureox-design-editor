@@ -285,18 +285,17 @@ export function replayTextureTile(this: GpuRendererHost,
     const r = capture.effectRect
     const fieldRect = this.textureFieldRect(intersect(rect(r[0], r[1], r[2], r[3]), effectRect))
     const field = this.replayField(n, target.rect, plan.origin, sample, 2, fieldRect)
-    const math = this.textureClipMath()
+    // The shader returns before sampling the clip atlas when unclipped. Leave
+    // its input unset so the driver binds the transparent placeholder and the
+    // frame never prepares or uploads the 4 MiB table.
+    const inputs = [expanded.texture, (original || expanded).texture, field.texture]
+    if (capture.clipped) inputs.push(this.textureClipMath().texture)
     const effect = this.empty(effectRect)
     const u = parameters(effectRect, expanded.rect, (original || expanded).rect, field.rect)
     u[16] = 43
     u.set([capture.scale, capture.clipped ? 1 : 0, original ? 1 : 0, capture.capturePixels], 36)
     u.set(capture.nodeToTile, 40)
-    this.driver.pass(
-      effect.texture,
-      u,
-      [expanded.texture, (original || expanded).texture, field.texture, math.texture],
-      fieldRect,
-    )
+    this.driver.pass(effect.texture, u, inputs, fieldRect)
     this.passPixels += fieldRect.w * fieldRect.h
     this.release(expanded, original)
     const coordinates = this.replayField(
