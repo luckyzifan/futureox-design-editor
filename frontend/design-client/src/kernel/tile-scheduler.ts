@@ -289,8 +289,9 @@ export const MAX_TILE_PREFETCH_RINGS = 4
  * supply or widen one, and web hosts without a bridge keep the exact product
  * defaults. */
 export type TileSchedulePolicy = Readonly<{
-  /** Integer refresh rate (Hz) of the display owning the editor window, as
-   * reported by the desktop host. Absent keeps the product default. */
+  /** Refresh rate (Hz) of the display owning the editor window, as reported
+   * by the desktop host. Bounded decimals such as 59.94 or 119.88 Hz are
+   * accepted; absent keeps the product default. */
   displayFrequencyHz?: number
   /** Host launch pin fixing the derived frame time budget (A/B measurement
    * only). The host bounds it to a whole number of milliseconds. */
@@ -304,8 +305,9 @@ export const MIN_DISPLAY_FREQUENCY_HZ = 1
 export const MAX_DISPLAY_FREQUENCY_HZ = 1000
 
 export function validDisplayFrequencyHz(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) &&
-    value >= MIN_DISPLAY_FREQUENCY_HZ && value <= MAX_DISPLAY_FREQUENCY_HZ
+  return typeof value === 'number' && Number.isFinite(value) &&
+    value >= MIN_DISPLAY_FREQUENCY_HZ && value <= MAX_DISPLAY_FREQUENCY_HZ &&
+    Number(value.toFixed(3)) === value
 }
 
 export const MIN_TILE_FRAME_BUDGET_MS = 1
@@ -325,7 +327,7 @@ export function createTileSchedulePolicy(values: {
   const tileFrameBudgetMs = values.tileFrameBudgetMs as number | undefined
   const tilePrefetchRings = values.tilePrefetchRings as number | undefined
   if (displayFrequencyHz !== undefined && !validDisplayFrequencyHz(displayFrequencyHz))
-    throw new Error('Invalid display frequency; expected an integer from 1 to 1000 Hz')
+    throw new Error('Invalid display frequency; expected a decimal number from 1 to 1000 Hz with at most 3 decimal places')
   if (tileFrameBudgetMs !== undefined && (!Number.isSafeInteger(tileFrameBudgetMs) ||
       tileFrameBudgetMs < MIN_TILE_FRAME_BUDGET_MS || tileFrameBudgetMs > MAX_TILE_FRAME_BUDGET_MS))
     throw new Error('Invalid tile frame budget; expected an integer from 1 to 34 ms')

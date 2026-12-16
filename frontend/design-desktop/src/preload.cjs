@@ -54,18 +54,29 @@ if (tileFrameBudgetArguments.length) {
   tileFrameBudgetMs = Number(raw)
   if (!Number.isSafeInteger(tileFrameBudgetMs) || String(tileFrameBudgetMs) !== raw || tileFrameBudgetMs < 1 || tileFrameBudgetMs > 34) throw invalid()
 }
-// Refresh rate of the display hosting the editor window (integer Hz). The main
+// Refresh rate of the display hosting the editor window (decimal Hz). The main
 // process re-sends validated updates over design-desktop:display-frequency;
-// the listener below forwards only integers 1..1000 or undefined.
+// the listener below forwards only validated decimals 1..1000 (at most 3
+// decimal places) or undefined.
 const displayFrequencyPrefix = '--desktop-display-frequency='
-const displayFrequencyArguments = process.argv.filter(value => value.startsWith(displayFrequencyPrefix))
+const displayFrequencyPattern = /^[1-9][0-9]{0,3}(?:\.[0-9]{1,3})?$/
+const validDisplayFrequency = value => typeof value === 'number' && Number.isFinite(value) &&
+  value >= 1 && value <= 1000 && Number(value.toFixed(3)) === value
+const parseDisplayFrequencyArgument = raw => {
+  if (!displayFrequencyPattern.test(raw)) return undefined
+  const value = Number(raw)
+  if (!validDisplayFrequency(value) || String(value) !== raw) return undefined
+  return value
+}
+const displayFrequencyArguments = process.argv.filter(value =>
+  value === '--desktop-display-frequency' || value.startsWith(displayFrequencyPrefix))
 let displayFrequencyHz
 if (displayFrequencyArguments.length) {
   const raw = displayFrequencyArguments[0].slice(displayFrequencyPrefix.length)
-  const invalid = () => new TypeError('--desktop-display-frequency must occur once with a decimal integer from 1 to 1000 Hz')
-  if (displayFrequencyArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
-  displayFrequencyHz = Number(raw)
-  if (!Number.isSafeInteger(displayFrequencyHz) || String(displayFrequencyHz) !== raw || displayFrequencyHz < 1 || displayFrequencyHz > 1000) throw invalid()
+  const invalid = () => new TypeError('--desktop-display-frequency must occur once with a decimal number from 1 to 1000 Hz and at most 3 decimal places')
+  if (displayFrequencyArguments.length !== 1) throw invalid()
+  displayFrequencyHz = parseDisplayFrequencyArgument(raw)
+  if (displayFrequencyHz === undefined) throw invalid()
 }
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
@@ -441,7 +452,7 @@ contextBridge.exposeInMainWorld(
     ...(tileFrameBudgetMs === undefined ? {} : { tileFrameBudgetMs }),
     ...(displayFrequencyHz === undefined ? {} : { displayFrequencyHz }),
     onDisplayFrequency: callback => subscribe('design-desktop:display-frequency', callback,
-      value => value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 1000)),
+      value => value === undefined || validDisplayFrequency(value)),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',

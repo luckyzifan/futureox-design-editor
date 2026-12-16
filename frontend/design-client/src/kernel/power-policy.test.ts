@@ -61,8 +61,16 @@ test('just the host refresh interval changes the fixed wall-clock budgets above 
   expect(maintenanceDelayMs(AC, 120)).toBe(125)
   expect(maintenanceDelayMs(BATTERY, 120)).toBe(250)
   expect(maintenanceDelayMs(BATTERY, 144)).toBe(209)
+  // Fractional high-refresh rates follow the same frame-count derivation.
+  expect(hoverRefreshDelayMs(AC, 119.88)).toBe(17)
+  expect(maintenanceDelayMs(AC, 119.88)).toBe(126)
+  expect(hoverRefreshDelayMs(BATTERY, 119.88)).toBe(34)
+  expect(maintenanceDelayMs(BATTERY, 119.88)).toBe(251)
+  // Rates at or below 60 Hz keep the wall-clock defaults.
+  expect(hoverRefreshDelayMs(AC, 59.94)).toBe(32)
+  expect(maintenanceDelayMs(AC, 59.94)).toBe(250)
   // Malformed host data keeps the exact product constants.
-  for (const hz of [0, -1, 1.5, 1001, Number.NaN]) {
+  for (const hz of [0, -1, 0.999, 1000.001, 1001, 119.8801, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     expect(hoverRefreshDelayMs(AC, hz)).toBe(32)
     expect(maintenanceDelayMs(AC, hz)).toBe(250)
   }

@@ -58,16 +58,28 @@ export function displayCapabilityArguments(display) {
 export const MIN_DISPLAY_FREQUENCY_HZ = 1
 export const MAX_DISPLAY_FREQUENCY_HZ = 1000
 const DISPLAY_FREQUENCY_NOISE_HZ = 0.001
+const DISPLAY_FREQUENCY_DECIMAL_SCALE = 1000
 
-/** Normalize OS float noise (e.g. 120.00000762939453) at the trusted host
- * boundary. The preload protocol remains integral. True fractional rates
- * such as 59.94 Hz, unknown displays (0), and out-of-range inputs are omitted. */
+/** Normalize OS float noise (e.g. 120.00000762939453 -> 120) at the trusted
+ * host boundary, and accept bounded fractional rates such as 59.94, 119.88 or
+ * 23.976 Hz. Values are quantized to at most 3 decimal places to remove float
+ * artifacts. Unknown displays (0) and out-of-range inputs are omitted. */
 export function selectDisplayFrequencyHz(display) {
   const hz = display?.displayFrequency
   if (!Number.isFinite(hz) || hz < MIN_DISPLAY_FREQUENCY_HZ || hz > MAX_DISPLAY_FREQUENCY_HZ)
     return undefined
   const nearest = Math.round(hz)
-  return Math.abs(hz - nearest) <= DISPLAY_FREQUENCY_NOISE_HZ ? nearest : undefined
+  if (Math.abs(hz - nearest) <= DISPLAY_FREQUENCY_NOISE_HZ) return nearest
+  return Math.round(hz * DISPLAY_FREQUENCY_DECIMAL_SCALE) / DISPLAY_FREQUENCY_DECIMAL_SCALE
+}
+
+/** Plain decimal text (never exponent notation) for a validated frequency. */
+function formatDisplayFrequencyHz(hz) {
+  const scaled = Math.round(hz * DISPLAY_FREQUENCY_DECIMAL_SCALE)
+  const whole = Math.trunc(scaled / DISPLAY_FREQUENCY_DECIMAL_SCALE)
+  const fraction = scaled - whole * DISPLAY_FREQUENCY_DECIMAL_SCALE
+  if (fraction === 0) return String(whole)
+  return `${whole}.${String(fraction).padStart(3, '0').replace(/0+$/, '')}`
 }
 
 /** Launch argument carrying the window display's refresh rate to the preload.
@@ -75,7 +87,7 @@ export function selectDisplayFrequencyHz(display) {
  * `design-desktop:display-frequency` channel. */
 export function displayFrequencyArgument(display) {
   const hz = selectDisplayFrequencyHz(display)
-  return hz === undefined ? [] : [`--desktop-display-frequency=${hz}`]
+  return hz === undefined ? [] : [`--desktop-display-frequency=${formatDisplayFrequencyHz(hz)}`]
 }
 
 /** Arguments derived from the trusted Windows display probe (issue #2237).

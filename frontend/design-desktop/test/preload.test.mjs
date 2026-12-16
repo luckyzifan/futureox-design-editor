@@ -577,10 +577,11 @@ test('tile frame budget and display frequency stay outside the frozen render pol
     assert.equal(api.tileFrameBudgetMs, value)
     assert.throws(() => { api.tileFrameBudgetMs = 16 }, TypeError)
   }
-  for (const value of [60, 120, 1000]) {
+  for (const value of [60, 120, 59.94, 119.88, 23.976, 60.5, 1000]) {
     const argv = [`--desktop-display-frequency=${value}`]
     const { api } = load(argv)
     assert.equal(api.displayFrequencyHz, value)
+    assert.equal(Object.isFrozen(api), true)
     argv[0] = '--desktop-display-frequency=144'
     assert.equal(api.displayFrequencyHz, value)
     assert.throws(() => { api.displayFrequencyHz = 144 }, TypeError)
@@ -591,29 +592,44 @@ test('malformed or duplicate tile frame budget and display frequency arguments r
   for (const value of ['', 'auto', '0', '35', '08', '+8', '8.0', '8 ', 'abc', 'Infinity'])
     assert.throws(() => load([`--core-tile-frame-budget-ms=${value}`]), /core-tile-frame-budget-ms.*1.*34/, String(value))
   assert.throws(() => load(['--core-tile-frame-budget-ms=8', '--core-tile-frame-budget-ms=16']), /must occur once/)
-  for (const value of ['', '0', '1001', '060', '+60', '60.0', '60 ', 'abc', 'Infinity', '-60'])
+  for (const value of [
+    '', '0', '0.5', '1001', '1000.001', '060', '060.5', '+60', '-60', '+59.94', '-59.94',
+    '60.0', '59.940', '59.9400', '23.9765', '60 ', ' 59.94', '59.94\n', '59.94e0', '1e2',
+    '59.', '.94', 'abc', 'NaN', 'Infinity', '-Infinity', '060.0',
+  ])
     assert.throws(() => load([`--desktop-display-frequency=${value}`]), /desktop-display-frequency.*1.*1000/, String(value))
+  assert.throws(() => load(['--desktop-display-frequency']), /desktop-display-frequency.*1.*1000/)
   assert.throws(() => load(['--desktop-display-frequency=60', '--desktop-display-frequency=120']), /must occur once/)
+  assert.throws(() => load(['--desktop-display-frequency=59.94', '--desktop-display-frequency=119.88']), /must occur once/)
 })
 
-test('display frequency pushes forward only validated integers or undefined', () => {
-  const { api, events } = load(['--desktop-display-frequency=60'])
-  assert.equal(api.displayFrequencyHz, 60)
+test('display frequency pushes forward only validated decimals or undefined', () => {
+  const { api, events } = load(['--desktop-display-frequency=59.94'])
+  assert.equal(api.displayFrequencyHz, 59.94)
   const received = []
   const unsubscribe = api.onDisplayFrequency(value => received.push(value))
   const push = value => events.emit('design-desktop:display-frequency', {}, value)
   push(120)
+  push(59.94)
+  push(119.88)
+  push(23.976)
   push(undefined)
-  // Unknown refresh rate, out of range, wrong types: dropped by the preload.
+  // Unknown refresh rate, out of range, too many decimals, wrong types:
+  // dropped by the preload instead of reaching the renderer scheduler.
   push(0)
   push(1001)
-  push(60.5)
+  push(119.8801)
+  push(120.00000762939453)
+  push(Number.NaN)
+  push(Number.POSITIVE_INFINITY)
+  push(-60)
   push('120')
   push(null)
-  assert.deepEqual(received, [120, undefined])
+  push({})
+  assert.deepEqual(received, [120, 59.94, 119.88, 23.976, undefined])
   unsubscribe()
   push(144)
-  assert.equal(received.length, 2)
+  assert.equal(received.length, 5)
 })
 
 

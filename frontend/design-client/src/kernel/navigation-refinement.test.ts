@@ -94,13 +94,19 @@ test('the refinement budget is one host-reported display frame with an exact 16 
   expect(NAVIGATION_REFINEMENT_BUDGET_MS).toBe(16)
   // 60 Hz, Electron's 0 "unknown", web bridges and malformed pushes keep the
   // exact product default: no regression without a trusted host report.
-  for (const hz of [undefined, 60, 0, -60, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 1001])
+  for (const hz of [undefined, 60, 0, -60, 0.999, 1000.001, 1001, 119.8801, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '120' as unknown as number])
     expect(navigationRefinementBudgetMs(hz)).toBe(16)
+  // Rates at or below 60 Hz keep the exact 16 ms default, including NTSC 59.94.
+  for (const hz of [59.94, 23.976, 60.5]) expect(navigationRefinementBudgetMs(hz)).toBe(16)
   expect(navigationRefinementBudgetMs(90)).toBeCloseTo(1000 / 90, 5)
   expect(navigationRefinementBudgetMs(120)).toBeCloseTo(1000 / 120, 5)
   // A 144 Hz panel used to burst across 2-3 of its 6.9 ms frames.
   expect(navigationRefinementBudgetMs(144)).toBeCloseTo(1000 / 144, 5)
   expect(navigationRefinementBudgetMs(240)).toBeCloseTo(1000 / 240, 5)
+  // Fractional high-refresh panels derive their real display frame.
+  expect(navigationRefinementBudgetMs(119.88)).toBeCloseTo(1000 / 119.88, 5)
+  expect(navigationRefinementBudgetMs(119.88)).toBeCloseTo(8.341675008341676, 10)
+  expect(navigationRefinementBudgetMs(240.5)).toBeCloseTo(1000 / 240.5, 5)
   // Faster panels keep the 4 ms floor instead of a zero-length turn budget.
   expect(navigationRefinementBudgetMs(360)).toBe(4)
   expect(navigationRefinementBudgetMs(1000)).toBe(4)

@@ -458,7 +458,7 @@ describe('host-owned frame budget policy', () => {
   })
 
   test('60 Hz and unknown or malformed frequencies keep the 16 ms default exactly', () => {
-    for (const hz of [undefined, 60, 59, MIN_DISPLAY_FREQUENCY_HZ])
+    for (const hz of [undefined, 60, 59, 59.94, 23.976, MIN_DISPLAY_FREQUENCY_HZ])
       expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: hz })))
         .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
     // A policy-shaped object that skipped the fail-closed constructor falls
@@ -472,8 +472,18 @@ describe('host-owned frame budget policy', () => {
     expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 144 }))).toBeCloseTo(1000 / 144, 10)
     expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: MAX_DISPLAY_FREQUENCY_HZ })))
       .toBeCloseTo(1, 10)
+    // Fractional refresh rates pace to their real display frame instead of
+    // falling back to the 16 ms 60 Hz default.
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 119.88 })))
+      .toBeCloseTo(1000 / 119.88, 10)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 119.88 })))
+      .toBeCloseTo(8.341675008341676, 12)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 240.5 })))
+      .toBeCloseTo(1000 / 240.5, 10)
     // 61 Hz derives ~16.39 ms, which the product default still caps.
     expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 61 })))
+      .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
+    expect(tileFrameTimeBudgetMs(createTileSchedulePolicy({ displayFrequencyHz: 60.5 })))
       .toBe(DEFAULT_TILE_FRAME_TIME_BUDGET_MS)
   })
 
@@ -489,7 +499,7 @@ describe('host-owned frame budget policy', () => {
   })
 
   test('policy construction is fail closed, frozen and keeps only supplied fields', () => {
-    for (const hz of [0, 1001, -60, 119.5, NaN, Infinity, '120', null, true])
+    for (const hz of [0, 1001, -60, 0.999, 1000.001, 119.8801, NaN, Infinity, -Infinity, '120', null, true])
       expect(() => createTileSchedulePolicy({ displayFrequencyHz: hz })).toThrow(/display frequency/)
     for (const budget of [0, MAX_TILE_FRAME_BUDGET_MS + 1, -8, 8.5, NaN, '8', null, true])
       expect(() => createTileSchedulePolicy({ tileFrameBudgetMs: budget })).toThrow(/tile frame budget/)
@@ -501,8 +511,13 @@ describe('host-owned frame budget policy', () => {
     expect(Object.hasOwn(createTileSchedulePolicy({}), 'displayFrequencyHz')).toBe(false)
     expect(validDisplayFrequencyHz(MIN_DISPLAY_FREQUENCY_HZ)).toBe(true)
     expect(validDisplayFrequencyHz(MAX_DISPLAY_FREQUENCY_HZ)).toBe(true)
+    for (const hz of [59.94, 119.88, 23.976, 60.5]) expect(validDisplayFrequencyHz(hz)).toBe(true)
     expect(validDisplayFrequencyHz(0)).toBe(false)
+    expect(validDisplayFrequencyHz(1001)).toBe(false)
+    expect(validDisplayFrequencyHz(119.8801)).toBe(false)
     expect(validDisplayFrequencyHz('120')).toBe(false)
+    expect(validDisplayFrequencyHz(Number.NaN)).toBe(false)
+    expect(validDisplayFrequencyHz(Number.POSITIVE_INFINITY)).toBe(false)
   })
 
   test('renderer runtime code no longer reads the removed localStorage budget keys', () => {
