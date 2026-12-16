@@ -288,15 +288,18 @@
     padding: 0 6px;
     gap: 4px;
   }
-  /* The line-height, letter-spacing, vertical-align and text-sizing controls
-     are in-app listboxes now (#3488 #3489 #3491); match the 25px Sketch field
-     row that the native selects used. */
+  /* The line-height, letter-spacing, vertical-align, text-sizing and text-style
+     controls are in-app listboxes now (#3488 #3489 #3491); match the 25px
+     Sketch field row the native selects used. The letter-spacing rule above
+     keeps its tighter 6px padding. */
+  .inspector .text-style-panel .menu-select-trigger,
   .inspector .figma-line-height-cell > .menu-select-trigger,
   .inspector .letter-spacing-field-group > .menu-select-trigger,
   .inspector .figma-type-align-row > .menu-select-trigger,
   .inspector .text-sizing-axes .menu-select-trigger {
     height: var(--sketch-row);
     min-height: var(--sketch-row);
+    padding: 0 7px;
     border-radius: 8px;
     background: var(--workspace-field);
     font-size: 11px;

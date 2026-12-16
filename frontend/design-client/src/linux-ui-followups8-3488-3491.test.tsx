@@ -439,6 +439,7 @@ test('#3488-#3491 listbox CSS keeps the inspector field rows and app menu chrome
   expect(declarations(styles, '.text-sizing-axes .menu-select-trigger')).toMatchObject({ width: '100%', 'min-width': '0' })
   expect(declarations(styles, '.sketch-layer-style .menu-select-trigger')).toMatchObject({ width: '100%' })
   expect(declarations(styles, '.text-style-panel .menu-select-trigger')).toMatchObject({ 'max-width': '150px' })
+  expect(declarations(styles, '.text-style-panel label:not(.labeled-select) > .menu-select-trigger')).toMatchObject({ flex: '0 1 auto' })
   const figma = sheet('./figma-editor-workspace.css')
   expect(declarations(figma, '.figma-line-height-cell > .menu-select-trigger')).toMatchObject({ flex: '0 1 52px', height: '28px' })
   expect(declarations(figma, '.letter-spacing-field-group > .menu-select-trigger')).toMatchObject({ flex: '0 1 52px', height: '28px' })
@@ -455,6 +456,24 @@ test('#3488-#3491 listbox CSS keeps the inspector field rows and app menu chrome
   expect(sketch).toContain('.inspector .letter-spacing-field-group > .menu-select-trigger')
   expect(sketch).toContain('.inspector .figma-type-align-row > .menu-select-trigger')
   expect(sketch).toContain('.inspector .text-sizing-axes .menu-select-trigger')
+  expect(sketch).toContain('.inspector .text-style-panel .menu-select-trigger')
+  const textPanelRule = sheet('./sketch-workspace.css')
+  let textPanelSketch: Record<string, string> | undefined
+  textPanelRule.walkRules(rule => {
+    if (normalize(rule.selector).startsWith('.inspector .text-style-panel .menu-select-trigger,')) {
+      textPanelSketch = Object.fromEntries(rule.nodes
+        .filter((item): item is postcss.Declaration => item.type === 'decl')
+        .map(item => [item.prop, item.value]))
+    }
+  })
+  expect(textPanelSketch).toMatchObject({
+    height: 'var(--sketch-row)',
+    'min-height': 'var(--sketch-row)',
+    padding: '0 7px',
+    'border-radius': '8px',
+    'background': 'var(--workspace-field)',
+    'font-size': '11px',
+  })
 
   // Source contract: no native <select> remains in the converted components
   // except the hidden sr-only typeface hook in TextStylePanel.

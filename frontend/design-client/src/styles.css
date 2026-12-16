@@ -197,6 +197,12 @@
 .text-style-panel .menu-select-trigger {
   max-width: 150px;
 }
+/* Paragraph/alignment/list rows in 分段样式 are plain labels; keep the
+   listbox at its content width like the native select instead of letting the
+   trigger's shared `flex-basis: auto; grow: 1` stretch it to 150px. */
+.text-style-panel label:not(.labeled-select) > .menu-select-trigger {
+  flex: 0 1 auto;
+}
 .canvas-text-error {
   position: absolute;
   z-index: 25;
