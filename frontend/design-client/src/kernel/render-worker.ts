@@ -11,6 +11,7 @@ import { MAX_LIVE_SELECTION } from './interaction-limit'
 import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule, offerKernelModuleShare } from './module'
+import { prepareStretchOutline } from './prepare-stretch-outline'
 import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
@@ -1926,6 +1927,10 @@ self.onmessage = (e) => {
     return
   }
   if (workerQuiesced) return
+  if (request.command === 'prepare-stretch') {
+    if (queue.idle && !preparation) prepareStretchOutline(request.geometry)
+    return
+  }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }

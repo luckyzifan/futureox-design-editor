@@ -4,7 +4,8 @@ import { defaultBrush, freehandNode } from './freehand'
 import { liveStretchOutline } from './freehand-stretch-preview'
 import { defaultVectorBrush } from './vector-brush'
 import { pathNetwork } from './path-network'
-import { kernelBounds, kernelSvgPaths } from './kernel/picking'
+import { kernelBounds, kernelSvgPaths, stretchPreparationInput } from './kernel/picking'
+import { prepareStretchOutline } from './kernel/prepare-stretch-outline'
 
 test('brush bounds, committed SVG and repeated outline queries use the same pressure profile', () => {
   const line = node('vector', 0, 0, 140, 1)
@@ -18,8 +19,17 @@ test('brush bounds, committed SVG and repeated outline queries use the same pres
   const shape = (width: number) => {
     const n = structuredClone(line)
     n.strokes[0].widthProfile = [0, 1].map(position => ({ position, left: width, right: width }))
+    const input = stretchPreparationInput(n)!
+    const geometry = JSON.parse(input)
+    expect(geometry.strokes[0].widthProfile).toEqual(n.strokes[0].widthProfile)
+    expect(geometry).not.toHaveProperty('transform')
+    expect(geometry).not.toHaveProperty('name')
+    prepareStretchOutline(input)
     return { bounds: kernelBounds(n), fill: kernelSvgPaths(n)?.fill }
   }
+  expect(stretchPreparationInput(node('rectangle', 0, 0, 40, 40))).toBeUndefined()
+  expect(stretchPreparationInput({ ...line, vectorBrush: { ...line.vectorBrush, mode: 'scatter' } })).toBeUndefined()
+  expect(() => prepareStretchOutline('{')).not.toThrow()
   const a = shape(1), b = shape(2)
   expect(a.bounds?.height).toBeCloseTo(12, 4)
   expect(b.bounds?.height).toBeCloseTo(24, 4)

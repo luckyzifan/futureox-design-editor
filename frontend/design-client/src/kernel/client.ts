@@ -1,3 +1,4 @@
+import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
 import { documentCapacity } from '../document-capacity'
 import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
@@ -610,6 +611,15 @@ export class KernelClient {
   }
   onPresentation?: (stats: Record<string, unknown>) => void
   presentationInputOwner?:string
+  // Never create a worker, displace an existing render, or retain a request
+  // for speculative work. Posting failure leaves normal validation in charge.
+  prepareStretch(geometry: string) {
+    if (!this.worker || this.disposed || this.terminalError || this.closeNativePreparation ||
+        this.pending.size || geometry.length > MAX_STRETCH_HINT_UNITS) return
+    // The outline cache belongs to the WASM instance that applies the patch.
+    const target = this.preparationWorker ?? this.worker
+    try { target.postMessage({ command: 'prepare-stretch', geometry }) } catch { /* worker retiring */ }
+  }
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
     if (this.disposed) return

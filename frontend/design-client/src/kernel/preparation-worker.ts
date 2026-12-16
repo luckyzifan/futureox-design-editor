@@ -2,6 +2,7 @@ import { pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule, offerKernelModuleShare } from './module'
 import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
+import { prepareStretchOutline } from './prepare-stretch-outline'
 import { renderCpuFrame } from './cpu-frame'
 import type { PreparationMethod } from './preparation-channel'
 import { preparationProtocol } from '../../../design-desktop/src/preparation-methods-v1'
@@ -36,10 +37,15 @@ async function engine(lane: string) {
 const snapshots = new PreparationSnapshots()
 const states = new PreparationStates()
 let attached = false
+let pending = 0
 self.onmessage = event => {
   // The host may hand this realm the committed kernel module before the port
   // bootstrap. An unproven module is ignored, preserving the fetch/compile path.
   if (event.data?.command === KERNEL_MODULE_SHARE_COMMAND) { offerKernelModuleShare(event.data); return }
+  if (event.data?.command === 'prepare-stretch') {
+    if (attached && !pending && engines.has('canvas')) prepareStretchOutline(event.data.geometry)
+    return
+  }
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
   if (typeof WebAssembly !== 'undefined' && event.data.wasmModule instanceof WebAssembly.Module) sharedWasmModule = event.data.wasmModule
@@ -52,6 +58,7 @@ self.onmessage = event => {
     const receivedAt = performance.now()
     const progress = (boundaryCode: number) => { const elapsed = performance.now() - receivedAt; if (diagnostics) port.postMessage({ id, progress: { backendCode: 1, boundaryCode, ...(elapsed <= 120000 ? { boundaryDurationMs: elapsed } : {}) } }) }
     progress(1)
+    pending++
     queue = queue.then(async () => {
       try {
         progress(7)
@@ -145,6 +152,7 @@ self.onmessage = event => {
         if(stateReceipt)kernel.bind_frame_scene_scope(JSON.stringify(stateReceipt))
         port.postMessage({ id, value, settings, encodedSrgb, documentFork, compileStats, ...(mutation ? { stateReceipt } : {}) }, transfer)
       } catch (error) { port.postMessage({ id, error: error instanceof Error ? error.message : String(error) }) }
+      finally { pending-- }
     })
   }
   port.start()

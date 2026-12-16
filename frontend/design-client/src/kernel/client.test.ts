@@ -276,6 +276,10 @@ test('preparation failures reject work and retire both workers before resending 
     expect(replacement.messages[0].command).toBe('prepare-port')
     expect(replacement.messages[1].document).toBe(JSON.stringify(doc))
     replacement.reply(1); await retry
+    client.prepareStretch('guide')
+    expect(WorkerStub.instances[3].messages.at(-1)).toEqual({ command: 'prepare-stretch', geometry: 'guide' })
+    expect(replacement.messages.some(message => message.command === 'prepare-stretch')).toBe(false)
+    expect(prepare.messages.some(message => message.command === 'prepare-stretch')).toBe(false)
   } finally {
     client.dispose()
     // Stub workers do not transfer ownership of MessagePorts like real workers.
@@ -521,4 +525,29 @@ test('a zoom-source halo rejection keeps the interaction document and patches th
     worker.reply(3)
     await again
   } finally { client.dispose() }
+})
+
+test('stroke preparation cannot advance document revisions, queue behind a render or restart a disposed worker', async () => {
+  const client = new KernelClient(), worker = WorkerStub.instances[0]
+  const doc = blank(), options = { pageId: doc.pages[0].id, width: 20, height: 20,
+    view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false }
+  try {
+    const result = client.render(doc, options, false, 'webgpu')
+    client.prepareStretch('busy')
+    expect(worker.messages).toHaveLength(1)
+    worker.reply(0)
+    await result
+    client.prepareStretch('x'.repeat(128 * 1024 + 1))
+    expect(worker.messages).toHaveLength(1)
+    client.prepareStretch('idle')
+    expect(worker.messages[1]).toEqual({ command: 'prepare-stretch', geometry: 'idle' })
+    const again = client.render(doc, options, false, 'webgpu')
+    expect(worker.messages[2].documentRevision).toBe(worker.messages[0].documentRevision)
+    worker.reply(2)
+    await again
+  } finally { client.dispose() }
+  const count = worker.messages.length
+  client.prepareStretch('retired')
+  expect(worker.messages).toHaveLength(count)
+  expect(WorkerStub.instances).toHaveLength(1)
 })

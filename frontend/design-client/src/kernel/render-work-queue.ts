@@ -4,7 +4,11 @@
 // Keep the interactive burst short while amortizing one lane restoration per tile.
 export const GPU_PRIORITY_BURST = 4
 
+// Only caps an optional cache hint. Full stroke admission is unchanged.
+export const MAX_STRETCH_HINT_UNITS = 128 * 1024
+
 export class RenderWorkQueue {
+  get idle() { return !this.running && !this.tasks.length }
   private running = false
   private tasks: {
     work: () => Promise<void>

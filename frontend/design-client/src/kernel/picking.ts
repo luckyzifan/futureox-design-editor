@@ -1841,6 +1841,13 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   return positioned(value)
 }
 
+/** Only newly fitted, cacheable single-source guides are prepared in parallel.
+ * Use exactly the node encoding used by bounds. Never send the document. */
+export function stretchPreparationInput(n: DesignNode) {
+  if (!n.network || n.vectorBrush?.mode !== 'stretch' || n.vectorBrush.layers?.length || n.dynamicStroke) return
+  return geometryInput(n)
+}
+
 function geometryInput(n: DesignNode): string {
   let json = geometryCache.get(n)
   if (!json) {

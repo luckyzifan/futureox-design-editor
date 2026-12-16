@@ -43,6 +43,7 @@ vi.mock('./client', () => ({
   currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     onDamage?: (damage: unknown) => void
+    prepareStretch = vi.fn()
     recordViewportDiagnostic = vi.fn()
     bindNavigationInput = vi.fn(() => () => {})
     cancelPreview = vi.fn()
@@ -3412,18 +3413,23 @@ test.each([false, true])('selection arriving before a stroke reuses only the mat
   const interaction = { document: doc, selection: [first.id], active: false, epoch: 0, control: { current: null }, onReady() {} }
   let commit: (event: unknown) => void
   const subscribeDocumentCommits = (receive: typeof commit) => { commit = receive; return () => {} }
-  const base = { ...size, view, rasterProfile: 'analytic', interaction, subscribeDocumentCommits }
+  const prepareStroke = { current: null } as { current: ((geometry: string) => void) | null }
+  const base = { ...size, view, rasterProfile: 'analytic', interaction, subscribeDocumentCommits, prepareStroke }
   h.render(base)
   await flushRasterWork()
   const shown = surfaceParts(h.render(base)).compositor
   shown.props.onPresented({ ...size, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
     shown.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
   expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+  prepareStroke.current!('ready')
+  expect(worker.clients[0].prepareStretch).toHaveBeenCalledWith('ready')
   const next = structuredClone(doc), layer = makeNode('vector', 32, 32, 32, 20)
   next.nodes[layer.id] = layer
   next.pages[0].children.push(layer.id)
   const at = worker.calls.length
   commit!({ document: next, pageId: doc.pages[0].id, session: 0, kind: 'edit' })
+  prepareStroke.current!('pending')
+  expect(worker.clients[0].prepareStretch).toHaveBeenCalledTimes(1)
   const selection = { ...interaction, selection: [layer.id], document: next }
   h.render({ ...base, interaction: selection })
   await settleRejected()

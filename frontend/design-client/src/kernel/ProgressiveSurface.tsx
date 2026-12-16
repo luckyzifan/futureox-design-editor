@@ -1424,11 +1424,20 @@ export function ProgressiveSurfaceImpl(
   }
   useLayoutEffect(() => {
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || !props.subscribeDocumentCommits) return
-    return props.subscribeDocumentCommits(event => {
+    const available = (ctx: typeof preflightContext.current) =>
+      !ctx.paused && ctx.visible !== false && !ctx.navigationZoomActive && !ctx.navigationZoomSuspended &&
+      !ctx.cameraMoving && !ctx.zooming && !ctx.panGestureActive && !ctx.hdrCompositing && !ctx.animation &&
+      ctx.width > 0 && ctx.height > 0
+    const preparation = props.prepareStroke
+    if (preparation) preparation.current = geometry => {
+      const ctx = preflightContext.current
+      if (!available(ctx) || syncedDoc.current !== ctx.doc || lastSubmittedSyncDoc.current !== ctx.doc ||
+          preflightSync.current || pageOwner.current.scope !== ctx.pageScope || pageOwner.current.pageId !== ctx.pageId) return
+      client.current?.prepareStretch(geometry)
+    }
+    const unsubscribe = props.subscribeDocumentCommits(event => {
       const c = client.current, ctx = preflightContext.current
-      if (!c || ctx.paused || ctx.visible === false || ctx.navigationZoomActive || ctx.navigationZoomSuspended ||
-          ctx.cameraMoving || ctx.zooming || ctx.panGestureActive || ctx.hdrCompositing || ctx.animation ||
-          ctx.width <= 0 || ctx.height <= 0) return
+      if (!c || !available(ctx)) return
       const nextDoc = event.document
       if (event.pageId !== ctx.pageId || nextDoc.id !== ctx.doc.id || event.session !== (ctx.presentationEpoch || 0) ||
           nextDoc === syncedDoc.current || nextDoc === lastSubmittedSyncDoc.current) return
@@ -1557,7 +1566,11 @@ export function ProgressiveSurfaceImpl(
       void entry.job.catch(() => {})
       preflightSync.current = entry
     })
-  }, [props.subscribeDocumentCommits, mailbox])
+    return () => {
+      if (preparation) preparation.current = null
+      unsubscribe()
+    }
+  }, [props.subscribeDocumentCommits, props.prepareStroke, mailbox])
   useLayoutEffect(() => {
     outgoingCamera.current = { document: doc, pageId, view, width, height, renderScale }
   }, [doc, pageId, view.x, view.y, view.zoom, width, height, renderScale])

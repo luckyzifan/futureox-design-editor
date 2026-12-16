@@ -4,6 +4,7 @@ test('pointer work overtakes queued refinement without overlapping a running GPU
   const queue = new RenderWorkQueue(),
     events: string[] = []
   let release!: () => void
+  expect(queue.idle).toBe(true)
   const first = queue.run(async () => {
     events.push('tile start')
     await new Promise<void>((r) => (release = r))
@@ -15,9 +16,11 @@ test('pointer work overtakes queued refinement without overlapping a running GPU
   const move = queue.run(async () => {
     events.push('move')
   }, 1)
+  expect(queue.idle).toBe(false)
   expect(events).toEqual(['tile start'])
   release()
   await Promise.all([first, second, move])
+  expect(queue.idle).toBe(true)
   expect(events).toEqual(['tile start', 'tile end', 'move', 'prefetch'])
 })
 test('a rejected render does not strand later work', async () => {

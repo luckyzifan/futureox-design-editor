@@ -84,6 +84,8 @@ export type SurfaceProps = {
   navigationInputOwner?: object
   /** Committed undo/redo invalidates any bitmap queued for the previous state. */
   subscribeHistoryChanges?: (listener: () => void) => () => void
+  /** Idle worker hint only. Carries no document, revision or render request. */
+  prepareStroke?: { current: ((geometry: string) => void) | null }
   /** Synchronous post-commit notification for preflight canvas synchronization. */
   subscribeDocumentCommits?: (listener: (event: {
     kind: 'edit' | 'undo' | 'redo'

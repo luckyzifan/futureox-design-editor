@@ -108,7 +108,7 @@ import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorl
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge } from './desktop'
-import { kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
+import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
@@ -618,6 +618,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
     if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
   }), [editor])
+  const prepareStroke = useRef<((geometry: string) => void) | null>(null)
   const documentCommitListeners = useRef(new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
   const preflightSurfaceEligible = useRef(false)
   const notifyDocumentCommit = (kind: 'edit' | 'undo' | 'redo') => {
@@ -5411,6 +5412,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
         cancelPencil(false)
         if (n.opacity > 0) {
+          if (draft.localPreview && preflightSurfaceEligible.current && !editor.interactionActive && prepareStroke.current) {
+            const geometry = stretchPreparationInput(n)
+            if (geometry) prepareStroke.current(geometry)
+          }
           editor.addFreehand(n)
           if (draft.localPreview && editor.state.doc.nodes[n.id]) {
             freehandPreview.current?.commit(editor.state.doc.nodes[n.id])
@@ -6735,6 +6740,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         releaseRetainedSource={releaseRetainedSource}
         navigationInputOwner={editor}
         subscribeHistoryChanges={subscribeHistoryChanges}
+        prepareStroke={prepareStroke}
         subscribeDocumentCommits={import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? subscribeDocumentCommits : undefined}
         commandCamera={editor.isCommandView(camera)}
         panGestureActive={panning}
