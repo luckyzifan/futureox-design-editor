@@ -41,6 +41,14 @@
   background: #fff;
   font: inherit;
 }
+.animation-panel .app-select-trigger {
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  padding: 6px 8px;
+  background: #fff;
+  font: inherit;
+  min-height: 30px;
+}
 .animation-panel input[type="number"] {
   width: 85px;
 }
