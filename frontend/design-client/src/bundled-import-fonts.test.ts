@@ -4,7 +4,7 @@ import { import_sketch_json } from './generated/design-kernel/design_kernel'
 import { blank, defaultTextStyle, node, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { abeezeeLineBreakDiagnostic, bundledTypefaceOptions, fontDigestDiagnostic, loadBundledTypeface, matchBundledImportFonts, retainedFontWarnings, selectBundledImportFace } from './bundled-import-fonts'
-import { applyMatchedFonts } from './font-matching'
+import { applyMatchedFonts, namedInstanceWeight } from './font-matching'
 
 test('every selectable face validates its shipped bytes and typography names', async () => {
   expect(new Set(bundledTypefaceOptions.map(face => face.label)).size).toBe(bundledTypefaceOptions.length)
@@ -412,4 +412,23 @@ test('Sketch metadata sketchSourceFonts attaches bundled fonts while preserving 
   expect(doc.fonts?.[barlow.textStyle.fontId!]?.postscript).toBe('Barlow-Medium')
   expect(alibaba.textStyle.fontId).toBe('default')
   expect(matched.missing).toEqual(['Alibaba PuHuiTi-Bold'])
+})
+
+test('named instances never leak between same-sized font resources with identical edges', async () => {
+  const option = bundledTypefaceOptions.find(face => face.label.startsWith('Roboto Regular'))!
+  const font = await loadBundledTypeface(option.id, new AbortController().signal)
+  expect(namedInstanceWeight(font, 'Roboto-Bold')).toBe(700)
+  // Hide just the fvar table directory entry, preserving the byte count and both ends.
+  const original = font.data
+  const raw = atob(original)
+  const offset = raw.indexOf('fvar', 12)
+  expect(offset).toBeGreaterThan(32)
+  const data = btoa(raw.slice(0, offset) + 'xvar' + raw.slice(offset + 4))
+  expect(data.slice(0, 32)).toBe(original.slice(0, 32))
+  expect(data.slice(-16)).toBe(original.slice(-16))
+  expect(namedInstanceWeight({ ...font, data }, 'Roboto-Bold')).toBeUndefined()
+  font.data = data
+  expect(namedInstanceWeight(font, 'Roboto-Bold')).toBeUndefined()
+  font.data = original
+  expect(namedInstanceWeight(font, 'Roboto-Bold')).toBe(700)
 })

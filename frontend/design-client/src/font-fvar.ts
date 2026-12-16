@@ -165,19 +165,21 @@ export function parseFvarBytes(bytes: Uint8Array, faceIndex = 0): FontVariationT
   return { axes, instances }
 }
 
-const variationCache = new Map<string, FontVariationTable>()
+// Resources with the same header, tail and length may still declare different
+// named instances. Reuse only the exact bytes and face of a live resource.
+const variationCache = new WeakMap<object, { data: string; index: number; table: FontVariationTable }>()
 
 /** Parse `fvar` axes and named instances from an embedded base64 font resource. */
 export function parseEmbeddedFontVariations(
   font: { data: string; index?: number } | undefined,
 ): FontVariationTable {
   if (!font?.data) return EMPTY_VARIATIONS
-  const key = `${font.index ?? 0}:${font.data.length}:${font.data.slice(0, 32)}:${font.data.slice(-16)}`
-  const cached = variationCache.get(key)
-  if (cached) return cached
-  const bytes = decodeBase64ToBytes(font.data)
+  const { data, index = 0 } = font
+  const cached = variationCache.get(font)
+  if (cached?.data === data && cached.index === index) return cached.table
+  const bytes = decodeBase64ToBytes(data)
   if (!bytes) return EMPTY_VARIATIONS
-  let result = parseFvarBytes(bytes, font.index ?? 0)
+  let result = parseFvarBytes(bytes, index)
   if (!result.axes.length) {
     try {
       const raw = font_variation_axes_json(bytes)
@@ -189,7 +191,6 @@ export function parseEmbeddedFontVariations(
       // WASM may not be initialized in pure unit tests; keep pure-TS fallback.
     }
   }
-  if (variationCache.size > 64) variationCache.clear()
-  variationCache.set(key, result)
+  variationCache.set(font, { data, index, table: result })
   return result
 }
