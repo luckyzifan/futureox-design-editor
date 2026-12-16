@@ -21,7 +21,12 @@ impl FixedGradient {
         size: [f64; 2],
         bounds: Rect,
     ) -> Result<Option<Self>, String> {
-        if paint.kind != "linear" || paint.stops.is_empty() {
+        if paint.kind != "linear"
+            || paint.stops.is_empty()
+            || paint
+                .spread_method
+                .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
+        {
             return Ok(None);
         }
         if [

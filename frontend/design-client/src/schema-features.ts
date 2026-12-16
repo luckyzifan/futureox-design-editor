@@ -2,6 +2,7 @@ import type { DesignDocument, DesignNode } from './model'
 
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
 export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
+export const GRADIENT_SPREAD_SCHEMA = 42 as const
 
 export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'> | undefined): boolean {
   return !!n && (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
@@ -36,7 +37,35 @@ export function previewSchemaVersion(
   if (version < 15 && hasSchema15Features(probe)) version = 15
   if (version < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(probe)) version = INDIVIDUAL_STROKE_SCHEMA
   if (version < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(probe)) version = VERTEX_CORNER_SMOOTHING_SCHEMA
+  if (version < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(probe)) version = GRADIENT_SPREAD_SCHEMA
   return version as DesignDocument['schemaVersion']
+}
+
+/** SVG linear-gradient spreadMethod repeat/reflect (schema 42). */
+export function hasSchema42Features(d: DesignDocument): boolean {
+  const paintRequires42 = (p: unknown) =>
+    !!p && typeof p === 'object' && (p as { spreadMethod?: unknown }).spreadMethod != null
+  const strokeHas42 = (s: { paint?: unknown } | undefined) => paintRequires42(s?.paint)
+  for (const n of Object.values(d.nodes)) {
+    if (!n) continue
+    if (n.fills?.some(paintRequires42) || n.strokes?.some(strokeHas42)) return true
+    if (n.instance?.overrides) {
+      for (const ov of Object.values(n.instance.overrides)) {
+        if (!ov || typeof ov !== 'object') continue
+        const ovFills = (ov as { fills?: unknown[] }).fills
+        const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
+        if ((Array.isArray(ovFills) && ovFills.some(paintRequires42)) ||
+            (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas42))) return true
+      }
+    }
+  }
+  for (const style of Object.values(d.designSystem?.styles ?? {})) {
+    if (style.strokes?.some(strokeHas42) ||
+        (Array.isArray(style.value) && style.value.some(paintRequires42)) ||
+        paintRequires42(style.value)) return true
+  }
+  return !!d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
+    kf.value.fills.some(paintRequires42) || kf.value.strokes.some(strokeHas42))))
 }
 
 export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {

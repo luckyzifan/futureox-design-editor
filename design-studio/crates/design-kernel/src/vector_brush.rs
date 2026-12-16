@@ -1498,6 +1498,7 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
                 adjust: None,
                 tile: None,
                 color_interpolation: None,
+                spread_method: None,
                 source_node_id: None,
                 mesh: None,
             }];

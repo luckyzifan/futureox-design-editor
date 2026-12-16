@@ -1433,6 +1433,7 @@ fn materialize_text_spans(
                 adjust: None,
                 tile: None,
                 color_interpolation: None,
+                spread_method: None,
                 source_node_id: None,
                 mesh: None,
                 transform: None,

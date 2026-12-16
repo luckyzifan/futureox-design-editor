@@ -2,8 +2,10 @@ import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embeddin
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import {
   blank,
+  GRADIENT_SPREAD_SCHEMA,
   hasSchema20Features,
   hasSchema21Features,
+  hasSchema42Features,
   hasStrokeMarkers,
   node,
   paint,
@@ -2520,5 +2522,6 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                 ? 8
                 : 4
   assignSvgProfile(doc)
+  if (doc.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(doc)) doc.schemaVersion = GRADIENT_SPREAD_SCHEMA
   return { document: doc, warnings: [...warnings] }
 }

@@ -249,6 +249,14 @@ pub(super) fn export_source_paint(
     size: [f64; 2],
     original: Option<Value>,
 ) -> Result<Option<Value>> {
+    if paint
+        .spread_method
+        .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
+    {
+        return Err(Error::Unsupported(
+            "Sketch export cannot preserve gradient spreadMethod".into(),
+        ));
+    }
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
             "_class": "fill", "isEnabled": paint.visible, "fillType": 0,

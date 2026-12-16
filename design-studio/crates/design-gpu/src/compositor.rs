@@ -2449,7 +2449,17 @@ impl Compositor<'_, '_, '_> {
                 color[2],
             ]);
         }
-        if let Some(fixed) = &p.fixed_gradient {
+        let spread_non_pad = p.spread_method.is_some_and(|spread| {
+            spread != futureox_design_kernel::scene::GradientSpread::Pad
+        });
+        u[251] = match p.spread_method {
+            Some(futureox_design_kernel::scene::GradientSpread::Repeat) => 1.,
+            Some(futureox_design_kernel::scene::GradientSpread::Reflect) => 2.,
+            _ => 0.,
+        };
+        if let Some(fixed) = &p.fixed_gradient
+            && !spread_non_pad
+        {
             for (i, word) in fixed.words.iter().enumerate() {
                 for j in 0..4 {
                     u[196 + i * 4 + j] = f32::from(word[j]);

@@ -30,7 +30,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
-import { hasSchema15Features, hasSchema38Features, hasSchema41Features, INDIVIDUAL_STROKE_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 import { bakeRepeatsInDocument, expandRepeats, repeatSourceId } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -1332,6 +1332,7 @@ export class Editor {
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
         if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
         if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
+        if (draft.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDocOf(authored))) draft.schemaVersion = GRADIENT_SPREAD_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))

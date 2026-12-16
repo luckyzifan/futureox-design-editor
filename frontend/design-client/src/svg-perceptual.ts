@@ -100,7 +100,7 @@ export function originalSvgRamp(gradient:Element,stops:Element[]):(Receipt & {op
      Array.from(xml.childNodes).some(n=>n.nodeType===7 && n.nodeName==='xml-stylesheet'))throw invalid()
   for(let item:Element|null=gradient;item;item=item.parentElement)
     if(item.hasAttribute('class') || item.hasAttribute('style'))throw invalid()
-  const attributes=['id',wireKey,'color-interpolation','gradientTransform','x1','x2','y1','y2']
+  const attributes=['id',wireKey,'color-interpolation','gradientTransform','spreadMethod','x1','x2','y1','y2']
   if(Array.from(gradient.attributes).some(a=>!attributes.includes(a.name)))throw invalid()
   const data=JSON.parse(raw)
   const kind=gradient.localName==='linearGradient'?'linear':'radial'

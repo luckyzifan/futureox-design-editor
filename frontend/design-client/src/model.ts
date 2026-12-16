@@ -3,8 +3,8 @@ import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -132,6 +132,8 @@ export type VideoPlaybackSettings = {
 }
 export type Paint = {
   colorInterpolation?: 'rgb' | 'oklab' | 'oklch'
+  /** SVG linear-gradient spread mode (schema 42). Absent = pad. */
+  spreadMethod?: 'pad' | 'repeat' | 'reflect'
   id: string
   kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh' | 'pattern'
   transform?: Matrix
@@ -765,7 +767,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; style?: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42
   id: string
   name: string
   pages: Page[]
@@ -1167,7 +1169,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1259,6 +1261,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (Object.values(featureDoc.nodes).some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
   }
+  if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc))
+    throw new Error('SVG 渐变扩展模式需要设计文件版本 42')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1393,6 +1397,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'].includes(p.kind) &&
     color.test(p.color) &&
     (p.colorInterpolation == null || p.colorInterpolation === 'rgb' || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
+    (p.spreadMethod == null || (p.kind === 'linear' && ['pad', 'repeat', 'reflect'].includes(p.spreadMethod))) &&
     blendModes.includes(p.blend ?? 'normal') &&
     finite(p.opacity, 0, 1) &&
     finite(p.angle) &&

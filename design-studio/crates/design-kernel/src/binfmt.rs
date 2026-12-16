@@ -625,6 +625,7 @@ mod tests {
                 adjust: None,
                 tile: None,
                 color_interpolation: None,
+                spread_method: None,
                 source_node_id: None,
                 mesh: None,
             }

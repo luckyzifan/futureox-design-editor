@@ -1,7 +1,7 @@
 use crate::{
     blend::{Pixel, Surface},
     math::{Point, Rect, Transform},
-    scene::{Document, Node, Paint},
+    scene::{Document, GradientSpread, Node, Paint},
 };
 use base64::Engine;
 use image::ImageDecoder;
@@ -2114,7 +2114,19 @@ pub(crate) struct GradientCoordinates {
     h: f64,
     paint_inverse: Option<Transform>,
     fixed_gradient: Option<crate::fixed_gradient::FixedGradient>,
+    spread: GradientSpread,
     offsets: Vec<f64>,
+}
+fn spread_parameter(t: f64, spread: GradientSpread) -> f64 {
+    match spread {
+        GradientSpread::Pad => t.clamp(0., 1.),
+        GradientSpread::Repeat => (t - t.floor()).clamp(0., 1.),
+        GradientSpread::Reflect => {
+            let wrapped = t - 2. * (t * 0.5).floor();
+            let reflected = if wrapped > 1. { 2. - wrapped } else { wrapped };
+            reflected.clamp(0., 1.)
+        }
+    }
 }
 pub mod phase_field;
 impl GradientCoordinates {
@@ -2158,6 +2170,7 @@ impl GradientCoordinates {
             } else {
                 crate::fixed_gradient::FixedGradient::new(paint, inverse, size, bounds)?
             },
+            spread: paint.spread_method.unwrap_or(GradientSpread::Pad),
             offsets,
         })
     }
@@ -2182,7 +2195,7 @@ impl GradientCoordinates {
         if !local.finite() {
             return None;
         }
-        let t = self
+        let raw = self
             .fixed_gradient
             .as_ref()
             .map_or_else(
@@ -2192,8 +2205,8 @@ impl GradientCoordinates {
                     self.gradient_t(uv.x, uv.y)
                 },
                 |g| f64::from(g.parameter(device)),
-            )
-            .clamp(0., 1.);
+            );
+        let t = spread_parameter(raw, self.spread);
         let index = self.offsets.partition_point(|offset| *offset < t);
         if index == 0 {
             Some((0, 0, 0.))
@@ -2339,6 +2352,9 @@ fn source_linear_planes(
     count: usize,
 ) -> Result<Vec<f32>, String> {
     if paint.kind != "linear"
+        || paint
+            .spread_method
+            .is_some_and(|spread| spread != GradientSpread::Pad)
         || !(2..=32).contains(&paint.stops.len())
         || rect.empty()
         || rect.w > 16384
@@ -3581,6 +3597,39 @@ fn premultiply_byte_color(color: Pixel, opacity: f32) -> Pixel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_gradient_spread_methods_wrap_and_reflect_parameters() {
+        assert_eq!(spread_parameter(0.25, GradientSpread::Pad), 0.25);
+        assert_eq!(spread_parameter(1.25, GradientSpread::Pad), 1.);
+        assert_eq!(spread_parameter(-0.25, GradientSpread::Pad), 0.);
+        assert_eq!(spread_parameter(-1.25, GradientSpread::Repeat), 0.75);
+        assert_eq!(spread_parameter(1., GradientSpread::Repeat), 0.);
+        assert!((spread_parameter(1.225, GradientSpread::Repeat) - 0.225).abs() < 1e-12);
+        assert_eq!(spread_parameter(-1.25, GradientSpread::Reflect), 0.75);
+        assert!((spread_parameter(1.225, GradientSpread::Reflect) - 0.775).abs() < 1e-12);
+        assert_eq!(spread_parameter(-0.25, GradientSpread::Reflect), 0.25);
+        assert_eq!(spread_parameter(2., GradientSpread::Reflect), 0.);
+        let paint: Paint = serde_json::from_value(serde_json::json!({
+            "kind": "linear",
+            "color": "#000000",
+            "angle": 0,
+            "spreadMethod": "repeat",
+            "stops": [{"offset": 0, "color": "#000000"}, {"offset": 1, "color": "#ffffff"}]
+        }))
+        .unwrap();
+        assert!(
+            crate::fixed_gradient::FixedGradient::new(
+                &paint,
+                Transform([1., 0., 0., 1., 0., 0.]),
+                [10., 10.],
+                Rect::new(0, 0, 10, 10),
+            )
+            .unwrap()
+            .is_none(),
+            "non-pad spread must use the unclamped parameter path"
+        );
+    }
 
     fn fields_match_dense(
         rect: Rect,

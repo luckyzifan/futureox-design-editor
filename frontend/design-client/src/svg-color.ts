@@ -26,7 +26,7 @@ export function assignSvgProfile(doc:DesignDocument) {
         throw Error('SVG 同时使用 P3 图层和其他色彩空间的渐变。无法无损确定插值方式。')
       // SVG stop-opacity is independent of straight RGB interpolation.
       p.colorInterpolation='rgb'
-      doc.schemaVersion=38
+      if(doc.schemaVersion<38) doc.schemaVersion=38
     }
   }
   for(const node of Object.values(doc.nodes))

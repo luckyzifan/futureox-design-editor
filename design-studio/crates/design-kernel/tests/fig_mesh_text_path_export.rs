@@ -35,6 +35,7 @@ fn base_doc() -> Document {
 fn mesh_paint() -> Paint {
     Paint {
         color_interpolation: None,
+        spread_method: None,
         transform: None,
         id: "mesh-fill".into(),
         kind: "mesh".into(),

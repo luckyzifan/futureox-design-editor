@@ -233,16 +233,23 @@ impl Writer<'_> {
         let id = self.gradient_id();
         let angle_rad = paint.angle.to_radians();
         let (tag, geometry) = match paint.kind.as_str() {
-            "linear" => (
-                "linearGradient",
-                format!(
-                    "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
-                    g6(0.5 - angle_rad.cos() * 0.5),
-                    g6(0.5 - angle_rad.sin() * 0.5),
-                    g6(0.5 + angle_rad.cos() * 0.5),
-                    g6(0.5 + angle_rad.sin() * 0.5)
-                ),
-            ),
+            "linear" => {
+                let spread = match paint.spread_method {
+                    Some(crate::scene::GradientSpread::Repeat) => " spreadMethod=\"repeat\"",
+                    Some(crate::scene::GradientSpread::Reflect) => " spreadMethod=\"reflect\"",
+                    _ => "",
+                };
+                (
+                    "linearGradient",
+                    format!(
+                        "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{spread}",
+                        g6(0.5 - angle_rad.cos() * 0.5),
+                        g6(0.5 - angle_rad.sin() * 0.5),
+                        g6(0.5 + angle_rad.cos() * 0.5),
+                        g6(0.5 + angle_rad.sin() * 0.5)
+                    ),
+                )
+            }
             "radial" | "diamond" => ("radialGradient", "cx=\"0.5\" cy=\"0.5\" r=\"0.5\"".into()),
             _ => return None,
         };
@@ -970,6 +977,38 @@ mod tests {
             svg.contains("x1=\"0.5\" y1=\"0\" x2=\"0.5\" y2=\"1\""),
             "{svg}"
         );
+    }
+
+    #[test]
+    fn linear_gradient_spread_method_is_exported_and_pad_stays_omitted() {
+        let spread = |method: Option<&str>| {
+            let mut fill = json!({
+                "kind": "linear", "color": "#000000", "angle": 90.,
+                "stops": [
+                    {"offset": 0., "color": "#ff0000"},
+                    {"offset": 1., "color": "#0000ff"}
+                ]
+            });
+            if let Some(method) = method {
+                fill["spreadMethod"] = json!(method);
+            }
+            node(
+                "rectangle",
+                "Grad",
+                json!({"width": 40., "height": 40., "fills": [fill]}),
+            )
+        };
+        for (method, expected) in [("repeat", "repeat"), ("reflect", "reflect")] {
+            let mut doc = doc_with_page(vec![spread(Some(method))]);
+            doc.schema_version = crate::scene::GRADIENT_SPREAD_SCHEMA;
+            let svg = export_svg(&doc, "page").unwrap();
+            assert!(
+                svg.contains(&format!("spreadMethod=\"{expected}\"")),
+                "{svg}"
+            );
+        }
+        let svg = export_svg(&doc_with_page(vec![spread(None)]), "page").unwrap();
+        assert!(!svg.contains("spreadMethod"), "{svg}");
     }
 
     #[test]

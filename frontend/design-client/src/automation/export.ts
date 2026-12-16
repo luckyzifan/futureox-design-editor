@@ -460,6 +460,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     if (paint.kind === 'linear' || paint.kind === 'radial') {
       if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return {} }
+      if (paint.kind === 'linear' && paint.spreadMethod && paint.spreadMethod !== 'pad')
+        warn('GRADIENT_APPROXIMATION', 'CSS gradients cannot express spreadMethod repeat/reflect; the fill shows one period.', nodeId)
       warn('GRADIENT_APPROXIMATION', 'CSS gradient coordinates and interpolation can differ from native rendering.', nodeId)
       const stopsFor = (percentToken?: string) => paint.stops.flatMap(stop => {
         const color = safeColor(stop.color, nodeId)
@@ -575,7 +577,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const geometry = paint.kind === 'radial' ? ''
         : paint.transform ? ' x1="0" y1="0" x2="1" y2="0"'
           : (() => { const line = svgGradientLine(paint.angle); return ` x1="${number(line.x1)}" y1="${number(line.y1)}" x2="${number(line.x2)}" y2="${number(line.y2)}"` })()
-      defs.push(`<${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'} id="${id}"${geometry}${transform} color-interpolation="sRGB">${stops.join('')}</${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'}>`)
+      const spread = paint.kind === 'linear' && paint.spreadMethod && paint.spreadMethod !== 'pad'
+        ? ` spreadMethod="${paint.spreadMethod}"` : ''
+      defs.push(`<${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'} id="${id}"${geometry}${transform}${spread} color-interpolation="sRGB">${stops.join('')}</${paint.kind === 'linear' ? 'linearGradient' : 'radialGradient'}>`)
       return { attrs: ` ${kind}="url(#${id})"${alpha}${blend}` }
     }
     if (paint.kind === 'image') {
