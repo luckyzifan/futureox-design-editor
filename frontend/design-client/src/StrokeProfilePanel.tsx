@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supportsIndividualStrokes, type DesignNode, type WidthPoint } from './model'
 import { NumberField } from './fields'
+import { AppSelect } from './AppSelect'
 import { UnitNumberField } from './UnitNumberField'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { propertyUnits, styleUnitDescription } from './property-units'
@@ -216,24 +217,23 @@ export function StrokeProfilePanel({
       )}
       <label>
         {tr('宽度轮廓')}
-        <select
-          aria-label={tr('宽度轮廓')}
+        <AppSelect<string>
+          ariaLabel={tr('宽度轮廓')}
           value={profilePresetName(ps, topology.closed)}
           disabled={topology.branched || n.kind === 'text'}
-          onChange={(e) => replace(profilePreset(e.target.value, topology.closed))}
-        >
-          <option value="uniform">{tr('等宽')}</option>
-          <option value="spindle">{tr('两端收尖')}</option>
-          {!topology.closed && (
-            <>
-              <option value="taper">{tr('末端收尖')}</option>
-              <option value="grow">{tr('起点收尖')}</option>
-            </>
-          )}
-          <option value="wave">{tr('起伏')}</option>
-          <option value="one-side">{tr('单侧收尖')}</option>
-          <option value="custom">{tr('自定义控制点')}</option>
-        </select>
+          options={[
+            { value: 'uniform', label: tr('等宽') },
+            { value: 'spindle', label: tr('两端收尖') },
+            ...(!topology.closed ? [
+              { value: 'taper', label: tr('末端收尖') },
+              { value: 'grow', label: tr('起点收尖') },
+            ] : []),
+            { value: 'wave', label: tr('起伏') },
+            { value: 'one-side', label: tr('单侧收尖') },
+            { value: 'custom', label: tr('自定义控制点') },
+          ]}
+          onChange={(preset) => replace(profilePreset(preset, topology.closed))}
+        />
       </label>
       {topology.branched && <small>{tr('分叉路径需先拆分为独立路径')}</small>}
       {!['text', 'slice'].includes(n.kind) && !n.booleanOperation && <details className="dynamic-stroke" data-testid="dynamic-stroke">

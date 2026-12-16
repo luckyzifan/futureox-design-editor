@@ -34,12 +34,16 @@ test('Sketch Inspector edits each border independently, preserves history and sw
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
-  const select = (row: number) => host.querySelector<HTMLSelectElement>(`select[aria-label="Border ${row} sides"]`)
-  const set = async (row: number, side: string) => act(async () => {
+  const select = (row: number) => host.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="Border ${row} sides"]`)
+  const sideValue = (row: number) => select(row)?.querySelector('.app-select-label')?.textContent
+  const set = async (row: number, side: string) => {
     const field = select(row)!
-    field.value = side
-    field.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+    expect(host.querySelector(`select[aria-label="Border ${row} sides"]`)).toBeNull()
+    await act(async () => { field.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="Border ${row} sides"] [role="option"][data-value="${side}"]`)!.click()
+    })
+  }
   const layers = () => editor.authoredDocument.nodes
   try {
     editor.select([a.id])
@@ -57,8 +61,8 @@ test('Sketch Inspector edits each border independently, preserves history and sw
     await act(async () => interfacePreference.set({ uiMode: 'figma' }))
     expect(select(1)).toBeNull()
     await act(async () => interfacePreference.set({ uiMode: 'sketch' }))
-    expect(select(1)?.value).toBe('bottom')
-    expect(select(2)?.value).toBe('right')
+    expect(sideValue(1)).toBe('Bottom')
+    expect(sideValue(2)).toBe('Right')
     expect(editor.state.version).toBe(version)
     await set(2, 'custom')
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Top stroke weight"]')!
