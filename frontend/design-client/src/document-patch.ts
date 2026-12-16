@@ -18,6 +18,10 @@ export type EditResult = {
   undoDepth: number
   redoDepth: number
 }
+const objectKeys = Object.keys
+const hasOwnProperty = Object.hasOwn
+const isArray = Array.isArray
+const zeroKey = '0'
 export function equalValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (
@@ -25,19 +29,68 @@ export function equalValue(a: unknown, b: unknown): boolean {
     !b ||
     typeof a !== 'object' ||
     typeof b !== 'object' ||
-    Array.isArray(a) !== Array.isArray(b)
+    isArray(a) !== isArray(b)
   )
     return false
-  const x = Object.keys(a),
-    y = Object.keys(b)
-  return (
-    x.length === y.length &&
-    x.every(
-      (key) =>
-        Object.hasOwn(b, key) &&
-        equalValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+  return equalObject(a, b)
+}
+/** Matches Object.keys equality semantics for every own enumerable string key,
+ * including the original hasOwn check for non-enumerable matching keys. */
+function equalObject(a: object, b: object): boolean {
+  if (isArray(a)) {
+    const left = a as unknown[],
+      right = b as unknown[],
+      length = left.length
+    if (length === right.length) {
+      const leftKeys = objectKeys(a)
+      if (
+        leftKeys.length === length &&
+        (length === 0 ||
+          (leftKeys[0] === zeroKey && leftKeys[length - 1] === String(length - 1)))
+      ) {
+        // Dense arrays have keys 0..length-1; compare indexed values directly
+        // while retaining hasOwn(b, i) for arrays with extra own properties.
+        if (objectKeys(b).length !== length) return false
+        for (let i = 0; i < length; i++) {
+          if (!hasOwnProperty(b, i)) return false
+          const av = left[i],
+            bv = right[i]
+          if (av === bv) continue
+          if (
+            !av ||
+            !bv ||
+            typeof av !== 'object' ||
+            typeof bv !== 'object' ||
+            isArray(av) !== isArray(bv) ||
+            !equalObject(av, bv)
+          )
+            return false
+        }
+        return true
+      }
+    }
+  }
+  const x = objectKeys(a)
+  if (x.length !== objectKeys(b).length) return false
+  const left = a as Record<string, unknown>,
+    right = b as Record<string, unknown>
+  for (let i = 0, n = x.length; i < n; i++) {
+    const key = x[i]
+    if (!hasOwnProperty(b, key)) return false
+    const av = left[key],
+      bv = right[key]
+    if (av === bv) continue
+    if (
+      !av ||
+      !bv ||
+      typeof av !== 'object' ||
+      typeof bv !== 'object' ||
+      isArray(av) !== isArray(bv) ||
+      !equalObject(av, bv)
     )
-  )
+      return false
+  }
+  return true
 }
 /** Reuse unchanged immutable records instead of retaining 80 complete clones. */
 export function shareDocument(before: DesignDocument, candidate: DesignDocument): DesignDocument {
