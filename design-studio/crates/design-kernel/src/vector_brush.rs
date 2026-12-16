@@ -259,8 +259,56 @@ thread_local! {
         vec![std::cell::Cell::new(None); 512];
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+// WebAssembly emulates correctly rounded hypot in software. For ordinary
+// guide coordinates, certify a hardware sqrt against both rounding midpoints.
+// Keep the library implementation for extreme exponents and ambiguous ties.
+#[inline]
+fn guide_hypot(dx: f64, dy: f64) -> f64 {
+    let x = dx.abs();
+    let y = dy.abs();
+    if !(x >= 1e-60 && x <= 1e60 && y >= 1e-60 && y <= 1e60) {
+        return dx.hypot(dy);
+    }
+    // Dekker split. Products and residuals stay in the normal binary64 range.
+    #[inline]
+    fn square_error(a: f64, square: f64) -> f64 {
+        let split = 134_217_729. * a;
+        let hi = split - (split - a);
+        let lo = a - hi;
+        ((hi * hi - square) + (hi + hi) * lo) + lo * lo
+    }
+    let (x, y) = if x < y { (y, x) } else { (x, y) };
+    let xx = x * x;
+    let yy = y * y;
+    let sum = xx + yy;
+    let h = sum.sqrt();
+    let hh = h * h;
+    // FastTwoSum recovers the addition residual. The leading subtraction
+    // sum - hh is exact (Sterbenz). All remaining terms are O(epsilon * sum).
+    let low = (yy - (sum - xx)) + square_error(x, xx) + square_error(y, yy);
+    let residual = (sum - hh) + (low - square_error(h, hh));
+    // In squared coordinates the distances to the two midpoints are
+    // h * gap +/- gap²/4. The conservative margin covers the gap² term and
+    // residual summation error (< 32 epsilon² * sum) even at powers of two.
+    let slack = 64. * f64::EPSILON * f64::EPSILON * sum;
+    if residual > -h * (h - h.next_down()) + slack && residual < h * (h.next_up() - h) - slack {
+        h
+    } else {
+        dx.hypot(dy)
+    }
+}
+
+#[inline]
 fn distance(a: Point, b: Point) -> f64 {
-    (b.x - a.x).hypot(b.y - a.y)
+    #[cfg(target_arch = "wasm32")]
+    {
+        guide_hypot(b.x - a.x, b.y - a.y)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (b.x - a.x).hypot(b.y - a.y)
+    }
 }
 
 impl Curve {
@@ -1529,6 +1577,28 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_norm_handles_exact_squares_and_extreme_magnitudes() {
+        for scale in [2_f64.powi(-150), 1., 2_f64.powi(150)] {
+            for (x, y, expected) in [(3., 4., 5.), (12., 5., 13.), (8., 15., 17.)] {
+                for (a, b) in [(x, y), (-y, x), (y, -x)] {
+                    assert_eq!(
+                        guide_hypot(a * scale, b * scale).to_bits(),
+                        (expected * scale).to_bits()
+                    );
+                }
+            }
+        }
+        for (a, b) in [
+            (0., -0.),
+            (1e-170, 1e-171),
+            (f64::MAX, 1.),
+            (1., f64::INFINITY),
+        ] {
+            assert_eq!(guide_hypot(a, b).to_bits(), a.hypot(b).to_bits());
+        }
+    }
+
     #[test]
     fn warm_arc_brackets_preserve_bits_and_charge_cold_work() {
         let tol = ARC_ERROR / 64.;

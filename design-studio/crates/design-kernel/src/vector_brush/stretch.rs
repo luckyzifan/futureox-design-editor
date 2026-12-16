@@ -437,6 +437,14 @@ struct Frame {
     kappa_s: f64,
 }
 
+#[derive(Clone, Copy)]
+struct FrameSample {
+    segment: usize,
+    distance: u64,
+    frame: Frame,
+    cost: usize,
+}
+
 fn cubic_at(p: [Point; 4], t: f64) -> (Point, Point, Point, Point) {
     let u = 1. - t;
     let b0 = u * u * u;
@@ -545,6 +553,7 @@ struct Mapper {
     yc: f64,
     sy: f64,
     length: f64,
+    samples: [std::cell::Cell<Option<FrameSample>>; 16],
 }
 
 fn tick(work: &mut usize) -> Result<(), String> {
@@ -802,6 +811,7 @@ impl Mapper {
             yc: (ymin + ymax) * 0.5,
             sy,
             length: track.length,
+            samples: std::array::from_fn(|_| std::cell::Cell::new(None)),
         })
     }
 
@@ -1007,7 +1017,31 @@ impl Mapper {
         if incoming && (s - self.segs[index].s0).abs() <= 1e-9 && index > 0 {
             index -= 1;
         }
-        self.frame_on(index, s, work)
+        // Fitting asks for the same endpoints when evaluating points, tangents
+        // and adjacent subcurves. Resolve corner sidedness first, then reuse
+        // only an exact match on this mapper and its selected guide segment.
+        let distance = s.to_bits();
+        let slot = &self.samples[(distance.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60) as usize];
+        if let Some(hit) = slot.get()
+            && hit.segment == index
+            && hit.distance == distance
+        {
+            if hit.cost > WORK_LIMIT.saturating_sub(*work) {
+                *work = WORK_LIMIT + 1;
+                return Err("Vector brush arc-length work budget exceeded".into());
+            }
+            *work += hit.cost;
+            return Ok(hit.frame);
+        }
+        let before = *work;
+        let frame = self.frame_on(index, s, work)?;
+        slot.set(Some(FrameSample {
+            segment: index,
+            distance,
+            frame,
+            cost: *work - before,
+        }));
+        Ok(frame)
     }
 
     fn map_point(&self, x: f64, y: f64, incoming: bool, work: &mut usize) -> Result<Point, String> {
@@ -1765,6 +1799,53 @@ mod tests {
         assert!(!possible_cusp(points([3., 2., 1., 0.]), 1e-8));
         assert!(possible_cusp(points([0., 1., 0., 1.]), 1e-8));
         assert!(possible_cusp(points([0., 0., 0., 1.]), 1e-8));
+    }
+
+    #[test]
+    fn repeated_guide_samples_keep_frame_bits_and_work_charges() {
+        let path = crate::path::Path {
+            commands: vec![
+                Command::Move(Point::new(0., 0.)),
+                Command::Cubic(
+                    Point::new(15., 12.),
+                    Point::new(75., 4.),
+                    Point::new(100., 10.),
+                ),
+            ],
+            ..Default::default()
+        };
+        let mut work = 0;
+        let track = Track::new(&path, ARC_ERROR, &mut work).unwrap();
+        let mapper = Mapper::new(&track, 0., 1., 0., 1., 12., &[], &mut work).unwrap();
+        let s = track.length * 0.37;
+        let index = mapper.segment_index(s);
+        let mut cost = 0;
+        let expected = mapper.frame_on(index, s, &mut cost).unwrap();
+        for _ in 0..2 {
+            let mut measured = 0;
+            let actual = mapper.frame(s, false, &mut measured).unwrap();
+            assert_eq!(measured, cost);
+            let bits = |f: Frame| {
+                [
+                    f.point.x,
+                    f.point.y,
+                    f.tangent.x,
+                    f.tangent.y,
+                    f.normal.x,
+                    f.normal.y,
+                    f.kappa,
+                    f.kappa_s,
+                ]
+                .map(f64::to_bits)
+            };
+            assert_eq!(bits(actual), bits(expected));
+        }
+        let mut remaining = WORK_LIMIT - cost;
+        assert!(mapper.frame(s, false, &mut remaining).is_ok());
+        assert_eq!(remaining, WORK_LIMIT);
+        let mut exhausted = WORK_LIMIT - cost + 1;
+        assert!(mapper.frame(s, false, &mut exhausted).is_err());
+        assert_eq!(exhausted, WORK_LIMIT + 1);
     }
 
     #[test]
