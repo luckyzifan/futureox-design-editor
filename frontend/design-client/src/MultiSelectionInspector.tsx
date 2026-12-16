@@ -8,6 +8,7 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner, importStep } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
@@ -458,9 +459,19 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
               node.radii = [value, value, value, value]
             })} />}
         </div>
-        <label className="labeled-select">{tr("混合模式")}<select aria-label={tr("混合模式")} value={blend ?? 'mixed'} onChange={(event) => update('批量修改混合模式', (node) => { node.blend = event.target.value as NodeBlend })}>
-          {blend === undefined && <option value="mixed" disabled>{tr("混合")}</option>}<option value="pass-through">{blendModeLabel('pass-through', locale)}</option>{blendModes.map((value) => <option key={value} value={value}>{blendModeLabel(value, locale)}</option>)}
-        </select></label>
+        <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
+          ariaLabel={tr("混合模式")}
+          value={blend ?? 'mixed'}
+          options={[
+            ...(blend === undefined ? [{ value: 'mixed' as const, label: tr("混合"), disabled: true }] : []),
+            { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+            ...blendModes.map((value) => ({ value, label: blendModeLabel(value, locale) })),
+          ]}
+          onChange={(value) => {
+            if (value === 'mixed') return
+            update('批量修改混合模式', (node) => { node.blend = value })
+          }}
+        /></label>
         {fillRuleState.eligibleIds.length > 0 && (
           <label className="labeled-select" data-testid="vector-fill-rule">
             {en ? 'Fill Rule' : '填充规则'}

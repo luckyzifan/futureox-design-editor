@@ -162,8 +162,10 @@ test('multi-select fill stays one row and applies sampled colors to the selectio
   expect(row.querySelector('input[aria-label="填充 1不透明度 %"]')).not.toBeNull()
   expect(row.querySelector('button[aria-label="隐藏填充 1"]')).not.toBeNull()
   expect(row.querySelector('button[aria-label="删除填充 1"]')).not.toBeNull()
-  const blend = container.querySelector('select[aria-label="填充 1混合模式"]')!
-  expect(blend.parentElement!.querySelector('span')!.textContent).toBe('填充 1混合模式')
+  expect(container.querySelector('select[aria-label="填充 1混合模式"]')).toBeNull()
+  const blend = container.querySelector<HTMLButtonElement>('button[aria-label="填充 1混合模式"]')!
+  expect(blend.classList.contains('app-select-trigger')).toBe(true)
+  expect(blend.closest('label')!.querySelector('span')!.textContent).toBe('填充 1混合模式')
   expect(container.querySelector('.multi-appearance-row input[aria-label="透明度 %"]')).not.toBeNull()
   expect(container.querySelector('.multi-appearance-row .number-scrub')!.textContent).toBe('◐')
   const before = editor.authoredDocument

@@ -50,9 +50,17 @@ test('#1458: Chinese Figma inspector localizes blend modes (separating pass-thro
   dispatchEditorCommand(editor, 'boolean-union')
   const container = mountInspector(editor)
 
-  const blendSelect = container.querySelector('select[aria-label="混合模式"]') as HTMLSelectElement
-  expect(blendSelect).toBeTruthy()
-  const blendOptions = [...blendSelect.options].map((o) => [o.value, o.textContent])
+  // #3518: the Figma layer blend mode is the in-app AppSelect listbox, not a native <select>.
+  expect(container.querySelector('select[aria-label="混合模式"]')).toBeNull()
+  const blendTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
+  expect(blendTrigger).toBeTruthy()
+  expect(blendTrigger.getAttribute('role')).toBe('combobox')
+  expect(blendTrigger.getAttribute('aria-haspopup')).toBe('listbox')
+  act(() => { blendTrigger.click() })
+  const blendMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="混合模式"]')!
+  expect(blendMenu).toBeTruthy()
+  const blendOptionElements = [...blendMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  const blendOptions = blendOptionElements.map((o) => [o.dataset.value, o.textContent])
   expect(blendOptions[0]).toEqual(['pass-through', '穿透'])
   expect(blendOptions[1]).toEqual(['normal', '正常'])
   expect(blendOptions[2]).toEqual(['multiply', '正片叠底'])
@@ -70,17 +78,18 @@ test('#1458: Chinese Figma inspector localizes blend modes (separating pass-thro
   expect(boolOptions).toContainEqual(['exclude', '排除'])
 
   // Switching to multiply updates the authored model and renders multiply compositing.
-  act(() => {
-    blendSelect.value = 'multiply'
-    blendSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  act(() => { blendOptionElements[2].click() })
   const selectedId = editor.state.selection[0]
   expect(editor.state.doc.nodes[selectedId].blend).toBe('multiply')
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!.textContent).toContain('正片叠底')
 
   // Verify English locale still shows English labels.
   act(() => interfacePreference.set({ locale: 'en', uiMode: 'figma' }))
-  const enBlend = container.querySelector('select[aria-label="Blend mode"]') as HTMLSelectElement
-  expect([...enBlend.options].slice(0, 3).map((o) => [o.value, o.textContent])).toEqual([
+  const enTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Blend mode"]')!
+  expect(enTrigger).toBeTruthy()
+  act(() => { enTrigger.click() })
+  const enMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Blend mode"]')!
+  expect([...enMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].slice(0, 3).map((o) => [o.dataset.value, o.textContent])).toEqual([
     ['pass-through', 'Pass through'],
     ['normal', 'Normal'],
     ['multiply', 'Multiply'],
@@ -180,9 +189,14 @@ test('#1458: multiply blend mode changes composited pixels and MultiStylePanel l
   act(() => {
     root!.render(<MultiStylePanel editor={editor} nodes={[editor.state.doc.nodes[base.id], editor.state.doc.nodes[top.id]]} field="fills" />)
   })
-  const multiBlend = container.querySelector('select[aria-label="填充 1混合模式"]') as HTMLSelectElement
+  expect(container.querySelector('select[aria-label="填充 1混合模式"]')).toBeNull()
+  const multiBlend = container.querySelector<HTMLButtonElement>('button[aria-label="填充 1混合模式"]')!
   expect(multiBlend).toBeTruthy()
-  const multiOptions = [...multiBlend.options].filter((o) => o.value).map((o) => [o.value, o.textContent])
+  expect(multiBlend.getAttribute('role')).toBe('combobox')
+  act(() => { multiBlend.click() })
+  const multiMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充 1混合模式"]')!
+  const multiOptions = [...multiMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .filter((o) => o.dataset.value).map((o) => [o.dataset.value, o.textContent])
   expect(multiOptions[0]).toEqual(['normal', '正常'])
   expect(multiOptions[1]).toEqual(['multiply', '正片叠底'])
 })

@@ -8,6 +8,7 @@ import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type Desi
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
+import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { setGradientAngle } from './canvas-material-handles'
@@ -139,6 +140,20 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         <option value="" disabled>{tr("混合")}</option>{options.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
       </select></label>
     }
+    const appChoice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
+      const value = commonValue(items.map(item => styleValue(item, path)))
+      const ariaLabel = displayLabel(label)
+      return <label className="labeled-select" key={path}><span>{ariaLabel}</span><AppSelect
+        ariaLabel={ariaLabel}
+        value={typeof value === 'string' ? value : ''}
+        minMenuWidth={140}
+        options={[
+          { value: '', label: tr("混合"), disabled: true },
+          ...options.map(([v, text]) => ({ value: v, label: tr(text) })),
+        ]}
+        onChange={next => update(path, next)}
+      /></label>
+    }
     const color = (path: string, label: string) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
       return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
@@ -200,7 +215,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       {field !== 'effects' && <>
         {slot.kind === 'solid' && !fillRow && color(`${prefix}color`, `${title}颜色`)}
         {!fillRow && number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
-        {choice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
+        {appChoice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
           {number(`${prefix}angle`, `${title}渐变角度`, -360, 360)}
           {Array.from({ length: Math.max(...items.map(item => (styleValue(item, `${prefix}stops`) as unknown[]).length)) }, (_, i) => <div key={i}>

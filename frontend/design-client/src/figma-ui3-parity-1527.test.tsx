@@ -256,12 +256,19 @@ test('Inspector quick actions (◇, ◐, ◫) and MultiSelectionInspector locali
       editor.select([a.id, b.id])
       root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>)
     })
-    const blendSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="混合模式"]')!
-    const optionTexts = [...blendSelect.querySelectorAll('option')].map(o => o.textContent)
+    expect(mount.querySelector('select[aria-label="混合模式"]')).toBeNull()
+    const blendTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
+    expect(blendTrigger.classList.contains('app-select-trigger')).toBe(true)
+    await act(async () => blendTrigger.click())
+    const blendMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="混合模式"]')!
+    const optionTexts = [...blendMenu.querySelectorAll('[role="option"]')].map(o => o.textContent)
     expect(optionTexts).toContain('正片叠底')
     expect(optionTexts).toContain('滤色')
     expect(optionTexts).toContain('线性减淡（添加）')
     expect(optionTexts).not.toContain('multiply')
+    await act(async () => blendMenu.querySelector<HTMLButtonElement>('[data-value="multiply"]')!.click())
+    expect(editor.state.doc.nodes[a.id].blend).toBe('multiply')
+    expect(editor.state.doc.nodes[b.id].blend).toBe('multiply')
 
     const booleanTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-quick-boolean"]')!
     await act(async () => booleanTrigger.click())
