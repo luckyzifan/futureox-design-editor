@@ -326,9 +326,10 @@ try {
   record('Electron BrowserWindow booted with sandboxed renderer & sharp canvas', `Electron ${hostInfo.versions.electron}`)
 
   const setLocale = async locale => {
-    const select = page.locator('[data-locale-switch] select')
-    await expect(select).toBeVisible()
-    await select.selectOption(locale)
+    const trigger = page.locator('[data-locale-switch] .menu-select-trigger')
+    await expect(trigger).toBeVisible()
+    await trigger.click()
+    await page.locator(`.menu-select-menu [data-value="${locale}"]`).click()
     await page.waitForTimeout(150)
   }
 

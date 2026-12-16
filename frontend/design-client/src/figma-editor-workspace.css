@@ -84,6 +84,12 @@
   border-color: var(--workspace-border);
   color: var(--workspace-text);
 }
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .locale-switch .menu-select-trigger {
+  padding-inline: 7px 22px;
+  background-color: #ffffff;
+  border-color: var(--workspace-border);
+  color: var(--workspace-text);
+}
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
 }

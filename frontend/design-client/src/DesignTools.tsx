@@ -408,39 +408,42 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     <>
                       <label className="labeled-select">
                         {tr('溢出滚动')}
-                        <select aria-label={tr('溢出滚动')} value={n.prototypeOverflow ?? 'none'} disabled={n.locked}
-                          onChange={event => {
-                            const overflow = event.target.value as PrototypeOverflow
-                            editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
-                          }}>
-                          <option value="none">{tr('不滚动')}</option>
-                          <option value="horizontal">{tr('水平滚动')}</option>
-                          <option value="vertical">{tr('垂直滚动')}</option>
-                          <option value="both">{tr('双向滚动')}</option>
-                        </select>
+                        <MenuSelect<PrototypeOverflow>
+                          label={tr('溢出滚动')}
+                          testId="prototype-overflow-scroll"
+                          value={n.prototypeOverflow ?? 'none'}
+                          disabled={n.locked}
+                          options={[
+                            { value: 'none', label: tr('不滚动') },
+                            { value: 'horizontal', label: tr('水平滚动') },
+                            { value: 'vertical', label: tr('垂直滚动') },
+                            { value: 'both', label: tr('双向滚动') },
+                          ]}
+                          onChange={overflow => editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')}
+                        />
                       </label>
                       <label className="labeled-select">
                         {locale === 'en' ? 'Device frame' : '演示设备外框'}
-                        <select
-                          aria-label={locale === 'en' ? 'Device frame' : '演示设备外框'}
-                          value={readPrototypeDevicePreset(doc, n)}
+                        <MenuSelect<DeviceFramePresetId>
+                          label={locale === 'en' ? 'Device frame' : '演示设备外框'}
+                          testId="prototype-device-frame"
+                          value={readPrototypeDevicePreset(doc, n) as DeviceFramePresetId}
                           disabled={n.locked}
-                          onChange={event => {
-                            const preset = event.target.value as DeviceFramePresetId
+                          options={[
+                            { value: 'none', label: locale === 'en' ? 'No device frame' : '无设备外框' },
+                            { value: 'auto', label: locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸' },
+                            ...DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => ({
+                              value: preset.id,
+                              label: locale === 'en' ? preset.en : preset.zh,
+                            })),
+                          ]}
+                          onChange={preset => {
                             editor.change('设置演示设备外框', draft => {
                               const frame = draft.nodes[n.id]
                               if (frame) writePrototypeDevicePreset(draft, frame, preset)
                             })
                           }}
-                        >
-                          <option value="none">{locale === 'en' ? 'No device frame' : '无设备外框'}</option>
-                          <option value="auto">{locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸'}</option>
-                          {DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => (
-                            <option key={preset.id} value={preset.id}>
-                              {locale === 'en' ? preset.en : preset.zh}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </label>
                     </>
                   )}
