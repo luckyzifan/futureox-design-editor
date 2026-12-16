@@ -1328,6 +1328,7 @@
    25px Sketch field shape and let the trigger fill the row's remaining width. */
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .app-select {
   flex: 1 1 auto;
+  width: auto;
   min-width: 0;
   max-width: 100%;
 }

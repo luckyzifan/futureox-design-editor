@@ -1154,20 +1154,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               return <>
                 <div className="field-grid figma-appearance-pair">
                   {opacityControl}
-                  <select
-                    aria-label={tr("混合模式")}
+                  <AppSelect<NodeBlend>
+                    ariaLabel={tr("混合模式")}
                     value={n.blend}
-                    onChange={(e) =>
+                    options={[
+                      { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+                      ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
+                    ]}
+                    onChange={(value) =>
                       update((n) => {
-                        n.blend = e.target.value as NodeBlend
+                        n.blend = value
                       })
                     }
-                  >
-                    <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
-                    {blends.map((b) => (
-                      <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-                    ))}
-                  </select>
+                  />
                 </div>
                 {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                   <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}

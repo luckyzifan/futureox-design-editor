@@ -1562,6 +1562,16 @@
   min-width: 0;
   font-size: 10px;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid > .app-select {
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid > .app-select > .app-select-trigger {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 10px;
+}
 .figma-appearance-row .layer-opacity-field {
   margin-bottom: 0;
 }
