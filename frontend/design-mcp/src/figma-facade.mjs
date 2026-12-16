@@ -40,13 +40,12 @@ function estimateMcpToolResponseBytes(value) {
         ok: copy.ok, method: copy.method, documentId: copy.documentId, session: copy.session, revision: copy.revision,
         summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.',
       })
-  // Exact byte length of {content:[{type:'text',text}], structuredContent: copy, isError}
-  // without stringifying the whole envelope (which would serialize copy a second time).
-  return Buffer.byteLength('{"content":[{"type":"text","text":')
+  // Count the ASCII envelope and the two UTF-8 values without encoding the result twice.
+  return '{"content":[{"type":"text","text":'.length
     + Buffer.byteLength(JSON.stringify(text))
-    + Buffer.byteLength('}],"structuredContent":')
+    + '}],"structuredContent":'.length
     + serializedBytes
-    + Buffer.byteLength(',"isError":' + (copy.ok === false) + '}')
+    + (copy.ok === false ? ',"isError":true}' : ',"isError":false}').length
 }
 
 function canFitInAssetBatch(budget, bytes) {

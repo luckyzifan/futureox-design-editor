@@ -46,13 +46,25 @@ impl SampleMasks {
     pub fn intersect(&self, other: &Self) -> Self {
         let rect = self.rect.intersect(other.rect);
         let mut data = vec![0_u8; rect.pixels()];
-        for y in rect.y..rect.bottom() {
-            for x in rect.x..rect.right() {
-                if let (Some(out), Some(a), Some(b)) =
-                    (rect.index(x, y), self.rect.index(x, y), other.rect.index(x, y))
-                {
-                    data[out] = self.data[a] & other.data[b];
-                }
+        if rect.empty() {
+            return Self { rect, data: Arc::new(data) };
+        }
+        let width = rect.w as usize;
+        let self_x = (i64::from(rect.x) - i64::from(self.rect.x)) as usize;
+        let other_x = (i64::from(rect.x) - i64::from(other.rect.x)) as usize;
+        let self_stride = self.rect.w as usize;
+        let other_stride = other.rect.w as usize;
+        let self_y = i64::from(rect.y) - i64::from(self.rect.y);
+        let other_y = i64::from(rect.y) - i64::from(other.rect.y);
+        for row in 0..rect.h as usize {
+            let out_start = row * width;
+            let a_start = (self_y + row as i64) as usize * self_stride + self_x;
+            let b_start = (other_y + row as i64) as usize * other_stride + other_x;
+            let out = &mut data[out_start..out_start + width];
+            let a = &self.data[a_start..a_start + width];
+            let b = &other.data[b_start..b_start + width];
+            for ((dst, &av), &bv) in out.iter_mut().zip(a).zip(b) {
+                *dst = av & bv;
             }
         }
         Self { rect, data: Arc::new(data) }
@@ -602,6 +614,54 @@ mod mask_bar_tests {
                     rasterize(&clipped, guard, evenodd).data
                 );
             }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod intersect_tests {
+    use super::*;
+    use std::sync::Arc;
+    fn mask(rect: Rect, f: impl Fn(i32, i32) -> u8) -> SampleMasks {
+        let mut data = Vec::with_capacity(rect.pixels());
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                data.push(f(x, y));
+            }
+        }
+        SampleMasks { rect, data: Arc::new(data) }
+    }
+    fn reference(a: &SampleMasks, b: &SampleMasks) -> SampleMasks {
+        let rect = a.rect.intersect(b.rect);
+        let mut data = vec![0_u8; rect.pixels()];
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                if let (Some(out), Some(ai), Some(bi)) =
+                    (rect.index(x, y), a.rect.index(x, y), b.rect.index(x, y))
+                {
+                    data[out] = a.data[ai] & b.data[bi];
+                }
+            }
+        }
+        SampleMasks { rect, data: Arc::new(data) }
+    }
+    #[test]
+    fn intersect_matches_reference_across_origins_and_overlaps() {
+        let cases = [
+            (Rect::new(-100, -50, 64, 48), Rect::new(-80, -20, 50, 60)),
+            (Rect::new(0, 0, 10, 10), Rect::new(20, 0, 5, 5)),
+            (Rect::new(-5, -5, 10, 12), Rect::new(-5, -5, 10, 12)),
+            (Rect::new(7, -9, 33, 17), Rect::new(-4, -3, 80, 40)),
+            (Rect::new(0, 0, 1, 9), Rect::new(0, 4, 1, 5)),
+        ];
+        for (ar, br) in cases {
+            let a = mask(ar, |x, y| (x as u8).wrapping_mul(37) ^ (y as u8).wrapping_mul(11));
+            let b = mask(br, |x, y| (x as u8).wrapping_mul(17).wrapping_add(y as u8));
+            let expected = reference(&a, &b);
+            let actual = a.intersect(&b);
+            assert_eq!(actual.rect, expected.rect);
+            assert_eq!(*actual.data, *expected.data);
         }
     }
 }

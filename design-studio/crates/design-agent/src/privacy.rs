@@ -11,6 +11,7 @@
 //!   original values even when split across consecutive delta chunks.
 //! - Local/loopback upstreams (Ollama, LM Studio, 127.0.0.1) are skipped by default.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -406,8 +407,8 @@ fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
 
 fn find_entropy_spans(text: &str, spans: &mut Vec<Span>) {
     let bytes = text.as_bytes();
+    let upper = text.to_ascii_uppercase();
     for marker in ["API_KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD"] {
-        let upper = text.to_ascii_uppercase();
         let mut idx = 0;
         while let Some(rel) = upper[idx..].find(marker) {
             let after = idx + rel + marker.len();
@@ -447,8 +448,36 @@ pub fn mask_text(
     known_secrets: &[String],
     salt: u64,
 ) -> MaskOutcome {
+    let out = mask_text_cow(text, cfg, known_secrets, salt);
+    MaskOutcome {
+        text: out.text.into_owned(),
+        hits: out.hits,
+        blocked_kinds: out.blocked_kinds,
+        restore_map: out.restore_map,
+    }
+}
+
+pub(crate) struct MaskedText<'a> {
+    pub(crate) text: Cow<'a, str>,
+    pub(crate) hits: Vec<PrivacyHit>,
+    pub(crate) blocked_kinds: Vec<String>,
+    pub(crate) restore_map: HashMap<String, String>,
+}
+
+pub(crate) fn mask_text_cow<'a>(
+    text: &'a str,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> MaskedText<'a> {
+    let unchanged = || MaskedText {
+        text: Cow::Borrowed(text),
+        hits: Vec::new(),
+        blocked_kinds: Vec::new(),
+        restore_map: HashMap::new(),
+    };
     if !cfg.enabled || text.len() < 8 {
-        return MaskOutcome { text: text.to_string(), ..MaskOutcome::default() };
+        return unchanged();
     }
     let allow: HashSet<&str> = cfg.allowlist.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     let mut spans: Vec<Span> = Vec::new();
@@ -477,7 +506,7 @@ pub fn mask_text(
     }
 
     if spans.is_empty() {
-        return MaskOutcome { text: text.to_string(), ..MaskOutcome::default() };
+        return unchanged();
     }
 
     // Sort by start ascending, longer spans first; deduplicate overlapping spans
@@ -500,7 +529,7 @@ pub fn mask_text(
     }
 
     if merged.is_empty() {
-        return MaskOutcome { text: text.to_string(), ..MaskOutcome::default() };
+        return unchanged();
     }
 
     let mut out = String::with_capacity(text.len());
@@ -540,7 +569,7 @@ pub fn mask_text(
     }
     out.push_str(&text[last_idx..]);
 
-    MaskOutcome { text: out, hits, blocked_kinds, restore_map }
+    MaskedText { text: Cow::Owned(out), hits, blocked_kinds, restore_map }
 }
 
 /// Outcome of masking an outbound `system` + `messages` payload.
@@ -565,18 +594,20 @@ pub fn mask_json_value(
             if s.len() < 8 {
                 return 0;
             }
-            let out = mask_text(s, cfg, known_secrets, salt);
-            if out.hits.is_empty() {
+            let MaskedText { text, hits, blocked_kinds: kinds, restore_map: map } =
+                mask_text_cow(s, cfg, known_secrets, salt);
+            if hits.is_empty() {
                 return 0;
             }
-            *s = out.text;
-            restore_map.extend(out.restore_map);
-            for k in out.blocked_kinds {
+            let count = hits.len();
+            *s = text.into_owned();
+            restore_map.extend(map);
+            for k in kinds {
                 if !blocked_kinds.contains(&k) {
                     blocked_kinds.push(k);
                 }
             }
-            out.hits.len()
+            count
         }
         serde_json::Value::Array(items) => items
             .iter_mut()
@@ -658,12 +689,13 @@ pub fn apply_privacy_to_messages(
         return outcome;
     }
     if system.len() >= 8 {
-        let out = mask_text(system, cfg, known_secrets, salt);
-        if !out.hits.is_empty() {
-            *system = out.text;
-            outcome.redacted_count += out.hits.len();
-            outcome.restore_map.extend(out.restore_map);
-            for k in out.blocked_kinds {
+        let MaskedText { text, hits, blocked_kinds: kinds, restore_map: map } =
+            mask_text_cow(system, cfg, known_secrets, salt);
+        if !hits.is_empty() {
+            *system = text.into_owned();
+            outcome.redacted_count += hits.len();
+            outcome.restore_map.extend(map);
+            for k in kinds {
                 if !outcome.blocked_kinds.contains(&k) {
                     outcome.blocked_kinds.push(k);
                 }

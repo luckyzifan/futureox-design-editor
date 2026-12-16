@@ -41,30 +41,31 @@ impl Builder {
         })
     }
 }
-fn roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+fn roots(a: f64, b: f64, c: f64) -> ([f64; 2], usize) {
     if a == 0. {
-        return if b == 0. { vec![] } else { vec![-c / b] };
+        return if b == 0. { ([0.; 2], 0) } else { ([-c / b, 0.], 1) };
     }
     let d = b * b - 4. * a * c;
     if d < 0. {
-        return vec![];
+        return ([0.; 2], 0);
     }
     let q = -0.5 * (b + d.sqrt().copysign(b));
     if q == 0. {
-        vec![-b / (2. * a)]
+        ([-b / (2. * a), 0.], 1)
     } else {
-        vec![q / a, c / q]
+        ([q / a, c / q], 2)
     }
 }
 fn cubic(out: &mut Builder, a: Point, b: Point, c: Point, d: Point) {
     out.add(a);
     out.add(d);
     for (p0, p1, p2, p3) in [(a.x, b.x, c.x, d.x), (a.y, b.y, c.y, d.y)] {
-        for t in roots(
+        let (roots, count) = roots(
             -p0 + 3. * p1 - 3. * p2 + p3,
             2. * (p0 - 2. * p1 + p2),
             p1 - p0,
-        ) {
+        );
+        for &t in &roots[..count] {
             if t > 0. && t < 1. {
                 let s = 1. - t;
                 out.add(
