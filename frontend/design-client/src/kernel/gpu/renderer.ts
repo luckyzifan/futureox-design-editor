@@ -68,7 +68,7 @@ import { localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindo
 import { straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
-import { RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
@@ -140,8 +140,9 @@ export class GpuRenderer {
   private yieldEncoding() {
     this.checkFrameCurrent()
     const pendingDraws = this.driver.pendingDrawCalls ?? this.driver.drawCalls - this.sliceDraws
+    const limit = this.outputFrame?.coverage ? OVERVIEW_SLICE_DRAWS : RASTER_SLICE_COMMANDS
     const force = this.driver.rasterPacing === true &&
-      (pendingDraws >= RASTER_SLICE_COMMANDS || this.driver.rasterUniformSliceReady === true)
+      (pendingDraws >= limit || this.driver.rasterUniformSliceReady === true)
     const pause = this.encodeYield.checkpoint(this.driver.captureDisplay === true || !!this.frameCurrent, force)
     return pause?.then(async () => {
       // Let control messages invalidate this frame before its next GPU submit.
@@ -739,7 +740,7 @@ export class GpuRenderer {
   private imageFieldBytes = 0
   private imageAxes = new WeakMap<Texture, boolean>()
   /** Set for the duration of render(). Paint outside a frame is not an exact output. */
-  private outputFrame?: { readback: boolean; present: boolean }
+  private outputFrame?: { readback: boolean; present: boolean; coverage: boolean }
   /** An interaction frame uploaded the straight grid. The next exact frame drops its cached layer. */
   private denseBytePainted = false
   private retireInteractionRoots(keep = new Set<GpuNode>()) {
@@ -8048,16 +8049,16 @@ export class GpuRenderer {
     }
     finally { this.noteScratch(reserved) }
   }
-  async render(scene: GpuScene, readback = false, present = true, isCurrent?: () => boolean, onEncodingProgress?: (drawCalls:number)=>void, displayBackpressure=false, onFinishStarted?:()=>void) {
+  async render(scene: GpuScene, readback = false, present = true, isCurrent?: () => boolean, onEncodingProgress?: (drawCalls:number)=>void, displayBackpressure: boolean | 'coverage' = false, onFinishStarted?:()=>void) {
     const rasterTurn = this.driver.waitForRasterTurn?.()
     if (rasterTurn) await rasterTurn
     // Cancellation requires an explicit encoder-abandon/completion boundary.
     // WebGL and older drivers retain their existing completed-frame checks.
     const denseFrame=hostedDenseByteFrame({present,readback,resolve:!!scene.resolve,presentation:!!scene.presentation,softwareRaster:scene.softwareRaster===true})
     if(this.denseBytePainted&&!denseFrame){this.interactionInvalid=true;this.denseBytePainted=false}
-    this.outputFrame={readback,present}
+    this.outputFrame={readback,present,coverage:displayBackpressure==='coverage'}
     this.frameCurrent = this.driver.abortFrameAndReleaseFilterScratch ? isCurrent : undefined
-    this.displayBackpressure=displayBackpressure&&!readback&&present&&this.driver.name==='webgpu'&&!this.driver.hdr&&!scene.softwareRaster
+    this.displayBackpressure=!!displayBackpressure&&!readback&&present&&this.driver.name==='webgpu'&&!this.driver.hdr&&!scene.softwareRaster
     this.driver.rasterPacing=this.displayBackpressure&&import.meta.env.VITE_DESIGN_RASTER_QUEUE_PACING!=='0'
     this.sliceDraws=0
     this.encodingProgress=onEncodingProgress;this.progressDraws=0;this.progressAt=performance.now()

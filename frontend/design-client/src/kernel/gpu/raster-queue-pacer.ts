@@ -38,3 +38,6 @@ export class RasterQueuePacer {
 }
 
 export const RASTER_SLICE_COMMANDS = 2048
+// Even a small page overview can touch every layer. Bound the draw prefix
+// ahead of a new camera frame without changing the uniform arena or epochs.
+export const OVERVIEW_SLICE_DRAWS = 128

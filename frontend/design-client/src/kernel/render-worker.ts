@@ -4091,7 +4091,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   import.meta.env.DEV && request.debug?.forceFirstTileBudgetFailure === true,
                   prepareForTile(tile), !request.readback, canvasDisplayFilters, canvasMath, reportRasterProgress,
                   () => tileFence(false) !== 'cancel' && tileCurrent(), hydrateImages, filterBatchLease, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius,
-                    draws=>reportWorkProgress(2,draws),displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay,
+                    draws=>reportWorkProgress(2,draws),displayBackpressure && retainCoverage ? 'coverage' : displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay,
                     packetWait?.controller.signal, { wholeCompileFailure: scene ? undefined : wholeCompileFailure })
                 if (repairPlan && repairDemand && repairDriver && preparedScene && !cameraFallback &&
                     !preparedScene.rootInputBox && preparedScene.output && preparedScene.output.x === crop.x &&
@@ -5042,7 +5042,7 @@ async function renderTiledPreview(
   canvasMaterialSource = false,
   canvasTentRadius = false,
   onEncodingProgress?: (drawCalls:number)=>void,
-  displayBackpressure=false,
+  displayBackpressure: boolean | 'coverage' = false,
   sourceDetailTile=false,
   sourceImageDisplay=false,
   abortSignal?: AbortSignal,

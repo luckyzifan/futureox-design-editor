@@ -1622,8 +1622,8 @@ export function ProgressiveSurfaceImpl(
     navigationScheduleRuns.current++
     publishCounts()
     const candidatePreflight = preflightSync.current
-    const matchedPreflight = candidatePreflight && !candidatePreflight.disposed &&
-      candidatePreflight.client === c && candidatePreflight.doc === doc &&
+    const compatiblePreflight = candidatePreflight && !candidatePreflight.disposed &&
+      candidatePreflight.client === c &&
       candidatePreflight.pageId === pageId && candidatePreflight.pageScope === pageScope &&
       candidatePreflight.epoch === props.presentationEpoch && candidatePreflight.backend === backend &&
       candidatePreflight.rasterProfile === rasterProfile &&
@@ -1632,6 +1632,17 @@ export function ProgressiveSurfaceImpl(
       candidatePreflight.renderCamera.zoom === renderCamera.zoom &&
       !navigationZoom.active && !cameraMoving && !zooming && !props.paused && props.visible !== false && !props.interaction?.active
       ? candidatePreflight : null
+    // A stroke selects its new layer before the backing switches to the new
+    // document. The selection-only render still describes the old backing.
+    // Keep the submitted patch and its damage receipt until the document
+    // catches up. Never acknowledge the new revision from this intermediate render.
+    if (compatiblePreflight?.kind === 'commit' &&
+        compatiblePreflight.syncDamageState?.from === doc && syncedDoc.current === doc &&
+        compatiblePreflight.doc === props.interaction?.document &&
+        !props.panGestureActive && !props.animation && !hdrCompositing) {
+      return () => { releaseSchedule() }
+    }
+    const matchedPreflight = compatiblePreflight?.doc === doc ? compatiblePreflight : null
     if (matchedPreflight) {
       preflightSync.current = null
     } else if (candidatePreflight) {
@@ -2921,6 +2932,13 @@ export function ProgressiveSurfaceImpl(
           const {tiles:baseTiles,view:camera} = baseOverview
           let missing = baseTiles.filter(tile => !ready.current.has(tile.key) || tileRef.current.get(tile.key)?.document !== doc)
           if (seed) {
+            // On reversal, the previous zoom levels often still cover the
+            // live view. Don't start an entire page render ahead of the
+            // camera's own preview. A newly exposed strip fails this proof.
+            if (navigationZoom.active && zoomOutCoverage && !nativeNavigation && reusableFrame &&
+                !props.panGestureActive && !cameraDependent && syncedDoc.current === doc &&
+                navigationHasCoverage(validCoverage().filter(tile => !tile.viewportPreview),
+                  requestedView, width, height, camera.zoom)) return
             missing = overviewWarmBatch(missing,view,width,height,tile=>tileIntersectsView(tile,view,{width,height}))
             if (!missing.length) return
           }

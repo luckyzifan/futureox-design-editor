@@ -2,7 +2,7 @@
  * The GPU submission endpoint is observed; no GPU or timing claim is made. */
 import { afterEach, expect, test, vi } from 'vitest'
 import { GpuRenderer } from './renderer'
-import { RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import type { EncodeYield } from './encode-yield'
 import type { Driver } from './types'
 
@@ -87,6 +87,27 @@ test('a full display command slice yields even when the CPU time window has not 
   await pending
   expect(f.driver.submitPending).toHaveBeenCalledOnce()
   expect(f.internal.yieldEncoding()).toBeUndefined()
+})
+
+test('only paced overview work yields at the smaller draw limit and cancellation wins before submit', async () => {
+  const f = fixture()
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  f.internal.encodeYield.begin()
+  f.driver.drawCalls = OVERVIEW_SLICE_DRAWS
+  f.driver.rasterPacing = true
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  Object.assign(f.internal, { outputFrame: { coverage: true, readback: false, present: true } })
+  f.driver.rasterPacing = false
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.driver.rasterPacing = true
+  f.driver.drawCalls--
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.driver.drawCalls++
+  const pause = f.internal.yieldEncoding()
+  expect(pause).toBeInstanceOf(Promise)
+  f.cancel()
+  await expect(pause).rejects.toThrow('PREVIEW_CANCELLED')
+  expect(f.driver.submitPending).not.toHaveBeenCalled()
 })
 
 test('a full uniform slice uses the task yield even before the draw limit', async () => {

@@ -3369,3 +3369,82 @@ test('cancelled optional coverage preview still proceeds to exact tile fill when
     worker.calls.some(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0 && call.options.renderIntent === 'canvas'),
   ).toBe(true))
 })
+
+test.each([true, false])('outward zoom seeds only an uncovered page overview (covered=%s)', async covered => {
+  nativeNavigationHost()
+  vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+  vi.stubEnv('VITE_DESIGN_SHARP_ZOOM', '0')
+  worker.dynamicPlan = true
+  const size = { width: 210, height: 180 }
+  const view = { x: 0, y: 0, zoom: 2.25 }
+  const seeds = planTiles({ x: 0, y: 0, width: size.width / view.zoom, height: size.height / view.zoom }, 4.5)
+    .map((tile, i) => ({ ...tile, gpuTile: 22100 + i }))
+  const h = harness(seeds)
+  const base = { ...size, view, rasterProfile: 'analytic', overview: { x: 0, y: 0, width: 990, height: 720 } }
+  h.render(base)
+  await flushRasterWork()
+  const shown = surfaceParts(h.render(base)).compositor
+  shown.props.onPresented({ ...size, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+    shown.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+  const at = worker.calls.length
+  const next = { x: covered ? 0 : -150, y: 0, zoom: 2 }
+  worker.navigation = { active: true, suspended: false, sample: { active: true, view: next, sequence: 4 } }
+  const request = { ...base, view: next }
+  h.render(request)
+  await settleRejected()
+  expect(worker.calls.slice(at).some(call => call.options.coverageTiles === true)).toBe(!covered)
+  expect(surfaceParts(h.render(request)).wrapper.props['data-detail-ready']).toBe('false')
+})
+
+test.each([false, true])('selection arriving before a stroke reuses only the matching in-flight patch (superseded=%s)', async superseded => {
+  nativeNavigationHost()
+  vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+  worker.dynamicPlan = true
+  const doc = blank()
+  const first = makeNode('rectangle', 12, 14, 20, 20)
+  doc.nodes[first.id] = first
+  doc.pages[0].children = [first.id]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const size = { width: 768, height: 512 }
+  const seeds = planTiles({ x: 0, y: 0, ...size }, 2).map((tile, i) => ({ ...tile, gpuTile: 23100 + i }))
+  const h = harness(seeds, doc)
+  const interaction = { document: doc, selection: [first.id], active: false, epoch: 0, control: { current: null }, onReady() {} }
+  let commit: (event: unknown) => void
+  const subscribeDocumentCommits = (receive: typeof commit) => { commit = receive; return () => {} }
+  const base = { ...size, view, rasterProfile: 'analytic', interaction, subscribeDocumentCommits }
+  h.render(base)
+  await flushRasterWork()
+  const shown = surfaceParts(h.render(base)).compositor
+  shown.props.onPresented({ ...size, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+    shown.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+  const next = structuredClone(doc), layer = makeNode('vector', 32, 32, 32, 20)
+  next.nodes[layer.id] = layer
+  next.pages[0].children.push(layer.id)
+  const at = worker.calls.length
+  commit!({ document: next, pageId: doc.pages[0].id, session: 0, kind: 'edit' })
+  const selection = { ...interaction, selection: [layer.id], document: next }
+  h.render({ ...base, interaction: selection })
+  await settleRejected()
+  expect(worker.calls).toHaveLength(at + 1)
+  const sync = worker.calls[at]
+  expect(sync.document).toBe(next)
+  expect(sync.options.tileViewport).toEqual([])
+  const target = superseded ? structuredClone(next) : next
+  if (superseded) target.nodes[layer.id].width = 144
+  const committed = { ...base, document: target, interaction: { ...selection, document: target } }
+  h.render(committed)
+  await settleRejected()
+  worker.clients[0].onDamage({ full: false, rects: [[20, 20, 80, 80]] })
+  sync.resolve()
+  await settleRejected()
+  expect(surfaceParts(h.render(committed)).wrapper.props['data-detail-ready']).toBe('false')
+  const request = worker.calls[at + 1]
+  expect(request.document).toBe(target)
+  if (superseded) expect(request.options.tileViewport).toEqual([])
+  else {
+    expect(request.options.tileViewport.length).toBeGreaterThan(0)
+    expect(request.options.tileViewport.length).toBeLessThan(seeds.length)
+  }
+})
