@@ -880,6 +880,18 @@ fn adjusted_image_pixels(
         })
         .collect()
 }
+
+/// Selects the fourth texture-replay input for one capture tile. The shader
+/// returns before sampling the measured clip-weight atlas when unclipped, so
+/// those tiles bind the frame's transparent placeholder and the 4 MiB table is
+/// built and uploaded only once a clipped tile needs it.
+fn replay_clip_input(
+    clipped: bool,
+    placeholder: Surface,
+    atlas: impl FnOnce() -> Result<Surface, String>,
+) -> Result<Surface, String> {
+    if clipped { atlas() } else { Ok(placeholder) }
+}
 impl Compositor<'_, '_, '_> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
         if n.sketch_layer_gaussian
@@ -1081,9 +1093,10 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[blurred, layer]);
                 layer = next;
             } else {
-                let frost = n.glass_shape.as_ref().and_then(|_| {
-                    fx.sketch_frost_aperture(n.matrix, n.backdrop_box)
-                });
+                let frost = n
+                    .glass_shape
+                    .as_ref()
+                    .and_then(|_| fx.sketch_frost_aperture(n.matrix, n.backdrop_box));
                 let mixed = if let Some(aperture) = frost {
                     let copy = self.copy(backdrop, aperture)?;
                     self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
@@ -1769,7 +1782,10 @@ impl Compositor<'_, '_, '_> {
             self.frame
                 .upload_replay_parameters(grid.rect, &grid.values)?
         };
-        let math = self.texture_clip_atlas()?;
+        let placeholder = self.frame.blank_planes()[0];
+        let math = replay_clip_input(plan.capture.clipped, placeholder, || {
+            self.texture_clip_atlas()
+        })?;
         let side = plan.capture.capture_pixels;
         let effect = self.frame.empty(Rect::new(0, 0, side, side))?;
         let inputs = [expanded, original.unwrap_or(expanded), field, math];
@@ -3131,7 +3147,10 @@ impl Compositor<'_, '_, '_> {
             {
                 let cropped = fx.kind == "background-blur";
                 let b = n.backdrop_box;
-                let frost = n.glass_shape.as_ref().and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
+                let frost = n
+                    .glass_shape
+                    .as_ref()
+                    .and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
                 let capture = if cropped {
                     Rect::new(b[0] as i32, b[1] as i32, b[2] as u32, b[3] as u32)
                 } else {
@@ -4560,9 +4579,16 @@ impl Compositor<'_, '_, '_> {
     ) -> Result<Surface, String> {
         self.color_controls_clamped(input, controls, false, false)
     }
-    fn backdrop_color_controls(&mut self, input: Surface, effect: &Effect) -> Result<Surface, String> {
+    fn backdrop_color_controls(
+        &mut self,
+        input: Surface,
+        effect: &Effect,
+    ) -> Result<Surface, String> {
         let clamp = effect.sketch_backdrop
-            || effect.gradient_blur.as_ref().is_some_and(|ramp| ramp.sketch.is_some());
+            || effect
+                .gradient_blur
+                .as_ref()
+                .is_some_and(|ramp| ramp.sketch.is_some());
         self.color_controls_clamped(
             input,
             effect.color_controls.as_ref(),
@@ -5261,5 +5287,36 @@ mod solid_batch_admission_tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod texture_clip_atlas_tests {
+    use super::*;
+
+    #[test]
+    fn unclipped_replay_binds_the_placeholder_without_building_the_clip_atlas() {
+        let placeholder = Surface {
+            id: 0,
+            rect: Rect::new(0, 0, 1, 1),
+        };
+        let atlas = Surface {
+            id: 7,
+            rect: Rect::new(0, 0, 1024, 1024),
+        };
+        let mut builds = 0;
+        let bind = |clipped: bool, builds: &mut u32| {
+            replay_clip_input(clipped, placeholder, || {
+                *builds += 1;
+                Ok(atlas)
+            })
+            .unwrap()
+        };
+        assert_eq!(bind(false, &mut builds).id, placeholder.id);
+        assert_eq!(builds, 0);
+        assert_eq!(bind(true, &mut builds).id, atlas.id);
+        assert_eq!(builds, 1);
+        assert_eq!(bind(false, &mut builds).id, placeholder.id);
+        assert_eq!(builds, 1);
     }
 }

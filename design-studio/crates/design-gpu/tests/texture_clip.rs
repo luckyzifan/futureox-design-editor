@@ -245,3 +245,123 @@ async fn exact_texture_clip_atlas_matches_every_pair_and_rejects_invalid_inputs(
         assert_eq!(different, 0);
     }
 }
+
+fn replay_document(clipped: bool, radius: f64) -> String {
+    serde_json::json!({
+        "schemaVersion": 5, "id": "d", "name": "texture replay atlas",
+        "pages": [{"id": "p", "name": "p", "children": ["frame"], "background": "#ffffff"}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 320, "height": 160, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff"}], "children": ["leaf"]},
+            "leaf": {"id": "leaf", "kind": "rectangle", "transform": [1, 0, 0, 1, 230, 20],
+                "width": 70, "height": 77,
+                "fills": [{"kind": "linear", "color": "#26568a", "angle": 45, "stops": [
+                    {"offset": 0, "color": "#26568a"}, {"offset": 1, "color": "#b28b31"}]}],
+                "effects": [{"kind": "texture", "visible": true, "radius": radius, "x": 0, "y": 0,
+                    "spread": 0, "color": "#000000", "opacity": 1, "amount": 0,
+                    "texture": {"noiseSize": [5, 11], "clipToShape": clipped}}]}
+        }
+    })
+    .to_string()
+}
+
+/// The unclipped replay shader returns before sampling its fourth input, so
+/// only clipped tiles need the 4 MiB measured clip-weight atlas. Every frame
+/// must match the CPU export byte for byte, unclipped frames must peak one
+/// atlas lower than clipped frames, and a mixed frame must still build and
+/// share a single table.
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a real GPU")]
+async fn unclipped_texture_replay_skips_the_clip_atlas_and_matches_cpu() {
+    use futureox_design_gpu::{Backends, NativeGpu};
+    use futureox_design_kernel::{Engine, RenderOptions};
+    let options: RenderOptions = serde_json::from_value(serde_json::json!({
+        "pageId": "p", "width": 320, "height": 160, "transparent": false,
+        "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
+    }))
+    .unwrap();
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let render = |gpu: &mut NativeGpu, clipped: bool| -> u64 {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&replay_document(clipped, 0.5))
+            .unwrap();
+        let scene = engine.compile_gpu(&options).unwrap();
+        let replays: Vec<bool> = scene
+            .nodes
+            .values()
+            .filter_map(|n| n.texture_replay.as_ref().map(|replay| replay.clipped))
+            .collect();
+        assert_eq!(
+            replays,
+            vec![clipped],
+            "fixture must compile a clipped={clipped} texture replay"
+        );
+        let frame = gpu.render(&scene).unwrap();
+        assert!(frame.draw_calls > 0);
+        let cpu = engine.render(&options).unwrap();
+        assert!(frame.rgba == cpu, "clipped={clipped} native/CPU differ");
+        frame.peak_texture_bytes
+    };
+    let unclipped = render(&mut gpu, false);
+    let clipped = render(&mut gpu, true);
+    assert_eq!(
+        clipped - unclipped,
+        1024 * 1024 * 4,
+        "only the clipped replay frame may allocate the 4 MiB clip atlas"
+    );
+
+    // The compiler emits a replay only for a frame's last child, so exercise
+    // mixed tiles with two replay leaves cloned into one compiled frame.
+    let mut engine = Engine::new();
+    engine.load_document(&replay_document(false, 0.5)).unwrap();
+    let mut unclipped_pair = engine.compile_gpu(&options).unwrap();
+    let leaf = unclipped_pair.nodes.get("leaf").unwrap().clone();
+    assert!(
+        leaf.texture_replay
+            .as_ref()
+            .is_some_and(|replay| !replay.clipped)
+    );
+    let mut second = leaf;
+    second.id = "leaf2".into();
+    unclipped_pair.nodes.insert("leaf2".into(), second);
+    unclipped_pair
+        .nodes
+        .get_mut("frame")
+        .unwrap()
+        .children
+        .push("leaf2".into());
+    let unclipped_pair_peak = gpu.render(&unclipped_pair).unwrap().peak_texture_bytes;
+
+    let mut engine = Engine::new();
+    engine.load_document(&replay_document(true, 0.5)).unwrap();
+    let mut mixed = engine.compile_gpu(&options).unwrap();
+    let leaf = mixed.nodes.get("leaf").unwrap().clone();
+    assert!(
+        leaf.texture_replay
+            .as_ref()
+            .is_some_and(|replay| replay.clipped)
+    );
+    let mut second = leaf;
+    second.id = "leaf2".into();
+    second.texture_replay.as_mut().unwrap().clipped = false;
+    mixed.nodes.insert("leaf2".into(), second);
+    mixed
+        .nodes
+        .get_mut("frame")
+        .unwrap()
+        .children
+        .push("leaf2".into());
+    let mixed_frame = gpu.render(&mixed).unwrap();
+    assert!(mixed_frame.draw_calls > 0);
+    let mixed_again = gpu.render(&mixed).unwrap();
+    assert!(
+        mixed_frame.rgba == mixed_again.rgba,
+        "mixed texture replay frame must be deterministic"
+    );
+    assert_eq!(
+        mixed_frame.peak_texture_bytes - unclipped_pair_peak,
+        1024 * 1024 * 4,
+        "a mixed frame builds and shares exactly one clip atlas"
+    );
+}
