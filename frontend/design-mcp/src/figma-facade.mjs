@@ -35,7 +35,11 @@ function estimateMcpToolResponseBytes(value) {
         ok: copy.ok, method: copy.method, documentId: copy.documentId, session: copy.session, revision: copy.revision,
         summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.',
       })
-  return Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text }], structuredContent: copy, isError: copy.ok === false }))
+  return '{"content":[{"type":"text","text":'.length
+    + Buffer.byteLength(JSON.stringify(text))
+    + '}],"structuredContent":'.length
+    + Buffer.byteLength(serialized)
+    + (copy.ok === false ? ',"isError":true}' : ',"isError":false}').length
 }
 
 function canFitInAssetBatch(budget, bytes) {
