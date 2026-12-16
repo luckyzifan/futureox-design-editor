@@ -9,6 +9,7 @@ import {
   type ExportPresetFormat,
   type ExportPresetItem,
 } from './export-presets'
+import { AppSelect } from './AppSelect'
 import { useInterfacePreferences } from './interface-preference'
 import './export-presets-manager.css'
 
@@ -138,14 +139,16 @@ export function ExportPresetsManager({
                   value={item.scale}
                   onChange={event => updateRow(index, { scale: Number(event.target.value) })}
                 />
-                <select
-                  aria-label={tx(`规则前后缀模式 ${index + 1}`, `Item affix mode ${index + 1}`)}
+                <AppSelect<'suffix' | 'prefix'>
+                  ariaLabel={tx(`规则前后缀模式 ${index + 1}`, `Item affix mode ${index + 1}`)}
                   value={item.mode ?? 'suffix'}
-                  onChange={event => updateRow(index, { mode: event.target.value as 'suffix' | 'prefix' })}
-                >
-                  <option value="suffix">{tx('后缀', 'Suffix')}</option>
-                  <option value="prefix">{tx('前缀', 'Prefix')}</option>
-                </select>
+                  minMenuWidth={90}
+                  options={[
+                    { value: 'suffix', label: tx('后缀', 'Suffix') },
+                    { value: 'prefix', label: tx('前缀', 'Prefix') },
+                  ]}
+                  onChange={mode => updateRow(index, { mode })}
+                />
                 <input
                   aria-label={tx(`规则后缀 ${index + 1}`, `Item suffix ${index + 1}`)}
                   type="text"
@@ -155,15 +158,16 @@ export function ExportPresetsManager({
                   value={item.suffix}
                   onChange={event => updateRow(index, { suffix: event.target.value })}
                 />
-                <select
-                  aria-label={tx(`规则格式 ${index + 1}`, `Item format ${index + 1}`)}
+                <AppSelect<ExportPresetFormat>
+                  ariaLabel={tx(`规则格式 ${index + 1}`, `Item format ${index + 1}`)}
                   value={item.format}
-                  onChange={event => updateRow(index, { format: event.target.value as ExportPresetFormat })}
-                >
-                  {EXPORT_PRESET_FORMATS.map(fmt => (
-                    <option key={fmt} value={fmt}>{fmt === 'jpeg' ? 'JPG' : fmt === 'pdf-vector' ? 'PDF (Vector)' : fmt.toUpperCase()}</option>
-                  ))}
-                </select>
+                  minMenuWidth={130}
+                  options={EXPORT_PRESET_FORMATS.map(fmt => ({
+                    value: fmt,
+                    label: fmt === 'jpeg' ? 'JPG' : fmt === 'pdf-vector' ? 'PDF (Vector)' : fmt.toUpperCase(),
+                  }))}
+                  onChange={format => updateRow(index, { format })}
+                />
                 <button
                   type="button"
                   aria-label={tx(`删除规则 ${index + 1}`, `Remove item ${index + 1}`)}
