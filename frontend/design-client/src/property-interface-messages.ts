@@ -931,11 +931,17 @@ const sketchPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "自由布局": "No layout",
 })
 
+const propertyEnglishLookup = new Map(Object.entries(propertyEnglish))
+const figmaPropertyLookup = new Map(Object.entries(figmaPropertyEnglish))
+const sketchPropertyLookup = new Map(Object.entries(sketchPropertyEnglish))
+
 export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN', uiMode: UiMode = interfacePreference.getSnapshot().uiMode): string {
   if (locale === 'en') {
-    const overlay = uiMode === 'sketch' ? sketchPropertyEnglish : figmaPropertyEnglish
-    if (Object.prototype.hasOwnProperty.call(overlay, source)) return overlay[source]
-    if (Object.prototype.hasOwnProperty.call(propertyEnglish, source)) return propertyEnglish[source]
+    const overlay = uiMode === 'sketch' ? sketchPropertyLookup : figmaPropertyLookup
+    const overlaid = overlay.get(source)
+    if (overlaid !== undefined) return overlaid
+    const translated = propertyEnglishLookup.get(source)
+    if (translated !== undefined) return translated
   }
   return presentChrome(source, locale)
 }
