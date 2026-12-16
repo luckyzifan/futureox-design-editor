@@ -1,11 +1,11 @@
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
-import { GIF_FIRST_FRAME_RULE, imageData } from './image-import'
+import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, imageData, isGifImportFile } from './image-import'
 import type { Editor } from './engine'
 import { node, paint, type Point } from './model'
 import { readLocalVideoFill } from './local-video-fill'
 import { screenToWorld, type CanvasSize } from './canvas-camera'
-export type DecodedImportImage = { uri: string; width: number; height: number }
+export type DecodedImportImage = { uri: string; width: number; height: number; animation?: 'first-frame' }
 export class StaleImageImport extends Error { constructor() { super('图片导入期间画布已变化，请重新导入'); this.name = 'StaleImageImport' } }
 export type DecodeImportImage = (file: File) => Promise<DecodedImportImage>
 export async function readImportImage(
@@ -16,7 +16,10 @@ export async function readImportImage(
   diagnostic?.stage(ImportStage.read)
   const image = await imageData(file, undefined, colorManagement)
   diagnostic?.stage(ImportStage.decode)
-  return { uri: image.data, width: image.width, height: image.height }
+  return {
+    uri: image.data, width: image.width, height: image.height,
+    ...(image.animation === 'first-frame' ? { animation: image.animation } : {}),
+  }
 }
 
 /** Capture the actual visible canvas center before decoding. No fabricated viewport. */
@@ -51,14 +54,15 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
     if (diagnostic) diagnostic.run(ImportStage.admission, () => assertImportInputBytes(files[index].size))
     else assertImportInputBytes(files[index].size)
   }
-  const images: { uri: string; width: number; height: number }[] = []
+  const images: { uri: string; width: number; height: number; animation?: 'first-frame' }[] = []
   for (let index = 0; index < files.length; index++) {
     activeIndex = index
     const file = files[index], diagnostic = diagnostics[index]
     diagnostic?.stage(ImportStage.decode)
-    const { uri, width, height } = await (decode === readImportImage ? readImportImage(file, diagnostic, document.colorManagement) : decode(file))
+    const decoded = await (decode === readImportImage ? readImportImage(file, diagnostic, document.colorManagement) : decode(file))
     assertCurrent()
-    images.push({ uri, width, height })
+    const { uri, width, height } = decoded
+    images.push({ uri, width, height, ...(decoded.animation === 'first-frame' ? { animation: decoded.animation } : {}) })
   }
 
   assertCurrent()
@@ -83,8 +87,18 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
       offsetY += height + spacing
     }
   })
-  const gif = files.some(file => file.type === 'image/gif' || /\.gif$/i.test(file.name))
-  if (result?.status === 'committed') editor.notify(gif ? `已导入 ${images.length} 张图片。${GIF_FIRST_FRAME_RULE}` : `已导入 ${images.length} 张图片`)
+  const gif = files.some(isGifImportFile)
+  const animatedWebp = images.some((image, index) =>
+    image.animation === 'first-frame' && !isGifImportFile(files[index]))
+  const firstFrameRules = [
+    ...(gif ? [GIF_FIRST_FRAME_RULE] : []),
+    ...(animatedWebp ? [WEBP_FIRST_FRAME_RULE] : []),
+  ]
+  if (result?.status === 'committed') {
+    editor.notify(firstFrameRules.length
+      ? `已导入 ${images.length} 张图片。${firstFrameRules.join(' ')}`
+      : `已导入 ${images.length} 张图片`)
+  }
   const status = result?.status ?? 'unchanged'
   for (const diagnostic of diagnostics) diagnostic?.result(status === 'committed' ? 1 : status === 'rejected' ? 3 : 2, status === 'committed' ? 1 : 0)
   return { count: images.length, status }

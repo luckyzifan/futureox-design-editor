@@ -2,11 +2,16 @@
   "source": "Locally generated synthetic pixels; no user images or Figma reference pixels.",
   "generator": "generate.py",
   "pillowVersion": "12.3.0",
+  "gifTiffGenerator": "design-studio/crates/design-kernel/tests/gif_tiff_import.rs encodes two-frame-64x48.gif and red-64x48.tiff. This script does not rewrite them.",
   "iccSource": "frontend/design-client/public/color-fixtures/p3-red-icc.png",
   "iccGenerator": "design-studio/crates/design-kernel/examples/color_assets.rs (moxcms canonical Display P3 profile)",
   "iccSourceSha256": "01b038754d6bb0d963442e1a18c068543f2aa7b97dac4dff1043ec5b603a0b02",
-  "gifTiffGenerator": "design-studio/crates/design-kernel/tests/gif_tiff_import.rs encodes two-frame-64x48.gif and red-64x48.tiff. generate.py does not rewrite them.",
   "images": [
+    {
+      "file": "animated-24x18.webp",
+      "sha256": "a55b549d2d10bb46ff17d2475931a9bbd27248e1a829e911d716f164f5610abc",
+      "bytes": 144
+    },
     {
       "file": "display-p3-mid-icc.png",
       "sha256": "e4721be2db2983b37521e6d860e64e594b32deb24c7e667b3e1144522e6b4b9a",
@@ -26,6 +31,11 @@
       "file": "red-64x48.tiff",
       "sha256": "be3d5c243423beee180bad24a928201274d4bc8eb545f5ae84d867d25c9bc9cf",
       "bytes": 12502
+    },
+    {
+      "file": "static-red-24x18.webp",
+      "sha256": "21cfc3719aa9f53d951876d1337df8ee3b60547ca64e50537e7da3b06fb0b739",
+      "bytes": 38
     },
     {
       "file": "two-frame-64x48.gif",

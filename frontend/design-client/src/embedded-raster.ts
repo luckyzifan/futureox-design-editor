@@ -20,6 +20,12 @@ export const RASTER_IMPORT_EXTENSION = /\.(png|jpe?g|webp|gif|tiff?|hei[cf])$/i
 
 export const GIF_FIRST_FRAME_RULE =
   '动画 GIF 只导入并绘制首帧，后续帧不参与画布；原始文件字节保持不变，不会降采样或改为有损格式。'
+export const WEBP_FIRST_FRAME_RULE =
+  '动画 WebP 只导入并绘制首帧，后续帧不参与画布；原始文件字节保持不变，不会降采样或改为有损格式。'
+
+export function isGifImportFile(file: { name?: string; type?: string }): boolean {
+  return file.type === 'image/gif' || /\.gif$/i.test(file.name ?? '')
+}
 
 export function isEmbeddedRasterUri(uri: string): boolean {
   return EMBEDDED_RASTER_URI.test(uri)

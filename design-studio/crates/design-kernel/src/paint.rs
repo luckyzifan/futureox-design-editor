@@ -879,6 +879,38 @@ fn active_paint_projection() -> Option<crate::spatial::PaintProjection> {
     ACTIVE_PAINT_PROJECTION.with(|slot| slot.get())
 }
 
+/// Canonicalize a sample coordinate near a contain boundary. Composing an
+/// inverse crop transform can land one or two ulps outside the authored Fit
+/// image edge; those values are the exact boundary up to rounding, not a
+/// visible contain margin. Interior coordinates are returned unchanged.
+#[inline]
+fn snap_contain_boundary(q: f64, extent: f64, lower: f64) -> f64 {
+    let upper = lower + extent;
+    let tolerance = 64. * f64::EPSILON * extent.abs().max(1.);
+    if (q - lower).abs() <= tolerance {
+        lower
+    } else if (q - upper).abs() <= tolerance {
+        upper
+    } else {
+        q
+    }
+}
+
+#[inline]
+fn contain_coordinate_inside(q: f64, extent: f64, lower: f64) -> bool {
+    let q = snap_contain_boundary(q, extent, lower);
+    q >= lower && q < lower + extent
+}
+
+#[inline]
+fn contain_coordinate_outside(q: f64, extent: f64, lower: f64) -> bool {
+    if q.is_nan() {
+        false
+    } else {
+        !contain_coordinate_inside(q, extent, lower)
+    }
+}
+
 struct ImageCoordinates {
     inverse: Transform,
     projection: Option<crate::spatial::PaintProjection>,
@@ -945,6 +977,35 @@ impl ImageCoordinates {
     fn with_projection(mut self, projection: Option<crate::spatial::PaintProjection>) -> Self {
         self.projection = projection;
         self
+    }
+
+    #[inline]
+    fn contain_outside(&self, q: f64, extent: f64, lower: f64) -> bool {
+        if self.paint_inverse.is_some() {
+            contain_coordinate_outside(q, extent, lower)
+        } else {
+            q < lower || q >= lower + extent
+        }
+    }
+
+    #[inline]
+    fn contain_region(&self, q: f64, extent: f64) -> i8 {
+        if self.paint_inverse.is_some() {
+            let snapped = snap_contain_boundary(q, extent, 0.);
+            if snapped < 0. {
+                -1
+            } else if snapped >= extent {
+                1
+            } else {
+                0
+            }
+        } else if q < 0. {
+            -1
+        } else if q >= extent {
+            1
+        } else {
+            0
+        }
     }
 
     fn local(&self, device: Point) -> Point {
@@ -1148,7 +1209,7 @@ impl ImageCoordinates {
         if !value.is_finite() {
             return None;
         }
-        let valid = self.fit != "contain" || (q >= -0.5 && q < extent - 0.5);
+        let valid = self.fit != "contain" || !self.contain_outside(q, extent, -0.5);
         Some((value, f32::from(valid)))
     }
     fn byte_index_at(&self, device: Point) -> Option<[f32; 2]> {
@@ -1157,7 +1218,8 @@ impl ImageCoordinates {
             return None;
         }
         let (iw, ih) = (self.image[0], self.image[1]);
-        if self.fit == "contain" && (q.x < -0.5 || q.y < -0.5 || q.x >= iw - 0.5 || q.y >= ih - 0.5)
+        if self.fit == "contain"
+            && (self.contain_outside(q.x, iw, -0.5) || self.contain_outside(q.y, ih, -0.5))
         {
             return None;
         }
@@ -1188,7 +1250,9 @@ impl ImageCoordinates {
             self.motion_coordinate(1, device, q.y),
         );
         let (iw, ih) = (self.image[0], self.image[1]);
-        if self.fit == "contain" && (p.x < 0. || p.y < 0. || p.x >= iw || p.y >= ih) {
+        if self.fit == "contain"
+            && (self.contain_outside(p.x, iw, 0.) || self.contain_outside(p.y, ih, 0.))
+        {
             None
         } else {
             Some(Point::new(
@@ -1336,12 +1400,8 @@ impl<'a> ImageLinearAxis<'a> {
         }
         let region = if !self.contain {
             0
-        } else if q < 0. {
-            -1
-        } else if q >= coordinates.image[axis] {
-            1
         } else {
-            0
+            coordinates.contain_region(q, coordinates.image[axis])
         };
         let value = coordinates.linear_texel_center(q, axis) - 0.5;
         let cell = value.floor();
@@ -1702,7 +1762,10 @@ fn affine_image_coordinate_grid(
                 };
                 Point::new(uv.x * image_f[0], uv.y * image_f[1])
             };
-            if contain && (q.x < 0. || q.y < 0. || q.x >= image_f[0] || q.y >= image_f[1]) {
+            if contain
+                && (coordinates.contain_outside(q.x, image_f[0], 0.)
+                    || coordinates.contain_outside(q.y, image_f[1], 0.))
+            {
                 cell.copy_from_slice(&[-2., -2., 0., 0.]);
                 continue;
             }

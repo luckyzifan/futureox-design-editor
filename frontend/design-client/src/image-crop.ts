@@ -1,4 +1,4 @@
-import { inverse, multiply, translate } from './commands/affine'
+import { multiply, translate } from './commands/affine'
 import type { Bounds, Matrix, Paint, Point } from './model'
 
 /**
@@ -61,20 +61,17 @@ export function cropImageNode(
     rect.x + rect.width <= node.width + 1e-9 && rect.y + rect.height <= node.height + 1e-9
   if (!inside) throw new Error('裁切区域必须位于图层内部')
   const uv = imageUvTransform(fill, node.width, node.height, natural)
-  // Old normalized coordinate of a point in the new (cropped) node frame.
-  const window: Matrix = [
-    rect.width / node.width,
-    0,
-    0,
-    rect.height / node.height,
-    rect.x / node.width,
-    rect.y / node.height,
-  ]
+  // Translate and rescale the mapping in node pixels instead of composing
+  // inverse normalized windows: normalizing both sides first introduces a
+  // half-pixel rounding error at Fit/contain image edges after cropping.
+  const pixels = imagePixelMatrix(uv, node.width, node.height)
+  pixels[4] -= rect.x
+  pixels[5] -= rect.y
   return {
     transform: multiply(node.transform, translate(rect.x, rect.y)),
     width: rect.width,
     height: rect.height,
-    fillTransform: multiply(inverse(window), uv),
+    fillTransform: transformFromImagePixels(pixels, rect.width, rect.height),
   }
 }
 

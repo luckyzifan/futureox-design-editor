@@ -55,6 +55,17 @@ describe('image crop math (kernel ImageCoordinates convention)', () => {
     expect(uv.y).toBeCloseTo(0.375, 12)
   })
 
+  test('Fit contain crop keeps exact pixel-space edge coefficients at 1x', () => {
+    const node = { width: 66, height: 54, transform: [1, 0, 0, 1, 12, 14] as Matrix }
+    const rect = { x: 7, y: 6, width: 35, height: 32 }
+    const wide = cropImageNode(node, { fit: 'contain' }, rect, { width: 80, height: 40 })
+    expect(wide.fillTransform[5]).toBe(0.140625)
+    expect(wide.fillTransform[3]).toBe(1.03125)
+    const tall = cropImageNode(node, { fit: 'contain' }, rect, { width: 40, height: 80 })
+    expect(tall.fillTransform[4]).toBe(12.5 / 35)
+    expect(tall.fillTransform[0]).toBe(27 / 35)
+  })
+
   test('an authored paint transform composes instead of being replaced', () => {
     const fill = { fit: 'cover' as const, transform: [2, 0, 0, 2, 0.1, 0.2] as Matrix }
     expect(imageUvTransform(fill, 50, 50)).toEqual(fill.transform)
