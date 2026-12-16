@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } from './app-menu-bar'
 import type { DesktopBridge, DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
+import { wholeRowsHeight } from './menu-rows'
 
 /** App-owned top menu bar for the Linux desktop shell (#3399).
  * The native Electron/GTK menu bar stays hidden and Alt no longer reveals it;
@@ -66,6 +67,31 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
     buttons[next]?.focus({ preventScroll: true })
     buttons[next]?.scrollIntoView?.({ block: 'nearest' })
   }
+
+  useLayoutEffect(() => {
+    const element = openId ? dropdowns.current.get(openId) : undefined
+    if (!element) return
+    const measure = () => {
+      element.style.maxHeight = ''
+      const style = window.getComputedStyle(element)
+      const available = parseFloat(style.maxHeight)
+      if (!Number.isFinite(available)) return
+      const borderTop = parseFloat(style.borderTopWidth) || 0
+      const borderBottom = parseFloat(style.borderBottomWidth) || 0
+      if (element.scrollHeight + borderTop + borderBottom <= available) return
+      const rows = Array.from(element.children, row => row instanceof HTMLElement
+        ? { top: row.offsetTop, height: row.offsetHeight }
+        : { top: 0, height: 0 })
+      const bounded = wholeRowsHeight(rows, available - borderTop - borderBottom, 0)
+      if (bounded > 0) element.style.maxHeight = `${Math.min(available, bounded + borderTop + borderBottom)}px`
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => {
+      window.removeEventListener('resize', measure)
+      element.style.maxHeight = ''
+    }
+  }, [openId, menus])
 
   useEffect(() => {
     if (!openId) return
