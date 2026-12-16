@@ -3459,7 +3459,9 @@ export class GpuRenderer {
       u[208 + i] = this.alpha(s.color)
     })
     const spreadNonPad = p.spreadMethod != null && p.spreadMethod !== 'pad'
-    u[251] = p.spreadMethod === 'repeat' ? 1 : p.spreadMethod === 'reflect' ? 2 : 0
+    // Word 251 belongs to WebGPU coverage. Fixed gradients use nonnegative
+    // words at 196..207 and Sketch uses -1, leaving -2/-3 for linear spread.
+    u[199] = p.spreadMethod === 'repeat' ? -2 : p.spreadMethod === 'reflect' ? -3 : 0
     if (p.fixedGradient && !spreadNonPad) {
       p.fixedGradient.words.forEach((word, i) => u.set(word, 196 + i * 4))
       u[252] = p.fixedGradient.bits

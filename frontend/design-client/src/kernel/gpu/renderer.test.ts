@@ -4,6 +4,27 @@ import { expect, test, vi } from 'vitest'
 import { GpuRenderer } from './renderer'
 import type { Driver, GpuScene, GpuPaint, Texture, Rect } from './types'
 import { effect, paint } from '../../model'
+import { SCALAR_COVERAGE_UNIFORM } from './scalar-coverage'
+
+test('WebGPU coverage flags cannot overwrite the linear gradient spread tag', () => {
+  const renderer = new GpuRenderer({ name: 'webgpu', managed: false, scratchBytes: 0 } as Driver) as any
+  renderer.scene = { coherentSamples: false }
+  const id = [1, 0, 0, 1, 0, 0]
+  const shape = { matrix: id, inverse: id, size: [80, 80] }
+  for (const [spreadMethod, tag] of [['pad', 0], ['repeat', -2], ['reflect', -3]] as const) {
+    const uniforms = new Float32Array(256)
+    renderer.configurePaint(uniforms, shape, {
+      ...paint('#123456', 'linear'), spreadMethod, transform: id,
+      stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }],
+    })
+    expect(uniforms[SCALAR_COVERAGE_UNIFORM]).toBe(0)
+    for (const flags of [0, 1, 2, 4095]) {
+      uniforms[SCALAR_COVERAGE_UNIFORM] = flags
+      expect(uniforms[199]).toBe(tag)
+      expect(uniforms[250]).toBe(1)
+    }
+  }
+})
 
 test('resident working admission depends on physical surfaces, not arithmetic simplification',async()=>{
   const scene={version:0,width:2000,height:1280,extent:{x:0,y:0,w:2000,h:1280},

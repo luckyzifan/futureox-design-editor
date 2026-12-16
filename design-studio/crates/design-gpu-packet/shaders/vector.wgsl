@@ -236,12 +236,9 @@ fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{
   else if(u(62).z>0.5){t=uv.x;}
   else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}
   else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}
-  // u(62).w: 0 pad (default), 1 repeat, 2 reflect.
-  let spread=u(62).w;
-  if(spread>0.5){
-   if(spread<1.5){t=addRN(t,-floor(t));}
-   else{let wrapped=addRN(t,-mulRN(floor(mulRN(t,0.5)),2.));t=select(wrapped,addRN(2.,-wrapped),wrapped>1.);}
-  }
+  let spread=u(49).w;
+  if(spread == -2.){t=addRN(t,-floor(t));}
+  else if(spread == -3.){let wrapped=addRN(t,-mulRN(floor(mulRN(t,0.5)),2.));t=select(wrapped,addRN(2.,-wrapped),wrapped>1.);}
  }else if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}
  else if(kind==5){let d=uv-0.5;t=2.*(abs(dot(d,u(49).xy))+abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}
  return clamp(t,0.,1.);

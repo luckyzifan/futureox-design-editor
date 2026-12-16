@@ -230,11 +230,9 @@ float gradientT(vec2 p,vec2 q,int kind){
   else if(u[62].z>.5)t=uv.x;
   else if(u[50].w>.5)t=dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z;
   else t=dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5;
-  // u[62].w: 0 pad (default), 1 repeat, 2 reflect.
-  if(u[62].w>.5){
-   if(u[62].w<1.5)t=addRN(t,-floor(t));
-   else{float wrapped=addRN(t,-floor(t*.5)*2.);t=wrapped>1.?2.-wrapped:wrapped;}
-  }
+  float spread=u[49].w;
+  if(spread == -2.)t=addRN(t,-floor(t));
+  else if(spread == -3.){float wrapped=addRN(t,-floor(t*.5)*2.);t=wrapped>1.?2.-wrapped:wrapped;}
  }else if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}
  else if(kind==5){vec2 d=uv-.5;t=2.*(abs(dot(d,u[49].xy))+abs(dot(d,vec2(-u[49].y,u[49].x))));}
  return clamp(t,0.,1.);

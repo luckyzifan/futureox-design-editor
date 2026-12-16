@@ -3,6 +3,35 @@ use futureox_design_gpu::{Backends, NativeGpu, encode_png};
 use futureox_design_kernel::{Engine, RenderOptions};
 use serde_json::{Value, json};
 
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn linear_gradient_spread_matches_cpu_across_periods() {
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p", "width":80, "height":80, "transparent":true,
+        "rasterProfile":"figma", "view":{"x":0,"y":0,"zoom":1}
+    })).unwrap();
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut outputs = Vec::new();
+    for mode in ["pad", "repeat", "reflect"] {
+        let doc = json!({
+            "schemaVersion":42,"id":"d","name":"gradient",
+            "pages":[{"id":"p","name":"p","children":["r"],"background":"#ffffff"}],
+            "nodes":{"r":{"id":"r","kind":"rectangle","width":80,"height":80,
+               "fills":[{"kind":"linear","color":"#e22331","spreadMethod":mode,
+                  "transform":[0.25,0,0,1,0.125,0],
+                  "stops":[{"offset":0,"color":"#e22331"},{"offset":1,"color":"#1463d8"}]}]}}
+        });
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+        let rendered = gpu.render(&scene).unwrap();
+        assert!(rendered.draw_calls > 0);
+        assert!(rendered.rgba == engine.render(&opts).unwrap(), "spread {mode}");
+        assert!(outputs.iter().all(|other| other != &rendered.rgba));
+        outputs.push(rendered.rgba);
+    }
+}
+
 fn options() -> RenderOptions {
     serde_json::from_value(json!({"pageId":"p","width":97,"height":73,"transparent":true,"rasterProfile":"figma","view":{"x":0,"y":0,"zoom":1}})).unwrap()
 }

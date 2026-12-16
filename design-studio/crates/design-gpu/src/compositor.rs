@@ -2452,9 +2452,11 @@ impl Compositor<'_, '_, '_> {
         let spread_non_pad = p.spread_method.is_some_and(|spread| {
             spread != futureox_design_kernel::scene::GradientSpread::Pad
         });
-        u[251] = match p.spread_method {
-            Some(futureox_design_kernel::scene::GradientSpread::Repeat) => 1.,
-            Some(futureox_design_kernel::scene::GradientSpread::Reflect) => 2.,
+        // Keep the gradient tag separate from WebGPU's coverage word (251).
+        // Fixed-point words are nonnegative and Sketch reserves -1.
+        u[199] = match p.spread_method {
+            Some(futureox_design_kernel::scene::GradientSpread::Repeat) => -2.,
+            Some(futureox_design_kernel::scene::GradientSpread::Reflect) => -3.,
             _ => 0.,
         };
         if let Some(fixed) = &p.fixed_gradient
