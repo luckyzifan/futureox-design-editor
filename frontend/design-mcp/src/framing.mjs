@@ -18,6 +18,20 @@ export class JsonLineReader {
       const newline = bytes.indexOf(10, offset)
       const end = newline < 0 ? bytes.length : newline
       const part = bytes.subarray(offset, end)
+      // Complete line in one chunk: decode in place without copying it into the
+      // retained growth buffer, and carry the exact wire byte count to the caller.
+      if (newline >= 0 && this.length === 0 && !this.discarding) {
+        if (part.length > this.maxBytes) {
+          this.onError(new Error('Message exceeds the byte limit'), 'size')
+        } else {
+          let line
+          try { line = this.decoder.decode(part) }
+          catch { this.onError(new Error('Message is not valid UTF-8'), 'parse') }
+          if (line !== undefined) this.onLine(line, part.length)
+        }
+        offset = end + 1
+        continue
+      }
       if (!this.discarding) {
         const needed = this.length + part.length
         if (needed > this.maxBytes) {
@@ -37,10 +51,11 @@ export class JsonLineReader {
       if (newline >= 0) {
         if (!this.discarding) {
           let line
+          const frameBytes = this.length
           try { line = this.decoder.decode(this.buffer.subarray(0, this.length)) }
           catch { this.onError(new Error('Message is not valid UTF-8'), 'parse') }
           this.length = 0
-          if (line !== undefined) this.onLine(line)
+          if (line !== undefined) this.onLine(line, frameBytes)
         }
         this.discarding = false
       }

@@ -1052,9 +1052,26 @@ const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => s
   { pattern: /^插件日志 \((\d+)\)$/, format: ([count]) => `Plugin log (${count})` },
 ]
 
+const phraseLookup = new Map(Object.entries(phrases))
+
+function hasHan(source: string): boolean {
+  for (let i = 0; i < source.length; i += 1) {
+    const code = source.charCodeAt(i)
+    if (code >= 0x4e00 && code <= 0x9fff) return true
+  }
+  return false
+}
+
+export function presentChromePhrase(source: string): string | undefined {
+  return phraseLookup.get(source)
+}
+
 export function presentChrome(source: string, locale: InterfaceLocale = 'zh-CN', depth = 0): string {
   if (locale !== 'en' || depth > 4 || typeof source !== 'string' || source.length === 0) return source
-  if (Object.prototype.hasOwnProperty.call(phrases, source)) return phrases[source]
+  const phrase = phraseLookup.get(source)
+  if (phrase !== undefined) return phrase
+  // Every chrome pattern contains Han; Han-free authored names and ASCII diagnostics return immediately.
+  if (!hasHan(source)) return source
   for (const { pattern, format } of patterns) {
     const match = pattern.exec(source)
     if (match) return format(match.slice(1))

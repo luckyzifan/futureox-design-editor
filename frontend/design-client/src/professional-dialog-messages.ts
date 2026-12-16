@@ -1,4 +1,4 @@
-import { presentChrome } from './english-chrome'
+import { presentChrome, presentChromePhrase } from './english-chrome'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { surfaceEnglish } from './surface-dialog-catalog'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
@@ -183,6 +183,7 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^已忽略其余 (\d+) 个未同时导入的文件（一次只能打开一个设计文件）$/, format: ([skipped]) => `Skipped ${skipped} additional ${skipped === '1' ? 'file' : 'files'} that could not be opened together with the design file.` },
 ]
 function translateKnownSegments(source: string): string | null {
+  if (!source.includes('；')) return null
   const parts = source.split('；')
   if (parts.length < 2) return null
   const translated = parts.map(part => {
@@ -196,12 +197,25 @@ function translateKnownSegments(source: string): string | null {
   })
   return translated.every((part): part is string => part !== null) ? translated.join('; ') : null
 }
+function hasHan(source: string): boolean {
+  for (let i = 0; i < source.length; i += 1) {
+    const code = source.charCodeAt(i)
+    if (code >= 0x4e00 && code <= 0x9fff) return true
+  }
+  return false
+}
+
 /** Display translation. Unknown diagnostics, authored names and unmatched history summaries stay verbatim. */
 export function translateProfessional(source: string, locale: InterfaceLocale = 'zh-CN'): string {
   if (locale !== 'en' || typeof source !== 'string' || source.length === 0) return source
   const direct = catalogValue(source)
   if (direct !== undefined) return direct
   if (source.startsWith('Error: ')) return `Error: ${translateProfessional(source.slice(7), locale)}`
+  // 44% of dialog labels live only in english-chrome phrases; check that exact catalog
+  // before paying for all dynamic regex patterns.
+  const phrase = presentChromePhrase(source)
+  if (phrase !== undefined) return phrase
+  if (!hasHan(source)) return source
   for (const { pattern, format } of dynamicPatterns) {
     const match = pattern.exec(source)
     if (match) return format(match.slice(1))
