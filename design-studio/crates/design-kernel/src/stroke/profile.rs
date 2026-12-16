@@ -255,6 +255,12 @@ impl Sample {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SampleDot {
+    sample: Sample,
+    tangent: Point,
+}
+
 /// Generate positive-winding union primitives, shared by CPU rasterization,
 /// GPU stencil/cover, hit testing, and SVG/outline export. `dilation` grows each
 /// side for picking; it does not amplify pressure at narrow profile points.
@@ -503,12 +509,25 @@ fn expand_geometry(
     if s.width_profile.is_empty() {
         if s.align == "center" || all_open || all_closed {
             let width = s.width * if s.align == "center" || all_open { 1. } else { 2. };
+            let mut dots = Vec::new();
             let dashed = if s.center_dashes {
-                super::dash_centered(cs, pattern, s.dash_offset, &mut budget.dash)?
+                super::dash_centered(
+                    cs,
+                    pattern,
+                    s.dash_offset,
+                    &mut budget.dash,
+                    &mut dots,
+                )?
             } else {
-                super::dash_geometry(cs, pattern, s.dash_offset, &mut budget.dash)?
+                super::dash_geometry_with_dots(
+                    cs,
+                    pattern,
+                    s.dash_offset,
+                    &mut budget.dash,
+                    &mut dots,
+                )?
             };
-            return super::outline_geometry(
+            let mut out = super::outline_geometry(
                 &dashed,
                 width + dilation * 2.,
                 &s.cap,
@@ -516,24 +535,36 @@ fn expand_geometry(
                 s.miter_limit,
                 tolerance,
                 &mut budget.output,
-            );
+            )?;
+            super::expand_dash_dots(
+                &dots,
+                width / 2. + dilation,
+                &s.cap,
+                tolerance,
+                &mut out,
+                &mut budget.output,
+            )?;
+            return Ok(out);
         }
         let mut out = Vec::new();
         for c in cs {
             let width = s.width * if c.closed { 2. } else { 1. };
+            let mut dots = Vec::new();
             let dashed = if s.center_dashes {
                 super::dash_centered(
                     std::slice::from_ref(c),
                     pattern,
                     s.dash_offset,
                     &mut budget.dash,
+                    &mut dots,
                 )?
             } else {
-                super::dash_geometry(
+                super::dash_geometry_with_dots(
                     std::slice::from_ref(c),
                     pattern,
                     s.dash_offset,
                     &mut budget.dash,
+                    &mut dots,
                 )?
             };
             out.extend(super::outline_geometry(
@@ -545,6 +576,14 @@ fn expand_geometry(
                 tolerance,
                 &mut budget.output,
             )?);
+            super::expand_dash_dots(
+                &dots,
+                width / 2. + dilation,
+                &s.cap,
+                tolerance,
+                &mut out,
+                &mut budget.output,
+            )?;
         }
         return Ok(out);
     }
@@ -615,6 +654,7 @@ fn expand_geometry(
         } else {
             &mut local_dash_count
         };
+        let mut dots = Vec::new();
         let parts = split_dashes(
             &samples,
             c.closed,
@@ -622,9 +662,13 @@ fn expand_geometry(
             s.dash_offset,
             s.center_dashes,
             dash_count,
+            &mut dots,
         )?;
         for (ps, closed) in parts {
             emit(&ps, closed, s, tolerance, &mut out, &mut budget.output)?;
+        }
+        for dot in dots {
+            emit_dot(dot, s, tolerance, &mut out, &mut budget.output)?;
         }
     }
     Ok(out)
@@ -728,13 +772,16 @@ fn split_dashes(
     offset: f64,
     centered: bool,
     count: &mut usize,
+    dots: &mut Vec<SampleDot>,
 ) -> Result<Vec<(Vec<Sample>, bool)>, String> {
     if centered && !pattern.is_empty() && pattern[0] > 0. {
-        if let Some(parts) = split_centered_dashes(samples, closed, pattern, offset, count)? {
+        if let Some(parts) =
+            split_centered_dashes(samples, closed, pattern, offset, count, dots)?
+        {
             return Ok(parts);
         }
     }
-    split_linear_dashes(samples, closed, pattern, offset, count)
+    split_linear_dashes(samples, closed, pattern, offset, count, dots)
 }
 
 fn split_centered_dashes(
@@ -743,6 +790,7 @@ fn split_centered_dashes(
     pattern: &[f64],
     offset: f64,
     count: &mut usize,
+    dots: &mut Vec<SampleDot>,
 ) -> Result<Option<Vec<(Vec<Sample>, bool)>>, String> {
     let stripped = closed
         && samples.len() > 1
@@ -776,7 +824,7 @@ fn split_centered_dashes(
                 if fitted.iter().all(|value| *value <= 1e-12) {
                     vec![(piece, false)]
                 } else {
-                    split_linear_dashes(&piece, false, &fitted, phase, count)?
+                    split_linear_dashes(&piece, false, &fitted, phase, count, dots)?
                 }
             }
         };
@@ -842,6 +890,7 @@ fn split_linear_dashes(
     pattern: &[f64],
     offset: f64,
     count: &mut usize,
+    dots: &mut Vec<SampleDot>,
 ) -> Result<Vec<(Vec<Sample>, bool)>, String> {
     if pattern.is_empty() {
         let mut ps = samples.to_vec();
@@ -853,20 +902,35 @@ fn split_linear_dashes(
     let mut result: Vec<(Vec<Sample>, bool)> = Vec::new();
     let mut active = Vec::new();
     let (mut phase, mut remaining) = super::dash_start(pattern, offset);
+    let mut last_tangent = Point::new(0., 0.);
     for pair in samples.windows(2) {
+        let seg_end = pair[1];
+        let seg_length = (seg_end.p - pair[0].p).length();
+        if seg_length <= 1e-10 {
+            continue;
+        }
+        let tangent = (seg_end.p - pair[0].p) * (1. / seg_length);
+        last_tangent = tangent;
         let mut a = pair[0];
-        let b = pair[1];
-        let mut length = (b.p - a.p).length();
+        let mut length = seg_length;
         while length > 1e-10 {
             while remaining <= 1e-10 {
-                if phase % 2 == 0 && active.len() > 1 {
-                    result.push((std::mem::take(&mut active), false));
+                if pattern[phase] > 1e-10 {
+                    if phase % 2 == 0 && active.len() > 1 {
+                        result.push((std::mem::take(&mut active), false));
+                    }
+                } else if phase % 2 == 0 {
+                    dots.push(SampleDot { sample: a, tangent });
+                    *count += 1;
+                    if *count > 20_000 {
+                        return Err("Dash subdivision budget exceeded".into());
+                    }
                 }
                 phase = (phase + 1) % pattern.len();
                 remaining = pattern[phase];
             }
             let take = remaining.min(length);
-            let end = a.lerp(b, take / length);
+            let end = a.lerp(seg_end, take / length);
             if phase % 2 == 0 {
                 if active.is_empty() {
                     active.push(a);
@@ -881,6 +945,27 @@ fn split_linear_dashes(
             length -= take;
             remaining -= take;
         }
+    }
+    let end_sample = samples.last().copied();
+    while remaining <= 1e-10 {
+        if pattern[phase] > 1e-10 {
+            if phase % 2 == 0 && active.len() > 1 {
+                result.push((std::mem::take(&mut active), false));
+            }
+        } else if phase % 2 == 0 {
+            if let Some(sample) = end_sample {
+                dots.push(SampleDot {
+                    sample,
+                    tangent: last_tangent,
+                });
+                *count += 1;
+                if *count > 20_000 {
+                    return Err("Dash subdivision budget exceeded".into());
+                }
+            }
+        }
+        phase = (phase + 1) % pattern.len();
+        remaining = pattern[phase];
     }
     if active.len() > 1 {
         result.push((active, false));
@@ -1045,5 +1130,42 @@ fn emit(
             push(super::polygon(poly))?;
         }
     }
+    Ok(())
+}
+
+fn emit_dot(
+    dot: SampleDot,
+    s: &Stroke,
+    tolerance: f64,
+    out: &mut Vec<Contour>,
+    count: &mut usize,
+) -> Result<(), String> {
+    let r = (dot.sample.left + dot.sample.right) / 2.;
+    if r <= 0. || (s.cap != "round" && s.cap != "square") {
+        return Ok(());
+    }
+    let shape = if s.cap == "round" {
+        super::disk(dot.sample.p, r, tolerance)?
+    } else {
+        let tangent_length = dot.tangent.length();
+        let tangent = if tangent_length > 1e-10 {
+            dot.tangent * (1. / tangent_length)
+        } else {
+            Point::new(1., 0.)
+        };
+        let along = tangent * r;
+        let normal = tangent.normal();
+        super::polygon(vec![
+            dot.sample.p + along + normal * dot.sample.left,
+            dot.sample.p - along + normal * dot.sample.left,
+            dot.sample.p - along - normal * dot.sample.right,
+            dot.sample.p + along - normal * dot.sample.right,
+        ])
+    };
+    *count += shape.points.len();
+    if *count > 2_000_000 {
+        return Err("Stroke output budget exceeded".into());
+    }
+    out.push(shape);
     Ok(())
 }
