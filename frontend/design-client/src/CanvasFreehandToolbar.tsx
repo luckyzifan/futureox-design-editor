@@ -106,7 +106,7 @@ export function CanvasFreehandToolbar({
           editor.set({ [activeTool]: { ...state[activeTool], color } })
         }}
       />
-      <label>
+      <label className="brush-pressure-label">
         <input
           type="checkbox"
           aria-label={chromeCopy.brushPressure}
