@@ -4,7 +4,7 @@ use super::{Error, Result};
 use serde_json::{Value, value::RawValue};
 use std::collections::BTreeMap;
 
-pub(super) fn fields(source: &str) -> Result<BTreeMap<String, Box<RawValue>>> {
+pub(super) fn fields(source: &str) -> Result<BTreeMap<String, &RawValue>> {
     serde_json::from_str(source).map_err(|e| Error::Invalid(e.to_string()))
 }
 

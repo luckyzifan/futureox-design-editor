@@ -90,7 +90,7 @@ impl Layer {
             return Err(Error::Missing("layer _class".into()));
         }
         let mut source_fields = raw_json::fields(source)?;
-        let source_children: Vec<Box<serde_json::value::RawValue>> =
+        let source_children: Vec<&serde_json::value::RawValue> =
             match source_fields.remove("layers") {
                 Some(raw) => {
                     serde_json::from_str(raw.get()).map_err(|e| Error::Invalid(e.to_string()))?
