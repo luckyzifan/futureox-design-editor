@@ -696,6 +696,8 @@ fn malformed_override_entries_invalid_syntax_and_swap_cycles_still_reject() {
         json!([{"overrideName": "SLOT/_symbolID", "value": ""}]),
         json!([{"overrideName": "MISSING_unknownField", "value": "x"}]),
         json!([{"overrideName": "MISSING_symbolID", "value": 42}]),
+        json!([{"overrideName": "MISSING_fillColor", "value": "not-a-color"}]),
+        json!([{"overrideName": "BOX_fillColor", "value": "not-a-color"}]),
         // Non-instance target for symbolID replacement
         json!([{"overrideName": "BOX_symbolID", "value": "SYM-CHILD"}]),
         // Direct cycle: swapping nested SLOT inside SYM-CARD to SYM-CARD itself!
@@ -882,4 +884,402 @@ fn legacy_wfp_fixtures_and_foreign_master_boundary_admit_or_block_honestly() {
         .expect("foreign master missing swap must remain fail-closed")
         .to_string();
     assert!(err.contains(GONE), "{err}");
+}
+
+fn resolved_tint_color(
+    document: &futureox_design_kernel::scene::Document,
+    owner: &str,
+    source: &str,
+) -> Option<String> {
+    let mut resolved = document.clone();
+    components::resolve(&mut resolved).unwrap();
+    resolved
+        .nodes
+        .values()
+        .find(|node| {
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == owner && origin.source == source)
+        })
+        .and_then(|node| {
+            node.fills
+                .iter()
+                .find(|paint| paint.id == "sketch-instance-tint")
+                .map(|paint| paint.color.clone())
+        })
+}
+
+fn resolved_fill_color(
+    document: &futureox_design_kernel::scene::Document,
+    owner: &str,
+    source: &str,
+) -> Option<String> {
+    let mut resolved = document.clone();
+    components::resolve(&mut resolved).unwrap();
+    resolved
+        .nodes
+        .values()
+        .find(|node| {
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == owner && origin.source == source)
+        })
+        .and_then(|node| node.fills.first().map(|paint| paint.color.clone()))
+}
+
+const FILL_COLOR_SWATCH: &str = "3B464486-BF51-4505-B6EE-468ED50792EA";
+const CARBON_ICON_ID: &str = "310952A9-FEAF-454A-BEE1-F7A7DCA91E6E";
+const TAILWIND_GROUP_ID: &str = "CA9C542E-D44C-4656-B4BD-7A48A724A7D2";
+const TAILWIND_EMPTY_ID: &str = "A2CD984E-F312-4F7E-9251-1D63C5A68F1A";
+
+fn carbon_white_fill_color_archive() -> Vec<u8> {
+    let mut icon_master = layer("ICON-MASTER", "symbolMaster");
+    icon_master["symbolID"] = json!("SYM-ICON");
+    icon_master["layers"] = json!([layer("GLYPH", "rectangle")]);
+
+    let mut alt_master = layer("ALT-ICON-MASTER", "symbolMaster");
+    alt_master["symbolID"] = json!("SYM-ICON-ALT");
+    alt_master["layers"] = json!([layer("ALT-GLYPH", "rectangle")]);
+
+    let mut nested = layer(CARBON_ICON_ID, "symbolInstance");
+    nested["symbolID"] = json!("SYM-ICON");
+    nested["style"] = json!({"_class": "style", "fills": [{
+        "_class": "fill", "isEnabled": true, "fillType": 0,
+        "color": {"_class": "color", "red": 0.05882352941176471,
+                  "green": 0.384313725490196, "blue": 0.996078431372549, "alpha": 1.0,
+                  "swatchID": "B7BC99CF-62CC-4B88-8D71-742507F8A2FE"}
+    }]});
+
+    let mut button_master = layer("SHOW-MASTER", "symbolMaster");
+    button_master["symbolID"] = json!("SYM-SHOW");
+    button_master["layers"] = json!([nested]);
+
+    let mut show = layer("SHOW", "symbolInstance");
+    show["name"] = json!("Show button");
+    show["symbolID"] = json!("SYM-SHOW");
+    show["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": format!("{CARBON_ICON_ID}_symbolID"), "value": "SYM-ICON-ALT"},
+        {"_class": "overrideValue", "overrideName": format!("{CARBON_ICON_ID}_fillColor"), "value": {
+            "_class": "color", "red": 0.08627450980392157,
+            "green": 0.08627450980392157, "blue": 0.08627450980392157,
+            "alpha": 1.0, "swatchID": FILL_COLOR_SWATCH}}
+    ]);
+
+    let swatch = json!({"_class": "MSImmutableForeignSwatch",
+        "do_objectID": "E8002F78-4C32-405E-AC0A-03B6A65F1061",
+        "libraryID": "9E0A7EC6-C3F3-4DE6-BA36-3F90C4853BA5",
+        "sourceLibraryName": "IBM Design Language v2", "symbolPrivate": false,
+        "remoteSwatchID": "94C0578E-5190-4F1B-A635-851972BB6628",
+        "localSwatch": {"_class": "swatch", "do_objectID": FILL_COLOR_SWATCH,
+            "name": "gray/gray 100", "value": {"_class": "color",
+                "red": 0.08627450980392157, "green": 0.08627450980392157,
+                "blue": 0.08627450980392157, "alpha": 1.0}}});
+    archive(
+        document_with(vec![("foreignSwatches", json!([swatch]))]),
+        vec![icon_master, alt_master, button_master, show],
+    )
+}
+
+#[test]
+fn carbon_white_fill_color_tint_override_is_editable_swatch_linked_and_round_trips() {
+    use futureox_design_kernel::editing::{DocumentEditor, DocumentPatch};
+    let bytes = carbon_white_fill_color_archive();
+    let report = interop::import_sketch_report(&bytes).expect("fillColor override admits");
+    let doc = report.document;
+    doc.validate().unwrap();
+    let fills = doc.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"]
+        .as_array()
+        .expect("editable fills override")
+        .clone();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0]["kind"], "solid");
+    assert_eq!(fills[0]["color"], "#161616");
+    assert_eq!(fills[0]["opacity"], 1.0);
+    let metadata = &doc.design_system.as_ref().unwrap().sketch_containers;
+    let receipts: Value = serde_json::from_str(
+        metadata["nodeMetadata"]["SHOW"]["bindings"]["sketchFillColorOverrides"]
+            .as_str()
+            .expect("fillColor receipt metadata"),
+    )
+    .unwrap();
+    assert_eq!(receipts[CARBON_ICON_ID]["swatchID"], FILL_COLOR_SWATCH);
+    let swatch_variables = metadata["sketchSwatchVariables"].as_object().unwrap();
+    assert!(
+        swatch_variables
+            .values()
+            .any(|wire| wire == FILL_COLOR_SWATCH),
+        "source swatch UUID stays admitted in the variable table"
+    );
+    assert_eq!(
+        resolved_tint_color(&doc, "SHOW", CARBON_ICON_ID).as_deref(),
+        Some("#161616")
+    );
+
+    // Exporting before any edit keeps the native fillColor payload and its swatchID.
+    let original_export = interop::export_sketch(&doc).unwrap();
+    let files = interop::read_zip_public(&original_export).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let exported_show = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "Show button")
+        .unwrap();
+    let exported_fill_name = format!("{CARBON_ICON_ID}_fillColor");
+    let exported_fill = exported_show["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ov| ov["overrideName"] == exported_fill_name)
+        .expect("fillColor override exported");
+    assert_eq!(exported_fill["value"]["_class"], "color");
+    assert_eq!(exported_fill["value"]["swatchID"], FILL_COLOR_SWATCH);
+    assert!((exported_fill["value"]["red"].as_f64().unwrap() - 0x16 as f64 / 255.).abs() < 1e-9);
+    let reopened = interop::import_sketch_report(&original_export).unwrap().document;
+    assert_eq!(
+        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]
+            ["color"],
+        "#161616"
+    );
+
+    // Edit through the shared editor, verify resolution, undo/redo, save and reopen.
+    let mut editor = DocumentEditor::new(doc).unwrap();
+    let mut edited = editor.document().clone();
+    edited.nodes.get_mut("SHOW").unwrap().instance.as_mut().unwrap().overrides
+        .get_mut(CARBON_ICON_ID)
+        .unwrap()
+        .get_mut("fills")
+        .unwrap()[0]["color"] = json!("#0000ff");
+    let patch = DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(
+        resolved_tint_color(editor.document(), "SHOW", CARBON_ICON_ID).as_deref(),
+        Some("#0000ff")
+    );
+    editor.undo().unwrap();
+    assert_eq!(
+        resolved_tint_color(editor.document(), "SHOW", CARBON_ICON_ID).as_deref(),
+        Some("#161616")
+    );
+    editor.redo().unwrap();
+    assert_eq!(
+        resolved_tint_color(editor.document(), "SHOW", CARBON_ICON_ID).as_deref(),
+        Some("#0000ff")
+    );
+    let saved = interop::export_sketch(editor.document()).unwrap();
+    let reopened = interop::import_sketch_report(&saved).unwrap().document;
+    assert_eq!(
+        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]
+            ["color"],
+        "#0000ff"
+    );
+    let files = interop::read_zip_public(&saved).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let saved_show = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "Show button")
+        .unwrap();
+    let saved_fill = saved_show["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ov| ov["overrideName"] == exported_fill_name)
+        .unwrap();
+    assert_eq!(saved_fill["value"]["swatchID"], FILL_COLOR_SWATCH);
+    assert_eq!(saved_fill["value"]["blue"], 1.0);
+    assert_eq!(saved_fill["value"]["red"], 0.0);
+}
+
+fn tailwind_like_fill_color_archive() -> Vec<u8> {
+    let group_fill = json!({"_class": "fill", "isEnabled": true, "fillType": 0,
+        "color": {"_class": "color", "red": 0.0, "green": 0.0, "blue": 0.0, "alpha": 1.0}});
+    let mut group = layer(TAILWIND_GROUP_ID, "group");
+    group["style"] = json!({"_class": "style", "fills": [group_fill.clone()]});
+    group["layers"] = json!([layer("CHILD", "rectangle")]);
+
+    let mut empty = layer(TAILWIND_EMPTY_ID, "group");
+    empty["style"] = json!({"_class": "style", "fills": []});
+    empty["layers"] = json!([layer("EMPTY-CHILD", "text")]);
+
+    let mut master = layer("MASTER", "symbolMaster");
+    master["symbolID"] = json!("SYM-GROUP");
+    master["layers"] = json!([group, empty]);
+
+    let tint = json!({"_class": "color", "red": 0.2, "green": 0.4,
+        "blue": 0.6, "alpha": 1.0, "swatchID": FILL_COLOR_SWATCH});
+    let mut instance = layer("INSTANCE", "symbolInstance");
+    instance["symbolID"] = json!("SYM-GROUP");
+    instance["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": format!("{TAILWIND_GROUP_ID}_fillColor"), "value": tint.clone()},
+        {"_class": "overrideValue", "overrideName": format!("{TAILWIND_EMPTY_ID}_fillColor"), "value": tint.clone()},
+        {"_class": "overrideValue", "overrideName": "GONE_fillColor",
+         "value": {"_class": "color", "red": 0.0, "green": 0.0, "blue": 0.0, "alpha": 1.0}}
+    ]);
+    let swatch = json!({"_class": "swatchContainer", "do_objectID": "SWATCHES",
+        "objects": [{"_class": "swatch", "do_objectID": FILL_COLOR_SWATCH,
+            "name": "tailwind", "value": {"_class": "color", "red": 0.2,
+                "green": 0.4, "blue": 0.6, "alpha": 1.0}}]});
+    archive(
+        document_with(vec![("sharedSwatches", swatch)]),
+        vec![master, instance],
+    )
+}
+
+#[test]
+fn tailwind_fill_color_stale_override_is_preserved_and_group_overrides_stay_editable() {
+    let bytes = tailwind_like_fill_color_archive();
+    let report = interop::import_sketch_report(&bytes).expect("fillColor overrides admit");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("GONE_fillColor")),
+        "{:?}",
+        report.warnings
+    );
+    let doc = report.document;
+    doc.validate().unwrap();
+    let overrides = &doc.nodes["INSTANCE"].instance.as_ref().unwrap().overrides;
+    assert_eq!(overrides[TAILWIND_GROUP_ID]["fills"][0]["color"], "#336699");
+    assert_eq!(overrides[TAILWIND_EMPTY_ID]["fills"][0]["color"], "#336699");
+    assert!(!overrides.contains_key("GONE"));
+    let receipts: Value = serde_json::from_str(
+        doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["INSTANCE"]
+            ["bindings"]["sketchFillColorOverrides"]
+            .as_str()
+            .expect("fillColor receipt metadata"),
+    )
+    .unwrap();
+    assert_eq!(receipts[TAILWIND_GROUP_ID]["swatchID"], FILL_COLOR_SWATCH);
+    assert_eq!(receipts[TAILWIND_EMPTY_ID]["swatchID"], FILL_COLOR_SWATCH);
+    assert_eq!(
+        resolved_fill_color(&doc, "INSTANCE", TAILWIND_GROUP_ID).as_deref(),
+        Some("#336699")
+    );
+    assert_eq!(
+        resolved_fill_color(&doc, "INSTANCE", TAILWIND_EMPTY_ID).as_deref(),
+        Some("#336699")
+    );
+
+    let exported = interop::export_sketch(&doc).unwrap();
+    let files = interop::read_zip_public(&exported).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let instance = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "INSTANCE")
+        .unwrap();
+    let values = instance["overrideValues"].as_array().unwrap();
+    for target in [
+        format!("{TAILWIND_GROUP_ID}_fillColor"),
+        format!("{TAILWIND_EMPTY_ID}_fillColor"),
+    ] {
+        let value = values
+            .iter()
+            .find(|ov| ov["overrideName"] == target)
+            .unwrap_or_else(|| panic!("{target} exported"))["value"]
+            .clone();
+        assert_eq!(value["_class"], "color");
+        assert_eq!(value["swatchID"], FILL_COLOR_SWATCH);
+        assert!((value["red"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+        assert!((value["green"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+        assert!((value["blue"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    }
+    let stale = values
+        .iter()
+        .find(|ov| ov["overrideName"] == "GONE_fillColor")
+        .expect("stale fillColor override preserved");
+    assert_eq!(stale["value"]["_class"], "color");
+    let reopened = interop::import_sketch_report(&exported).expect("export reopens");
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("GONE_fillColor")),
+        "{:?}",
+        reopened.warnings
+    );
+    let overrides = &reopened.document.nodes["INSTANCE"]
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides;
+    assert_eq!(overrides[TAILWIND_GROUP_ID]["fills"][0]["color"], "#336699");
+    assert_eq!(overrides[TAILWIND_EMPTY_ID]["fills"][0]["color"], "#336699");
+}
+
+/// Public archives named by #3652/#3659 are not in git. Run with
+/// `SKETCH_FILL_COLOR_DIR=/path cargo test --test sketch_override_admission -- --ignored public_carbon_white`.
+#[test]
+#[ignore = "public IBM Carbon White theme and Tailwind CSS .sketch archives are external"]
+fn public_carbon_white_and_tailwind_fill_color_archives_admit() {
+    let Ok(dir) = std::env::var("SKETCH_FILL_COLOR_DIR") else {
+        return;
+    };
+    let carbon = std::fs::read(std::path::Path::new(&dir).join("Carbon-White.sketch"))
+        .expect("Carbon White archive");
+    let report = interop::import_sketch_report(&carbon).expect("Carbon White admits");
+    report.document.validate().unwrap();
+    assert!(report.document.nodes.values().any(|node| {
+        node.instance.as_ref().is_some_and(|instance| {
+            instance.overrides.values().any(|fields| {
+                fields.get("fills").and_then(Value::as_array).is_some_and(|paints| {
+                    paints.iter().any(|paint| paint["color"] == "#161616")
+                })
+            })
+        })
+    }));
+    let exported = interop::export_sketch(&report.document).expect("Carbon White exports");
+    let reopened = interop::import_sketch_report(&exported).expect("Carbon White export reopens");
+    reopened.document.validate().unwrap();
+    assert!(reopened.document.nodes.values().any(|node| {
+        node.instance.as_ref().is_some_and(|instance| {
+            instance.overrides.values().any(|fields| {
+                fields.get("fills").and_then(Value::as_array).is_some_and(|paints| {
+                    paints.iter().any(|paint| paint["color"] == "#161616")
+                })
+            })
+        })
+    }));
+
+    let tailwind = std::fs::read(std::path::Path::new(&dir).join("Tailwind-CSS.sketch"))
+        .expect("Tailwind CSS archive");
+    let report = interop::import_sketch_report(&tailwind).expect("Tailwind CSS admits");
+    assert_eq!(report.document.pages.len(), 2);
+    report.document.validate().unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("additional historical override records")),
+        "{:?}",
+        report.warnings
+    );
+    let exported = interop::export_sketch(&report.document).expect("Tailwind exports");
+    let reopened = interop::import_sketch_report(&exported).expect("Tailwind export reopens");
+    reopened.document.validate().unwrap();
 }

@@ -506,12 +506,59 @@ fn apply_sketch_color_override(
     Ok(false)
 }
 
+/// Sketch's `fillColor` override is a Group/Symbol tint color: internally Sketch
+/// stores tints as the solid fill on a Group or Symbol Instance. Map it to an
+/// editable `fills` override so rendering, editing, undo and export all use the
+/// same paint model as `color:fill-N` fills.
+fn apply_sketch_fill_color_override(
+    overrides: &mut crate::components::Overrides,
+    key: &str,
+    target_node: &Node,
+    color_val: &Value,
+    color_space: ColorSpace,
+) -> Result<bool> {
+    let tint_host = target_node.instance.is_some()
+        || (target_node.kind == "group"
+            && !target_node.bindings.contains_key("sketchSourceShapeGroup"));
+    if !tint_host {
+        return Ok(false);
+    }
+    let alpha = color_alpha(color_val);
+    let css_color = if alpha != 1. || color_space == ColorSpace::DisplayP3 {
+        sketch_css_color(color_val, color_space, 1.)
+    } else {
+        gradient_stop_color(color_val, color_space)
+    };
+    let slot = overrides.entry(key.to_owned()).or_default();
+    let mut fills: Vec<Paint> = slot
+        .get("fills")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| target_node.fills.to_vec());
+    if let Some(paint) = fills.iter_mut().find(|paint| paint.kind == "solid") {
+        paint.color = css_color;
+        paint.opacity = alpha;
+    } else if fills.is_empty() {
+        let mut paint = blank_paint("solid");
+        paint.color = css_color;
+        paint.opacity = alpha;
+        fills.push(paint);
+    } else {
+        return Ok(false);
+    }
+    slot.insert(
+        "fills".into(),
+        serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
+    );
+    Ok(true)
+}
+
 pub(super) fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
     match native_field {
         "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
         "isVisible" => value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)),
         "canOverride" => value.is_boolean(),
         "layerStyle" => value.is_string() || is_layer_style_dict(value),
+        "fillColor" => is_sketch_color_dict(value),
         "image" => {
             value.is_null()
                 || value
@@ -1109,6 +1156,7 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
     }
     let swaps = native_symbol_swaps(document, &symbols);
     let mut replacements = Vec::new();
+    let mut fill_color_receipts: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
     let mut stale_swaps = BTreeSet::new();
@@ -1470,6 +1518,32 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                             );
                         }
                     }
+                    "fillColor" if is_sketch_color_dict(value) => {
+                        if !apply_sketch_fill_color_override(
+                            &mut overrides,
+                            &key,
+                            target_node,
+                            value,
+                            color_space,
+                        )? {
+                            return Err(Error::Unsupported(format!(
+                                "Sketch override `fillColor` target `{}` is not a solid group or symbol tint that can be mapped to an editable fill; keep the original .sketch file。这是无法映射的填充色覆写目标，不是缺失的外部库符号，也不是损坏的图层引用。不会跳过该覆盖，也不会关闭无损保护。",
+                                clip_id(&full_path)
+                            )));
+                        }
+                        let mut receipt = Map::new();
+                        if let Some(swatch) = value.get("swatchID").and_then(Value::as_str)
+                            && !swatch.is_empty()
+                            && swatch.len() <= 128
+                            && !swatch.chars().any(char::is_control)
+                        {
+                            receipt.insert("swatchID".into(), json!(swatch));
+                        }
+                        fill_color_receipts
+                            .entry(node.id.clone())
+                            .or_default()
+                            .insert(key.clone(), Value::Object(receipt));
+                    }
                     _ => {
                         return Err(Error::Unsupported(format!(
                             "Sketch override `{native_field}` has no supported editable mapping; keep the original .sketch file。这是无法映射的字段，不是缺失的外部库符号，也不是损坏的图层引用。实例「{}」（{}）的覆盖 `{}_{native_field}` 不能变成可编辑属性。不会跳过该覆盖，也不会关闭无损保护。",
@@ -1492,6 +1566,15 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
             .as_mut()
             .unwrap()
             .overrides = overrides;
+    }
+    for (id, receipts) in fill_color_receipts {
+        if let Some(node) = document.nodes.get_mut(&id) {
+            node.bindings.insert(
+                "sketchFillColorOverrides".into(),
+                serde_json::to_string(&receipts)
+                    .map_err(|e| Error::MalformedJson(e.to_string()))?,
+            );
+        }
     }
     for (id, stale) in stale_by_instance {
         if let Some(node) = document.nodes.get_mut(&id) {
