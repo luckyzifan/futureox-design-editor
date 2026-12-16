@@ -452,6 +452,8 @@ export interface Driver {
    * output copy, readback target and MAP_READ staging that live outside the
    * renderer's pool budget; gates read it to reason about the true footprint. */
   drawWorkSnapshot?():Record<string,number>
+  /** Pass timings alone. stats() also walks every live texture. */
+  profilePassTimings?(): GpuPassTiming[] | undefined
   stats?(): {
     passTimings?: GpuPassTiming[]
     textureBytes: number
