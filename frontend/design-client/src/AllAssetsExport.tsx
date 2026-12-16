@@ -16,6 +16,7 @@ import {
   type AllAssetRun,
 } from './all-assets-run'
 import { commitExportEdits } from './export-ownership'
+import { AppSelect } from './AppSelect'
 import { subtreeNeedsExplicitColorEncoding } from './export-metadata'
 import { immutableDocument } from './immutable-document'
 import type { Editor } from './engine'
@@ -388,14 +389,14 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     </fieldset>}
     <div className="all-assets-filters">
       <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
-      <label className="dialog-field"><span>{text('格式', 'Format')}</span><select aria-label={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} onChange={event => setFormatFilter(event.target.value)}>
-        <option value="all">{text('全部格式', 'All formats')}</option>
-        {formats.map(format => <option key={format} value={format}>{formatLabel(format, english)}</option>)}
-      </select></label>
-      <label className="dialog-field"><span>{text('倍率', 'Scale')}</span><select aria-label={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} onChange={event => setScaleFilter(event.target.value)}>
-        <option value="all">{text('全部倍率', 'All scales')}</option>
-        {scales.map(scale => <option key={scale} value={String(scale)}>{scale}x</option>)}
-      </select></label>
+      <div className="dialog-field"><span>{text('格式', 'Format')}</span><AppSelect ariaLabel={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} minMenuWidth={150} options={[
+        { value: 'all', label: text('全部格式', 'All formats') },
+        ...formats.map(format => ({ value: format, label: formatLabel(format, english) })),
+      ]} onChange={value => setFormatFilter(value)} /></div>
+      <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
+        { value: 'all', label: text('全部倍率', 'All scales') },
+        ...scales.map(scale => ({ value: String(scale), label: `${scale}x` })),
+      ]} onChange={value => setScaleFilter(value)} /></div>
     </div>
     <div className="dialog-row feature-row" style={{ margin: 0 }}>
       <div style={{ display: 'flex', gap: 6 }}>
@@ -514,11 +515,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         )}
       </div>
     )}
-    {!!snap.doc.colorManagement && <div className="dialog-row"><label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span> <select aria-label={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} onChange={event => setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>
-      {needsChoice.size > 0 && <option value="">{text('请选择', 'Choose')}</option>}
-      <option value="srgb">sRGB</option>
-      <option value="display-p3">Display P3</option>
-    </select></label></div>}
+    {!!snap.doc.colorManagement && <div className="dialog-row"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span><AppSelect<'srgb' | 'display-p3' | ''> ariaLabel={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} minMenuWidth={110}
+      options={[
+        ...(needsChoice.size > 0 ? [{ value: '' as const, label: text('请选择', 'Choose') }] : []),
+        { value: 'srgb' as const, label: 'sRGB' },
+        { value: 'display-p3' as const, label: 'Display P3' },
+      ]}
+      onChange={next => setEncoding(next)} /></div></div>}
     {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
     {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
       {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>

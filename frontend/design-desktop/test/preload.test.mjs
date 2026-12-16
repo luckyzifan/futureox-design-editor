@@ -9,7 +9,7 @@ const filename = process.env.CORE_DESKTOP_TEST_SOURCE
   ? new URL('preload.cjs', process.env.CORE_DESKTOP_TEST_SOURCE)
   : new URL('../src/preload.cjs', import.meta.url)
 const source = await readFile(filename, 'utf8')
-function load(argv = [], reply = { status: 'ok' }, window, webUtils) {
+function load(argv = [], reply = { status: 'ok' }, window, webUtils, platform) {
   const events = new EventEmitter()
   const calls = []
   let api
@@ -27,7 +27,7 @@ function load(argv = [], reply = { status: 'ok' }, window, webUtils) {
     },
   }
   const context = vm.createContext({
-    process: { argv }, window,
+    process: platform === undefined ? { argv } : { argv, platform }, window,
     require: (name) => {
       assert.equal(name, 'electron', 'Sandboxed preload must load no filesystem/process library')
       return { ipcRenderer, contextBridge, webUtils }
@@ -53,6 +53,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
     Object.keys(api).sort(),
     [
       'version',
+      'platform',
       'plugins',
       'setAppearance',
       'prototypePreview',
@@ -108,6 +109,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'openCatalogFile',
       'openDocument',
       'openFileDialog',
+      'pickImageFiles',
+      'pickFontFiles',
       'openPickedFile',
       'onSketchDownload',
       'inspectSketch',
@@ -922,8 +925,7 @@ test('local design settings expose fixed method lists and dispatch through their
   }
 })
 
-test('Figma review visibility has an isolated IPC channel and independent native checkboxes', async () => {
-  const { api, calls } = load()
+test('Figma review visibility has an isolated IPC channel and independent native checkboxes', async () => {  const { api, calls } = load()
   const visibility = { comments: false, annotations: true }
   await api.setFigmaReviewVisibility(visibility)
   assert.deepEqual(calls, [['design-desktop:set-figma-review-visibility', visibility]])
@@ -934,4 +936,22 @@ test('Figma review visibility has an isolated IPC channel and independent native
   assert.deepEqual(items.map(item => item.checked), [false, true])
   for (const item of items) item.click(item)
   assert.deepEqual(commands, ['figma-show-comments', 'figma-show-annotations'])
+})
+
+test('preload exposes only a known host platform for the Linux in-app top menu bar (#3399)', () => {
+  assert.equal(load([], undefined, undefined, undefined, 'linux').api.platform, 'linux')
+  assert.equal(load([], undefined, undefined, undefined, 'darwin').api.platform, 'darwin')
+  assert.equal(load([], undefined, undefined, undefined, 'win32').api.platform, 'win32')
+  assert.equal(load().api.platform, undefined)
+  assert.equal(load([], undefined, undefined, undefined, 'freebsd').api.platform, undefined)
+})
+
+test('preload host import pickers use fixed kind markers on the import picker channel (#3412 #3430)', async () => {
+  const { api, calls } = load()
+  await api.pickImageFiles()
+  assert.equal(calls.at(-1)[0], 'design-desktop:pick-import-files')
+  assert.equal(calls.at(-1)[1].kind, 'images')
+  await api.pickFontFiles()
+  assert.equal(calls.at(-1)[0], 'design-desktop:pick-import-files')
+  assert.equal(calls.at(-1)[1].kind, 'fonts')
 })

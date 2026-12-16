@@ -228,7 +228,7 @@ test('#3287 Figma selection-color controls compact around long sRGB readouts', (
   expect(declarations(figma, '.editor-shell[data-ui-mode="figma"] .selection-color-row .color-gamut-badge'))
     .toMatchObject({ 'padding-inline': '2px' })
   expect(declarations(figma, '.editor-shell[data-ui-mode="figma"] .selection-color-row input.color-readout'))
-    .toMatchObject({ 'padding-inline': '4px', 'min-width': '82px' })
+    .toMatchObject({ 'padding-inline': '4px', 'min-width': '96px', 'font-size': '11px', 'letter-spacing': 'normal' })
 })
 
 test('#3284 Sketch export actions wrap instead of shrinking the preset label', () => {

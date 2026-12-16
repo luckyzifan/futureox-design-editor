@@ -3,6 +3,28 @@ use super::*;
 /// The source layer codec can preserve a link without opening its pixels.
 pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
 
+/// Authored `patternTileScale` for an imported tile fill. Modeled whole-pixel
+/// cells (`{scale, size}`) only replay their source scale while the fill still
+/// carries that imported cell; an edited cell keeps the derived scale.
+fn pattern_scale_splice(entry: &Value, paint: Option<&Paint>, images: &ExportedImages) -> Option<Value> {
+    let Some(record) = entry.as_object() else {
+        return Some(entry.clone());
+    };
+    let size = record.get("size")?.as_array()?;
+    let cell = [size.first()?.as_f64()?, size.get(1)?.as_f64()?];
+    let paint = paint?;
+    if paint.tile.as_ref()?.size != cell {
+        return None;
+    }
+    // A replacement image can retain the old cell while changing its source
+    // dimensions. Replay only a scale that still produces that exact cell.
+    let scale = record.get("scale")?;
+    let factor = scale.as_f64()?;
+    let extent = images.image_extent(paint.image.as_deref()?)?;
+    (factor.is_finite() && factor > 0. && extent.map(|v| (v * factor).ceil()) == cell)
+        .then(|| scale.clone())
+}
+
 pub(super) struct ExportedImages {
     source_links: Option<SketchImageLinks>,
     pub(super) archive_version: u32,
@@ -2291,8 +2313,12 @@ pub(super) fn export_prepared_layer(
         let mut fills = fills;
         if let Some(scales) = &pattern_scale {
             for (index, part) in fills.iter_mut().enumerate() {
-                if let Some(scale) = scales.get(format!("fills-{index}")) {
-                    part["patternTileScale"] = scale.clone();
+                let Some(entry) = scales.get(format!("fills-{index}")) else {
+                    continue;
+                };
+                let current = n.fills.get(index);
+                if let Some(scale) = pattern_scale_splice(entry, current, images) {
+                    part["patternTileScale"] = scale;
                 }
             }
         }
@@ -2430,8 +2456,12 @@ pub(super) fn export_prepared_layer(
         // parts return at their recorded admitted-borders positions.
         if let Some(scales) = &pattern_scale {
             for (index, part) in borders.iter_mut().enumerate() {
-                if let Some(scale) = scales.get(format!("borders-{index}")) {
-                    part["patternTileScale"] = scale.clone();
+                let Some(entry) = scales.get(format!("borders-{index}")) else {
+                    continue;
+                };
+                let current = n.strokes.get(index).map(|stroke| &stroke.paint);
+                if let Some(scale) = pattern_scale_splice(entry, current, images) {
+                    part["patternTileScale"] = scale;
                 }
             }
         }

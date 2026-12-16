@@ -149,7 +149,9 @@
   font-size: 12px;
   font-weight: 400;
   text-align: start;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .settings-dialog .app-select-menu > button.app-select-option:hover:not(:disabled),
 .settings-dialog .app-select-menu > button.app-select-option.is-active {

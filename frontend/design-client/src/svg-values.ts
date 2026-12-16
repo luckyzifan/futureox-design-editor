@@ -82,12 +82,15 @@ export function svgFraction(value: string, label: string): number {
   return source.endsWith('%') ? svgNumber(source.slice(0, -1), label) / 100 : svgNumber(source, label)
 }
 
-export function svgStrokeDasharray(value: string): string {
+/** SVG 2 §13.5.6 resolves dash percentages against the normalized viewport diagonal. */
+export function svgStrokeDasharray(value: string, percentBase?: number): string {
   const source = value.trim()
   if (!source || source.toLowerCase() === 'none') return ''
   if (source.length > 1000 || /^,|,$|,\s*,/.test(source)) throw new Error('SVG stroke-dasharray 无效或超限')
   const result = source.split(/[\s,]+/).map(part => {
-    const length = svgAbsoluteLength(part, 'stroke-dasharray')
+    const length = part.trim().endsWith('%')
+      ? svgLength(part, 'stroke-dasharray', { percentBase })
+      : svgAbsoluteLength(part, 'stroke-dasharray')
     if (length < 0 || length > 1e7 || (length > 0 && length < 1e-6)) throw new Error('SVG stroke-dasharray 超出可编辑精度范围')
     return String(length)
   }).join(' ')

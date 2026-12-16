@@ -1,7 +1,7 @@
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
-import { buildApplicationMenuTemplate } from './app-menu-template.mjs'
+import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
 import { configureIsolatedSession } from './isolated-session.mjs'
@@ -80,6 +80,7 @@ import {
 import {
   buildDragExportIcon,
   commitFolderExport,
+  designCopyDefaultName,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
@@ -559,7 +560,11 @@ function rememberExportReveal(targetPath) {
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.jam', '.deck', '.sketch', '.pdf'])
 const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif'])
+const IMPORT_FONT_EXTENSIONS = new Set(['.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'])
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
+const IMPORT_FONT_BYTE_LIMIT = 20 * 1024 * 1024
+const IMPORT_PICKED_FONT_COUNT_LIMIT = 32
+const IMPORT_PICKED_FONT_TOTAL_BYTES = 64 * 1024 * 1024
 const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
 const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
 const PERMANENT_PENDING_ERROR_CODES = new Set([
@@ -1040,6 +1045,28 @@ register('set-interface-mode', value => {
     if (value !== 'sketch') prototypeWindow.close()
     rebuildApplicationMenu()
   }
+  return { status: 'ok' }
+}, false)
+// The custom menu can request display metadata, never a host action by id.
+register('linux-menu-model', value => {
+  if (value !== undefined || process.platform !== 'linux') throw new Error('Invalid menu request')
+  const groups = linuxCommandMenu({
+    interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaPropertyLabels,
+    figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
+    sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
+    sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
+    sketchSharedStyleState, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
+  })
+  return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
+}, false)
+// Recent files, plugin grants and window roles remain in an OS-owned popup.
+// Only the native menu itself can dispatch one of these actions.
+register('linux-menu-popup', value => {
+  if (process.platform !== 'linux' || !Number.isSafeInteger(value) || value < 0 || !window?.isFocused())
+    throw new Error('Invalid menu request')
+  const submenu = Menu.getApplicationMenu()?.items[value]?.submenu
+  if (!submenu) throw new Error('Menu unavailable')
+  submenu.popup({ window })
   return { status: 'ok' }
 }, false)
 register('set-editor-menu-state', value => {
@@ -1928,7 +1955,7 @@ register('open-file-dialog', async (value) => {
   }
   return opened
 })
-async function readNativeImport(selected, { allowAncestorSymlinks = false } = {}) {
+async function readNativeImport(selected, { allowAncestorSymlinks = false, imageBytesRemaining = IMPORT_INPUT_MAX_BYTES } = {}) {
   const extension = path.extname(typeof selected === 'string' ? selected : '').toLowerCase()
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
   const allowedExtensions = isImage ? IMPORT_IMAGE_EXTENSIONS : IMPORT_DESIGN_EXTENSIONS
@@ -1955,6 +1982,9 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false } = {}
       throw Object.assign(new Error('Selected image exceeds the 8 MB import limit'), { code: 'IMAGE_TOO_LARGE' })
     }
     throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
+  }
+  if (isImage && fileSize > imageBytesRemaining) {
+    throw Object.assign(new Error('Selected images exceed the total import limit'), { code: 'IMPORT_INPUT_LIMIT' })
   }
   const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
   const file = await open(verified, openFlags).catch(error => {
@@ -1991,6 +2021,99 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false } = {}
     await file.close()
   }
 }
+async function readPickedFontFile(selected) {
+  const verified = await admitPickedFilePath(selected, IMPORT_FONT_EXTENSIONS, { allowAncestorSymlinks: true })
+  const info = await lstat(verified, { bigint: true })
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw Object.assign(new Error('Selected font path is not a regular file'), { code: 'INVALID_PATH' })
+  }
+  const fileSize = Number(info.size)
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
+    throw Object.assign(new Error('Invalid font file size'), { code: 'INVALID_PATH' })
+  }
+  if (fileSize > IMPORT_FONT_BYTE_LIMIT) {
+    throw Object.assign(new Error('Selected font exceeds the 20 MB import limit'), { code: 'FONT_TOO_LARGE' })
+  }
+  const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
+  const file = await open(verified, openFlags).catch(error => {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected font file not found'), { code: 'NOT_FOUND' })
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected font file is not readable'), { code: 'EACCES' })
+    throw error
+  })
+  const changed = () => Object.assign(new Error('Selected font file changed while opening'), { code: 'FILE_CHANGED' })
+  try {
+    const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
+      current.size === info.size && current.mtimeNs === info.mtimeNs
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
+    const bytes = new Uint8Array(fileSize)
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
+      if (!bytesRead) throw changed()
+      offset += bytesRead
+    }
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
+    return { displayName: path.basename(verified), bytes }
+  } finally {
+    await file.close()
+  }
+}
+// Host-owned picker for renderer import surfaces (Sketch Insert > Image… #3412,
+// Text inspector Import TTF/OTF #3430). The Linux app-owned file dialog replaces
+// Chromium's hidden file input; every platform gets localized title/button and
+// import filters. Only bounded bytes and display names cross back to the renderer.
+register('pick-import-files', async (value) => {
+  const params = record(value, ['kind'])
+  const kind = params.kind
+  if (kind !== 'images' && kind !== 'fonts') throw new Error('Unsupported import picker')
+  const images = kind === 'images'
+  const text = desktopText[interfaceLocale]
+  const selection = await fileDialog.showOpenDialog(window, {
+    title: images ? text.insertImagesTitle : text.importFontsTitle,
+    buttonLabel: images ? text.insertImagesAction : text.importFontsAction,
+    properties: ['openFile', 'multiSelections'],
+    filters: [{
+      name: images ? text.imageFilesFilter : text.fontFilesFilter,
+      extensions: images
+        ? [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1))
+        : [...IMPORT_FONT_EXTENSIONS].map(ext => ext.slice(1)),
+    }],
+  })
+  if (selection.canceled || !selection.filePaths.length) return cancelled()
+  if (!images && selection.filePaths.length > IMPORT_PICKED_FONT_COUNT_LIMIT) {
+    throw Object.assign(new Error('Too many files selected'), { code: 'IMPORT_COUNT_LIMIT' })
+  }
+  const files = []
+  // Apply the same aggregate byte budget as the existing renderer import.
+  // Only fonts have a document resource count limit.
+  let imageBytesRemaining = IMPORT_INPUT_MAX_BYTES
+  let totalFontBytes = 0
+  for (const selected of selection.filePaths) {
+    if (!images) {
+      const read = await readPickedFontFile(selected)
+      totalFontBytes += read.bytes.byteLength
+      if (totalFontBytes > IMPORT_PICKED_FONT_TOTAL_BYTES) {
+        throw Object.assign(new Error('Selected font files exceed the total import limit'), { code: 'FONT_TOO_LARGE' })
+      }
+      files.push({ displayName: read.displayName, bytes: read.bytes })
+      continue
+    }
+    if (typeof selected !== 'string' || selected.length === 0 || selected.length > 32 * 1024 ||
+        selected.includes('\0') || !path.isAbsolute(selected)) {
+      throw Object.assign(new Error('Invalid native image path'), { code: 'INVALID_PATH' })
+    }
+    if (!IMPORT_IMAGE_EXTENSIONS.has(path.extname(selected).toLowerCase())) {
+      throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+    }
+    const opened = await readNativeImport(selected, { allowAncestorSymlinks: true, imageBytesRemaining })
+    if (opened?.status !== 'ok' || opened.kind !== 'image') {
+      throw Object.assign(new Error('Selected image could not be read'), { code: 'INVALID_PATH' })
+    }
+    imageBytesRemaining -= opened.bytes.byteLength
+    files.push({ displayName: opened.displayName, bytes: opened.bytes })
+  }
+  return { status: 'ok', files }
+})
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
   return readPortableDesign(verified, { readOnly: true })
@@ -2079,11 +2202,13 @@ register('document-accept', async (value) => {
   return { status: 'ok' }
 })
 register('save', async (value) => {
-  const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'saveAs'])
+  const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'saveAs', 'documentName'])
   if (params.saveAs !== undefined && typeof params.saveAs !== 'boolean')
     throw new Error('Invalid save mode')
   if (params.handle !== undefined && !validHandle(params.handle))
     throw new Error('Invalid file handle')
+  if (params.documentName !== undefined && (typeof params.documentName !== 'string' || params.documentName.length > 400))
+    throw new Error('Invalid document name')
   const eagerDocument = admitDocumentBytes(params)
   let target = params.handle ? await lookup(params.handle, params.saveAs === true) : null
   const sourcePath = target?.sourcePath
@@ -2098,7 +2223,7 @@ register('save', async (value) => {
   if (params.saveAs || !target || target.readOnly) {
     const selection = await fileDialog.showSaveDialog(window, {
       title: desktopText[interfaceLocale].saveDesign,
-      defaultPath: target?.path ? target.path.replace(/\.fd$/i,'-copy.fd') : 'Untitled.fd',
+      defaultPath: designCopyDefaultName({ targetPath: target?.path, documentName: params.documentName }),
       filters: fileFilters(),
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     })
@@ -2748,8 +2873,10 @@ async function buildWindow() {
     backgroundColor: windowBackgroundColor(nativeTheme),
     // The editor draws its own top bar; hide the OS native menu bar on Windows
     // and Linux (#2962) instead of rendering a permanent second menu row above
-    // the app-owned Figma/Sketch chrome.
-    autoHideMenuBar: process.platform !== 'darwin',
+    // the app-owned Figma/Sketch chrome. Windows keeps the native menu reachable
+    // with Alt (#2023). Linux disables auto-hide so Alt cannot reveal the native
+    // menu; the renderer draws its own app-owned top menu bar instead (#3399).
+    autoHideMenuBar: process.platform === 'win32',
     // macOS only. hiddenInset draws the traffic lights in the web content, so
     // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
     // system title bar plus a second 48–64px header. Linux and Windows skip
@@ -3055,13 +3182,15 @@ async function buildWindow() {
     refreshEditorMenu(focused)
     const applied = Menu.setApplicationMenu(menu)
     if (process.platform === 'linux' && window && !window.isDestroyed()) {
-      window.setAutoHideMenuBar?.(true)
+      // Keep the application menu for its accelerators, but never let the
+      // hidden native GTK menu bar return on Alt (#3399).
+      window.setAutoHideMenuBar?.(false)
       window.setMenuBarVisibility?.(false)
     }
     return applied
   }
   if (process.platform === 'linux') {
-    window.setAutoHideMenuBar?.(true)
+    window.setAutoHideMenuBar?.(false)
     window.setMenuBarVisibility?.(false)
   }
   rebuildApplicationMenu()
