@@ -4,23 +4,23 @@ use crate::{
     math::{Point, Rect, Transform},
     path::{Command, Path},
 };
-fn roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+fn roots(a: f64, b: f64, c: f64) -> ([f64; 2], usize) {
     if a.abs() < 1e-14 {
         return if b.abs() < 1e-14 {
-            vec![]
+            ([0.; 2], 0)
         } else {
-            vec![-c / b]
+            ([-c / b, 0.], 1)
         };
     }
     let d = b * b - 4. * a * c;
     if d < 0. {
-        return vec![];
+        return ([0.; 2], 0);
     }
     let q = -0.5 * (b + d.sqrt().copysign(b));
     if q.abs() < 1e-30 {
-        vec![-b / (2. * a)]
+        ([-b / (2. * a), 0.], 1)
     } else {
-        vec![q / a, c / q]
+        ([q / a, c / q], 2)
     }
 }
 fn cubic(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point {
@@ -55,9 +55,15 @@ pub fn segments_with_tolerance(
             {
                 continue;
             }
-            flattened
-                .commands
-                .extend(Path::polygon(&contour.points, contour.closed).commands);
+            if let Some(first) = contour.points.first() {
+                flattened.commands.push(Command::Move(*first));
+                flattened
+                    .commands
+                    .extend(contour.points[1..].iter().copied().map(Command::Line));
+                if contour.closed {
+                    flattened.commands.push(Command::Close);
+                }
+            }
         }
         return segments_with_tolerance(&flattened, Transform::default(), r, tolerance);
     }
@@ -159,19 +165,31 @@ pub fn segments_with_tolerance(
                 } else {
                     (local(b), local(c))
                 };
-                let mut ts = vec![0., 1.];
-                ts.extend(
-                    roots(
-                        -a.y + 3. * b.y - 3. * c.y + d.y,
-                        2. * (a.y - 2. * b.y + c.y),
-                        b.y - a.y,
-                    )
-                    .into_iter()
-                    .filter(|t| *t > 0. && *t < 1.),
+                let (roots, root_count) = roots(
+                    -a.y + 3. * b.y - 3. * c.y + d.y,
+                    2. * (a.y - 2. * b.y + c.y),
+                    b.y - a.y,
                 );
-                ts.sort_by(f64::total_cmp);
-                ts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-                for t in ts.windows(2) {
+                let mut ts = [0., 1., 0., 0.];
+                let mut ts_len = 2usize;
+                for &t in &roots[..root_count] {
+                    if t > 0. && t < 1. {
+                        ts[ts_len] = t;
+                        ts_len += 1;
+                    }
+                }
+                ts[..ts_len].sort_by(f64::total_cmp);
+                let mut write = 1usize;
+                for read in 1..ts_len {
+                    if !((ts[read] - ts[write - 1]).abs() < 1e-12) {
+                        if read != write {
+                            ts.swap(read, write);
+                        }
+                        write += 1;
+                    }
+                }
+                ts_len = write;
+                for t in ts[..ts_len].windows(2) {
                     emit(
                         1.,
                         a,
