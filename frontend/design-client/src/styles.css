@@ -5280,7 +5280,12 @@ html[data-reduced-motion="true"] :is(
   font-size: 12px;
   line-height: 1;
   position: relative;
-  z-index: 60;
+  /* The dropdown is positioned inside this bar's stacking context, so the bar
+     must outrank the header stacking context (z-index 90 in modal-system.css):
+     in the Figma inline-tabs layout the header/tab bar occupies row 2 directly
+     below this row and would otherwise cover the top of every open menu. Stay
+     below the feature-backdrop tier (100) and modal backdrops (1200+). */
+  z-index: 95;
   user-select: none;
 }
 .app-menu-item { position: relative; display: flex; align-items: stretch; }
