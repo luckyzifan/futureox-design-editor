@@ -7,7 +7,9 @@ use futureox_design_native_accel::{
 };
 #[cfg(test)]
 use futureox_design_native_accel::{base64_encode, canonical_base64_decoded_len};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
 use std::io::{self, Write as _};
 pub const CHUNK_BYTES: usize = 1024 * 1024;
 pub fn transfer_byte_limit() -> usize {
@@ -32,6 +34,7 @@ struct EnvelopeRef<'a> {
     #[serde(borrow)]
     desktop_chunk: ChunkRef<'a>,
 }
+#[cfg(test)]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct Chunk {
@@ -41,6 +44,7 @@ struct Chunk {
     offset: usize,
     data: String,
 }
+#[cfg(test)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Envelope {
