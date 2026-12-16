@@ -41,7 +41,8 @@ export function sketchExportArtboards(doc: DesignDocument, pageId: string): Sket
  * selection, otherwise the visible content of the current page. An untouched
  * dialog must not preview an arbitrary 24 × 24 patch of the canvas. */
 export function defaultExportRegion(doc: DesignDocument, pageId: string, selection: readonly string[] = []): Bounds {
-  const entries = scene(doc, pageId).filter(entry => selection.length === 0 || selection.includes(entry.id))
+  const selected = selection.length ? new Set(selection) : undefined
+  const entries = scene(doc, pageId).filter(entry => !selected || selected.has(entry.id))
   if (!entries.length) return { x: 0, y: 0, width: 24, height: 24 }
   const box = unionBounds(entries.map(entry => entry.bounds))
   if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)

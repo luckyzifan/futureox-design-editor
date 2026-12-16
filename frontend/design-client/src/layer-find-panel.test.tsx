@@ -251,6 +251,33 @@ test('replace mode edits the selected text and replace-all covers the current re
   expect(editor.canUndo).toBe(false)
 })
 
+test('replace mode counts only editable results and disables replacing a locked selection', async () => {
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  await act(async () => button('全部页面').click())
+  expect(hits()).toHaveLength(2)
+  const replaceAll = () => document.querySelector<HTMLButtonElement>('[data-find-action="replace-all"]')!
+  const replaceOne = () => document.querySelector<HTMLButtonElement>('[data-find-action="replace"]')!
+  expect(replaceAll().disabled).toBe(false)
+  const lockedId = ids().other.id
+  await act(async () => { editor.update([lockedId], { locked: true }) })
+  expect(replaceAll().disabled).toBe(false)
+  const lockedRow = hits().find(hit => hit.dataset.findId === lockedId)!
+  await act(async () => {
+    lockedRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+    lockedRow.click()
+  })
+  expect(editor.state.selection).toEqual([lockedId])
+  expect(replaceOne().disabled).toBe(true)
+  expect(document.querySelector('.layer-find-locked-notice')?.textContent).toContain('锁定')
+  await act(async () => { editor.update([ids().pageText.id], { locked: true }) })
+  expect(replaceAll().disabled).toBe(true)
+  await act(async () => { editor.select([ids().group.id]) })
+  expect(document.querySelector('.layer-find-locked-notice')?.textContent).toContain('所有匹配文字图层均已锁定')
+})
+
 test('Option+L collapses an expanded frame without a document edit', async () => {
   await renderLayers()
   const frame = ids().frame
