@@ -119,9 +119,9 @@ test('advertised tools match the Figma-shaped subset and do not invent registry 
 test('metadata XML escapes names and nests by parent', () => {
   const xml = metadataXml([
     { id: '1:2', name: 'A&B', kind: 'frame', width: 100, height: 40, worldBounds: { x: 1, y: 2 } },
-    { id: '1:3', name: 'Title', kind: 'text', parentId: '1:2', width: 10, height: 8 },
+    { id: '1:3', name: 'Title <1> "x"', kind: 'text', parentId: '1:2', width: 10, height: 8 },
   ])
-  assert.equal(xml, '<frame id="1:2" name="A&amp;B" x="1" y="2" width="100" height="40"><text id="1:3" name="Title" width="10" height="8" /></frame>')
+  assert.equal(xml, '<frame id="1:2" name="A&amp;B" x="1" y="2" width="100" height="40"><text id="1:3" name="Title &lt;1&gt; &quot;x&quot;" width="10" height="8" /></frame>')
 })
 
 test('get_metadata lists pages as Figma ids and requires fileKey', async () => {

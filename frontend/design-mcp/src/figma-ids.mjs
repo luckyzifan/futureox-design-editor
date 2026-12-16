@@ -120,8 +120,12 @@ export function spokenNodeId(localId, pages) {
   return syntheticNodeId(localId)
 }
 
+const XML_SPECIAL = /[&<>"]/
 function xmlEscape(value) {
-  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const text = String(value ?? '')
+  return XML_SPECIAL.test(text)
+    ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    : text
 }
 
 const TAGS = new Set(['canvas', 'frame', 'rectangle', 'ellipse', 'text', 'group', 'section', 'vector', 'line', 'star', 'polygon', 'slice', 'component', 'instance'])
