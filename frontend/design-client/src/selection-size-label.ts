@@ -123,21 +123,32 @@ function pillChipQuad(layout: SelectionSizePillLayout, chipWidth: number, zoom: 
 }
 
 function quadIntersectsBounds(quad: readonly Point[], box: Bounds): boolean {
-  const corners: Point[] = [
-    { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
-    { x: box.x + box.width, y: box.y + box.height }, { x: box.x, y: box.y + box.height },
-  ]
-  const axes: Point[] = [{ x: 1, y: 0 }, { x: 0, y: 1 }]
+  const left = box.x, right = box.x + box.width
+  const top = box.y, bottom = box.y + box.height
+  // Separating-axis test against the box's two axes and the four quad edges.
+  // Scalar projections preserve the exact comparison order of the previous
+  // array-based implementation while avoiding six Point allocations per box.
+  const separates = (ax: number, ay: number) => {
+    if (ax === 0 && ay === 0) return false
+    let qMin = Infinity, qMax = -Infinity, rMin = Infinity, rMax = -Infinity
+    for (let i = 0; i < 4; i++) {
+      const p = quad[i], v = p.x * ax + p.y * ay
+      qMin = Math.min(qMin, v)
+      qMax = Math.max(qMax, v)
+    }
+    for (let i = 0; i < 4; i++) {
+      const x = i === 0 || i === 3 ? left : right
+      const y = i < 2 ? top : bottom
+      const v = x * ax + y * ay
+      rMin = Math.min(rMin, v)
+      rMax = Math.max(rMax, v)
+    }
+    return qMax <= rMin || rMax <= qMin
+  }
+  if (separates(1, 0) || separates(0, 1)) return false
   for (let i = 0; i < 4; i++) {
     const a = quad[i], b = quad[(i + 1) % 4]
-    axes.push({ x: -(b.y - a.y), y: b.x - a.x })
-  }
-  for (const axis of axes) {
-    if (axis.x === 0 && axis.y === 0) continue
-    let qMin = Infinity, qMax = -Infinity, rMin = Infinity, rMax = -Infinity
-    for (const p of quad) { const v = p.x * axis.x + p.y * axis.y; qMin = Math.min(qMin, v); qMax = Math.max(qMax, v) }
-    for (const p of corners) { const v = p.x * axis.x + p.y * axis.y; rMin = Math.min(rMin, v); rMax = Math.max(rMax, v) }
-    if (qMax <= rMin || rMax <= qMin) return false
+    if (separates(-(b.y - a.y), b.x - a.x)) return false
   }
   return true
 }
@@ -168,8 +179,11 @@ export function avoidSelectionSizePillText(
   if (!avoidance || !avoidance.textBounds.length ||
       !(avoidance.zoom > 0) || !Number.isFinite(avoidance.zoom)) return layout
   const chipWidth = selectionChromeChipWidth(avoidance.text, PILL_FONT_SIZE) + 12
-  const clear = (candidate: SelectionSizePillLayout) =>
-    !avoidance.textBounds.some(box => quadIntersectsBounds(pillChipQuad(candidate, chipWidth, avoidance.zoom), box))
+  const clear = (candidate: SelectionSizePillLayout) => {
+    const quad = pillChipQuad(candidate, chipWidth, avoidance.zoom)
+    for (const box of avoidance.textBounds) if (quadIntersectsBounds(quad, box)) return false
+    return true
+  }
   if (clear(layout)) return layout
   const { x, y, width, height } = selectionBox
   const centerX = x + width / 2, centerY = y + height / 2
