@@ -1324,9 +1324,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
               { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
               crop = maskCrops?.get(id),
-              padLeft = (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14) + (crop ? 18 : 0),
+              // Figma rows stay compact inside the 240px panel so the name keeps
+              // readable width at deep levels alongside the crop cue and actions.
+              padLeft = (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 8) + (crop ? 18 : 0),
               firstChildDrop = drop?.id === id && drop.position === 'first-child',
-              childLineIndent = padLeft + (uiMode === 'sketch' ? 15 : 14)
+              childLineIndent = padLeft + (uiMode === 'sketch' ? 15 : 8)
             return (
               <div
                 key={id}
@@ -1588,34 +1590,36 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     </svg>
                   </span>
                 )}
-                <button
-                  type="button"
-                  data-layer-toggle="lock"
-                  title={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
-                  aria-label={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
-                  aria-pressed={shownLocked}
-                  onDoubleClick={(event) => event.stopPropagation()}
-                  className={shownLocked ? 'always' : ''}
-                  onClick={(event) => activateLayerToggle(event, id, 'locked')}
-                  onKeyDown={keepToggleActivationOnButton}
-                  onPointerDown={(event) => beginSweep(event, id, 'locked')}
-                >
-                  {shownLocked ? <Lock size={11} /> : <Unlock size={11} />}
-                </button>
-                <button
-                  type="button"
-                  data-layer-toggle="visible"
-                  title={ownVisible ? text.hideLayer : text.showLayer}
-                  aria-label={ownVisible ? text.hideLayer : text.showLayer}
-                  aria-pressed={!ownVisible}
-                  onDoubleClick={(event) => event.stopPropagation()}
-                  className={!ownVisible ? 'always' : ''}
-                  onClick={(event) => activateLayerToggle(event, id, 'visible')}
-                  onKeyDown={keepToggleActivationOnButton}
-                  onPointerDown={(event) => beginSweep(event, id, 'visible')}
-                >
-                  {ownVisible ? <Eye size={12} /> : <EyeOff size={12} />}
-                </button>
+                <span className="layer-actions">
+                  <button
+                    type="button"
+                    data-layer-toggle="lock"
+                    title={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
+                    aria-label={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
+                    aria-pressed={shownLocked}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    className={shownLocked ? 'always' : ''}
+                    onClick={(event) => activateLayerToggle(event, id, 'locked')}
+                    onKeyDown={keepToggleActivationOnButton}
+                    onPointerDown={(event) => beginSweep(event, id, 'locked')}
+                  >
+                    {shownLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                  </button>
+                  <button
+                    type="button"
+                    data-layer-toggle="visible"
+                    title={ownVisible ? text.hideLayer : text.showLayer}
+                    aria-label={ownVisible ? text.hideLayer : text.showLayer}
+                    aria-pressed={!ownVisible}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    className={!ownVisible ? 'always' : ''}
+                    onClick={(event) => activateLayerToggle(event, id, 'visible')}
+                    onKeyDown={keepToggleActivationOnButton}
+                    onPointerDown={(event) => beginSweep(event, id, 'visible')}
+                  >
+                    {ownVisible ? <Eye size={12} /> : <EyeOff size={12} />}
+                  </button>
+                </span>
               </div>
             )
           })})()}

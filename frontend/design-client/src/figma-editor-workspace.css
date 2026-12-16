@@ -231,10 +231,10 @@
   background: #f1e5ff;
   box-shadow: inset 2px 0 0 var(--figma-component-purple);
 }
-.editor-shell[data-ui-mode="figma"] .layer-row.selected:not(:hover):not(:focus-within) > button:not(.disclosure):not(.always):not(:focus-visible) {
+.editor-shell[data-ui-mode="figma"] .layer-row.selected:not(:hover):not(:focus-within) > .layer-actions > button:not(.always):not(:focus-visible) {
   opacity: 0;
 }
-.editor-shell[data-ui-mode="figma"] .layer-row:is(:hover, :focus-within) > button:not(.disclosure) {
+.editor-shell[data-ui-mode="figma"] .layer-row:is(:hover, :focus-within) > .layer-actions > button {
   opacity: 1;
 }
 .editor-shell[data-ui-mode="figma"] .layers-pages .page-row { position: relative; }
