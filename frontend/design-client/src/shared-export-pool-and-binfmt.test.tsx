@@ -318,9 +318,11 @@ test('ExportPanel and AllAssetsExport skip structuredClone on immutable Editor s
     await act(async () => {
       ;[...document.querySelectorAll('button')].find((b) => b.textContent === '生成 PNG')!.click()
     })
-    await vi.waitFor(() =>
-      expect(document.querySelector('[role="status"]')?.textContent).toContain('已生成'),
-    )
+    // The live preview has its own role="status" while the batch finishes.
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dialog-footer [role="status"]')?.textContent).toContain('已生成')
+      expect(document.querySelectorAll('.export-assets a[download$=".png"]')).toHaveLength(3)
+    })
     expect(cloneSpy).not.toHaveBeenCalled()
 
     // 2) Switch to All Assets and export all layer presets
