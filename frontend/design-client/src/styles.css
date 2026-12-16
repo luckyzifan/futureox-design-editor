@@ -1764,6 +1764,12 @@ footer button {
 .pencil-controls label {
   font-size: 11px;
 }
+/* CJK labels can break between any two glyphs, so a shrinking flex item would
+   wrap 笔压 as 笔 / 压. Keep the checkbox and its label together on one line. */
+.pencil-controls label.brush-pressure-label {
+  flex: none;
+  white-space: nowrap;
+}
 .pencil-controls small {
   font-size: 10px;
   color: var(--workspace-muted);
