@@ -239,9 +239,14 @@ describe('#2159 — Decoupled shortcut profile & dual-layout consistency in sour
     expect(panel.dataset.uiMode).toBe('figma')
     expect(panel.dataset.shortcutProfile).toBe('figma-like')
 
-    const select = panel.querySelector<HTMLSelectElement>('.shortcut-reference-profile select')!
+    expect(panel.querySelector('select')).toBeNull()
+    const trigger = panel.querySelector<HTMLButtonElement>('.shortcut-reference-profile button[role="combobox"]')!
+    expect(trigger.querySelector('.app-select-label')!.textContent).toContain('跟随布局 (Figma)')
+    await act(async () => { trigger.click() })
+    const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="快捷键方案"]')!
+    expect(menu).not.toBeNull()
     await act(async () => {
-      setInputValue(select, 'sketch-like')
+      menu.querySelector<HTMLButtonElement>('[role="option"][data-value="sketch-like"]')!.click()
     })
     expect(panel.dataset.uiMode).toBe('figma')
     expect(panel.dataset.shortcutProfile).toBe('sketch-like')

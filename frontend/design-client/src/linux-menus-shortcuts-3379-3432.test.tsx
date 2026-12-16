@@ -110,8 +110,14 @@ test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-
 test('#3384 shortcut reference scheme options are localized in zh-CN and keep English names in en', async () => {
   for (const uiMode of ['figma', 'sketch'] as const) {
     const panel = await openPanel(uiMode, 'zh-CN')
-    const select = panel.querySelector<HTMLSelectElement>('.shortcut-reference-profile select')!
-    expect([...select.options].map(option => [option.value, option.textContent])).toEqual([
+    expect(panel.querySelector('select')).toBeNull()
+    const trigger = panel.querySelector<HTMLButtonElement>('.shortcut-reference-profile button[role="combobox"]')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.querySelector('.app-select-label')!.textContent).toBe(`跟随布局 (${uiMode === 'sketch' ? 'Sketch' : 'Figma'})`)
+    await act(async () => { trigger.click() })
+    const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="快捷键方案"]')!
+    expect(menu).not.toBeNull()
+    expect([...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => [option.dataset.value, option.textContent])).toEqual([
       ['follow-layout', `跟随布局 (${uiMode === 'sketch' ? 'Sketch' : 'Figma'})`],
       ['figma-like', 'Figma 风格'],
       ['sketch-like', 'Sketch 风格'],
@@ -119,8 +125,12 @@ test('#3384 shortcut reference scheme options are localized in zh-CN and keep En
     await unmount()
   }
   const panel = await openPanel('sketch', 'en')
-  const select = panel.querySelector<HTMLSelectElement>('.shortcut-reference-profile select')!
-  expect([...select.options].map(option => [option.value, option.textContent])).toEqual([
+  const trigger = panel.querySelector<HTMLButtonElement>('.shortcut-reference-profile button[role="combobox"]')!
+  expect(trigger.querySelector('.app-select-label')!.textContent).toBe('Follow Layout (Sketch)')
+  await act(async () => { trigger.click() })
+  const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="Shortcut profile"]')!
+  expect(menu).not.toBeNull()
+  expect([...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => [option.dataset.value, option.textContent])).toEqual([
     ['follow-layout', 'Follow Layout (Sketch)'],
     ['figma-like', 'Figma-like'],
     ['sketch-like', 'Sketch-like'],

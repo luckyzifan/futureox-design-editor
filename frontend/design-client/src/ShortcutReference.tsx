@@ -2,7 +2,8 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
-import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale } from './interface-preference'
+import { AppSelect } from './AppSelect'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
@@ -247,12 +248,19 @@ function ShortcutDock() {
       <strong>{text.title}</strong>
       <label className="shortcut-reference-profile">
         <span className="sr-only">{text.profile}</span>
-        <select aria-label={text.profile} value={profileMode}
-          onChange={event => shortcutPreference.setMode(event.currentTarget.value as ShortcutProfileMode)}>
-          <option value="follow-layout">{`${text.follow} (${layoutName})`}</option>
-          <option value="figma-like">{text.figmaProfile}</option>
-          <option value="sketch-like">{text.sketchProfile}</option>
-        </select>
+        <AppSelect<ShortcutProfileMode>
+          value={profileMode}
+          ariaLabel={text.profile}
+          triggerTestId="shortcut-reference-profile"
+          menuTestId="shortcut-reference-profile-menu"
+          minMenuWidth={160}
+          options={[
+            { value: 'follow-layout', label: `${text.follow} (${layoutName})` },
+            { value: 'figma-like', label: text.figmaProfile },
+            { value: 'sketch-like', label: text.sketchProfile },
+          ]}
+          onChange={mode => shortcutPreference.setMode(mode)}
+        />
       </label>
       <button type="button" aria-label={text.close} onClick={() => closeShortcutReference()}>
       <X size={16} />
@@ -272,16 +280,21 @@ function ShortcutDock() {
         tab opened after scrolling another tab starts half a row down (#2910). */}
     <div ref={contentRef} key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
       {activeTab === 'layout' ? <>
-        <label>{text.keyboard}<select value={figmaKeyboardLayout}
-          onChange={event => {
-            const layout = event.currentTarget.value
+        <label>{text.keyboard}<AppSelect<DocumentedFigmaKeyboardLayout>
+          value={figmaKeyboardLayout}
+          ariaLabel={text.keyboard}
+          triggerTestId="shortcut-reference-keyboard-layout"
+          menuTestId="shortcut-reference-keyboard-layout-menu"
+          minMenuWidth={220}
+          options={FIGMA_KEYBOARD_LAYOUTS.map(({ id, label, mapped }) => ({
+            value: id,
+            label: mapped ? label : `${label} (${text.unsupported})`,
+            disabled: !mapped,
+          }))}
+          onChange={layout => {
             if (isFigmaKeyboardLayout(layout)) interfacePreference.set({ figmaKeyboardLayout: layout })
-          }}>
-          {FIGMA_KEYBOARD_LAYOUTS.map(({ id, label, mapped }) =>
-            <option key={id} value={id} disabled={!mapped} data-mapped={mapped}>
-              {mapped ? label : `${label} (${text.unsupported})`}
-            </option>)}
-        </select></label>
+          }}
+        /></label>
         <small className="shortcut-reference-layout-note" role="note">{text.layoutNote}</small>
       </> : <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
