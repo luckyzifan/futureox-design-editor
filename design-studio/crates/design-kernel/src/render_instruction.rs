@@ -31,16 +31,20 @@ pub struct ColorSpaceId(pub [u8; 32]);
 impl ColorSpaceId {
     pub fn of(settings: &Option<crate::color::ColorSettings>) -> Self {
         use sha2::Digest;
-        let digest: [u8; 32] = match settings {
-            None => sha2::Sha256::digest(b"unmanaged").into(),
-            Some(settings) => match serde_json::to_vec(settings) {
-                Ok(bytes) => sha2::Sha256::digest(&bytes).into(),
-                // Serialisation of validated settings cannot fail; a failure
-                // still needs a stable value rather than a panic.
-                Err(_) => sha2::Sha256::digest(b"color-settings-error").into(),
-            },
-        };
-        ColorSpaceId(digest)
+        static UNMANAGED: std::sync::LazyLock<ColorSpaceId> =
+            std::sync::LazyLock::new(|| ColorSpaceId(sha2::Sha256::digest(b"unmanaged").into()));
+        match settings {
+            None => ColorSpaceId(UNMANAGED.0),
+            Some(settings) => {
+                let digest: [u8; 32] = match serde_json::to_vec(settings) {
+                    Ok(bytes) => sha2::Sha256::digest(&bytes).into(),
+                    // Serialisation of validated settings cannot fail; a failure
+                    // still needs a stable value rather than a panic.
+                    Err(_) => sha2::Sha256::digest(b"color-settings-error").into(),
+                };
+                ColorSpaceId(digest)
+            }
+        }
     }
 }
 
