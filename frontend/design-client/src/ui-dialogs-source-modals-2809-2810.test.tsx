@@ -353,11 +353,13 @@ test('#2810.1 SpecificationDialog insert title/primary button & CheckDesignsPane
       onVisual={() => {}}
     />,
   ))
-  const contrastSelect = document.body.querySelector<HTMLSelectElement>('select[id$="-contrast"]')!
-  await act(async () => {
-    contrastSelect.value = 'AA'
-    contrastSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  expect(document.body.querySelector('select[id$="-contrast"]')).toBeNull()
+  const contrastTrigger = document.body.querySelector<HTMLButtonElement>('button[id$="-contrast"]')!
+  expect(contrastTrigger.getAttribute('role')).toBe('combobox')
+  await act(async () => { contrastTrigger.click() })
+  const contrastMenu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="对比度"]')!
+  expect(contrastMenu).not.toBeNull()
+  await act(async () => { contrastMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="AA"]')!.click() })
   const panel = document.body.querySelector<HTMLElement>('.check-designs-panel')!
   const applyAllBtn = [...panel.querySelectorAll('footer button')].find(b => b.textContent === '全部应用')!
   expect(applyAllBtn.classList.contains('primary')).toBe(true)

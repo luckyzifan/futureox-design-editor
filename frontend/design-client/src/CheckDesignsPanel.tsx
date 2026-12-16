@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Check, Crosshair, X } from 'lucide-react'
 import type { DesignCheckScope, DesignCheckVisual } from './check-designs-request'
 import type { Editor } from './engine'
+import { AppSelect } from './AppSelect'
 import { kernelLayout } from './kernel/picking'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -176,12 +177,19 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
         <details><summary>{en ? 'Settings' : '设置'}</summary>
           <div className="check-designs-contrast">
             <label htmlFor={`${uid}-contrast`}>{en ? 'Contrast' : '对比度'}</label>
-            <select id={`${uid}-contrast`} value={contrast ?? ''} onChange={event => {
-              const value = event.target.value
-              clearVisual(); setMore(1); setContrast(value === 'AA' || value === 'AAA' ? value : null)
-            }}>
-              <option value="">{en ? 'Off' : '关闭'}</option><option>AA</option><option>AAA</option>
-            </select>
+            <AppSelect<'AA' | 'AAA' | ''>
+              id={`${uid}-contrast`}
+              value={contrast ?? ''}
+              ariaLabel={en ? 'Contrast' : '对比度'}
+              options={[
+                { value: '', label: en ? 'Off' : '关闭' },
+                { value: 'AA', label: 'AA' },
+                { value: 'AAA', label: 'AAA' },
+              ]}
+              onChange={value => {
+                clearVisual(); setMore(1); setContrast(value === 'AA' || value === 'AAA' ? value : null)
+              }}
+            />
           </div>
           {libraryList.length > 0 && <fieldset><legend>{en ? 'Libraries' : '组件库'}</legend>
             {libraryList.map(([id, library]) => <label key={id}><input type="checkbox" checked={libraries.has(id)}
