@@ -1,4 +1,5 @@
 //! Shared, bounded native Session projection; never rereads a file.
+use crate::count_bounded_json;
 use futureox_design_kernel::sketch::preview::{PreviewRequest, compile_preview};
 use futureox_design_kernel::sketch::{Owner, Session};
 use serde::{Deserialize, Serialize};
@@ -117,10 +118,15 @@ pub(crate) fn preview(session: &Session, selected_page: &str) -> Preview {
             match futureox_design_kernel::sketch::preview::display_snapshot(session, selected_page)
             {
                 Ok(snapshot) => {
-                    let bytes = serde_json::to_vec(&snapshot)
-                        .map(|b| b.len())
-                        .unwrap_or(usize::MAX);
-                    if bytes > 48 * 1024 * 1024 {
+                    // Count the serialized bytes with a fixed-size writer instead of
+                    // allocating up to the 48 MiB snapshot just to measure its length.
+                    if count_bounded_json(
+                        &snapshot,
+                        48 * 1024 * 1024,
+                        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+                    )
+                    .is_err()
+                    {
                         return Preview::Unavailable {
                             reason: "Sketch display resources exceed 48 MiB".into(),
                         };

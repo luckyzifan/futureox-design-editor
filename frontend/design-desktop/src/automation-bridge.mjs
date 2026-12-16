@@ -215,7 +215,32 @@ export class LocalAutomationBridge {
     socket.on('error', () => {})
     // Auth has a deadline below; an authorized tool client may be idle between turns.
     const authTimer = setTimeout(() => { if (!authenticated) socket.destroy() }, 5_000)
-    let buffer = Buffer.alloc(0), authenticated = false, authenticating = false, heavyPending = 0
+    let chunks = [], buffered = 0, authenticated = false, authenticating = false, heavyPending = 0
+    const takeBytes = count => {
+      if (count === 0) return Buffer.alloc(0)
+      if (chunks[0].length >= count) {
+        const frame = chunks[0].subarray(0, count)
+        if (chunks[0].length === count) chunks.shift()
+        else chunks[0] = chunks[0].subarray(count)
+        return frame
+      }
+      const frame = Buffer.allocUnsafe(count)
+      let at = 0
+      while (at < count) {
+        const first = chunks[0], need = Math.min(first.length, count - at)
+        first.copy(frame, at, 0, need); at += need
+        if (need === first.length) chunks.shift()
+        else chunks[0] = first.subarray(need)
+      }
+      return frame
+    }
+    const discardBytes = count => {
+      while (count > 0) {
+        const first = chunks[0]
+        if (first.length <= count) { count -= first.length; chunks.shift() }
+        else { chunks[0] = first.subarray(count); count = 0 }
+      }
+    }
     const pending = new Map()
     const standardBytes = Math.min(this.frameBytes, STANDARD_AUTOMATION_FRAME_BYTES)
     const send = (message, allowLarge = false) => {
@@ -314,25 +339,31 @@ export class LocalAutomationBridge {
       }
     }
     socket.on('data', chunk => {
-      if (buffer.length + chunk.length > this.frameBytes * 2 || state.pendingBytes + state.bufferedBytes + chunk.length > MAX_RETAINED_REQUEST_BYTES) { socket.destroy(); return }
+      if (buffered + chunk.length > this.frameBytes * 2 || state.pendingBytes + state.bufferedBytes + chunk.length > MAX_RETAINED_REQUEST_BYTES) { socket.destroy(); return }
       state.bufferedBytes += chunk.length
-      buffer = Buffer.concat([buffer, chunk])
-      let newline, frames = 0
-      while ((newline = buffer.indexOf(10)) !== -1) {
+      let prefix = buffered, searchFrom = 0, frames = 0
+      if (chunk.length) { chunks.push(chunk); buffered += chunk.length }
+      let newlineInChunk
+      while (chunk.length && (newlineInChunk = chunk.indexOf(10, searchFrom)) !== -1) {
         if (++frames > 64) { socket.destroy(); return }
+        const newline = prefix + newlineInChunk - searchFrom
         if (newline > this.frameBytes) { socket.destroy(); return }
-        const frame = buffer.subarray(0, newline); buffer = buffer.subarray(newline + 1)
+        const frame = takeBytes(newline)
+        discardBytes(1)
+        buffered -= newline + 1
         state.bufferedBytes -= newline + 1
+        prefix = 0
+        searchFrom = newlineInChunk + 1
         if (!frame.length) continue
         let message
         try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame)) } catch { send({ id: null, error: wireError(fail('PARSE_ERROR', 'Expected a valid UTF-8 JSON frame')) }); socket.destroy(); return }
         void handle(message, frame.length)
       }
-      if (buffer.length > this.frameBytes) socket.destroy()
+      if (buffered > this.frameBytes) socket.destroy()
     })
     socket.once('close', () => {
       clearTimeout(authTimer); state.sockets.delete(socket)
-      state.bufferedBytes -= buffer.length; buffer = Buffer.alloc(0)
+      state.bufferedBytes -= buffered; chunks = []; buffered = 0
       this.onChange()
       for (const controller of pending.values()) controller.abort(fail('DISCONNECTED', 'Automation client disconnected'))
     })

@@ -851,7 +851,7 @@ fn apply_stroke_attrs(
 }
 
 fn strokes_from_paints(
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     ov: &Value,
     supports_individual: bool,
     unsupported: &mut BTreeSet<String>,
@@ -940,10 +940,9 @@ fn strokes_from_paints(
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && v.abs() <= 1e7)
                 .unwrap_or(dash_offset);
-            let entry_miter = authored_miter_limit(
-                entry.get("miterLimit").or_else(|| ov.get("miterLimit")),
-            )
-            .unwrap_or(miter_limit);
+            let entry_miter =
+                authored_miter_limit(entry.get("miterLimit").or_else(|| ov.get("miterLimit")))
+                    .unwrap_or(miter_limit);
             for paint in entry
                 .get("strokePaint")
                 .and_then(Value::as_array)
@@ -1225,7 +1224,7 @@ fn apply_layout(
     template: Option<&Node>,
     record: Option<&Value>,
     records: &BTreeMap<String, Value>,
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     unsupported: &mut BTreeSet<String>,
 ) {
     let present: Vec<&str> = LAYOUT_KEYS
@@ -1586,7 +1585,7 @@ fn apply_text(
     fields: &mut BTreeMap<String, Value>,
     ov: &Value,
     template: Option<&Node>,
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     unsupported: &mut BTreeSet<String>,
 ) {
     let touches = TEXT_KEYS.iter().any(|key| ov.get(*key).is_some())
@@ -1970,7 +1969,7 @@ fn apply_export(
 fn apply_effects(
     fields: &mut BTreeMap<String, Value>,
     ov: &Value,
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     unsupported: &mut BTreeSet<String>,
 ) {
     let Some(effects) = ov.get("effects") else {
@@ -2620,7 +2619,7 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
 pub(super) fn import(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
-    importer: &FigImporter,
+    importer: &FigImporter<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
     // Keys are definition GUIDs throughout. Human-facing names are labels only.

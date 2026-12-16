@@ -201,17 +201,17 @@ mod canvas_assembly;
 use canvas_assembly::*;
 pub use canvas_assembly::{document_from_canvas, import_fig_native};
 pub(crate) use canvas_assembly::{fig_collection_modes, reference_guid};
-struct FigImporter {
+struct FigImporter<'a> {
     display_p3: bool,
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
-    records: BTreeMap<String, Value>,
+    records: &'a BTreeMap<String, Value>,
     /// `meta.json` author marker. A Futureox archive writes `PERCENT 100`
     /// only for Auto line height, so it needs no derived-text evidence.
     futureox_generator: bool,
 }
 
-impl FigImporter {
+impl FigImporter<'_> {
     fn kiwi_blob(&self, index: u64) -> Option<&[u8]> {
         usize::try_from(index)
             .ok()
@@ -245,7 +245,7 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("LINE_BAR", "butt", Marker::Bar),
 ];
 
-impl FigImporter {
+impl FigImporter<'_> {
     pub(super) fn image_bytes<'a>(&'a self, paint: &Value) -> Result<&'a [u8], Error> {
         let image = paint
             .get("image")
@@ -331,7 +331,12 @@ impl FigImporter {
                         }
                     }
                 }
-                for key in ["fillPaints", "strokePaints", "backgroundPaints", "strokePaint"] {
+                for key in [
+                    "fillPaints",
+                    "strokePaints",
+                    "backgroundPaints",
+                    "strokePaint",
+                ] {
                     for paint in value
                         .get(key)
                         .and_then(Value::as_array)
@@ -1235,23 +1240,24 @@ impl FigImporter {
                     }
                 };
                 let dash = Self::parse_dash_pattern(
-                    entry.get("dashPattern").or_else(|| change.get("dashPattern")),
+                    entry
+                        .get("dashPattern")
+                        .or_else(|| change.get("dashPattern")),
                 );
                 let dash_offset = Self::parse_dash_offset(
                     entry.get("dashOffset").or_else(|| change.get("dashOffset")),
                     untranslated,
                 );
-                let stroke_align = match str_of(entry, "strokeAlign")
-                    .or_else(|| str_of(change, "strokeAlign"))
-                {
-                    Some("INSIDE") => "inside",
-                    Some("OUTSIDE") => "outside",
-                    Some("OFFSET") => {
-                        untranslated.push("strokeAlign=OFFSET->center".into());
-                        "center"
-                    }
-                    _ => "center",
-                };
+                let stroke_align =
+                    match str_of(entry, "strokeAlign").or_else(|| str_of(change, "strokeAlign")) {
+                        Some("INSIDE") => "inside",
+                        Some("OUTSIDE") => "outside",
+                        Some("OFFSET") => {
+                            untranslated.push("strokeAlign=OFFSET->center".into());
+                            "center"
+                        }
+                        _ => "center",
+                    };
                 let entry_paints = entry
                     .get("strokePaint")
                     .and_then(Value::as_array)
@@ -3454,7 +3460,7 @@ impl FigImporter {
     }
 }
 
-impl FigImporter {
+impl FigImporter<'_> {
     /// Autolayout stacks, sizing and constraints (TS import-fig.ts
     /// importLayout, fig2sketch converter/layout.py).
     fn import_layout(

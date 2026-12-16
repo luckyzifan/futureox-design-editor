@@ -4037,7 +4037,7 @@ impl Compiler<'_> {
             let paths = if n.kind == "text" {
                 crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
             } else {
-                crate::path::LocalPaths::Owned(n.paths()?)
+                n.local_paths()?
             };
             self.paths.insert(id.to_owned(), Arc::new(paths));
         }

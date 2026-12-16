@@ -206,6 +206,8 @@ impl StagedRevision {
         })
     }
     fn from_owned(document: Value, digest: String) -> Result<Self> {
+        #[cfg(test)]
+        lifetime_tests::before_encode(&document);
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?
@@ -1891,13 +1893,13 @@ impl WorkspaceStore {
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?
             .to_owned();
-        let request_payload =
-            serde_json::to_vec(&json!(["commit", expected, &digest])).unwrap();
+        let request_payload = serde_json::to_vec(&json!(["commit", expected, &digest])).unwrap();
         let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -1920,16 +1922,17 @@ impl WorkspaceStore {
         // ownership probe keeps encoding on its own thread so it can observe the
         // exact old-head release ordering.
         #[cfg(not(test))]
-        let staged = tokio::task::spawn_blocking(move || StagedRevision::new(&document, digest))
-            .await
-            .map_err(|e| {
-                BackendError::new(
-                    "WORKSPACE_ERROR",
-                    format!("Snapshot encode task failed: {e}"),
-                )
-            })??;
+        let staged =
+            tokio::task::spawn_blocking(move || StagedRevision::from_owned(document, digest))
+                .await
+                .map_err(|e| {
+                    BackendError::new(
+                        "WORKSPACE_ERROR",
+                        format!("Snapshot encode task failed: {e}"),
+                    )
+                })??;
         #[cfg(test)]
-        let staged = StagedRevision::new(&document, digest)?;
+        let staged = StagedRevision::from_owned(document, digest)?;
         self.publish_staged(
             staged,
             head,
@@ -1952,14 +1955,14 @@ impl WorkspaceStore {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
-        let request_payload =
-            serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
-                .map_err(|error| invalid(&error.to_string()))?;
+        let request_payload = serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
+            .map_err(|error| invalid(&error.to_string()))?;
         let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
         let cached_head = self.delta_head.lock().await.take();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -2079,7 +2082,8 @@ impl WorkspaceStore {
         verified_assets: &BTreeSet<(String, AssetKind)>,
     ) -> Result<Entry> {
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, request_hash, request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, request_hash, request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -2227,7 +2231,8 @@ impl WorkspaceStore {
         self.require_reopen_reserve().await?;
         *self.delta_head.lock().await = None;
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -2245,7 +2250,8 @@ impl WorkspaceStore {
         let staged = StagedRevision::new(document, digest)?;
         let policy = self.retention_policy();
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -2330,7 +2336,8 @@ impl WorkspaceStore {
         .unwrap();
         let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
@@ -2347,7 +2354,15 @@ impl WorkspaceStore {
         source.document["id"] = json!(new_id);
         source.document["name"] = json!(trimmed_name);
         let digest = document_digest(&source.document)?;
-        let staged = StagedRevision::new(&source.document, digest)?;
+        #[cfg(test)]
+        lifetime_tests::before_encode(&source.document);
+        let (staged, _) = StagedRevision::from_in_place_with_known(
+            &mut source.document,
+            digest,
+            &BTreeMap::new(),
+            &verified_assets,
+            |_| false,
+        )?;
         let committed = Self::write_revision(
             &mut tx,
             staged,
@@ -2380,7 +2395,8 @@ impl WorkspaceStore {
         let request_payload = serde_json::to_vec(&json!(["trash", id, expected, deleted])).unwrap();
         let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -2583,7 +2599,8 @@ impl WorkspaceStore {
             serde_json::to_vec(&json!(["restore", id, revision, expected])).unwrap();
         let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
+        if let Some(replayed) =
+            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
         {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
@@ -2600,11 +2617,21 @@ impl WorkspaceStore {
             .ok_or_else(not_found)?;
         let (source, source_assets) = opened_with_assets(&mut tx, &row).await?;
         verified_assets.extend(source_assets);
-        // Re-encode the restored revision on the blocking pool; the owned source
-        // document moves in and back out for the reply.
-        let (staged, source_document) = tokio::task::spawn_blocking(move || {
-            let staged = StagedRevision::new(&source.document, source.entry.hash)?;
-            Ok::<_, BackendError>((staged, source.document))
+        // Re-encode the restored revision in place on the blocking pool; the owned
+        // source document moves in and back out for the reply without a tree clone.
+        let (staged, source_document, verified_assets) = tokio::task::spawn_blocking(move || {
+            let mut source = source;
+            #[cfg(test)]
+            lifetime_tests::before_encode(&source.document);
+            let digest = source.entry.hash.clone();
+            let (staged, _) = StagedRevision::from_in_place_with_known(
+                &mut source.document,
+                digest,
+                &BTreeMap::new(),
+                &verified_assets,
+                |_| false,
+            )?;
+            Ok::<_, BackendError>((staged, source.document, verified_assets))
         })
         .await
         .map_err(|e| {

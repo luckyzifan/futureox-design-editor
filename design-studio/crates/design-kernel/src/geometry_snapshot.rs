@@ -11,16 +11,29 @@ use std::{collections::HashMap, sync::Arc};
 fn subtree_effect_halo(doc: &Document, node: &Node, matrix: Transform) -> i32 {
     let mut halo = effect_read_halo(doc, node, matrix);
     for child_id in node.render_children() {
-        let Some(child) = doc.nodes.get(child_id) else { continue };
-        if !child.visible { continue; }
-        halo = halo.max(subtree_effect_halo(doc, child, matrix.concat(child.transform)));
+        let Some(child) = doc.nodes.get(child_id) else {
+            continue;
+        };
+        if !child.visible {
+            continue;
+        }
+        halo = halo.max(subtree_effect_halo(
+            doc,
+            child,
+            matrix.concat(child.transform),
+        ));
     }
     halo
 }
-fn account_segments(total:&mut usize,additional:usize)->Result<(),String>{
-    let next=total.checked_add(additional).ok_or("Scene path address overflow")?;
-    if next>crate::capacity::scene_path_limit(){return Err("Scene path budget exceeded".into());}
-    *total=next;Ok(())
+fn account_segments(total: &mut usize, additional: usize) -> Result<(), String> {
+    let next = total
+        .checked_add(additional)
+        .ok_or("Scene path address overflow")?;
+    if next > crate::capacity::scene_path_limit() {
+        return Err("Scene path budget exceeded".into());
+    }
+    *total = next;
+    Ok(())
 }
 pub(crate) fn effect_halo(n: &Node, m: Transform) -> i32 {
     let scale = m.max_scale();
@@ -53,10 +66,10 @@ pub(crate) struct Prepared {
     pub(crate) fill_bounds: Option<crate::bounds::Bounds>,
     pub(crate) matrix: Transform,
     pub(crate) fill: Arc<Vec<Contour>>,
-    pub(crate) fill_program_bounds:Rect,
+    pub(crate) fill_program_bounds: Rect,
     pub(crate) strokes: Vec<Arc<Vec<Contour>>>,
     pub(crate) open_strokes: Vec<Arc<Vec<Contour>>>,
-    pub(crate) stroke_program_bounds:Vec<Rect>,
+    pub(crate) stroke_program_bounds: Vec<Rect>,
     pub(crate) bounds: Rect,
     pub(crate) halo: i32,
     /// Complete subtree count, including cached children, for the same admission budget.
@@ -64,9 +77,21 @@ pub(crate) struct Prepared {
 }
 impl Prepared {
     pub(crate) fn culled(matrix: Transform, fill: Arc<Vec<Contour>>) -> Self {
-        Self { support_culled: false, subtree_cullable: false, leaf_guard_bounds: None, fill_bounds: None, matrix, fill,
-            fill_program_bounds: Rect::default(), strokes: Vec::new(), open_strokes: Vec::new(), stroke_program_bounds: Vec::new(),
-            bounds: Rect::default(), halo: 0, segments: 0 }
+        Self {
+            support_culled: false,
+            subtree_cullable: false,
+            leaf_guard_bounds: None,
+            fill_bounds: None,
+            matrix,
+            fill,
+            fill_program_bounds: Rect::default(),
+            strokes: Vec::new(),
+            open_strokes: Vec::new(),
+            stroke_program_bounds: Vec::new(),
+            bounds: Rect::default(),
+            halo: 0,
+            segments: 0,
+        }
     }
 }
 pub(crate) fn prepare_node_geometry(
@@ -78,7 +103,16 @@ pub(crate) fn prepare_node_geometry(
     prepared: &mut HashMap<String, Prepared>,
     segments: &mut usize,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_impl(id,parent,context,paths,local_strokes,prepared,segments,true)
+    prepare_node_geometry_impl(
+        id,
+        parent,
+        context,
+        paths,
+        local_strokes,
+        prepared,
+        segments,
+        true,
+    )
 }
 pub(crate) fn prepare_node_geometry_with_lines(
     id: &str,
@@ -90,15 +124,47 @@ pub(crate) fn prepare_node_geometry_with_lines(
     segments: &mut usize,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(id, parent, context, paths, local_strokes, prepared, segments, true, None, None, None, None, lines)
+    prepare_node_geometry_supported::<false>(
+        id,
+        parent,
+        context,
+        paths,
+        local_strokes,
+        prepared,
+        segments,
+        true,
+        None,
+        None,
+        None,
+        None,
+        lines,
+    )
 }
 fn prepare_node_geometry_impl(
-    id: &str, parent: Transform, context: (&Document, &Fonts, Rect, bool),
+    id: &str,
+    parent: Transform,
+    context: (&Document, &Fonts, Rect, bool),
     paths: &mut HashMap<String, crate::path::SharedPaths>,
     local_strokes: &mut crate::resident_strokes::ResidentStrokes,
-    prepared: &mut HashMap<String, Prepared>, segments: &mut usize, early: bool,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    early: bool,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,early,None,None,None,None,None)
+    prepare_node_geometry_supported::<false>(
+        id,
+        parent,
+        context,
+        paths,
+        local_strokes,
+        prepared,
+        segments,
+        early,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 /// Leaves whose conservative device box lies inside `guard` already have the
 /// contours a tighter flatten would produce: chord replacement runs only
@@ -113,44 +179,93 @@ pub(crate) fn reuse_enclosed_leaves(
     guard: Rect,
 ) {
     for (id, entry) in wide {
-        if entry.support_culled { continue; }
-        let Some(node) = doc.nodes.get(id) else { continue; };
-        if !node.visible || !node.render_children().is_empty() { continue; }
+        if entry.support_culled {
+            continue;
+        }
+        let Some(node) = doc.nodes.get(id) else {
+            continue;
+        };
+        if !node.visible || !node.render_children().is_empty() {
+            continue;
+        }
         if support.enclosed(id, camera, guard) {
             local.insert(id.clone(), entry.clone());
         }
     }
 }
 pub(crate) fn prepare_node_geometry_indexed(
-    id:&str,parent:Transform,context:(&Document,&Fonts,Rect,bool),
-    paths:&mut HashMap<String,crate::path::SharedPaths>,local_strokes:&mut crate::resident_strokes::ResidentStrokes,
-    prepared:&mut HashMap<String,Prepared>,segments:&mut usize,support:Option<&crate::world_support::WorldSupport>,
+    id: &str,
+    parent: Transform,
+    context: (&Document, &Fonts, Rect, bool),
+    paths: &mut HashMap<String, crate::path::SharedPaths>,
+    local_strokes: &mut crate::resident_strokes::ResidentStrokes,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    support: Option<&crate::world_support::WorldSupport>,
     enclosing_geometry: Option<&HashMap<String, Prepared>>,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
-) -> Result<Rect,String>{
-    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,true,support.map(|index|(index,parent)),None,None,enclosing_geometry,lines)
+) -> Result<Rect, String> {
+    prepare_node_geometry_supported::<false>(
+        id,
+        parent,
+        context,
+        paths,
+        local_strokes,
+        prepared,
+        segments,
+        true,
+        support.map(|index| (index, parent)),
+        None,
+        None,
+        enclosing_geometry,
+        lines,
+    )
 }
 pub(crate) fn prepare_cpu_frame_geometry(
-    id: &str, camera: Transform, context: (&Document, &Fonts, Rect, bool),
-    paths: &mut HashMap<String, crate::path::SharedPaths>, strokes: &mut crate::resident_strokes::ResidentStrokes,
-    prepared: &mut HashMap<String, Prepared>, segments: &mut usize, reuse: &mut crate::cpu_frame_plan::FrameGeometry,
+    id: &str,
+    camera: Transform,
+    context: (&Document, &Fonts, Rect, bool),
+    paths: &mut HashMap<String, crate::path::SharedPaths>,
+    strokes: &mut crate::resident_strokes::ResidentStrokes,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    reuse: &mut crate::cpu_frame_plan::FrameGeometry,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<true>(id, camera, context, paths, strokes, prepared, segments, true, None, Some(reuse), None, None, lines)
+    prepare_node_geometry_supported::<true>(
+        id,
+        camera,
+        context,
+        paths,
+        strokes,
+        prepared,
+        segments,
+        true,
+        None,
+        Some(reuse),
+        None,
+        None,
+        lines,
+    )
 }
 fn prepare_node_geometry_supported<const FRAME: bool>(
-    id:&str,parent:Transform,context:(&Document,&Fonts,Rect,bool),
-    paths:&mut HashMap<String,crate::path::SharedPaths>,local_strokes:&mut crate::resident_strokes::ResidentStrokes,
-    prepared:&mut HashMap<String,Prepared>,segments:&mut usize,early:bool,
-    support:Option<(&crate::world_support::WorldSupport,Transform)>,
-    mut reuse:Option<&mut crate::cpu_frame_plan::FrameGeometry>,
+    id: &str,
+    parent: Transform,
+    context: (&Document, &Fonts, Rect, bool),
+    paths: &mut HashMap<String, crate::path::SharedPaths>,
+    local_strokes: &mut crate::resident_strokes::ResidentStrokes,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    early: bool,
+    support: Option<(&crate::world_support::WorldSupport, Transform)>,
+    mut reuse: Option<&mut crate::cpu_frame_plan::FrameGeometry>,
     _span_source: Option<&Node>,
     enclosing_geometry: Option<&HashMap<String, Prepared>>,
     mut lines: Option<&mut crate::pose_geometry::LineBasisCache>,
-) -> Result<Rect,String>{
+) -> Result<Rect, String> {
     crate::render_cancellation::checkpoint()?;
     if let Some(cached) = prepared.get(id) {
-        account_segments(segments,cached.segments)?;
+        account_segments(segments, cached.segments)?;
         return Ok(cached.bounds);
     }
     // Consult the enclosing guard only for an actual visit. Prepopulating
@@ -251,32 +366,63 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         return Err("Composed transform exceeds precision budget".into());
     }
     let same_wide = enclosing.filter(|wide| !wide.support_culled && wide.matrix == matrix);
-    if FRAME && let Some(hit) = reuse.as_deref().and_then(|cache| cache.get(n, matrix, guard)) {
+    if FRAME
+        && let Some(hit) = reuse
+            .as_deref()
+            .and_then(|cache| cache.get(n, matrix, guard))
+    {
         account_segments(segments, hit.segments)?;
         let bounds = hit.bounds;
         prepared.insert(id.to_owned(), hit);
         return Ok(bounds);
     }
     let own_cullable = node_subtree_cullable(doc, n);
-    let culled = leaf_outside.unwrap_or_else(|| support.is_some_and(|(index, camera)| index.culls(id, camera, guard)));
+    let culled = leaf_outside
+        .unwrap_or_else(|| support.is_some_and(|(index, camera)| index.culls(id, camera, guard)));
     if culled {
-        prepared.insert(id.to_owned(),Prepared{support_culled:true,subtree_cullable:own_cullable,leaf_guard_bounds:None,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
-            fill_program_bounds:Rect::default(),strokes:Vec::new(),open_strokes:Vec::new(),stroke_program_bounds:Vec::new(),bounds:Rect::default(),halo:0,segments:0});
+        prepared.insert(
+            id.to_owned(),
+            Prepared {
+                support_culled: true,
+                subtree_cullable: own_cullable,
+                leaf_guard_bounds: None,
+                fill_bounds: None,
+                matrix,
+                fill: Arc::new(Vec::new()),
+                fill_program_bounds: Rect::default(),
+                strokes: Vec::new(),
+                open_strokes: Vec::new(),
+                stroke_program_bounds: Vec::new(),
+                bounds: Rect::default(),
+                halo: 0,
+                segments: 0,
+            },
+        );
         return Ok(Rect::default());
     }
     let scale = matrix.max_scale().max(1e-6);
     if early && !paths.contains_key(id) {
-        if let Some(bounds) = crate::geometry_support::leaf_control_bounds(n,matrix) {
+        if let Some(bounds) = crate::geometry_support::leaf_control_bounds(n, matrix) {
             let halo = if compatible {
                 n.effect_outset(scale)
                     + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, matrix, scale)
             } else {
                 crate::spatial_blur::read_outset(doc, n, matrix, scale)
             };
-            let stroke = n.strokes.iter().filter(|s|s.visible)
-                .map(|s|crate::individual_stroke::node_max_stroke_width(n,s)*stroke::allowance_scale(s)*scale).fold(0.,f64::max);
+            let stroke = n
+                .strokes
+                .iter()
+                .filter(|s| s.visible)
+                .map(|s| {
+                    crate::individual_stroke::node_max_stroke_width(n, s)
+                        * stroke::allowance_scale(s)
+                        * scale
+                })
+                .fold(0., f64::max);
             if halo.is_finite() && halo.ceil() <= 16_000_000. && stroke.is_finite() {
-                let padding=(halo.ceil() as i32).saturating_add(stroke.ceil() as i32).saturating_add(2);
+                let padding = (halo.ceil() as i32)
+                    .saturating_add(stroke.ceil() as i32)
+                    .saturating_add(2);
                 let early_bounds = bounds.expand(padding);
                 if early_bounds.intersect(guard).empty() {
                     let cached_sb = (!bounds.empty()
@@ -285,9 +431,24 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                         && i64::from(bounds.w) < 536_000_000
                         && i64::from(bounds.h) < 536_000_000)
                         .then_some(early_bounds);
-                    prepared.insert(id.to_owned(),Prepared{support_culled:false,subtree_cullable:own_cullable,leaf_guard_bounds:cached_sb,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
-                        fill_program_bounds:Rect::default(),strokes:Vec::new(),open_strokes:Vec::new(),stroke_program_bounds:Vec::new(),
-                        bounds:Rect::default(),halo:0,segments:0});
+                    prepared.insert(
+                        id.to_owned(),
+                        Prepared {
+                            support_culled: false,
+                            subtree_cullable: own_cullable,
+                            leaf_guard_bounds: cached_sb,
+                            fill_bounds: None,
+                            matrix,
+                            fill: Arc::new(Vec::new()),
+                            fill_program_bounds: Rect::default(),
+                            strokes: Vec::new(),
+                            open_strokes: Vec::new(),
+                            stroke_program_bounds: Vec::new(),
+                            bounds: Rect::default(),
+                            halo: 0,
+                            segments: 0,
+                        },
+                    );
                     return Ok(Rect::default());
                 }
             }
@@ -297,12 +458,23 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     // prepare guard already contains the page's effect halo, so a frame box
     // that misses the guard also misses with its own shadow or blur. Stroke
     // padding is not part of that halo. Reject the branch before shaping text.
-    if n.kind == "frame" && n.clip && !n.mask && n.blend == "normal"
+    if n.kind == "frame"
+        && n.clip
+        && !n.mask
+        && n.blend == "normal"
         && n.boolean_operation.is_none()
     {
         if let Some(bounds) = crate::geometry_support::primitive_device_box(n, matrix) {
-            let stroke = n.strokes.iter().filter(|s| s.visible)
-                .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale).fold(0., f64::max);
+            let stroke = n
+                .strokes
+                .iter()
+                .filter(|s| s.visible)
+                .map(|s| {
+                    crate::individual_stroke::node_max_stroke_width(n, s)
+                        * stroke::allowance_scale(s)
+                        * scale
+                })
+                .fold(0., f64::max);
             if stroke.is_finite() {
                 let padding = (stroke.ceil() as i32).saturating_add(2);
                 // Descendant effects can extend past the clip by their own
@@ -314,12 +486,37 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                             && n.render_children()
                                 .iter()
                                 .find(|cid| doc.nodes.get(*cid).is_some_and(|c| c.visible))
-                                .is_some_and(|cid| enclosing_geometry.is_some_and(|map| !map.contains_key(cid)))
+                                .is_some_and(|cid| {
+                                    enclosing_geometry.is_some_and(|map| !map.contains_key(cid))
+                                })
                     });
-                    if wide_culled || bounds.expand(padding.saturating_add(subtree_effect_halo(doc, n, matrix))).intersect(guard).empty() {
-                        if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bounds); }
-                        prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
-                            fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),open_strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
+                    if wide_culled
+                        || bounds
+                            .expand(padding.saturating_add(subtree_effect_halo(doc, n, matrix)))
+                            .intersect(guard)
+                            .empty()
+                    {
+                        if FRAME && let Some(cache) = reuse.as_deref_mut() {
+                            cache.cull(n, matrix, bounds);
+                        }
+                        prepared.insert(
+                            id.to_owned(),
+                            Prepared {
+                                support_culled: false,
+                                subtree_cullable: own_cullable,
+                                leaf_guard_bounds: None,
+                                fill_bounds: None,
+                                matrix,
+                                fill: Arc::new(Vec::new()),
+                                fill_program_bounds: Rect::default(),
+                                strokes: Vec::new(),
+                                open_strokes: Vec::new(),
+                                stroke_program_bounds: Vec::new(),
+                                bounds: Rect::default(),
+                                halo: 0,
+                                segments: 0,
+                            },
+                        );
                         return Ok(Rect::default());
                     }
                 }
@@ -329,18 +526,50 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     // A neutral clipped frame cannot expose any descendant outside its own
     // clip. Reject the whole branch before shaping text/building paths in it.
     // The guard already contains the caller's complete backdrop/effect halo.
-    if n.kind == "frame" && n.clip && !n.mask && n.blend == "normal"
+    if n.kind == "frame"
+        && n.clip
+        && !n.mask
+        && n.blend == "normal"
         && n.effects.iter().all(|effect| !effect.visible)
     {
         let (fill, stroke_path) = n.paths()?;
-        let padding = (n.strokes.iter().filter(|s| s.visible)
-            .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale).fold(0., f64::max)).ceil() as i32;
-        let bound = fill.control_bounds(matrix).union(stroke_path.control_bounds(matrix))
+        let padding = (n
+            .strokes
+            .iter()
+            .filter(|s| s.visible)
+            .map(|s| {
+                crate::individual_stroke::node_max_stroke_width(n, s)
+                    * stroke::allowance_scale(s)
+                    * scale
+            })
+            .fold(0., f64::max))
+        .ceil() as i32;
+        let bound = fill
+            .control_bounds(matrix)
+            .union(stroke_path.control_bounds(matrix))
             .expand(padding.saturating_add(2));
         if bound.intersect(guard).empty() {
-            if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bound); }
-            prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
-                fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),open_strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
+            if FRAME && let Some(cache) = reuse.as_deref_mut() {
+                cache.cull(n, matrix, bound);
+            }
+            prepared.insert(
+                id.to_owned(),
+                Prepared {
+                    support_culled: false,
+                    subtree_cullable: own_cullable,
+                    leaf_guard_bounds: None,
+                    fill_bounds: None,
+                    matrix,
+                    fill: Arc::new(Vec::new()),
+                    fill_program_bounds: Rect::default(),
+                    strokes: Vec::new(),
+                    open_strokes: Vec::new(),
+                    stroke_program_bounds: Vec::new(),
+                    bounds: Rect::default(),
+                    halo: 0,
+                    segments: 0,
+                },
+            );
             return Ok(Rect::default());
         }
     }
@@ -348,7 +577,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         let p = if n.kind == "text" {
             crate::path::LocalPaths::Text(fonts.node_path_shared(n)?)
         } else {
-            crate::path::LocalPaths::Owned(n.paths()?)
+            n.local_paths()?
         };
         paths.insert(id.to_owned(), Arc::new(p));
     }
@@ -358,8 +587,11 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         .union(stroke_path.control_bounds(matrix));
     // Reject in floating point before conversion or padding arithmetic.
     let halo_value = if compatible {
-        n.effect_outset(scale) + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, matrix, scale)
-    } else { crate::spatial_blur::read_outset(doc, n, matrix, scale) };
+        n.effect_outset(scale)
+            + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, matrix, scale)
+    } else {
+        crate::spatial_blur::read_outset(doc, n, matrix, scale)
+    };
     // Bounds/flattening guards allocate no pixels. Limit their coordinates,
     // and let the renderer admit the actual intersecting effect surfaces.
     if !halo_value.is_finite() || halo_value.ceil() > 16_000_000. {
@@ -371,12 +603,20 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             n.strokes
                 .iter()
                 .filter(|s| s.visible)
-                .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale)
+                .map(|s| {
+                    crate::individual_stroke::node_max_stroke_width(n, s)
+                        * stroke::allowance_scale(s)
+                        * scale
+                })
                 .fold(0., f64::max)
                 .ceil() as i32,
         )
         .saturating_add(2);
-    let support_bounds = if n.children.is_empty() { conservative.expand(padding) } else { Rect::default() };
+    let support_bounds = if n.children.is_empty() {
+        conservative.expand(padding)
+    } else {
+        Rect::default()
+    };
     let leaf_guard_bounds = (n.children.is_empty()
         && !conservative.empty()
         && conservative.x.abs() < 536_000_000
@@ -385,20 +625,22 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         && i64::from(conservative.h) < 536_000_000)
         .then_some(support_bounds);
     if n.children.is_empty() && support_bounds.intersect(guard).empty() {
-        if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, support_bounds); }
+        if FRAME && let Some(cache) = reuse.as_deref_mut() {
+            cache.cull(n, matrix, support_bounds);
+        }
         prepared.insert(
             id.to_owned(),
             Prepared {
-                support_culled:false,
+                support_culled: false,
                 subtree_cullable: own_cullable,
                 leaf_guard_bounds,
                 fill_bounds: None,
                 matrix,
                 fill: Arc::new(Vec::new()),
-                fill_program_bounds:Rect::default(),
+                fill_program_bounds: Rect::default(),
                 strokes: Vec::new(),
                 open_strokes: Vec::new(),
-                stroke_program_bounds:Vec::new(),
+                stroke_program_bounds: Vec::new(),
                 bounds: Rect::default(),
                 halo: 0,
                 segments: 0,
@@ -410,7 +652,11 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         let _span = crate::drag_profile::Span::fill_flatten();
         let fill = path.flatten_for_fill(
             matrix,
-            if compatible { 0.0001220703125 } else { 0.015625 },
+            if compatible {
+                0.0001220703125
+            } else {
+                0.015625
+            },
             guard,
             compatible,
         )?;
@@ -427,54 +673,73 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                     | crate::path::Command::SmoothCorner(..)
             )
         });
-    let (fill, mut bound, fill_program_bounds) = if let Some(wide) = wide_built.filter(|_| guard_independent_fill) {
-        let bound = if wide.fill.is_empty() {
-            Rect::default()
-        } else {
-            wide.fill_program_bounds.expand(-1)
-        };
-        (Arc::clone(&wide.fill), bound, wide.fill_program_bounds)
-    } else {
-        let mut fill = if let Some(lines) = lines.as_deref_mut() {
-            if let Some(projected) = lines.project(id, &paths[id], matrix) {
-                projected
+    let (fill, mut bound, fill_program_bounds) =
+        if let Some(wide) = wide_built.filter(|_| guard_independent_fill) {
+            let bound = if wide.fill.is_empty() {
+                Rect::default()
             } else {
-                let fill = flatten_fill(fill_path)?;
-                lines.observe(id, &paths[id], matrix, &fill);
-                fill
-            }
+                wide.fill_program_bounds.expand(-1)
+            };
+            (Arc::clone(&wide.fill), bound, wide.fill_program_bounds)
         } else {
-            flatten_fill(fill_path)?
+            let mut fill = if let Some(lines) = lines.as_deref_mut() {
+                if let Some(projected) = lines.project(id, &paths[id], matrix) {
+                    projected
+                } else {
+                    let fill = flatten_fill(fill_path)?;
+                    lines.observe(id, &paths[id], matrix, &fill);
+                    fill
+                }
+            } else {
+                flatten_fill(fill_path)?
+            };
+            // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
+            // outlines; WASM has no FreeType and also keeps them.
+            if !compatible {
+                if let Some(round) = crate::sketch_round::fill(doc, n, matrix) {
+                    fill = round;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let span_mask = _span_source.and_then(|source| {
+                    crate::font_splash::device_mask_from_layout(source, fonts, matrix)
+                });
+                #[cfg(target_arch = "wasm32")]
+                let span_mask = None;
+                if let Some(mask) =
+                    span_mask.or_else(|| crate::font_splash::sketch_device_mask(n, fonts, matrix))
+                {
+                    fill = mask;
+                }
+            }
+            let bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
+            let fill_program_bounds = bound.expand(1);
+            (Arc::new(fill), bound, fill_program_bounds)
         };
-        // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
-        // outlines; WASM has no FreeType and also keeps them.
-        if !compatible {
-            if let Some(round) = crate::sketch_round::fill(doc, n, matrix) {
-                fill = round;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let span_mask = _span_source.and_then(|source| crate::font_splash::device_mask_from_layout(source, fonts, matrix));
-            #[cfg(target_arch = "wasm32")]
-            let span_mask = None;
-            if let Some(mask) = span_mask.or_else(|| crate::font_splash::sketch_device_mask(n, fonts, matrix)) {
-                fill = mask;
-            }
-        }
-        let bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
-        let fill_program_bounds = bound.expand(1);
-        (Arc::new(fill), bound, fill_program_bounds)
-    };
-    let (strokes, open_strokes, stroke_program_bounds) = if let Some(wide) = wide_built
-        .filter(|wide| wide.strokes.len() == n.strokes.len() && wide.stroke_program_bounds.len() == n.strokes.len())
-    {
-        for ((outline, open), &sb) in wide.strokes.iter().zip(
-            wide.open_strokes.iter().map(Some).chain(std::iter::repeat(None)),
-        ).zip(&wide.stroke_program_bounds) {
+    let (strokes, open_strokes, stroke_program_bounds) = if let Some(wide) =
+        wide_built.filter(|wide| {
+            wide.strokes.len() == n.strokes.len()
+                && wide.stroke_program_bounds.len() == n.strokes.len()
+        }) {
+        for ((outline, open), &sb) in wide
+            .strokes
+            .iter()
+            .zip(
+                wide.open_strokes
+                    .iter()
+                    .map(Some)
+                    .chain(std::iter::repeat(None)),
+            )
+            .zip(&wide.stroke_program_bounds)
+        {
             if (!outline.is_empty() || open.is_some_and(|o| !o.is_empty())) && !sb.empty() {
                 bound = bound.union(sb.expand(-1));
             }
         }
-        (wide.strokes.clone(), wide.open_strokes.clone(), wide.stroke_program_bounds.clone())
+        (
+            wide.strokes.clone(),
+            wide.open_strokes.clone(),
+            wide.stroke_program_bounds.clone(),
+        )
     } else {
         let mut strokes = Vec::new();
         let mut open_strokes: Vec<Arc<Vec<Contour>>> = Vec::new();
@@ -501,8 +766,15 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             } else {
                 0.125 / scale
             };
-            let (outline, open_outline) = if let Some(weights) = crate::individual_stroke::weights_for(n, s) {
-                (crate::individual_stroke::device_outline(n, s, matrix, scale, compatible, weights)?, Vec::new())
+            let (outline, open_outline) = if let Some(weights) =
+                crate::individual_stroke::weights_for(n, s)
+            {
+                (
+                    crate::individual_stroke::device_outline(
+                        n, s, matrix, scale, compatible, weights,
+                    )?,
+                    Vec::new(),
+                )
             } else if n.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
                 let local_lines = stroke_path.flatten(Transform::default(), stroke_tol.min(1.))?;
                 let mut outline = stroke::expand_clipped_to_fill(&local_lines, s, stroke_tol, 0.)?;
@@ -539,7 +811,11 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 (closed_outline, open_outline)
             } else {
                 let local = local_strokes.get_with_network(
-                    &paths[id], n.network.as_deref(), s, stroke_tol.min(1.), stroke_tol,
+                    &paths[id],
+                    n.network.as_deref(),
+                    s,
+                    stroke_tol.min(1.),
+                    stroke_tol,
                 )?;
                 let _span = crate::drag_profile::Span::stroke_transform();
                 let mut outline = (*local).clone();
@@ -551,10 +827,17 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 (outline, Vec::new())
             };
             crate::drag_profile::add_stroke_points(
-                outline.iter().chain(open_outline.iter()).map(|contour| contour.points.len()).sum(),
+                outline
+                    .iter()
+                    .chain(open_outline.iter())
+                    .map(|contour| contour.points.len())
+                    .sum(),
             );
             let stroke_bounds = Rect::from_points(
-                outline.iter().chain(open_outline.iter()).flat_map(|c| c.points.iter().copied()),
+                outline
+                    .iter()
+                    .chain(open_outline.iter())
+                    .flat_map(|c| c.points.iter().copied()),
             );
             bound = bound.union(stroke_bounds);
             stroke_program_bounds.push(stroke_bounds.expand(1));
@@ -584,7 +867,19 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let span_source = None;
     for child in n.render_children() {
         child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME>(
-            child, matrix, context, paths, local_strokes, prepared, segments, early,support,reuse.as_deref_mut(),span_source,enclosing_geometry,lines.as_deref_mut(),
+            child,
+            matrix,
+            context,
+            paths,
+            local_strokes,
+            prepared,
+            segments,
+            early,
+            support,
+            reuse.as_deref_mut(),
+            span_source,
+            enclosing_geometry,
+            lines.as_deref_mut(),
         )?);
     }
     if n.clip && !own.empty() {
@@ -602,12 +897,14 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     {
         account_segments(segments, contour.points.len())?;
     }
-    let halo = halo.saturating_add(n.children
+    let halo = halo.saturating_add(
+        n.children
             .iter()
             .filter_map(|id| prepared.get(id))
             .map(|p| p.halo)
             .max()
-            .unwrap_or(0));
+            .unwrap_or(0),
+    );
     // This is geometry metadata, not a surface allocation. Actual CPU/GPU
     // admission happens after regional dependency clipping.
     if halo > 16_000_000 {
@@ -620,7 +917,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     prepared.insert(
         id.to_owned(),
         Prepared {
-            support_culled:false,
+            support_culled: false,
             subtree_cullable,
             leaf_guard_bounds,
             fill_bounds,
@@ -635,8 +932,11 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             segments: *segments - start_segments,
         },
     );
-    if FRAME && n.children.is_empty() && !(n.kind == "frame" && n.clip)
-        && let Some(cache) = reuse {
+    if FRAME
+        && n.children.is_empty()
+        && !(n.kind == "frame" && n.clip)
+        && let Some(cache) = reuse
+    {
         cache.shape(n, support_bounds, guard, paths[id].pair().0, &prepared[id]);
     }
     Ok(bound)
@@ -646,15 +946,24 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
 mod source_capacity_tests {
     use super::*;
     #[test]
-    #[cfg(not(target_arch="wasm32"))]
-    fn native_sources_count_every_path_without_the_ordinary_two_million_quota(){
-        let mut count=2_000_000;
-        assert_eq!(account_segments(&mut count,1).unwrap_err(),"Scene path budget exceeded");
-        crate::capacity::with_source_storage_scope(true,||{
-            account_segments(&mut count,3_000_000).unwrap();assert_eq!(count,5_000_000);
-            count=usize::MAX;assert_eq!(account_segments(&mut count,1).unwrap_err(),"Scene path address overflow");
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_sources_count_every_path_without_the_ordinary_two_million_quota() {
+        let mut count = 2_000_000;
+        assert_eq!(
+            account_segments(&mut count, 1).unwrap_err(),
+            "Scene path budget exceeded"
+        );
+        crate::capacity::with_source_storage_scope(true, || {
+            account_segments(&mut count, 3_000_000).unwrap();
+            assert_eq!(count, 5_000_000);
+            count = usize::MAX;
+            assert_eq!(
+                account_segments(&mut count, 1).unwrap_err(),
+                "Scene path address overflow"
+            );
         });
-        let mut normal=2_000_000;assert!(account_segments(&mut normal,1).is_err());
+        let mut normal = 2_000_000;
+        assert!(account_segments(&mut normal, 1).is_err());
     }
 }
 
@@ -663,57 +972,163 @@ mod early_support_tests {
     use super::*;
     use serde_json::json;
     fn fixture() -> Document {
-        let mut doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"support",
-            "pages":[{"id":"p","name":"p","children":[],"background":"#ffffff"}],"nodes":{}})).unwrap();
+        let mut doc: Document =
+            serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"support",
+            "pages":[{"id":"p","name":"p","children":[],"background":"#ffffff"}],"nodes":{}}))
+            .unwrap();
         let node:Node=serde_json::from_value(json!({"id":"n","kind":"vector","width":20,"height":20,
             "fills":[{"kind":"solid","color":"#123456"}],
             "vectorGeometry":{"fillRule":"nonzero","fill":[{"move":[0.,0.]},{"cubic":[-2.,6.,24.,6.,20.,20.]},{"line":[0.,20.]},"close"]}})).unwrap();
         for i in 0..1001 {
-            let mut n=node.clone();n.id=format!("n{i}");
-            n.transform=Transform([1.,0.,0.,1.,if i==0 {0.}else{10000.+i as f64*24.},0.]);
-            doc.pages[0].children.push(n.id.clone());doc.nodes.insert(n.id.clone(),n);
+            let mut n = node.clone();
+            n.id = format!("n{i}");
+            n.transform = Transform([
+                1.,
+                0.,
+                0.,
+                1.,
+                if i == 0 { 0. } else { 10000. + i as f64 * 24. },
+                0.,
+            ]);
+            doc.pages[0].children.push(n.id.clone());
+            doc.nodes.insert(n.id.clone(), n);
         }
         doc
     }
-    fn prepare(doc:&Document,camera:Transform,guard:Rect,early:bool)->(HashMap<String,Prepared>,usize){
-        let fonts=Fonts::new();let mut paths=HashMap::new();let mut strokes=Default::default();let mut prepared=HashMap::new();let mut segments=0;
+    fn prepare(
+        doc: &Document,
+        camera: Transform,
+        guard: Rect,
+        early: bool,
+    ) -> (HashMap<String, Prepared>, usize) {
+        let fonts = Fonts::new();
+        let mut paths = HashMap::new();
+        let mut strokes = Default::default();
+        let mut prepared = HashMap::new();
+        let mut segments = 0;
         for root in &doc.pages[0].children {
-            prepare_node_geometry_impl(root,camera,(doc,&fonts,guard,true),&mut paths,&mut strokes,&mut prepared,&mut segments,early).unwrap();
+            prepare_node_geometry_impl(
+                root,
+                camera,
+                (doc, &fonts, guard, true),
+                &mut paths,
+                &mut strokes,
+                &mut prepared,
+                &mut segments,
+                early,
+            )
+            .unwrap();
         }
-        (prepared,paths.len())
+        (prepared, paths.len())
     }
     #[test]
-    fn distant_authored_curves_do_not_materialize_paths_and_keep_exact_prepared_output(){
-        let doc=fixture();
-        let (reference,old_paths)=prepare(&doc,Transform::default(),Rect::new(-1,-1,66,66),false);
-        let (candidate,new_paths)=prepare(&doc,Transform::default(),Rect::new(-1,-1,66,66),true);
-        assert_eq!(old_paths,1001);assert_eq!(new_paths,1);
-        for (id,a) in reference {let b=&candidate[&id];assert_eq!(a.bounds,b.bounds);assert_eq!(a.matrix,b.matrix);
-            assert_eq!(a.halo,b.halo);assert_eq!(a.segments,b.segments);
-            assert_eq!(serde_json::to_vec(&*a.fill).unwrap(),serde_json::to_vec(&*b.fill).unwrap());}
+    fn uniform_primitive_paths_cache_one_command_buffer() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16, "id": "d-uniform", "name": "uniform",
+            "pages": [{"id": "p", "name": "p", "children": ["box"], "background": "#ffffff"}],
+            "nodes": {"box": {"id": "box", "kind": "rectangle", "width": 40., "height": 30.,
+                "fills": [{"kind": "solid", "color": "#123456"}]}}
+        }))
+        .unwrap();
+        let fonts = Fonts::new();
+        let mut paths = HashMap::new();
+        let mut strokes = Default::default();
+        let mut prepared = HashMap::new();
+        let mut segments = 0;
+        prepare_node_geometry_impl(
+            "box",
+            Transform::default(),
+            (&doc, &fonts, Rect::new(-8, -8, 80, 80), true),
+            &mut paths,
+            &mut strokes,
+            &mut prepared,
+            &mut segments,
+            false,
+        )
+        .unwrap();
+        let cached = &paths["box"];
+        let (fill, stroke) = cached.pair();
+        assert!(matches!(
+            cached.as_ref(),
+            crate::path::LocalPaths::Uniform(_)
+        ));
+        assert_eq!(fill as *const _, stroke as *const _);
+        assert!(!fill.commands.is_empty());
+
+        let line: Node =
+            serde_json::from_value(json!({"id": "l", "kind": "line", "width": 10., "height": 20.}))
+                .unwrap();
+        let line_paths = line.local_paths().unwrap();
+        let (line_fill, line_stroke) = line_paths.pair();
+        assert!(matches!(line_paths, crate::path::LocalPaths::Owned(_)));
+        assert!(line_fill.commands.is_empty());
+        assert!(!line_stroke.commands.is_empty());
     }
     #[test]
-    fn transformed_curve_and_shadow_neighbourhoods_keep_the_original_geometry(){
-        let mut doc=fixture();doc.pages[0].children.truncate(1);doc.nodes.retain(|id,_|id=="n0");
-        let n=doc.nodes.get_mut("n0").unwrap();
-        n.effects=serde_json::from_value(json!([{"kind":"shadow","radius":8,"x":12,"y":-3,"color":"#000000"}])).unwrap();
-        for x in [-60.,-30.,-12.5,0.,63.5,90.] {for angle in [-0.4_f64,0.,0.7] {
-            let camera=Transform([angle.cos(),angle.sin(),-angle.sin(),angle.cos(),x,12.375]);
-            let (a,_)=prepare(&doc,camera,Rect::new(-1,-1,66,66),false);
-            let (b,_)=prepare(&doc,camera,Rect::new(-1,-1,66,66),true);
-            assert_eq!(a["n0"].bounds,b["n0"].bounds);
-            assert_eq!(serde_json::to_vec(&*a["n0"].fill).unwrap(),serde_json::to_vec(&*b["n0"].fill).unwrap());
-        }}
+    fn distant_authored_curves_do_not_materialize_paths_and_keep_exact_prepared_output() {
+        let doc = fixture();
+        let (reference, old_paths) =
+            prepare(&doc, Transform::default(), Rect::new(-1, -1, 66, 66), false);
+        let (candidate, new_paths) =
+            prepare(&doc, Transform::default(), Rect::new(-1, -1, 66, 66), true);
+        assert_eq!(old_paths, 1001);
+        assert_eq!(new_paths, 1);
+        for (id, a) in reference {
+            let b = &candidate[&id];
+            assert_eq!(a.bounds, b.bounds);
+            assert_eq!(a.matrix, b.matrix);
+            assert_eq!(a.halo, b.halo);
+            assert_eq!(a.segments, b.segments);
+            assert_eq!(
+                serde_json::to_vec(&*a.fill).unwrap(),
+                serde_json::to_vec(&*b.fill).unwrap()
+            );
+        }
+    }
+    #[test]
+    fn transformed_curve_and_shadow_neighbourhoods_keep_the_original_geometry() {
+        let mut doc = fixture();
+        doc.pages[0].children.truncate(1);
+        doc.nodes.retain(|id, _| id == "n0");
+        let n = doc.nodes.get_mut("n0").unwrap();
+        n.effects = serde_json::from_value(
+            json!([{"kind":"shadow","radius":8,"x":12,"y":-3,"color":"#000000"}]),
+        )
+        .unwrap();
+        for x in [-60., -30., -12.5, 0., 63.5, 90.] {
+            for angle in [-0.4_f64, 0., 0.7] {
+                let camera = Transform([
+                    angle.cos(),
+                    angle.sin(),
+                    -angle.sin(),
+                    angle.cos(),
+                    x,
+                    12.375,
+                ]);
+                let (a, _) = prepare(&doc, camera, Rect::new(-1, -1, 66, 66), false);
+                let (b, _) = prepare(&doc, camera, Rect::new(-1, -1, 66, 66), true);
+                assert_eq!(a["n0"].bounds, b["n0"].bounds);
+                assert_eq!(
+                    serde_json::to_vec(&*a["n0"].fill).unwrap(),
+                    serde_json::to_vec(&*b["n0"].fill).unwrap()
+                );
+            }
+        }
     }
     #[test]
     fn a_distant_clip_frame_with_a_shadow_does_not_build_descendant_paths() {
         let mut doc: Document = serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"support",
             "pages":[{"id":"p","name":"p","children":["frame"],"background":"#ffffff"}],"nodes":{}})).unwrap();
-        let mut frame: Node = serde_json::from_value(json!({"id":"frame","kind":"frame","width":100,"height":80,"clip":true,
-            "effects":[{"kind":"shadow","visible":true,"radius":8,"x":4,"y":6,"color":"#000000"}]})).unwrap();
+        let mut frame: Node = serde_json::from_value(
+            json!({"id":"frame","kind":"frame","width":100,"height":80,"clip":true,
+            "effects":[{"kind":"shadow","visible":true,"radius":8,"x":4,"y":6,"color":"#000000"}]}),
+        )
+        .unwrap();
         frame.children.push("child".into());
         frame.transform = Transform([1., 0., 0., 1., 5000., 5000.]);
-        let child: Node = serde_json::from_value(json!({"id":"child","kind":"rectangle","width":40,"height":20})).unwrap();
+        let child: Node =
+            serde_json::from_value(json!({"id":"child","kind":"rectangle","width":40,"height":20}))
+                .unwrap();
         doc.nodes.insert(frame.id.clone(), frame);
         doc.nodes.insert(child.id.clone(), child);
         let (prepared, paths) = prepare(&doc, Transform::default(), Rect::new(0, 0, 64, 64), true);
@@ -722,7 +1137,8 @@ mod early_support_tests {
         assert!(prepared["frame"].bounds.empty());
     }
     #[test]
-    fn enclosing_guard_reuses_straddling_polygons_strokes_and_offscreen_clipped_frames_bit_identically() {
+    fn enclosing_guard_reuses_straddling_polygons_strokes_and_offscreen_clipped_frames_bit_identically()
+     {
         let doc: Document = serde_json::from_value(json!({
             "schemaVersion": 16,
             "id": "d-enclosing",
@@ -781,9 +1197,18 @@ mod early_support_tests {
         let mut wide_segments = 0;
         for root in &doc.pages[0].children {
             prepare_node_geometry_indexed(
-                root, camera, (&doc, &fonts, wide_guard, false),
-                &mut wide_paths, &mut wide_strokes, &mut wide, &mut wide_segments, None, None, None,
-            ).unwrap();
+                root,
+                camera,
+                (&doc, &fonts, wide_guard, false),
+                &mut wide_paths,
+                &mut wide_strokes,
+                &mut wide,
+                &mut wide_segments,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         }
         assert!(!wide_paths.contains_key("distant_child"));
 
@@ -791,16 +1216,40 @@ mod early_support_tests {
         let mut reused_segments = 0;
         for root in &doc.pages[0].children {
             prepare_node_geometry_indexed(
-                root, camera, (&doc, &fonts, tile_guard, false),
-                &mut wide_paths, &mut wide_strokes, &mut reused, &mut reused_segments, None, Some(&wide), None,
-            ).unwrap();
+                root,
+                camera,
+                (&doc, &fonts, tile_guard, false),
+                &mut wide_paths,
+                &mut wide_strokes,
+                &mut reused,
+                &mut reused_segments,
+                None,
+                Some(&wide),
+                None,
+            )
+            .unwrap();
         }
         assert!(!wide_paths.contains_key("distant_child"));
-        assert!(Arc::ptr_eq(&reused["straddle_rect"].fill, &wide["straddle_rect"].fill));
-        assert!(Arc::ptr_eq(&reused["straddle_rect"].strokes[0], &wide["straddle_rect"].strokes[0]));
-        assert!(Arc::ptr_eq(&reused["straddle_individual_stroke"].strokes[0], &wide["straddle_individual_stroke"].strokes[0]));
-        assert!(Arc::ptr_eq(&reused["straddle_ellipse"].fill, &wide["straddle_ellipse"].fill));
-        assert!(Arc::ptr_eq(&reused["straddle_curve"].strokes[0], &wide["straddle_curve"].strokes[0]));
+        assert!(Arc::ptr_eq(
+            &reused["straddle_rect"].fill,
+            &wide["straddle_rect"].fill
+        ));
+        assert!(Arc::ptr_eq(
+            &reused["straddle_rect"].strokes[0],
+            &wide["straddle_rect"].strokes[0]
+        ));
+        assert!(Arc::ptr_eq(
+            &reused["straddle_individual_stroke"].strokes[0],
+            &wide["straddle_individual_stroke"].strokes[0]
+        ));
+        assert!(Arc::ptr_eq(
+            &reused["straddle_ellipse"].fill,
+            &wide["straddle_ellipse"].fill
+        ));
+        assert!(Arc::ptr_eq(
+            &reused["straddle_curve"].strokes[0],
+            &wide["straddle_curve"].strokes[0]
+        ));
 
         let mut fresh_paths = HashMap::new();
         let mut fresh_strokes = Default::default();
@@ -808,23 +1257,53 @@ mod early_support_tests {
         let mut fresh_segments = 0;
         for root in &doc.pages[0].children {
             prepare_node_geometry_indexed(
-                root, camera, (&doc, &fonts, tile_guard, false),
-                &mut fresh_paths, &mut fresh_strokes, &mut fresh, &mut fresh_segments, None, None, None,
-            ).unwrap();
+                root,
+                camera,
+                (&doc, &fonts, tile_guard, false),
+                &mut fresh_paths,
+                &mut fresh_strokes,
+                &mut fresh,
+                &mut fresh_segments,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         }
         assert_eq!(reused_segments, fresh_segments);
         assert_eq!(reused.len(), fresh.len());
         for (id, expected) in &fresh {
             let actual = &reused[id];
             assert_eq!(actual.bounds, expected.bounds, "bounds mismatch on {id}");
-            assert_eq!(serde_json::to_vec(&actual.fill_bounds).unwrap(), serde_json::to_vec(&expected.fill_bounds).unwrap(), "fill_bounds mismatch on {id}");
-            assert_eq!(actual.fill_program_bounds, expected.fill_program_bounds, "fill_program_bounds mismatch on {id}");
-            assert_eq!(actual.stroke_program_bounds, expected.stroke_program_bounds, "stroke_program_bounds mismatch on {id}");
+            assert_eq!(
+                serde_json::to_vec(&actual.fill_bounds).unwrap(),
+                serde_json::to_vec(&expected.fill_bounds).unwrap(),
+                "fill_bounds mismatch on {id}"
+            );
+            assert_eq!(
+                actual.fill_program_bounds, expected.fill_program_bounds,
+                "fill_program_bounds mismatch on {id}"
+            );
+            assert_eq!(
+                actual.stroke_program_bounds, expected.stroke_program_bounds,
+                "stroke_program_bounds mismatch on {id}"
+            );
             assert_eq!(actual.halo, expected.halo, "halo mismatch on {id}");
-            assert_eq!(actual.segments, expected.segments, "segments mismatch on {id}");
-            assert_eq!(serde_json::to_vec(&*actual.fill).unwrap(), serde_json::to_vec(&*expected.fill).unwrap(), "fill mismatch on {id}");
+            assert_eq!(
+                actual.segments, expected.segments,
+                "segments mismatch on {id}"
+            );
+            assert_eq!(
+                serde_json::to_vec(&*actual.fill).unwrap(),
+                serde_json::to_vec(&*expected.fill).unwrap(),
+                "fill mismatch on {id}"
+            );
             for (s_idx, (sa, sb)) in actual.strokes.iter().zip(&expected.strokes).enumerate() {
-                assert_eq!(serde_json::to_vec(&**sa).unwrap(), serde_json::to_vec(&**sb).unwrap(), "stroke {s_idx} mismatch on {id}");
+                assert_eq!(
+                    serde_json::to_vec(&**sa).unwrap(),
+                    serde_json::to_vec(&**sb).unwrap(),
+                    "stroke {s_idx} mismatch on {id}"
+                );
             }
         }
     }

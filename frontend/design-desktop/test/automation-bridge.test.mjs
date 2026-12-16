@@ -133,6 +133,27 @@ test('in-memory parser accepts split/coalesced frames and rejects duplicate IDs 
   assert.equal(f.replies.at(-1).error.code, 'DUPLICATE_REQUEST')
 })
 
+test('in-memory parser drains coalesced frames without retaining consumed byte chunks', async t => {
+  const f = fixture(t); await f.auth()
+  const waitReply = id => new Promise(resolve => {
+    const listener = value => { if (value.id === id) { f.socket.off('reply', listener); resolve(value) } }
+    f.socket.on('reply', listener)
+  })
+  const frame = id => JSON.stringify({ id, method: 'execute', params: request() })
+  const third = frame('coalesced-3'), fourth = frame('coalesced-4')
+  const firstChunk = `${frame('coalesced-1')}\n\n${frame('coalesced-2')}\n${third.slice(0, 17)}`
+  const secondChunk = `${third.slice(17)}\n${fourth}\n`
+  const replies = ['coalesced-1', 'coalesced-2', 'coalesced-3', 'coalesced-4'].map(waitReply)
+  f.socket.emit('data', Buffer.from(firstChunk))
+  assert.equal(f.state.bufferedBytes, 17)
+  f.socket.emit('data', Buffer.from(secondChunk))
+  assert.deepEqual((await Promise.all(replies)).map(reply => [reply.id, reply.result.ok]), [
+    ['coalesced-1', true], ['coalesced-2', true], ['coalesced-3', true], ['coalesced-4', true],
+  ])
+  assert.equal(f.state.bufferedBytes, 0)
+  assert.equal(f.socket.destroyed, false)
+})
+
 test('IPC rejects wrong sender/subframe; UI enabling requires native confirmation and status never includes credentials', async t => {
   const handlers = new Map(), messages = []
   const frame = { url: APP_URL }
