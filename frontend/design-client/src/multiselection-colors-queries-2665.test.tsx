@@ -373,20 +373,21 @@ test('#2665-5: Select Same Font/Fill, mesh in Sketch Find Color, and SketchFindC
   })
   const status = document.querySelector<HTMLElement>('[role="status"]')!
   expect(status.textContent).toContain('Change 2 matches')
-  const findDocColor = document.querySelector<HTMLSelectElement>('select[aria-label="Find document color"]')!
-  expect(findDocColor.value).toBe('color:#ff0000')
+  const findDocColor = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find document color"]')!
+  expect(document.querySelector('select[aria-label="Find document color"]')).toBeNull()
+  expect(findDocColor.textContent).toContain('#ff0000')
 
   // Switching Find variable from none -> v2 (#00ff00) -> none must NOT snap back to stale #FF0000.
-  const findVar = document.querySelector<HTMLSelectElement>('select[aria-label="Find variable"]')!
-  await act(async () => {
-    findVar.value = 'v2'
-    findVar.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const findVar = () => document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find variable"]')!
+  expect(document.querySelector('select[aria-label="Find variable"]')).toBeNull()
+  await act(async () => { findVar().click() })
+  const varMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Find variable"]')!
+  expect(varMenu).not.toBeNull()
+  await act(async () => { varMenu.querySelector<HTMLButtonElement>('[data-value="v2"]')!.click() })
   const findColorInput = document.querySelector<HTMLInputElement>('input[aria-label="Find color"]')!
   expect(findColorInput.value).toBe('#00ff00')
-  await act(async () => {
-    findVar.value = ''
-    findVar.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  await act(async () => { findVar().click() })
+  const reopenVarMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Find variable"]')!
+  await act(async () => { reopenVarMenu.querySelector<HTMLButtonElement>('[data-value=""]')!.click() })
   expect(findColorInput.value).toBe('#00ff00')
 })

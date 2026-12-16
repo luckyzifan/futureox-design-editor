@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
 import { displayColorHex } from './color'
 import { ColorSwatchPicker } from './ColorInput'
 import { variableValue } from './design-system'
@@ -71,30 +72,38 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
           disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
       </div>
-      {!!palette.length && (search || create===undefined) && <select aria-label={caption+label('文档颜色',' document color')}
+      {!!palette.length && (search || create===undefined) && <AppSelect
+        ariaLabel={caption+label('文档颜色',' document color')}
+        triggerTestId={search ? 'sketch-find-document-color' : 'sketch-replace-document-color'}
+        menuTestId={search ? 'sketch-find-document-color-menu' : 'sketch-replace-document-color-menu'}
         value={(() => {
           const key = draft.variable ? `var:${draft.variable}` : `color:${/^#?[0-9a-f]{6}$/i.test(draft.value) ? '#' + draft.value.replace(/^#/, '').toLowerCase() : draft.value}`
           return palette.some(item => item.key === key) ? key : ''
         })()}
-        onChange={e=>{
-          const choice=palette.find(item=>item.key===e.target.value)
+        options={[
+          { value: '', label: label('自定义颜色','Custom color') },
+          ...palette.map(item=>({ value: item.key, label: item.label })),
+        ]}
+        onChange={key=>{
+          const choice=palette.find(item=>item.key===key)
           if (!choice) { patch({variable:''}); return }
           patch({value:choice.color, variable:choice.variable??''})
-        }}>
-        <option value="">{label('自定义颜色','Custom color')}</option>
-        {palette.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
-      </select>}
-      {!!vars.length && (search || create===undefined) && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
-        onChange={e=>{
-          const nextVar=e.target.value
+        }}/>}
+      {!!vars.length && (search || create===undefined) && <AppSelect
+        ariaLabel={caption+label('变量',' variable')}
+        triggerTestId={search ? 'sketch-find-variable' : 'sketch-replace-variable'}
+        menuTestId={search ? 'sketch-find-variable-menu' : 'sketch-replace-variable-menu'}
+        value={draft.variable}
+        options={[
+          { value: '', label: label('自定义颜色','Custom Color') },
+          ...vars.map(([id,v])=>({ value: id, label: `${system!.collections[v.collection].name} / ${v.name}` })),
+        ]}
+        onChange={nextVar=>{
           if(!nextVar) { patch({variable:'',value}); return }
           let nextColor=''
           try { if(system) nextColor=String(variableValue(system,nextVar)) } catch {}
           patch({variable:nextVar,value:nextColor})
-        }}>
-        <option value="">{label('自定义颜色','Custom Color')}</option>
-        {vars.map(([id,v])=><option key={id} value={id}>{system!.collections[v.collection].name} / {v.name}</option>)}
-      </select>}
+        }}/>}
       {!search && <label className="check-row"><input type="checkbox" checked={create!==undefined}
         onChange={e=>{
           setCreate(e.target.checked?'':undefined)

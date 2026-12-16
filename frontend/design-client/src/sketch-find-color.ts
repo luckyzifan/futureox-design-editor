@@ -1,4 +1,5 @@
-import { validColor } from './color'
+import { displayColorHex, validColor } from './color'
+import { convertEncoded, formatHex, parsePickerColor } from './color-field'
 import { createSketchSwatch } from './sketch-swatch'
 import { variableValue } from './design-system'
 import type { Editor } from './engine'
@@ -9,12 +10,40 @@ import { commitPendingEdits } from './pending-edits'
 export type ColorChoice = { color: string; opacity: number; variable?: string }
 export type DocumentColorChoice = { key: string; color: string; label: string; variable?: string }
 
+/** Readable label for a document color choice (#3591, #3593): keep stored
+ * colors untouched, but show authored sRGB color(srgb ...) values as hex,
+ * with an 8th alpha byte for translucent colors. Colors outside that range or
+ * unsupported spaces keep their authored text instead of misrepresenting them. */
+export function documentColorLabel(color: string): string {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color)
+  if (hex) return `#${hex[1].toLowerCase()}`
+  const opaque = displayColorHex(color)
+  if (opaque) return opaque.toLowerCase()
+  const parsed = parsePickerColor(color)
+  if (!parsed) return color
+  const rgb = parsed.space === 'srgb' ? parsed.rgb : convertEncoded(parsed.rgb, 'display-p3', 'srgb')
+  if (!rgb.every(channel => Number.isFinite(channel) && channel >= 0 && channel <= 1)) return color
+  const base = formatHex([rgb[0] * 255, rgb[1] * 255, rgb[2] * 255])
+  if (parsed.alpha === undefined || parsed.alpha >= 0.999) return base
+  const alpha = Math.round(Math.max(0, Math.min(1, parsed.alpha)) * 255).toString(16).padStart(2, '0')
+  return alpha === 'ff' ? base : base + alpha
+}
+
 /** Colors a person can pick in Find & Replace: color variables, then colors
  * already used on non-library pages. Hidden and locked layers stay included. */
 export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[] {
   const system = doc.designSystem
   const choices: DocumentColorChoice[] = []
   const seen = new Set<string>()
+  const usedLabels = new Set<string>()
+  const uniqueLabel = (label: string) => {
+    if (!usedLabels.has(label)) { usedLabels.add(label); return label }
+    let index = 2
+    while (usedLabels.has(`${label} (${index})`)) index += 1
+    const next = `${label} (${index})`
+    usedLabels.add(next)
+    return next
+  }
   if (system) {
     for (const [id, variable] of Object.entries(system.variables)) {
       if (variable.kind !== 'color') continue
@@ -26,7 +55,7 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
       const key = `var:${id}`
       if (seen.has(key)) continue
       seen.add(key)
-      choices.push({ key, color, variable: id, label })
+      choices.push({ key, color, variable: id, label: uniqueLabel(label) })
     }
   }
   const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
@@ -36,7 +65,7 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
     const key = `color:${normalized}`
     if (seen.has(key)) return
     seen.add(key)
-    choices.push({ key, color: normalized, label: normalized })
+    choices.push({ key, color: normalized, label: uniqueLabel(documentColorLabel(normalized)) })
   }
   const visit = (id: string) => {
     const node = doc.nodes[id]
