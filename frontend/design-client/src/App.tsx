@@ -104,6 +104,7 @@ import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { PropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
+import { MenuSelect } from './MenuSelect'
 import { SketchWindowTools } from './SketchWindowTools'
 import { SketchFindColor } from './SketchFindColor'
 import { bindFindColor, requestFindColor } from './sketch-find-color'
@@ -3402,13 +3403,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {workspaceStatus}
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
           </>}
-          <label className="locale-switch" data-locale-switch>
-            <span className="sr-only">{panelText.language}</span>
-            <select aria-label={panelText.language} value={locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}>
-              <option value="zh-CN">中文</option>
-              <option value="en">English</option>
-            </select>
-          </label>
+          <span className="locale-switch" data-locale-switch>
+            <MenuSelect
+              label={panelText.language}
+              testId="locale-switch"
+              value={locale === 'en' ? 'en' : 'zh-CN'}
+              options={[
+                { value: 'zh-CN', label: '中文' },
+                { value: 'en', label: 'English' },
+              ]}
+              onChange={value => interfacePreference.set({ locale: value === 'en' ? 'en' : 'zh-CN' })}
+            />
+          </span>
           {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && uiMinimized && agentLauncher}
           {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
