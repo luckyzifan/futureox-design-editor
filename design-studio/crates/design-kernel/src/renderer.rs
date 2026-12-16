@@ -5087,29 +5087,17 @@ impl Engine {
         {
             return Ok(None);
         }
-        match self.assemble_tiled_frame(options, None, TiledAssembly::Exact) {
-            Ok(frame) => {
+        match self.assemble_tiled_frame_parts(options, None, TiledAssembly::Exact) {
+            Ok((frame, visible_addresses)) => {
                 if frame.exact_viewport {
                     return Ok(None);
                 }
                 // Completeness: a level that cannot hold every visible
                 // address would assemble transparent holes. Compare the
                 // composed tile count with the addresses this viewport needs
-                // and keep the certified viewport when they disagree.
-                let expected = self
-                    .render_instruction_for(options)
-                    .ok()
-                    .and_then(|instruction| {
-                        self.tiled_renderer()
-                            .and_then(|renderer| {
-                                renderer.level(crate::tiled_renderer::level_index_for_scale(
-                                    instruction.level_scale,
-                                ))
-                            })
-                            .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
-                            .map(|addresses| addresses.len())
-                    });
-                if expected != Some(frame.visible_tiles) {
+                // (recorded by the assembly pass) and keep the certified
+                // viewport when they disagree.
+                if visible_addresses != Some(frame.visible_tiles) {
                     return Ok(None);
                 }
                 crate::render_cancellation::checkpoint()?;
@@ -7476,6 +7464,20 @@ impl Engine {
         damage: Option<&[crate::render_instruction::WorldRect]>,
         assembly: TiledAssembly,
     ) -> Result<crate::tiled_renderer::AssembledFrame, String> {
+        Ok(self
+            .assemble_tiled_frame_parts(options, damage, assembly)?
+            .0)
+    }
+
+    /// Assembly pass plus the number of visible addresses the owning level
+    /// requested (`None` when the level was unavailable), which the caller
+    /// uses to reject incomplete residency.
+    fn assemble_tiled_frame_parts(
+        &mut self,
+        options: &RenderOptions,
+        damage: Option<&[crate::render_instruction::WorldRect]>,
+        assembly: TiledAssembly,
+    ) -> Result<(crate::tiled_renderer::AssembledFrame, Option<usize>), String> {
         use crate::tiled_renderer::{AssembledFrame, UpdateStatus, level_index_for_scale};
         // Core update only — no payload byte concatenation, the composition
         // reads residency surfaces directly.
@@ -7612,17 +7614,20 @@ impl Engine {
                         .unwrap_or_default(),
                 )
             };
-            return Ok(AssembledFrame {
-                status,
-                level: level_index,
-                previous_level,
-                level_scale: instruction.level_scale,
-                telemetry,
-                visible_tiles: 0,
-                exact_viewport: true,
-                exact_viewport_reused,
-                rgba,
-            });
+            return Ok((
+                AssembledFrame {
+                    status,
+                    level: level_index,
+                    previous_level,
+                    level_scale: instruction.level_scale,
+                    telemetry,
+                    visible_tiles: 0,
+                    exact_viewport: true,
+                    exact_viewport_reused,
+                    rgba,
+                },
+                None,
+            ));
         }
         let mut renderer = std::mem::take(
             self.tiled
@@ -7636,8 +7641,11 @@ impl Engine {
         self.tiled = Some(renderer);
         let status = status?;
         let mut pairs: Vec<([f64; 4], &[u8])> = Vec::new();
+        let mut visible_addresses = None;
         if let Some(level) = self.tiled_renderer().and_then(|r| r.level(level_index)) {
-            for address in level.addresses_for_world(instruction.viewport)? {
+            let addresses = level.addresses_for_world(instruction.viewport)?;
+            visible_addresses = Some(addresses.len());
+            for address in addresses {
                 if let Some(entry) = level.tile(&address) {
                     pairs.push((level.tile_world_rect(address), entry.surface.bytes()));
                 }
@@ -7649,17 +7657,20 @@ impl Engine {
             instruction.level_scale,
             options,
         );
-        Ok(AssembledFrame {
-            status,
-            level: level_index,
-            previous_level,
-            level_scale: instruction.level_scale,
-            telemetry,
-            visible_tiles,
-            exact_viewport: false,
-            exact_viewport_reused: false,
-            rgba,
-        })
+        Ok((
+            AssembledFrame {
+                status,
+                level: level_index,
+                previous_level,
+                level_scale: instruction.level_scale,
+                telemetry,
+                visible_tiles,
+                exact_viewport: false,
+                exact_viewport_reused: false,
+                rgba,
+            },
+            visible_addresses,
+        ))
     }
 
     /// Raster the bucket that owns this settled camera without presenting

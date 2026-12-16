@@ -881,17 +881,24 @@ impl TiledRenderer {
             .map(|previous| instruction.traits_differing(previous))
             .unwrap_or(u64::MAX);
         let index = self.ensure_level(instruction.level_scale, &instruction.color_space)?;
-        let needs_whole_tile_completion = !self.viewport_band_paint
-            && self
-                .levels
-                .get(index)
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|level| {
-                    level
-                        .addresses_for_world(instruction.viewport)
-                        .map(|addrs| addrs.iter().any(|addr| !level.tile_is_complete(addr)))
-                        .unwrap_or(true)
-                });
+        let mut visible_addresses: Option<Vec<[i32; 2]>> = None;
+        let needs_whole_tile_completion = if self.viewport_band_paint {
+            false
+        } else {
+            match self.levels.get(index).and_then(|slot| slot.as_ref()) {
+                Some(level) => match level.addresses_for_world(instruction.viewport) {
+                    Ok(addresses) => {
+                        let incomplete = addresses
+                            .iter()
+                            .any(|address| !level.tile_is_complete(address));
+                        visible_addresses = Some(addresses);
+                        incomplete
+                    }
+                    Err(_) => true,
+                },
+                None => false,
+            }
+        };
         if traits == 0 && !needs_whole_tile_completion {
             return Ok(UpdateStatus::NoChange);
         }
@@ -905,16 +912,31 @@ impl TiledRenderer {
         // Unfinished damage from a cancelled update is stored as whole tiles.
         // Those tiles cannot take a smaller clip: the pixels outside this
         // call's damage were never brought up to the previous revision.
-        let previously_dirty = self
-            .levels
-            .get(index)
-            .and_then(|slot| slot.as_ref())
-            .map(TileMipLevel::dirty_tile_addresses)
-            .unwrap_or_default();
+        let previously_dirty = if damage.is_some() {
+            self.levels
+                .get(index)
+                .and_then(|slot| slot.as_ref())
+                .map(TileMipLevel::dirty_tile_addresses)
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
         if content_moved || first_frame {
             self.invalidate_caches_for_instruction(instruction, damage)?;
         }
         let scale = effective_scale(instruction);
+        // The visible address list depends only on the level scale and the
+        // instruction viewport; resolve it once per update and reuse it for
+        // enqueueing, leading-pan prefetch and the coverage promotion check.
+        let visible_addresses = match visible_addresses {
+            Some(addresses) => addresses,
+            None => self
+                .levels
+                .get(index)
+                .and_then(|slot| slot.as_ref())
+                .expect("level ensured above")
+                .addresses_for_world(instruction.viewport)?,
+        };
         // Split the queue: cache-serviced tiles commit without rasterising,
         // the rest become tile requests for the (parallel) rasteriser.
         let queued = {
@@ -924,17 +946,12 @@ impl TiledRenderer {
                 .get_mut(index)
                 .and_then(|slot| slot.as_mut())
                 .expect("level ensured above");
-            if band_only {
-                level.enqueue_renderable_tiles_for_visible_band(
-                    instruction.viewport,
-                    instruction.content_revision,
-                )?
-            } else {
-                level.enqueue_renderable_tiles_for_visible_rect(
-                    instruction.viewport,
-                    instruction.content_revision,
-                )?
-            }
+            level.enqueue_renderable_tiles_at(
+                instruction.viewport,
+                &visible_addresses,
+                instruction.content_revision,
+                band_only,
+            )
         };
         let mut addresses = Vec::with_capacity(queued.len());
         for address in queued {
@@ -948,14 +965,8 @@ impl TiledRenderer {
         }
         let band = self.pan_band(index, options, instruction, damage, first_frame);
         if band.is_none() && damage.is_none() && !first_frame {
-            let visible_addresses = self
-                .levels
-                .get(index)
-                .and_then(|slot| slot.as_ref())
-                .expect("level ensured above")
-                .addresses_for_world(instruction.viewport)?;
             let visible_count = visible_addresses.len();
-            let visible_set: HashSet<[i32; 2]> = visible_addresses.into_iter().collect();
+            let visible_set: HashSet<[i32; 2]> = visible_addresses.iter().copied().collect();
             if addresses.len().saturating_mul(2) <= visible_count
                 && let Some(extra) =
                     self.leading_pan_addresses(index, instruction, scale, &visible_set)
@@ -1026,11 +1037,11 @@ impl TiledRenderer {
                 .get(index)
                 .and_then(|slot| slot.as_ref())
                 .expect("level ensured above");
-            let total = level.addresses_for_world(instruction.viewport)?.len();
-            let covered = level.count_existing_tiles_for_visible_rect(
-                instruction.viewport,
+            let total = visible_addresses.len();
+            let covered = level.count_existing_tiles_for_addresses(
+                &visible_addresses,
                 instruction.content_revision,
-            )?;
+            );
             if total > 0 && covered == total {
                 self.caches
                     .promote_level(level, instruction.content_revision);

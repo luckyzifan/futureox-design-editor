@@ -276,7 +276,8 @@ impl TileMipLevel {
         world: [f64; 4],
         content_revision: u64,
     ) -> Result<Vec<[i32; 2]>, String> {
-        self.enqueue_renderable_tiles(world, content_revision, false)
+        let addresses = self.addresses_for_world(world)?;
+        Ok(self.enqueue_renderable_tiles_at(world, &addresses, content_revision, false))
     }
 
     /// Band-painting variant: visible tiles that are missing, stale by
@@ -288,19 +289,22 @@ impl TileMipLevel {
         world: [f64; 4],
         content_revision: u64,
     ) -> Result<Vec<[i32; 2]>, String> {
-        self.enqueue_renderable_tiles(world, content_revision, true)
+        let addresses = self.addresses_for_world(world)?;
+        Ok(self.enqueue_renderable_tiles_at(world, &addresses, content_revision, true))
     }
 
-    fn enqueue_renderable_tiles(
+    /// Enqueue over addresses the caller already resolved for `world`.
+    pub(crate) fn enqueue_renderable_tiles_at(
         &mut self,
         world: [f64; 4],
+        addresses: &[[i32; 2]],
         content_revision: u64,
         band_only: bool,
-    ) -> Result<Vec<[i32; 2]>, String> {
+    ) -> Vec<[i32; 2]> {
         self.epoch = self.epoch.wrapping_add(1);
         let visible = band_only.then(|| self.world_device_rect(world)).flatten();
         let mut renderable = Vec::new();
-        for address in self.addresses_for_world(world)? {
+        for address in addresses.iter().copied() {
             let missing_or_stale = self
                 .tiles
                 .get(&address)
@@ -318,7 +322,7 @@ impl TileMipLevel {
                 renderable.push(address);
             }
         }
-        Ok(renderable)
+        renderable
     }
 
     /// True when unfinished damage covers a pixel the visible rectangle shows.
@@ -401,6 +405,23 @@ impl TileMipLevel {
         addresses
     }
 
+    /// Count visible addresses already holding content at (at least)
+    /// `content_revision`.
+    pub(crate) fn count_existing_tiles_for_addresses(
+        &self,
+        addresses: &[[i32; 2]],
+        content_revision: u64,
+    ) -> usize {
+        addresses
+            .iter()
+            .filter(|address| {
+                self.tiles
+                    .get(*address)
+                    .is_some_and(|t| t.content_revision >= content_revision)
+            })
+            .count()
+    }
+
     /// `countExistingTilesForVisibleRect:` — how many visible addresses
     /// already hold content at (at least) `content_revision`.
     pub fn count_existing_tiles_for_visible_rect(
@@ -408,15 +429,8 @@ impl TileMipLevel {
         world: [f64; 4],
         content_revision: u64,
     ) -> Result<usize, String> {
-        Ok(self
-            .addresses_for_world(world)?
-            .into_iter()
-            .filter(|address| {
-                self.tiles
-                    .get(address)
-                    .is_some_and(|t| t.content_revision >= content_revision)
-            })
-            .count())
+        let addresses = self.addresses_for_world(world)?;
+        Ok(self.count_existing_tiles_for_addresses(&addresses, content_revision))
     }
 
     /// `findWritableTileAt:` — a resident tile whose pixels are about to be
