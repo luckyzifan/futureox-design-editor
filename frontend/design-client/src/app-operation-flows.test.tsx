@@ -2574,6 +2574,75 @@ test('source workset uses normal App panels and never enters FD recovery or brow
  expect(localStore.SaveCoordinator.prototype.save).not.toHaveBeenCalled()
 })
 
+test('source Sketch prototype tabs and controls stay in sync with the toolbar button', async () => {
+ applyInterfaceLayout('sketch')
+ const doc = blank('117 source'), image = { ...node('rectangle'), name: 'Image' }, target = node('frame'), other = node('frame')
+ doc.schemaVersion = 41
+ for (const layer of [image, target, other]) { doc.nodes[layer.id] = layer; doc.pages[0].children.push(layer.id) }
+ doc.prototype = { interactions: { [image.id]: [{ trigger: 'click', actions: [
+  { kind: 'navigate', target: target.id, transitionStyle: 'none' },
+  { kind: 'set-visibility', target: target.id, value: 'show' },
+ ] }] } }
+ const sourceEditor = new Editor(doc)
+ sourceEditor.select([image.id])
+ editor = sourceEditor
+ const source: import('./LargeDocumentWorkspace').SourceWorkspace = {
+  prepareExport: open => open(), editor: sourceEditor, ready: true, busy: false, locked: false, dirty: false,
+  name: '117.sketch', notice: '', error: '', canvas: { current: null }, navigation: <nav>Source pages</nav>, showLayers: true, warnings: [],
+  dismissWarnings() {}, cancel() {}, save: async () => {}, exportFile: async () => {}, leave: async () => {}, openFile: async () => {},
+ }
+ await act(async () => { root.render(<App sourceWorkspace={source} />); for (let i = 0; i < 30; i++) await Promise.resolve() })
+ const toggle = () => document.querySelector<HTMLButtonElement>('#sketch-show-prototype')!
+ const designTab = () => document.querySelector<HTMLButtonElement>('#design-properties-tab')
+ const prototypeTab = () => document.querySelector<HTMLButtonElement>('#prototype-properties-tab')
+ const panel = () => document.querySelector('.sketch-prototype-inspector .sketch-interaction-panel')
+ expect(toggle().getAttribute('aria-pressed')).toBe('false')
+ await act(async () => toggle().click())
+ expect({
+  pressed: toggle().getAttribute('aria-pressed'),
+  designVisible: !!document.querySelector('#design-properties .inspector'),
+  tabsVisible: !!designTab() && !!prototypeTab(),
+  prototypeVisible: !!panel(),
+ }).toEqual({ pressed: 'true', designVisible: false, tabsVisible: true, prototypeVisible: true })
+ expect(prototypeTab()?.getAttribute('aria-selected')).toBe('true')
+ expect(document.querySelector('#prototype-properties')?.contains(panel()!)).toBe(true)
+
+ const navigation = () => document.querySelector<HTMLSelectElement>('.sketch-interaction-panel select[aria-label="链接到"]')!
+ expect(navigation().value).toBe(target.id)
+ await act(async () => { navigation().value = other.id; navigation().dispatchEvent(new Event('change', { bubbles: true })) })
+ expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: other.id })
+ const preserveScroll = () => document.querySelector<HTMLInputElement>('.sketch-interaction-panel input[aria-label="点击后保持滚动位置"]')!
+ await act(async () => preserveScroll().click())
+ expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[0]).toMatchObject({ transitionPreserveScroll: true })
+ const visibility = () => document.querySelector<HTMLSelectElement>('.sketch-interaction-panel select[aria-label="显隐方式"]')!
+ await act(async () => { visibility().value = 'hide'; visibility().dispatchEvent(new Event('change', { bubbles: true })) })
+ expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[1]).toMatchObject({ kind: 'set-visibility', value: 'hide' })
+ const fixed = () => document.querySelector<HTMLInputElement>('.sketch-interaction-panel input[aria-label="滚动时保持固定"]')!
+ await act(async () => fixed().click())
+ expect(sourceEditor.authoredDocument.nodes[image.id].fixedToViewport).toBe(true)
+
+ await act(async () => designTab()!.click())
+ expect(toggle().getAttribute('aria-pressed')).toBe('false')
+ expect(designTab()?.getAttribute('aria-selected')).toBe('true')
+ expect(document.querySelector('#design-properties .inspector')).not.toBeNull()
+ expect(panel()).toBeNull()
+ await act(async () => toggle().click())
+ expect(toggle().getAttribute('aria-pressed')).toBe('true')
+ expect(panel()).not.toBeNull()
+ await act(async () => toggle().click())
+ expect(toggle().getAttribute('aria-pressed')).toBe('false')
+ expect(document.querySelector('#design-properties .inspector')).not.toBeNull()
+
+ await act(async () => toggle().click())
+ expect(toggle().getAttribute('aria-pressed')).toBe('true')
+ await act(async () => { root.render(<App sourceWorkspace={{ ...source, showLayers: false }} />); for (let i = 0; i < 30; i++) await Promise.resolve() })
+ expect(toggle().disabled).toBe(true)
+ expect(toggle().getAttribute('aria-pressed')).toBe('false')
+ expect(designTab()).toBeNull()
+ expect(prototypeTab()).toBeNull()
+ expect(panel()).toBeNull()
+})
+
 test('layout switch keeps style ownership while Sketch and Figma edit it through their own controls', async () => {
   applyInterfaceLayout('sketch')
   await render()

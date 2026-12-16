@@ -1023,6 +1023,57 @@ fn scene_commit_keeps_actual_ui_fill_and_stroke_insertion_working() {
 }
 
 #[test]
+fn scene_commit_persists_prototype_interactions_and_scroll_behavior() {
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][1] = json!({"_class":"artboard","do_objectID":OTHER,"name":"destination",
+        "frame":{"x":240,"y":0,"width":320,"height":480},"layers":[],"privateUnknown":{"bytes":1e+02}});
+    let (f, status) = Fixture::new(&page.to_string());
+    let key = f.key(PAGE);
+    f.call(&status, "large.scene", json!({"key":key})).unwrap();
+    let interactions = json!([
+        {"trigger":"click","actions":[{"kind":"navigate","target":OTHER,
+            "transitionStyle":"none","transitionPreserveScroll":true}]},
+        {"trigger":"while-hovering","actions":[{"kind":"set-visibility","target":RECT,"value":"hide"}]}
+    ]);
+    let before = f.snapshot();
+    let rejected = f.call(&status, "large.sceneCommit", json!({"key":key,"requestId":"prototype-wrong-owner",
+        "json":json!({"nodes":{OTHER:{"patch":{"name":"unrelated edit"}}},
+            "prototypeInteractions":{RECT:interactions}}).to_string()}));
+    assert!(rejected.is_err());
+    assert_eq!(f.snapshot(), before);
+    let next = f.call(&status, "large.sceneCommit", json!({"key":key,"requestId":"prototype-interactions",
+        "json":json!({"nodes":{RECT:{"patch":{"fixedToViewport":true}}},
+            "prototypeInteractions":{RECT:interactions}}).to_string()})).unwrap();
+    let parts = f.export_members(&next, "prototype-interactions.sketch");
+    let raw = std::str::from_utf8(&parts[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(raw.contains(r#""privateUnknown""#));
+    let page: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(page["layers"][0]["flow"]["destinationArtboardID"], OTHER);
+    assert_eq!(page["layers"][0]["flow"]["maintainScrollPosition"], true);
+    let reopened = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(f.root.join("prototype-interactions.sketch")).unwrap()).unwrap().document;
+    let events = &reopened.prototype.as_ref().unwrap().interactions[RECT];
+    assert!(events.iter().flat_map(|event| &event.actions).any(|action|
+        action.kind == "navigate" && action.target.as_deref() == Some(OTHER)
+            && action.transition_preserve_scroll == Some(true)));
+    assert!(events.iter().flat_map(|event| &event.actions).any(|action|
+        action.kind == "set-visibility" && action.target.as_deref() == Some(RECT)
+            && action.value == Some(json!("hide"))));
+    assert_eq!(reopened.nodes[RECT].fixed_to_viewport, Some(true));
+
+    let cleared = f.call(&next, "large.sceneCommit", json!({"key":next["key"],"requestId":"prototype-clear",
+        "json":json!({"nodes":{RECT:{"patch":{"fixedToViewport":null}}},
+            "prototypeInteractions":{}}).to_string()})).unwrap();
+    let parts = f.export_members(&cleared, "prototype-cleared.sketch");
+    let page: Value = serde_json::from_slice(&parts[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(page["layers"][0].get("flow").is_none());
+    let reopened = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(f.root.join("prototype-cleared.sketch")).unwrap()).unwrap().document;
+    assert!(!reopened.prototype.as_ref().is_some_and(|prototype| prototype.interactions.contains_key(RECT)));
+    assert_eq!(reopened.nodes[RECT].fixed_to_viewport, None);
+}
+
+#[test]
 fn json_case_distinct_node_ids_keep_exact_identity_across_noop_and_edit() {
     let (f, status) = Fixture::new(SOURCE_PAGE);
     f.call(&status, "large.close", json!({})).unwrap();
