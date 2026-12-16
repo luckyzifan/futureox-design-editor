@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, RwLock};
 
 use crate::presets::ProviderQuirks;
-use crate::privacy::{is_local_url, mask_json_value, mask_text, restore_full, restore_json_value, PrivacyConfig, StreamRestorer};
+use crate::privacy::{is_local_url, mask_json_value, mask_text_cow, restore_full, restore_json_value, MaskedText, PrivacyConfig, StreamRestorer};
 use crate::providers::{
     anthropic_url_opts, chat_url_opts, gemini_url, responses_url, Provider, ProviderKind, Wire,
 };
@@ -277,12 +277,13 @@ fn mask_request_for_cloud(
             if s.len() < 8 {
                 return;
             }
-            let out = mask_text(s, cfg, known_secrets, salt);
-            if !out.hits.is_empty() {
-                *s = out.text;
-                redacted_count += out.hits.len();
-                restore_map.extend(out.restore_map);
-                for k in out.blocked_kinds {
+            let MaskedText { text, hits, blocked_kinds: kinds, restore_map: map } =
+                mask_text_cow(s, cfg, known_secrets, salt);
+            if !hits.is_empty() {
+                *s = text.into_owned();
+                redacted_count += hits.len();
+                restore_map.extend(map);
+                for k in kinds {
                     if !blocked_kinds.contains(&k) {
                         blocked_kinds.push(k);
                     }
