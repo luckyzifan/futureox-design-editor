@@ -252,3 +252,35 @@ test('capabilities resource advertises local-first collaboration non-goals and b
   assert.equal(branchErr.error.data.scope.conflictMerge, false)
   assert.equal(calls, 0)
 })
+
+test('static backend tool catalogs are validated once; dynamic backends still refresh', async t => {
+  let staticLists = 0, staticCalls = 0
+  const staticServer = fixture(t, {
+    toolCatalogStatic: true,
+    listTools: async () => { staticLists++; return [descriptor] },
+    callTool: async () => { staticCalls++; return { ok: true, revision: 1, result: {} } },
+  })
+  await staticServer.ready()
+  staticServer.send(request(2, 'tools/list'))
+  await staticServer.wait(2)
+  staticServer.send(request(3, 'tools/call', { name: descriptor.name, arguments: {} }))
+  await staticServer.wait(3)
+  staticServer.send(request(4, 'tools/call', { name: descriptor.name, arguments: {} }))
+  await staticServer.wait(4)
+  assert.equal(staticLists, 1)
+  assert.equal(staticCalls, 2)
+
+  let dynamicLists = 0
+  const dynamicServer = fixture(t, {
+    listTools: async () => { dynamicLists++; return [descriptor] },
+    callTool: async () => ({ ok: true, revision: 1, result: {} }),
+  })
+  await dynamicServer.ready()
+  dynamicServer.send(request(2, 'tools/list'))
+  await dynamicServer.wait(2)
+  dynamicServer.send(request(3, 'tools/call', { name: descriptor.name, arguments: {} }))
+  await dynamicServer.wait(3)
+  dynamicServer.send(request(4, 'tools/list'))
+  await dynamicServer.wait(4)
+  assert.equal(dynamicLists, 3)
+})

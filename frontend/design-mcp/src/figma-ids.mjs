@@ -49,12 +49,24 @@ export function isMetadataNodeId(value) {
   return typeof value === 'string' && METADATA_NODE_ID.test(value)
 }
 
+const SYNTHETIC_ID_CACHE_LIMIT = 8192
+const syntheticIdCache = new Map()
+
 /** Stable non-page id for a local id that is not already a Figma guid. Session 0 is reserved for pages. */
 export function syntheticNodeId(localId) {
-  const hash = createHash('sha256').update(`futureox-node\0${String(localId)}`).digest()
+  const key = String(localId)
+  const cached = syntheticIdCache.get(key)
+  if (cached !== undefined) return cached
+  const hash = createHash('sha256').update(`futureox-node\0${key}`).digest()
   const session = hash.readUInt32BE(0) || 1
   const local = hash.readUInt32BE(4) || 1
-  return `${session}:${local}`
+  const id = `${session}:${local}`
+  if (syntheticIdCache.size >= SYNTHETIC_ID_CACHE_LIMIT) {
+    const oldest = syntheticIdCache.keys().next().value
+    if (oldest !== undefined) syntheticIdCache.delete(oldest)
+  }
+  syntheticIdCache.set(key, id)
+  return id
 }
 
 /** First page that is not already a Figma guid is `0:1`, then `0:2`, skipping ids a page already owns. */
