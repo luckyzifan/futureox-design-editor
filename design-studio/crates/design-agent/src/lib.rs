@@ -843,13 +843,9 @@ async fn test_privacy(State(core): State<AgentCore>, Json(req): Json<PrivacyTest
         Some(c) => c,
         None => core.inner.config.read().await.privacy.clone(),
     };
-    let mut text = req.text;
-    let out = privacy::mask_text_cow(&text, &cfg, &[], core.inner.privacy_salt);
-    if let std::borrow::Cow::Owned(masked) = out.text {
-        text = masked;
-    }
+    let out = privacy::mask_text(&req.text, &cfg, &[], core.inner.privacy_salt);
     Json(json!({
-        "maskedText": text,
+        "maskedText": out.text,
         "hits": out.hits,
         "blockedKinds": out.blocked_kinds,
     }))
