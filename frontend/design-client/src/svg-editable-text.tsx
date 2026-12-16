@@ -34,7 +34,7 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
       return <tspan key={i} x={x} y={glyph?.y ?? line.y + n.fontSize}>{cuts.slice(0,-1).map((start,j) => {
         const run = n.textRuns?.find(r => r.start <= start && r.end > start)
         const runFont = run?.fontId || n.textStyle?.fontId || 'default'
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} fill={run?.color || paintProps.fill} textDecoration={[run?.underline?'underline':'',run?.strikethrough?'line-through':''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[run?.underline?'underline':'',run?.strikethrough?'line-through':''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
       })}</tspan>
     })}
   </text>
@@ -53,7 +53,7 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   let child: Element | null = el.firstElementChild, relativeDepth = 1
   while (child) {
     admitDescendant(relativeDepth)
-    if (child.localName !== 'tspan' || Array.from(child.attributes).some(a => !['x','y','font-family','font-size','font-style','font-weight','fill','text-decoration'].includes(a.name))) throw new Error('Unsupported editable SVG text child or attribute')
+    if (child.localName !== 'tspan' || Array.from(child.attributes).some(a => !['x','y','font-family','font-size','font-style','font-weight','letter-spacing','fill','text-decoration'].includes(a.name))) throw new Error('Unsupported editable SVG text child or attribute')
     if (child.firstElementChild) { child = child.firstElementChild; relativeDepth++; continue }
     while (child && child !== el && !child.nextElementSibling) { child = child.parentElement; relativeDepth-- }
     if (!child || child === el) break

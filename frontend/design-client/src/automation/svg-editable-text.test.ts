@@ -9,6 +9,7 @@ import { blank, node, defaultTextStyle, paint } from '../model'
 import { createDesignAutomation } from './core'
 import { exportExtensions } from './export'
 import { importSvg } from '../import-svg'
+import { kernelTextLayout } from '../kernel/picking'
 
 test('editable SVG preserves wrapped rich text, entities, transforms and alpha; outline remains default', () => {
   const dom = new JSDOM(''); vi.stubGlobal('DOMParser',dom.window.DOMParser)
@@ -32,6 +33,42 @@ test('editable SVG preserves wrapped rich text, entities, transforms and alpha; 
     expect(()=>importSvg(output.content.replace('<tspan','<a href="javascript:alert(1)"'))).toThrow()
     expect(()=>importSvg(output.content.replace('Second','Changed'))).toThrow()
   } finally {editor.dispose();vi.unstubAllGlobals();dom.window.close()}
+})
+
+test.each([
+  { name: 'inline spacing', text: 'HHHH IIII', layerSpacing: 0, inlineSpacing: 8 },
+  { name: 'layer and inline spacing', text: 'MMMM NNNN', layerSpacing: 1.5, inlineSpacing: 6 },
+  { name: 'inline zero resets layer spacing', text: 'HHHH IIII', layerSpacing: 2, inlineSpacing: 0 },
+])('#3597 editable SVG exposes $name through public presentation attributes', ({ text: value, layerSpacing, inlineSpacing }) => {
+  const dom = new JSDOM(''); vi.stubGlobal('DOMParser', dom.window.DOMParser)
+  const doc = blank(), text = node('text', 0, 0, 400, 60)
+  text.text = value; text.fontSize = 32
+  text.textStyle = { ...defaultTextStyle(), letterSpacing: layerSpacing }
+  text.textRuns = [{ start: 0, end: 4, letterSpacing: inlineSpacing }]
+  doc.nodes[text.id] = text; doc.pages[0].children = [text.id]
+  const editor = new Editor(doc), api = createDesignAutomation(editor, exportExtensions)
+  try {
+    const shaped = kernelTextLayout(text), control = kernelTextLayout({ ...text, textRuns: undefined })
+    const shapedSecondGlyph = shaped.glyphs.find(g => g.cluster === 1), controlSecondGlyph = control.glyphs.find(g => g.cluster === 1)
+    expect(shapedSecondGlyph!.x - controlSecondGlyph!.x).toBeCloseTo(inlineSpacing - layerSpacing)
+
+    const result = api.execute({ method: 'vector.export', params: { textMode: 'editable' } })
+    expect(result.ok, JSON.stringify(result)).toBe(true); if (!result.ok) return
+    const content = (result.result as any).content
+    const parsed = new dom.window.DOMParser().parseFromString(content, 'image/svg+xml')
+    const outer = parsed.querySelector('text[data-editable-text="1"]')!
+    expect(outer.hasAttribute('letter-spacing')).toBe(true)
+    expect(Number.parseFloat(outer.getAttribute('letter-spacing')!)).toBe(layerSpacing)
+    const segments = Array.from(outer.firstElementChild!.children) as Element[]
+    expect(segments.map(segment => segment.textContent)).toEqual([value.slice(0, 4), value.slice(4)])
+    expect(segments[0].hasAttribute('letter-spacing')).toBe(true)
+    expect(Number.parseFloat(segments[0].getAttribute('letter-spacing')!)).toBe(inlineSpacing)
+    expect(segments[1].hasAttribute('letter-spacing')).toBe(false)
+
+    const restored = Object.values(importSvg(content).document.nodes).find(n => n.kind === 'text')!
+    expect(restored.textStyle?.letterSpacing).toBe(layerSpacing)
+    expect(restored.textRuns).toEqual(text.textRuns)
+  } finally { editor.dispose(); vi.unstubAllGlobals(); dom.window.close() }
 })
 
 test('unsupported advanced editable text fails explicitly without changing source',()=>{
