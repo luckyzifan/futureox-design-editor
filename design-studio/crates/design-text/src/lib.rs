@@ -507,6 +507,9 @@ impl ShapingFace {
     /// or palette index is out of bounds, or no visible layer carries vector
     /// outline contours (failing closed instead of painting a blank box).
     pub fn colr_v0_layers(&self, glyph_id: GlyphId16) -> Option<Vec<ColrV0Layer>> {
+        if !self.has_colr_cpal() {
+            return None;
+        }
         const MAX_COLR_V0_LAYERS: usize = 256;
         let read_u16 = |buf: &[u8], at: usize| -> Option<u16> {
             let b = buf.get(at..at.checked_add(2)?)?;
@@ -650,6 +653,9 @@ impl ShapingFace {
 
     /// True if `COLR`+`CPAL` defines a layered/paint color glyph for `glyph_id`.
     pub fn is_color_glyph(&self, glyph_id: GlyphId16) -> bool {
+        if !self.has_colr_cpal() {
+            return false;
+        }
         use skrifa::MetadataProvider;
         let Ok(font_ref) = skrifa::raw::FontRef::from_index(&self.bytes, self.index) else {
             return false;
