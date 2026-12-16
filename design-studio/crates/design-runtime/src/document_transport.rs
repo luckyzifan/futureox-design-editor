@@ -64,6 +64,71 @@ fn invalid() -> io::Error {
 pub(crate) fn is_canonical_base64(data: &str, decoded_len: usize) -> bool {
     matches!(canonical_base64_decoded_len(data.as_bytes()), Some(expected) if expected > 0 && expected == decoded_len)
 }
+struct CanonicalChunk<'a> {
+    id: &'a str,
+    total: usize,
+    offset: usize,
+    data: &'a str,
+}
+fn parse_canonical_usize(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let (&first, rest) = bytes.split_first()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    let mut value = usize::from(first - b'0');
+    let mut at = 0;
+    while let Some(&digit) = rest.get(at).filter(|b| b.is_ascii_digit()) {
+        if first == b'0' {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(usize::from(digit - b'0'))?;
+        at += 1;
+    }
+    Some((value, &rest[at..]))
+}
+fn parse_canonical_chunk(frame: &[u8]) -> Option<CanonicalChunk<'_>> {
+    const PREFIX: &[u8] = b"{\"desktopChunk\":{\"version\":1,\"id\":\"";
+    let mut end = frame.len();
+    while end > 0 && matches!(frame[end - 1], b' ' | b'\n' | b'\r' | b'\t') {
+        end -= 1;
+    }
+    let payload = frame.get(..end)?;
+    let rest = payload.strip_prefix(PREFIX)?;
+    let id_end = rest.iter().take(129).position(|&b| b == b'"')?;
+    if id_end == 0 || id_end > 128 {
+        return None;
+    }
+    let id_bytes = &rest[..id_end];
+    // Anything needing JSON unescaping takes the general parser.
+    if !id_bytes
+        .iter()
+        .all(|&b| (0x20..0x80).contains(&b) && b != b'\\')
+    {
+        return None;
+    }
+    let id = std::str::from_utf8(id_bytes).ok()?;
+    let rest = rest[id_end + 1..].strip_prefix(b",\"total\":")?;
+    let (total, rest) = parse_canonical_usize(rest)?;
+    let rest = rest.strip_prefix(b",\"offset\":")?;
+    let (offset, rest) = parse_canonical_usize(rest)?;
+    let rest = rest.strip_prefix(b",\"data\":\"")?;
+    let data_bytes = rest.strip_suffix(b"\"}}")?;
+    // JSON escapes can decode into a valid Base64 payload; keep them on the
+    // general parser. Every other malformed byte is rejected by the canonical
+    // decoder below exactly as the parsed string would be.
+    if data_bytes.contains(&b'\\') {
+        return None;
+    }
+    let data = std::str::from_utf8(data_bytes).ok()?;
+    Some(CanonicalChunk {
+        id,
+        total,
+        offset,
+        data,
+    })
+}
 impl Assembler {
     pub fn incomplete(&self) -> bool {
         self.active.is_some()
@@ -75,18 +140,33 @@ impl Assembler {
             }
             return Ok(Some(frame));
         }
+        if let Some(chunk) = parse_canonical_chunk(&frame) {
+            return self.accept_fields(chunk.id, chunk.total, chunk.offset, chunk.data, limit);
+        }
         let envelope: EnvelopeRef<'_> = serde_json::from_slice(&frame).map_err(|_| invalid())?;
         let c = envelope.desktop_chunk;
-        if c.version != 1
-            || c.id.is_empty()
-            || c.id.len() > 128
-            || c.total == 0
-            || c.total > limit
-            || c.data.len() > CHUNK_BYTES.div_ceil(3) * 4
+        if c.version != 1 {
+            return Err(invalid());
+        }
+        self.accept_fields(c.id.as_ref(), c.total, c.offset, c.data.as_ref(), limit)
+    }
+    fn accept_fields(
+        &mut self,
+        id: &str,
+        total: usize,
+        offset: usize,
+        data: &str,
+        limit: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
+        if id.is_empty()
+            || id.len() > 128
+            || total == 0
+            || total > limit
+            || data.len() > CHUNK_BYTES.div_ceil(3) * 4
         {
             return Err(invalid());
         }
-        let b64 = c.data.as_bytes();
+        let b64 = data.as_bytes();
         if b64.len() < 4 || b64.len() % 4 != 0 {
             return Err(invalid());
         }
@@ -100,15 +180,15 @@ impl Assembler {
             return Err(invalid());
         }
         if self.active.is_none() {
-            if c.offset != 0 {
+            if offset != 0 {
                 return Err(invalid());
             }
-            self.active = Some((c.id.clone().into_owned(), c.total, Vec::new()));
+            self.active = Some((id.to_owned(), total, Vec::new()));
         }
-        let (id, total, assembled) = self.active.as_mut().unwrap();
-        if id != c.id.as_ref()
-            || *total != c.total
-            || c.offset != assembled.len()
+        let (active_id, active_total, assembled) = self.active.as_mut().unwrap();
+        if active_id != id
+            || *active_total != total
+            || offset != assembled.len()
             || decoded_len > total.saturating_sub(assembled.len())
         {
             if assembled.is_empty() {
@@ -134,7 +214,7 @@ impl Assembler {
             }
         };
         assembled.truncate(old_len + written);
-        if assembled.len() != *total {
+        if assembled.len() != *active_total {
             return Ok(None);
         }
         Ok(self.active.take().map(|(_, _, bytes)| bytes))
@@ -225,6 +305,72 @@ mod tests {
                 .is_none()
         );
         assert!(a.accept(b"{\"id\":1}".to_vec(), bytes.len()).is_err());
+    }
+    #[test]
+    fn chunk_matches_reference_json_byte_for_byte() {
+        let data: Vec<u8> = (0..CHUNK_BYTES + 17).map(|i| (i * 131 + 7) as u8).collect();
+        for id in [
+            "a",
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "quote\" backslash\\ slash/ snow雪 newline\n\ttab",
+            "control\u{1}end",
+        ] {
+            for (len, offset) in [
+                (1usize, 0usize),
+                (2, 0),
+                (3, 0),
+                (4, 0),
+                (17, 0),
+                (33, 5),
+                (CHUNK_BYTES, 0),
+                (CHUNK_BYTES + 1, 0),
+                (CHUNK_BYTES + 17, CHUNK_BYTES),
+                (CHUNK_BYTES + 17, CHUNK_BYTES + 16),
+            ] {
+                let end = offset.saturating_add(CHUNK_BYTES).min(len);
+                let mut expected = serde_json::to_vec(&Envelope {
+                    desktop_chunk: Chunk {
+                        version: 1,
+                        id: id.into(),
+                        total: len,
+                        offset,
+                        data: STANDARD.encode(&data[offset..end]),
+                    },
+                })
+                .unwrap();
+                expected.push(b'\n');
+                assert_eq!(
+                    chunk(&data[..len], offset, id).unwrap(),
+                    expected,
+                    "id={id:?} len={len} offset={offset}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn escaped_chunks_and_trailing_whitespace_keep_general_parser_semantics() {
+        let escaped = br#"{"desktopChunk":{"version":1,"id":"\u0061","total":5,"offset":0,"data":"\u0061GVsbG8="}}"#;
+        let mut reader = Assembler::default();
+        assert_eq!(
+            reader.accept(escaped.to_vec(), 5).unwrap(),
+            Some(b"hello".to_vec())
+        );
+        let padded =
+            br#"{"desktopChunk":{"version":1,"id":"a","total":5,"offset":0,"data":"aGVsbG8="}} 	
+"#;
+        assert_eq!(
+            reader.accept(padded.to_vec(), 5).unwrap(),
+            Some(b"hello".to_vec())
+        );
+        // An escaped byte that decodes to a non-canonical Base64 string must
+        // still be rejected on the general parser path.
+        let noncanonical =
+            br#"{"desktopChunk":{"version":1,"id":"a","total":1,"offset":0,"data":"\u0041B=="}}"#;
+        assert!(
+            Assembler::default()
+                .accept(noncanonical.to_vec(), 5)
+                .is_err()
+        );
     }
     #[test]
     fn chunks_roundtrip_and_reject_out_of_order() {
