@@ -157,16 +157,19 @@ describe('issue #2165: DocumentHistoryDialog milestones, arbitrary A/B diff, vis
     expect(mount.textContent).toContain('Release RC1')
 
     // Arbitrary 2-version comparison: r1 vs r4 (non-adjacent!).
-    const baseSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="比较基线版本 A"]')!
-    const targetSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="比较目标版本 B"]')!
-    const setSelect = (el: HTMLSelectElement, val: string) => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, val)
-      el.dispatchEvent(new Event('change', { bubbles: true }))
+    const chooseOption = async (label: string, value: string) => {
+      const trigger = mount.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      expect(trigger).not.toBeNull()
+      expect(trigger.getAttribute('role')).toBe('combobox')
+      await act(async () => trigger.click())
+      const option = mount.querySelector<HTMLButtonElement>(
+        `[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`,
+      )!
+      expect(option).not.toBeNull()
+      await act(async () => option.click())
     }
-    await act(async () => {
-      setSelect(baseSelect, '1')
-      setSelect(targetSelect, '4')
-    })
+    await chooseOption('比较基线版本 A', '1')
+    await chooseOption('比较目标版本 B', '4')
     const compareBtn = [...mount.querySelectorAll('button')].find(b => b.textContent === '对比所选版本')!
     await act(async () => compareBtn.click())
     expect(mount.textContent).toContain('Snap r1 → Snap r4')

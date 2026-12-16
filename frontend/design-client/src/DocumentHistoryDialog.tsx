@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { confirmRestoreBody, diffHeading, formatLocalTimestamp, historyStorageIntro, historyVersionLine, previewPageLabel, readOnlyPreviewTitle, revisionActionLabel, translateChangeKind, translateDiffField, translateGeneratedDiffValue, useProfessionalDialogText } from './professional-dialog-messages'
 import type { DesignDocument } from './model'
@@ -94,6 +95,13 @@ export function DocumentHistoryDialog({
   const visibleEntries = useMemo(
     () => (page?.entries ?? []).filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle)),
     [page, milestonesOnly],
+  )
+  const compareOptions = useMemo(
+    () => (page?.entries ?? []).map(entry => ({
+      value: String(entry.revision),
+      label: `r${entry.revision}${entry.milestoneTitle ? ` · ${entry.milestoneTitle}` : ''}`,
+    })),
+    [page],
   )
 
   useEffect(() => {
@@ -314,33 +322,23 @@ export function DocumentHistoryDialog({
               <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                   <span>{tx('基线 A', 'Base A')}</span>
-                  <select
-                    aria-label={tx('比较基线版本 A', 'Compare base revision A')}
+                  <AppSelect
+                    ariaLabel={tx('比较基线版本 A', 'Compare base revision A')}
                     disabled={busy}
-                    value={compareFrom}
-                    onChange={e => setCompareFrom(e.target.value ? Number(e.target.value) : '')}
-                  >
-                    {page.entries.map(entry => (
-                      <option key={entry.revision} value={entry.revision}>
-                        r{entry.revision}{entry.milestoneTitle ? ` · ${entry.milestoneTitle}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    value={compareFrom === '' ? '' : String(compareFrom)}
+                    options={compareOptions}
+                    onChange={next => setCompareFrom(next ? Number(next) : '')}
+                  />
                 </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                   <span>{tx('目标 B', 'Target B')}</span>
-                  <select
-                    aria-label={tx('比较目标版本 B', 'Compare target revision B')}
+                  <AppSelect
+                    ariaLabel={tx('比较目标版本 B', 'Compare target revision B')}
                     disabled={busy}
-                    value={compareTo}
-                    onChange={e => setCompareTo(e.target.value ? Number(e.target.value) : '')}
-                  >
-                    {page.entries.map(entry => (
-                      <option key={entry.revision} value={entry.revision}>
-                        r{entry.revision}{entry.milestoneTitle ? ` · ${entry.milestoneTitle}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    value={compareTo === '' ? '' : String(compareTo)}
+                    options={compareOptions}
+                    onChange={next => setCompareTo(next ? Number(next) : '')}
+                  />
                 </label>
                 <button
                   type="button"
