@@ -163,7 +163,17 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
             : <button key={`${item.id}-${itemIndex}`} type="button"
               role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
               disabled={item.disabled}
-              onClick={() => { setOpenId(null); onCommand(item.command) }}>
+              onClick={() => {
+                setOpenId(null)
+                // Pointer clicks (Linux Chromium) and Enter activation leave
+                // focus on the menu item inside role="menu", which modal
+                // keyboard ownership would treat as a blocking modal. Close
+                // the transient menubar popup back onto its trigger before
+                // dispatching the same command as the native menu (#3635,
+                // #3653, #3654).
+                triggers.current.get(menu.id)?.focus({ preventScroll: true })
+                onCommand(item.command)
+              }}>
               <span>{item.checked && '✓ '}{item.group && <small>{item.group} › </small>}{appMenuLabel(item.label, locale)}</span>
               {item.shortcut && <kbd>{item.shortcut}</kbd>}
             </button>)}
