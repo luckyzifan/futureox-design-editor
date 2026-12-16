@@ -1,4 +1,5 @@
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
+import { immutableDocument } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 /** Node-map facts derived for an immutable/published document snapshot. */
@@ -77,6 +78,9 @@ function deriveFrom(
  * proof keeps the full O(nodes) scan fallback. */
 export function documentDerivedNodes(document: DesignDocument): DerivedDocumentNodes {
   const nodes = document.nodes
+  // Preview paths can still own a mutable draft. Only the project's deep
+  // freeze proves that identity is a safe key for all nested node facts.
+  if (!immutableDocument(nodes)) return buildDerived(nodes)
   const cached = derivedByNodes.get(nodes)
   if (cached) return cached
   let cursor = document

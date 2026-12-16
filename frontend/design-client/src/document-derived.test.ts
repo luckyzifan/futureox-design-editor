@@ -194,3 +194,19 @@ test('unknown mutation inside nodes table is not assumed by fresh snapshots', ()
   expect(documentCodeBlockIds(clone)).toEqual([])
   expect(documentFreeConnectorIds(clone)).toEqual([fixture.partial.id])
 })
+
+test('draft and shallow-frozen node maps cannot retain old spatial, connector or code facts', () => {
+  for (const shallow of [false, true]) {
+    const fixture = baseFixture()
+    const draft = structuredClone(fixture.document)
+    if (shallow) Object.freeze(draft.nodes)
+    expectExact(draft)
+    draft.nodes[fixture.spatial.id].spatial = undefined
+    draft.nodes[fixture.code.id].board = undefined
+    draft.nodes[fixture.free.id].connector = undefined
+    expectExact(draft)
+    expect(documentHasSpatial(draft)).toBe(false)
+    expect(documentCodeBlockIds(draft)).toEqual([])
+    expect(documentFreeConnectorIds(draft)).toEqual([fixture.partial.id])
+  }
+})
