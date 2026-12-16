@@ -1285,6 +1285,9 @@
   flex: 1;
   min-width: 0;
 }
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > .gradient-stop-bar {
+  margin-inline: 6px;
+}
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .sketch-sizing-modes label.labeled-select .menu-select-trigger {
   width: auto;
   min-width: 0;
