@@ -89,7 +89,7 @@ impl FixedGradient {
         }
         Ok(None)
     }
-    fn numerator(&self,point:Point)->i64{
+    fn numerator(&self, point: Point) -> i64 {
         let values = self.words.map(|words| {
             words
                 .into_iter()
@@ -100,11 +100,11 @@ impl FixedGradient {
         let y = (point.y * 8.).round_ties_even() as i64;
         values[0] * x + values[1] * y + values[2] * 8
     }
-    pub(crate) fn unclamped(&self,point:Point)->f64{
-        self.numerator(point) as f64 / (1_i64<<(self.bits+3)) as f64
+    pub(crate) fn unclamped(&self, point: Point) -> f64 {
+        self.numerator(point) as f64 / (1_i64 << (self.bits + 3)) as f64
     }
     pub fn parameter(&self, point: Point) -> f32 {
-        let value=self.numerator(point);
+        let value = self.numerator(point);
         let denominator = 1_i64 << (self.bits + 3);
         let value = value.clamp(0, denominator) as u64;
         if value == 0 {

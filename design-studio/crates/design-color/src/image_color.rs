@@ -311,11 +311,7 @@ impl WorkingTransform {
             }
         } else {
             for p in image.pixels_mut() {
-                let rgb = to_working.apply([
-                    f64::from(p[0]),
-                    f64::from(p[1]),
-                    f64::from(p[2]),
-                ]);
+                let rgb = to_working.apply([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
                 for i in 0..3 {
                     p[i] = rgb[i] as f32;
                 }

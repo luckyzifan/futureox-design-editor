@@ -9,6 +9,7 @@
 //! effects, clipping and unrecognized fields fail with `Unsupported`.
 //! This is a CPU display-list outlet, not an installed desktop preview.
 //! Callers must recheck `PreviewFrame::assert_current` before publishing a frame.
+use crate::sketch::{CurveContour, Error, Layer, LayerKind, Owner, PathSink, Result, Session};
 use crate::{
     area_program::{AreaProgram, MAX_FLOATS},
     color::ColorSettings,
@@ -17,9 +18,6 @@ use crate::{
     path::{Command, Path},
     renderer::View,
     scene::{Paint, Stop},
-};
-use crate::sketch::{
-    CurveContour, Error, Layer, LayerKind, Owner, PathSink, Result, Session,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -521,8 +519,8 @@ fn visit(
             uniform_inner_shadow: None,
             wide_image_gaussian: None,
             optical_prefix_next: None,
-            source_filter_field:None,
-            gaussian_region:None,
+            source_filter_field: None,
+            gaussian_region: None,
             opaque_coverage: false,
             shadow_paint_alpha: None,
             passthrough: false,
@@ -607,7 +605,7 @@ pub fn compile_preview(session: &Session, request: &PreviewRequest) -> Result<Pr
     // marked linearSrgbComposite keeps the linear preview instead of clearing it.
     let linear = linear_srgb_composite(doc.native_document());
     let mut scene = GpuScene {
-        dense_paint:None,
+        dense_paint: None,
         page_paint_rects: None,
         software_raster: false,
         output: None,

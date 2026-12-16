@@ -273,7 +273,10 @@ fn instance_override_fields_execute_or_stay_reported() {
     let restored = generated(&undone, "fig-1-3");
     assert!((restored.opacity - 1.).abs() < 1e-9);
     assert_eq!(restored.radii, [2., 8., 8., 8.]);
-    assert_eq!(restored.stroke_weights.as_deref().copied(), Some([1., 2., 3., 4.]));
+    assert_eq!(
+        restored.stroke_weights.as_deref().copied(),
+        Some([1., 2., 3., 4.])
+    );
     let styled_node = generated(&undone, "fig-1-6");
     assert!((styled_node.strokes[0].width - 3.).abs() < 1e-9);
     assert_eq!(styled_node.strokes[0].paint.color, "#0000ff");
@@ -318,13 +321,22 @@ fn legacy_stack_counter_align_override_executes() {
             }
         }),
     ];
-    let doc = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+    let doc = document_from_canvas(
+        &json!({"nodeChanges": changes}),
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .unwrap();
     let notes = notes(&doc);
     assert!(!notes.contains("stackCounterAlign"), "{notes}");
     let mut resolved = doc.clone();
     resolve(&mut resolved).unwrap();
     assert_eq!(
-        generated(&resolved, "fig-1-4").sizing.as_ref().unwrap().align_self,
+        generated(&resolved, "fig-1-4")
+            .sizing
+            .as_ref()
+            .unwrap()
+            .align_self,
         Some(futureox_design_kernel::layout::Align::Center)
     );
 }
@@ -496,10 +508,7 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
         retained.contains("RECTANGLE_TOP_LEFT_CORNER_RADIUS"),
         "{retained}"
     );
-    assert_eq!(
-        spec.overrides["fig-1-13"]["bindings"]["radii.0"],
-        "fig-9-3"
-    );
+    assert_eq!(spec.overrides["fig-1-13"]["bindings"]["radii.0"], "fig-9-3");
     let notes = notes(&doc);
     for name in [
         "stackPaddingRight",
@@ -1264,7 +1273,8 @@ fn nested_component_property_assignments_execute_only_with_a_real_target() {
         Vec::new(),
     )
     .expect("nested property assignments must not reject the file");
-    let values = &node(&doc, 1, 5).instance.as_ref().unwrap().overrides["fig-1-20"]["propertyValues"];
+    let values =
+        &node(&doc, 1, 5).instance.as_ref().unwrap().overrides["fig-1-20"]["propertyValues"];
     assert_eq!(values["fig-9-1"], json!(false));
     assert_eq!(values["fig-9-2"], json!("fig-1-60"));
     assert!(values.get("fig-9-4").is_none());
@@ -1313,15 +1323,12 @@ fn nested_component_property_assignments_execute_only_with_a_real_target() {
         .nodes
         .values()
         .find(|node| {
-            node.instance_origin.as_ref().is_some_and(|origin| {
-                origin.owner == "fig-1-5" && origin.key.ends_with("fig-1-40")
-            })
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == "fig-1-5" && origin.key.ends_with("fig-1-40"))
         })
         .expect("generated icon instance");
-    assert_eq!(
-        swapped.instance.as_ref().unwrap().component_id,
-        "fig-1-60"
-    );
+    assert_eq!(swapped.instance.as_ref().unwrap().component_id, "fig-1-60");
     resolved
         .validate()
         .expect("resolved nested property assignments stay valid");
@@ -1342,9 +1349,7 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
             "size": {"x": 40., "y": 20.},
         })
     };
-    let alias = |local: u64| {
-        json!({"alias": {"guid": g(9, local), "assetRef": {"key": if local == 3 { "gap" } else { "corner" }}}})
-    };
+    let alias = |local: u64| json!({"alias": {"guid": g(9, local), "assetRef": {"key": if local == 3 { "gap" } else { "corner" }}}});
     let mut symbol = placed("SYMBOL", 1, 2, (0, 1), "a");
     symbol["size"] = json!({"x": 240., "y": 220.});
     symbol["stackMode"] = json!("VERTICAL");
@@ -1377,15 +1382,15 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     ]);
     literal["strokeWeight"] = json!(1.);
     let mut ellipse_arc = placed("ELLIPSE", 1, 19, (1, 2), "k");
-    ellipse_arc["arcData"] = json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
+    ellipse_arc["arcData"] =
+        json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
     ellipse_arc["cornerRadius"] = json!(1.);
     let mut ellipse_literal = placed("ELLIPSE", 1, 20, (1, 2), "l");
-    ellipse_literal["arcData"] = json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
+    ellipse_literal["arcData"] =
+        json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
     let mut instance = placed("INSTANCE", 1, 5, (0, 1), "j");
     instance["size"] = json!({"x": 240., "y": 220.});
-    let consume = |field: &str, local: u64| {
-        json!({"variableField": field, "variableData": {"value": alias(local)}})
-    };
+    let consume = |field: &str, local: u64| json!({"variableField": field, "variableData": {"value": alias(local)}});
     instance["symbolData"] = json!({
         "symbolID": g(1, 2),
         "symbolOverrides": [
@@ -1503,29 +1508,44 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     let text_fields = &spec.overrides["fig-1-4"]["bindings"];
     assert_eq!(text_fields["textStyle.paragraphSpacing"], "fig-9-3");
     assert_eq!(text_fields["textStyle.paragraphIndent"], "fig-9-3");
-    assert_eq!(spec.overrides["fig-1-14"]["bindings"]["cornerRadius"], "fig-9-3");
-    assert_eq!(spec.overrides["fig-1-15"]["bindings"]["cornerRadius"], "fig-9-3");
+    assert_eq!(
+        spec.overrides["fig-1-14"]["bindings"]["cornerRadius"],
+        "fig-9-3"
+    );
+    assert_eq!(
+        spec.overrides["fig-1-15"]["bindings"]["cornerRadius"],
+        "fig-9-3"
+    );
     let radii = &spec.overrides["fig-1-16"]["bindings"];
     assert_eq!(radii["radii.0"], "fig-9-4");
     assert_eq!(radii["radii.1"], "fig-9-3");
     assert_eq!(radii["radii.2"], "fig-9-3");
     assert_eq!(radii["radii.3"], "fig-9-3");
-    assert_eq!(spec.overrides["fig-1-17"]["bindings"]["sizing.minWidth"], "fig-9-3");
+    assert_eq!(
+        spec.overrides["fig-1-17"]["bindings"]["sizing.minWidth"],
+        "fig-9-3"
+    );
     assert_eq!(spec.overrides["fig-1-18"]["strokes"][0]["width"], json!(6.));
-    assert_eq!(spec.overrides["fig-1-18"]["bindings"]["strokes.0.width"], "fig-9-3");
+    assert_eq!(
+        spec.overrides["fig-1-18"]["bindings"]["strokes.0.width"],
+        "fig-9-3"
+    );
     let ellipse_arc_bindings = &spec.overrides["fig-1-19"]["bindings"];
     assert_eq!(ellipse_arc_bindings["cornerRadius"], "fig-9-3");
     assert!(ellipse_arc_bindings.get("radii.0").is_none());
     assert_eq!(spec.overrides["fig-1-20"]["cornerRadius"], json!(7.));
     assert!(spec.overrides["fig-1-20"].get("radii").is_none());
-    let retained = doc
-        .design_system
-        .as_ref()
-        .unwrap()
-        .sketch_containers["nodeMetadata"]["fig-1-5"]["bindings"]["figOverrideVariableConsumption"]
+    let retained = doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-5"]
+        ["bindings"]["figOverrideVariableConsumption"]
         .as_str()
         .unwrap();
-    for kept in ["STROKE_WEIGHT", "BORDER_TOP_WEIGHT", "parameterConsumptionMap", "FONT_FAMILY", "STACK_PADDING_LEFT"] {
+    for kept in [
+        "STROKE_WEIGHT",
+        "BORDER_TOP_WEIGHT",
+        "parameterConsumptionMap",
+        "FONT_FAMILY",
+        "STACK_PADDING_LEFT",
+    ] {
         assert!(retained.contains(kept), "dropped {kept} from {retained}");
     }
     let notes = notes(&doc);
@@ -1553,12 +1573,18 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
         "variableConsumptionMap.STACK_PADDING_TOP",
         "variableConsumptionMap.RECTANGLE_TOP_LEFT_CORNER_RADIUS",
     ] {
-        assert!(!reported.contains(&executed), "{executed} was reported: {notes}");
+        assert!(
+            !reported.contains(&executed),
+            "{executed} was reported: {notes}"
+        );
     }
 
     let authored = doc.clone();
-    let reopened: Document = serde_json::from_str(&serde_json::to_string(&authored).unwrap()).unwrap();
-    reopened.validate().expect("saved consumption bindings reopen");
+    let reopened: Document =
+        serde_json::from_str(&serde_json::to_string(&authored).unwrap()).unwrap();
+    reopened
+        .validate()
+        .expect("saved consumption bindings reopen");
     let mut resolved = reopened.clone();
     resolve(&mut resolved).unwrap();
     fn generated_at<'a>(doc: &'a Document, key: &str) -> &'a Node {
@@ -1574,10 +1600,16 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     let stroke_node = generated_at(&resolved, "fig-1-3");
     assert!((stroke_node.strokes[0].width - 5.).abs() < 1e-9);
     assert!((stroke_node.strokes[1].width - 5.).abs() < 1e-9);
-    assert_eq!(stroke_node.stroke_weights.as_deref().copied(), Some([5., 5., 5., 5.]));
+    assert_eq!(
+        stroke_node.stroke_weights.as_deref().copied(),
+        Some([5., 5., 5., 5.])
+    );
     assert!((stroke_node.height - 5.).abs() < 1e-9);
     assert!((stroke_node.width - 40.).abs() < 1e-9);
-    assert_eq!(resolved.nodes["fig-1-5"].layout.as_ref().unwrap().padding, [5., 5., 5., 5.]);
+    assert_eq!(
+        resolved.nodes["fig-1-5"].layout.as_ref().unwrap().padding,
+        [5., 5., 5., 5.]
+    );
     let text_node = generated_at(&resolved, "fig-1-4");
     let style = text_node.text_style.as_ref().unwrap();
     assert!((style.paragraph_spacing - 5.).abs() < 1e-9);
@@ -1585,9 +1617,20 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     assert!((generated_at(&resolved, "fig-1-14").corner_radius - 5.).abs() < 1e-9);
     assert!((generated_at(&resolved, "fig-1-15").corner_radius - 5.).abs() < 1e-9);
     assert_eq!(generated_at(&resolved, "fig-1-16").radii, [9., 5., 5., 5.]);
-    assert!((generated_at(&resolved, "fig-1-17").sizing.as_ref().unwrap().min_width - 5.).abs() < 1e-9);
+    assert!(
+        (generated_at(&resolved, "fig-1-17")
+            .sizing
+            .as_ref()
+            .unwrap()
+            .min_width
+            - 5.)
+            .abs()
+            < 1e-9
+    );
     assert!((generated_at(&resolved, "fig-1-18").strokes[0].width - 6.).abs() < 1e-9);
-    resolved.validate().expect("resolved consumption bindings stay valid");
+    resolved
+        .validate()
+        .expect("resolved consumption bindings stay valid");
 
     let mut edited = authored.clone();
     edited
@@ -1604,14 +1647,23 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     resolve(&mut edited).unwrap();
     assert!((generated_at(&edited, "fig-1-3").strokes[0].width - 11.).abs() < 1e-9);
     assert_eq!(
-        generated_at(&edited, "fig-1-3").stroke_weights.as_deref().copied(),
+        generated_at(&edited, "fig-1-3")
+            .stroke_weights
+            .as_deref()
+            .copied(),
         Some([11., 11., 11., 11.])
     );
-    assert_eq!(edited.nodes["fig-1-5"].layout.as_ref().unwrap().padding, [11., 11., 11., 11.]);
+    assert_eq!(
+        edited.nodes["fig-1-5"].layout.as_ref().unwrap().padding,
+        [11., 11., 11., 11.]
+    );
     assert_eq!(generated_at(&edited, "fig-1-16").radii, [9., 11., 11., 11.]);
     let mut undone = authored.clone();
     resolve(&mut undone).unwrap();
     assert!((generated_at(&undone, "fig-1-3").strokes[0].width - 5.).abs() < 1e-9);
-    assert_eq!(undone.nodes["fig-1-5"].layout.as_ref().unwrap().padding, [5., 5., 5., 5.]);
+    assert_eq!(
+        undone.nodes["fig-1-5"].layout.as_ref().unwrap().padding,
+        [5., 5., 5., 5.]
+    );
     assert_eq!(generated_at(&undone, "fig-1-16").radii, [9., 5., 5., 5.]);
 }

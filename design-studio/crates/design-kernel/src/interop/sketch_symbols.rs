@@ -1811,7 +1811,10 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
         .design_system
         .as_ref()
         .is_some_and(|system| !system.sketch_datasets.is_empty())
-        || document.nodes.values().any(|node| node.sketch_data.is_some())
+        || document
+            .nodes
+            .values()
+            .any(|node| node.sketch_data.is_some())
     {
         document.schema_version = document.schema_version.max(38);
     }

@@ -3522,10 +3522,7 @@ impl FigImporter<'_> {
                 && !value.is_null()
             {
                 let Some(token) = value.as_str() else {
-                    return Err(layout_unsupported(
-                        "stackCounterAlign",
-                        &value.to_string(),
-                    ));
+                    return Err(layout_unsupported("stackCounterAlign", &value.to_string()));
                 };
                 stack_self_align("stackCounterAlign", token)?;
             }
@@ -3774,7 +3771,9 @@ impl FigImporter<'_> {
                 Some(value) if !value.is_null() => ("stackChildAlignSelf", Some(value)),
                 _ => (
                     "stackCounterAlign",
-                    record.get("stackCounterAlign").filter(|value| !value.is_null()),
+                    record
+                        .get("stackCounterAlign")
+                        .filter(|value| !value.is_null()),
                 ),
             };
             let self_align = match self_value {

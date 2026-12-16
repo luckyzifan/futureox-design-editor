@@ -6,7 +6,11 @@ pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
 /// Authored `patternTileScale` for an imported tile fill. Modeled whole-pixel
 /// cells (`{scale, size}`) only replay their source scale while the fill still
 /// carries that imported cell; an edited cell keeps the derived scale.
-fn pattern_scale_splice(entry: &Value, paint: Option<&Paint>, images: &ExportedImages) -> Option<Value> {
+fn pattern_scale_splice(
+    entry: &Value,
+    paint: Option<&Paint>,
+    images: &ExportedImages,
+) -> Option<Value> {
     let Some(record) = entry.as_object() else {
         return Some(entry.clone());
     };

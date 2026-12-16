@@ -42,7 +42,9 @@ pub(crate) fn canonical_angle(paint: &Paint) -> Option<f64> {
 /// Other paint transforms retain their existing coordinate implementation.
 pub fn supported(paint: &Paint, matrix: Transform) -> bool {
     paint.kind == "linear"
-        && paint.spread_method.is_none_or(|spread| spread == crate::scene::GradientSpread::Pad)
+        && paint
+            .spread_method
+            .is_none_or(|spread| spread == crate::scene::GradientSpread::Pad)
         && paint.color_interpolation.is_none()
         && paint.blend == "normal"
         && canonical_angle(paint).is_some()
@@ -57,16 +59,27 @@ pub fn supported(paint: &Paint, matrix: Transform) -> bool {
 
 /// The measured device export blends a single partially opaque gradient on
 /// this leaf directly into its backdrop, with one UNORM quantization.
-pub(crate) fn direct_partial_leaf(node: &Node, matrix: Transform, profile: crate::fidelity::RasterProfile) -> bool {
-    if !profile.is_device_export() || node.kind != "rectangle" || node.opacity != 1.
-        || node.blend != "normal" || node.mask || node.boolean_operation.is_some()
-        || !node.children.is_empty() || node.effects.iter().any(|effect| effect.visible)
+pub(crate) fn direct_partial_leaf(
+    node: &Node,
+    matrix: Transform,
+    profile: crate::fidelity::RasterProfile,
+) -> bool {
+    if !profile.is_device_export()
+        || node.kind != "rectangle"
+        || node.opacity != 1.
+        || node.blend != "normal"
+        || node.mask
+        || node.boolean_operation.is_some()
+        || !node.children.is_empty()
+        || node.effects.iter().any(|effect| effect.visible)
         || crate::individual_stroke::node_has_visible_stroke(node)
     {
         return false;
     }
     let mut visible = node.fills.iter().filter(|paint| paint.visible);
-    let Some(paint) = visible.next() else { return false };
+    let Some(paint) = visible.next() else {
+        return false;
+    };
     visible.next().is_none() && paint.opacity > 0. && paint.opacity < 1. && supported(paint, matrix)
 }
 

@@ -2927,8 +2927,11 @@ impl Fonts {
                         && buffer.script() == Some(futureox_design_text::Script::LATIN)
                         && face.borrow_face().is_variable();
                     let shaped = self.shape_run(&face, seg_slice, features, buffer)?;
-                    let mut cluster_bounds: Vec<usize> =
-                        shaped.infos.iter().map(|info| info.cluster as usize).collect();
+                    let mut cluster_bounds: Vec<usize> = shaped
+                        .infos
+                        .iter()
+                        .map(|info| info.cluster as usize)
+                        .collect();
                     cluster_bounds.sort_unstable();
                     cluster_bounds.dedup();
                     for (index, (glyph, p)) in

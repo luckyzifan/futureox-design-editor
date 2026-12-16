@@ -1756,7 +1756,11 @@ fn legacy_stack_counter_align_centers_nested_layout_through_kernel_layout() {
     let bytes = fig::export_fig(&doc).unwrap();
     let reopened = fig::import_fig_native(&bytes).unwrap();
     assert_eq!(
-        reopened.nodes["fig-1-4"].sizing.as_ref().unwrap().align_self,
+        reopened.nodes["fig-1-4"]
+            .sizing
+            .as_ref()
+            .unwrap()
+            .align_self,
         Some(Align::Center)
     );
 

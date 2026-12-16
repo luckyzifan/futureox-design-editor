@@ -916,7 +916,11 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
     doc.pages[0].children.push(node.id.clone());
     doc.nodes.insert(node.id.clone(), node);
     let roundtripped = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
-    let imported_node = roundtripped.nodes.values().find(|n| n.kind == "frame").unwrap();
+    let imported_node = roundtripped
+        .nodes
+        .values()
+        .find(|n| n.kind == "frame")
+        .unwrap();
     assert_eq!(imported_node.strokes.len(), 2);
     assert_eq!(imported_node.strokes[0].width, 1.);
     assert_eq!(imported_node.strokes[1].width, 3.);

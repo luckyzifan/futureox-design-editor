@@ -262,8 +262,16 @@ impl Images {
             return Ok(self.admitted(data)?.1.base.clone());
         }
         let (hash, cached) = self.admitted(data)?;
-        let level = level.min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1);
-        while self.asset(hash, data).expect("decoded above").image.chain.len() < level as usize {
+        let level = level
+            .min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1);
+        while self
+            .asset(hash, data)
+            .expect("decoded above")
+            .image
+            .chain
+            .len()
+            < level as usize
+        {
             let source = {
                 let cached = &self.asset(hash, data).expect("decoded above").image;
                 cached.chain.last().unwrap_or(&cached.base).clone()
@@ -317,9 +325,7 @@ impl Images {
     fn position(&self, hash: u64, uri: &str) -> Option<usize> {
         match self.cache.get(&hash)? {
             Bucket::One(asset) => (asset.uri.as_ref() == uri).then_some(0),
-            Bucket::Many(assets) => assets
-                .iter()
-                .position(|asset| asset.uri.as_ref() == uri),
+            Bucket::Many(assets) => assets.iter().position(|asset| asset.uri.as_ref() == uri),
         }
     }
     fn bucket_image(&mut self, hash: u64, index: usize) -> &mut CachedImage {
@@ -364,9 +370,7 @@ impl Images {
         };
         let decoded = decode_owned(self.pixels);
         let (surface, count) = match decoded {
-            Err(error)
-                if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") =>
-            {
+            Err(error) if self.pixels > 0 && error.starts_with("Decoded image budget exceeded") => {
                 let before = self.pixels;
                 // This is derived residency, not a total-document quota.
                 // GPU uploads already own their copied bytes. Keep every
@@ -785,8 +789,8 @@ pub fn extract_tiff_page_data_uri(
     } else if !high_precision {
         info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
     }
-    let encoder =
-        png::Encoder::with_info(&mut png_bytes, info).map_err(|e| format!("PNG encode failed: {e}"))?;
+    let encoder = png::Encoder::with_info(&mut png_bytes, info)
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
     let mut writer = encoder
         .write_header()
         .map_err(|e| format!("PNG encode failed: {e}"))?;
@@ -2258,17 +2262,14 @@ impl GradientCoordinates {
         if !local.finite() {
             return None;
         }
-        let raw = self
-            .fixed_gradient
-            .as_ref()
-            .map_or_else(
-                || {
-                    let uv = Point::new(local.x / self.w, local.y / self.h);
-                    let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
-                    self.gradient_t(uv.x, uv.y)
-                },
-                |g| f64::from(g.parameter(device)),
-            );
+        let raw = self.fixed_gradient.as_ref().map_or_else(
+            || {
+                let uv = Point::new(local.x / self.w, local.y / self.h);
+                let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
+                self.gradient_t(uv.x, uv.y)
+            },
+            |g| f64::from(g.parameter(device)),
+        );
         let t = spread_parameter(raw, self.spread);
         let index = self.offsets.partition_point(|offset| *offset < t);
         if index == 0 {
@@ -4206,7 +4207,11 @@ mod tests {
         for byte in bytes {
             value ^= *byte as u32;
             for _ in 0..8 {
-                value = if value & 1 == 1 { 0xEDB8_8320 ^ (value >> 1) } else { value >> 1 };
+                value = if value & 1 == 1 {
+                    0xEDB8_8320 ^ (value >> 1)
+                } else {
+                    value >> 1
+                };
             }
         }
         !value
@@ -4261,7 +4266,10 @@ mod tests {
         assert_eq!(bytes.len(), second.len());
         bytes.copy_from_slice(second.as_bytes());
         let reused = images.image(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        assert_eq!(reused.pixels, Images::default().image(&second).unwrap().pixels);
+        assert_eq!(
+            reused.pixels,
+            Images::default().image(&second).unwrap().pixels
+        );
         assert_ne!(reused.pixels, first.pixels);
         assert_eq!(images.cache.len(), 2);
     }

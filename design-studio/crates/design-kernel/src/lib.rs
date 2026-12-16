@@ -258,8 +258,10 @@ pub fn hit_test_fill_device(
     matrix: math::Transform,
 ) -> Result<bool, String> {
     validate_hit_device(point, matrix)?;
-    if matches!(node.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
-        && node.width.is_finite()
+    if matches!(
+        node.kind.as_str(),
+        "slice" | "frame" | "section" | "rectangle"
+    ) && node.width.is_finite()
         && node.height.is_finite()
         && node.width > 0.
         && node.height > 0.
@@ -381,12 +383,7 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
 /// evaluated with the same winding and 1e-9 edge tolerance as
 /// `Path::rectangle(..., [0; 4], 0).flatten(matrix, ERROR)`.
 #[inline]
-fn box_hit_device(
-    width: f64,
-    height: f64,
-    point: math::Point,
-    matrix: math::Transform,
-) -> bool {
+fn box_hit_device(width: f64, height: f64, point: math::Point, matrix: math::Transform) -> bool {
     let points = [
         matrix.point(math::Point::new(0., 0.)),
         matrix.point(math::Point::new(width, 0.)),

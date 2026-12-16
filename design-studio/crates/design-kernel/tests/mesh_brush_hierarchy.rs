@@ -1,7 +1,7 @@
 use futureox_design_kernel::{
-    binfmt,
+    Engine, RenderOptions, binfmt,
     facet::sample_node,
-    inferred_layout::{infer_hierarchy, InferredDirection, InferredNode},
+    inferred_layout::{InferredDirection, InferredNode, infer_hierarchy},
     interop,
     math::Transform,
     mesh_gradient::{MeshGradient, MeshPoint},
@@ -9,7 +9,6 @@ use futureox_design_kernel::{
     scene::{Document, Edge, Network, Page, Paint, Vertex},
     svg_export,
     vector_brush::{BrushTiltSample, VectorBrush, VectorBrushLayer},
-    Engine, RenderOptions,
 };
 use std::collections::BTreeMap;
 
@@ -30,7 +29,8 @@ fn empty_doc(schema_version: u32) -> Document {
             name: "Page 1".into(),
             children: Vec::new(),
             background: "#ffffff".into(),
-         variable_modes: Default::default() }],
+            variable_modes: Default::default(),
+        }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),
         animations: Vec::new(),
@@ -40,16 +40,56 @@ fn empty_doc(schema_version: u32) -> Document {
 fn rect_network(x0: f64, y0: f64, x1: f64, y1: f64, prefix: &str) -> Network {
     Network {
         vertices: vec![
-            Vertex { id: format!("{prefix}_v0"), x: x0, y: y0 },
-            Vertex { id: format!("{prefix}_v1"), x: x1, y: y0 },
-            Vertex { id: format!("{prefix}_v2"), x: x1, y: y1 },
-            Vertex { id: format!("{prefix}_v3"), x: x0, y: y1 },
+            Vertex {
+                id: format!("{prefix}_v0"),
+                x: x0,
+                y: y0,
+            },
+            Vertex {
+                id: format!("{prefix}_v1"),
+                x: x1,
+                y: y0,
+            },
+            Vertex {
+                id: format!("{prefix}_v2"),
+                x: x1,
+                y: y1,
+            },
+            Vertex {
+                id: format!("{prefix}_v3"),
+                x: x0,
+                y: y1,
+            },
         ],
         edges: vec![
-            Edge { id: format!("{prefix}_e0"), from: format!("{prefix}_v0"), to: format!("{prefix}_v1"), c1: None, c2: None },
-            Edge { id: format!("{prefix}_e1"), from: format!("{prefix}_v1"), to: format!("{prefix}_v2"), c1: None, c2: None },
-            Edge { id: format!("{prefix}_e2"), from: format!("{prefix}_v2"), to: format!("{prefix}_v3"), c1: None, c2: None },
-            Edge { id: format!("{prefix}_e3"), from: format!("{prefix}_v3"), to: format!("{prefix}_v0"), c1: None, c2: None },
+            Edge {
+                id: format!("{prefix}_e0"),
+                from: format!("{prefix}_v0"),
+                to: format!("{prefix}_v1"),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: format!("{prefix}_e1"),
+                from: format!("{prefix}_v1"),
+                to: format!("{prefix}_v2"),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: format!("{prefix}_e2"),
+                from: format!("{prefix}_v2"),
+                to: format!("{prefix}_v3"),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: format!("{prefix}_e3"),
+                from: format!("{prefix}_v3"),
+                to: format!("{prefix}_v0"),
+                c1: None,
+                c2: None,
+            },
         ],
         fill_rule: "evenodd".into(),
         filled_faces: None,
@@ -59,7 +99,13 @@ fn rect_network(x0: f64, y0: f64, x1: f64, y1: f64, prefix: &str) -> Network {
 
 fn holed_square_network(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64, prefix: &str) -> Network {
     let outer = rect_network(x0, y0, x1, y1, &format!("{prefix}_out"));
-    let inner = rect_network(x0 + inset, y0 + inset, x1 - inset, y1 - inset, &format!("{prefix}_in"));
+    let inner = rect_network(
+        x0 + inset,
+        y0 + inset,
+        x1 - inset,
+        y1 - inset,
+        &format!("{prefix}_in"),
+    );
     let mut vertices = outer.vertices;
     vertices.extend(inner.vertices);
     let mut edges = outer.edges;
@@ -102,10 +148,30 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
             rows: 2,
             columns: 2,
             points: vec![
-                MeshPoint { x: 0.0, y: 0.0, color: "#ff0000".into(), opacity: 1.0 },
-                MeshPoint { x: 0.8, y: 0.15, color: "#00ff00".into(), opacity: 1.0 },
-                MeshPoint { x: 0.0, y: 1.0, color: "#0000ff".into(), opacity: 1.0 },
-                MeshPoint { x: 1.0, y: 1.0, color: "#ffff00".into(), opacity: 1.0 },
+                MeshPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    color: "#ff0000".into(),
+                    opacity: 1.0,
+                },
+                MeshPoint {
+                    x: 0.8,
+                    y: 0.15,
+                    color: "#00ff00".into(),
+                    opacity: 1.0,
+                },
+                MeshPoint {
+                    x: 0.0,
+                    y: 1.0,
+                    color: "#0000ff".into(),
+                    opacity: 1.0,
+                },
+                MeshPoint {
+                    x: 1.0,
+                    y: 1.0,
+                    color: "#ffff00".into(),
+                    opacity: 1.0,
+                },
             ],
         })),
     }];
@@ -139,9 +205,15 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
         [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
     };
     let top_left = px(1, 1);
-    assert!(top_left[0] > 240 && top_left[1] < 20 && top_left[3] == 255, "tl={top_left:?}");
+    assert!(
+        top_left[0] > 240 && top_left[1] < 20 && top_left[3] == 255,
+        "tl={top_left:?}"
+    );
     let warped_green = px(80, 15);
-    assert!(warped_green[1] > 235 && warped_green[0] < 30, "warped_green={warped_green:?}");
+    assert!(
+        warped_green[1] > 235 && warped_green[0] < 30,
+        "warped_green={warped_green:?}"
+    );
     let bot_left = px(1, 98);
     assert!(bot_left[2] > 240 && bot_left[0] < 20, "bl={bot_left:?}");
 
@@ -152,40 +224,70 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
     // Sketch export & re-import succeeds with baked stretch image fill.
     let sketch_bytes = interop::export_sketch(&doc).expect("sketch export mesh");
     let reimported_sketch = interop::import_sketch(&sketch_bytes).expect("sketch reimport mesh");
-    assert!(reimported_sketch
-        .nodes
-        .values()
-        .any(|n| n.fills.iter().any(|f| f.kind == "image" && f.image.is_some())));
+    assert!(reimported_sketch.nodes.values().any(|n| {
+        n.fills
+            .iter()
+            .any(|f| f.kind == "image" && f.image.is_some())
+    }));
 
     // SVG and PDF export succeed.
     let svg = svg_export::export_svg(&doc, "page-1").expect("svg export mesh");
     assert!(svg.contains("<pattern ") && svg.contains("data:image/png;base64,"));
-    let pdf = pdf_export::encode_pdf_vector(&doc, "page-1", 100.0, 100.0, None).expect("pdf export mesh");
+    let pdf =
+        pdf_export::encode_pdf_vector(&doc, "page-1", 100.0, 100.0, None).expect("pdf export mesh");
     assert!(pdf.starts_with(b"%PDF-"));
 
     // Managed working pixels must use the PNG's transfer function in both export
     // and the GPU's image material. Half of linear reference white is sRGB 188.
     use base64::Engine as _;
     let set_mesh_color = |doc: &mut Document, color: &str| {
-        for point in &mut doc.nodes.get_mut("mesh-card").unwrap().fills[0].mesh.as_mut().unwrap().points {
+        for point in &mut doc.nodes.get_mut("mesh-card").unwrap().fills[0]
+            .mesh
+            .as_mut()
+            .unwrap()
+            .points
+        {
             point.color = color.into();
         }
     };
     doc.color_management = Some(Default::default());
     set_mesh_color(&mut doc, "color(srgb-linear 0.5 0.5 0.5)");
     let svg = svg_export::export_svg(&doc, "page-1").unwrap();
-    let png = svg.split_once("data:image/png;base64,").unwrap().1.split('"').next().unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(png).unwrap();
-    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(10, 10).0, [188, 188, 188, 255]);
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let png = svg
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .unwrap();
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(10, 10)
+            .0,
+        [188, 188, 188, 255]
+    );
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let gpu = engine.compile_gpu(&options).unwrap();
     assert_eq!(gpu.nodes["mesh-card"].fills[0].kind, "image");
     set_mesh_color(&mut doc, "color(srgb-linear 1.5 1.5 1.5)");
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let gpu = engine.compile_gpu(&options).unwrap();
     let uri = gpu.nodes["mesh-card"].fills[0].image.as_deref().unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
-    let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(uri.split_once(',').unwrap().1)
+        .unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
     let cicp = reader.info().coding_independent_code_points.unwrap();
     assert_eq!((cicp.color_primaries, cicp.transfer_function), (9, 16));
     assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
@@ -196,8 +298,16 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
     let mut doc = empty_doc(38);
     let guide = Network {
         vertices: vec![
-            Vertex { id: "gv0".into(), x: 10.0, y: 50.0 },
-            Vertex { id: "gv1".into(), x: 110.0, y: 50.0 },
+            Vertex {
+                id: "gv0".into(),
+                x: 10.0,
+                y: 50.0,
+            },
+            Vertex {
+                id: "gv1".into(),
+                x: 110.0,
+                y: 50.0,
+            },
         ],
         edges: vec![Edge {
             id: "ge0".into(),
@@ -294,13 +404,22 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
     };
     // Left outer border (x=15, y=50) => RED
     let red_rim = px(15, 50);
-    assert!(red_rim[0] > 240 && red_rim[2] < 20 && red_rim[3] == 255, "red_rim={red_rim:?}");
+    assert!(
+        red_rim[0] > 240 && red_rim[2] < 20 && red_rim[3] == 255,
+        "red_rim={red_rim:?}"
+    );
     // Left center hole (x=35, y=50) => TRANSPARENT
     let hole_center = px(35, 50);
-    assert_eq!(hole_center[3], 0, "hole_center should be transparent: {hole_center:?}");
+    assert_eq!(
+        hole_center[3], 0,
+        "hole_center should be transparent: {hole_center:?}"
+    );
     // Right half (x=85, y=50) => BLUE
     let blue_half = px(85, 50);
-    assert!(blue_half[2] > 240 && blue_half[0] < 20 && blue_half[3] == 255, "blue_half={blue_half:?}");
+    assert!(
+        blue_half[2] > 240 && blue_half[0] < 20 && blue_half[3] == 255,
+        "blue_half={blue_half:?}"
+    );
 
     // Now apply stylus tilt modulation (`tilt_scale = 1.0`, tilting from 0 deg at start to 80 deg at end)
     {
@@ -314,8 +433,16 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
         b.tilt_scale = 1.0;
         b.tilt_angle = 0.5;
         b.tilt_samples = vec![
-            BrushTiltSample { position: 0.0, tilt_x: 0.0, tilt_y: 0.0 },
-            BrushTiltSample { position: 1.0, tilt_x: 81.0, tilt_y: 0.0 },
+            BrushTiltSample {
+                position: 0.0,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+            },
+            BrushTiltSample {
+                position: 1.0,
+                tilt_x: 81.0,
+                tilt_y: 0.0,
+            },
         ];
     }
     doc.validate().expect("validate tilted brush");
@@ -329,7 +456,11 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
     };
     // At x=100 (near end where tilt_x=81 => scale ~ 1.9x => half-height ~38 around y=50, reaching y=16!), blue ink appears whereas untilt had 0 alpha at y=16!
     assert_eq!(px(100, 18)[3], 0);
-    assert!(tpx(100, 18)[2] > 200 && tpx(100, 18)[3] > 200, "tilted end widened: {:?}", tpx(100, 18));
+    assert!(
+        tpx(100, 18)[2] > 200 && tpx(100, 18)[3] > 200,
+        "tilted end widened: {:?}",
+        tpx(100, 18)
+    );
 }
 
 #[test]
@@ -371,7 +502,12 @@ fn infer_hierarchy_synthesizes_nested_stacks_for_scattered_siblings() {
     assert_eq!(direction, InferredDirection::Vertical);
     assert_eq!(gap, 22.0); // (20 + 24) / 2 = 22
     assert_eq!(children.len(), 3);
-    assert_eq!(children[0], InferredNode::Leaf { id: "header".into() });
+    assert_eq!(
+        children[0],
+        InferredNode::Leaf {
+            id: "header".into()
+        }
+    );
 
     // Middle band: Horizontal [Leaf(icon), Vertical [Leaf(title), Leaf(subtitle)]]
     let InferredNode::Stack {
@@ -401,7 +537,9 @@ fn infer_hierarchy_synthesizes_nested_stacks_for_scattered_siblings() {
         *text_children,
         vec![
             InferredNode::Leaf { id: "title".into() },
-            InferredNode::Leaf { id: "subtitle".into() },
+            InferredNode::Leaf {
+                id: "subtitle".into()
+            },
         ]
     );
 
@@ -420,8 +558,12 @@ fn infer_hierarchy_synthesizes_nested_stacks_for_scattered_siblings() {
     assert_eq!(
         *foot_children,
         vec![
-            InferredNode::Leaf { id: "cancel".into() },
-            InferredNode::Leaf { id: "confirm".into() },
+            InferredNode::Leaf {
+                id: "cancel".into()
+            },
+            InferredNode::Leaf {
+                id: "confirm".into()
+            },
         ]
     );
 }

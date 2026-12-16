@@ -2,7 +2,12 @@
 use crate::text_types::TextRun;
 
 fn run(start: usize, end: usize, color: &str) -> TextRun {
-    TextRun { start, end, color: Some(color.to_owned()), ..TextRun::default() }
+    TextRun {
+        start,
+        end,
+        color: Some(color.to_owned()),
+        ..TextRun::default()
+    }
 }
 
 pub fn highlight(text: &str, language: &str) -> Result<Vec<TextRun>, String> {
@@ -255,7 +260,11 @@ mod tests {
         }
         let runs =
             highlight(&snippet, "javascript").expect("420+ line snippet must not hard-reject");
-        assert!(runs.len() <= 4096, "runs capped at 4096, got {}", runs.len());
+        assert!(
+            runs.len() <= 4096,
+            "runs capped at 4096, got {}",
+            runs.len()
+        );
         assert!(!runs.is_empty());
     }
 }

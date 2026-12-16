@@ -2087,12 +2087,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                 _ => Space::Unsupported,
             },
             Obj::Array(items) if items.first().is_some_and(|o| o.is_name("Pattern")) => {
-                let base = items.get(1).and_then(|inner| match self.resolve_color_space(inner) {
-                    Space::Gray => Some(BaseSpace::Gray),
-                    Space::Rgb => Some(BaseSpace::Rgb),
-                    Space::Cmyk => Some(BaseSpace::Cmyk),
-                    _ => None,
-                });
+                let base = items
+                    .get(1)
+                    .and_then(|inner| match self.resolve_color_space(inner) {
+                        Space::Gray => Some(BaseSpace::Gray),
+                        Space::Rgb => Some(BaseSpace::Rgb),
+                        Space::Cmyk => Some(BaseSpace::Cmyk),
+                        _ => None,
+                    });
                 Space::Pattern(base)
             }
             Obj::Array(items) if items.first().is_some_and(|o| o.is_name("ICCBased")) => {
@@ -2126,12 +2128,14 @@ impl<'a, 'f> Runner<'a, 'f> {
         if let Some(Operand::Name(pat_name)) = operands.last() {
             let num_ops = &operands[..operands.len() - 1];
             let uncolored_color = match space {
-                Space::Pattern(Some(BaseSpace::Gray)) => trailing_numbers(num_ops, 1)
-                    .map(|v| rgb_from_gray(clamp_unit(v[0]))),
+                Space::Pattern(Some(BaseSpace::Gray)) => {
+                    trailing_numbers(num_ops, 1).map(|v| rgb_from_gray(clamp_unit(v[0])))
+                }
                 Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers(num_ops, 3)
                     .map(|v| [clamp_unit(v[0]), clamp_unit(v[1]), clamp_unit(v[2])]),
-                Space::Pattern(Some(BaseSpace::Cmyk)) => trailing_numbers(num_ops, 4)
-                    .map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3])),
+                Space::Pattern(Some(BaseSpace::Cmyk)) => {
+                    trailing_numbers(num_ops, 4).map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3]))
+                }
                 _ => None,
             };
             let paint = PatternPaint {
@@ -2359,7 +2363,8 @@ impl<'a, 'f> Runner<'a, 'f> {
             return Ok(());
         };
         if let Some((pat_num, _)) = entry.reference() {
-            if self.pattern_stack.contains(&pat_num) || self.pattern_stack.len() >= MAX_PATTERN_DEPTH
+            if self.pattern_stack.contains(&pat_num)
+                || self.pattern_stack.len() >= MAX_PATTERN_DEPTH
             {
                 self.builder.warnings.insert(PATTERN_UNSUPPORTED);
                 return Ok(());
@@ -2475,8 +2480,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                     inv_flip.point(Point::new(self.page_size.0, self.page_size.1)),
                     inv_flip.point(Point::new(0., self.page_size.1)),
                 ];
-                let pg_min_x = page_corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-                let pg_min_y = page_corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                let pg_min_x = page_corners
+                    .iter()
+                    .map(|p| p.x)
+                    .fold(f64::INFINITY, f64::min);
+                let pg_min_y = page_corners
+                    .iter()
+                    .map(|p| p.y)
+                    .fold(f64::INFINITY, f64::min);
                 let pg_max_x = page_corners
                     .iter()
                     .map(|p| p.x)
@@ -2501,9 +2512,18 @@ impl<'a, 'f> Runner<'a, 'f> {
             ];
             let pmin_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
             let pmin_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-            let pmax_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-            let pmax_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-            if ![pmin_x, pmin_y, pmax_x, pmax_y].iter().all(|v| v.is_finite()) {
+            let pmax_x = corners
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let pmax_y = corners
+                .iter()
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if ![pmin_x, pmin_y, pmax_x, pmax_y]
+                .iter()
+                .all(|v| v.is_finite())
+            {
                 self.builder.warnings.insert(PATTERN_UNSUPPORTED);
                 return Ok(());
             }
@@ -2851,8 +2871,14 @@ impl<'a, 'f> Runner<'a, 'f> {
             ];
             let x0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
             let y0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-            let x1 = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-            let y1 = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            let x1 = corners
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let y1 = corners
+                .iter()
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max);
             [x0, y0, x1, y1]
                 .iter()
                 .all(|v| v.is_finite())
@@ -4521,8 +4547,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                             stroke_w = (h * 0.07).max(0.75);
                             let (a, b) = if kind == "Underline" {
                                 (
-                                    Point::new(p2.x + (p0.x - p2.x) * 0.12, p2.y + (p0.y - p2.y) * 0.12),
-                                    Point::new(p3.x + (p1.x - p3.x) * 0.12, p3.y + (p1.y - p3.y) * 0.12),
+                                    Point::new(
+                                        p2.x + (p0.x - p2.x) * 0.12,
+                                        p2.y + (p0.y - p2.y) * 0.12,
+                                    ),
+                                    Point::new(
+                                        p3.x + (p1.x - p3.x) * 0.12,
+                                        p3.y + (p1.y - p3.y) * 0.12,
+                                    ),
                                 )
                             } else {
                                 (

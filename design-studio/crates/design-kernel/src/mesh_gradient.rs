@@ -7,7 +7,7 @@ use crate::{
     math::{Point, Rect, Transform},
     scene::{Document, Paint},
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
 pub const MIN_MESH_AXIS: usize = 2;
@@ -108,12 +108,19 @@ impl MeshGradient {
         Ok(patches)
     }
 
-    pub fn resized(&self, rows: usize, columns: usize, settings: Option<ColorSettings>) -> Result<Self, String> {
+    pub fn resized(
+        &self,
+        rows: usize,
+        columns: usize,
+        settings: Option<ColorSettings>,
+    ) -> Result<Self, String> {
         if let Some(settings) = settings {
             settings.validate()?;
         }
         self.validate(settings)?;
-        if !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&rows) || !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&columns) {
+        if !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&rows)
+            || !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&columns)
+        {
             return Err("Mesh gradient requires 2–8 rows and columns".into());
         }
         let patches = self.patches(settings)?;
@@ -142,13 +149,18 @@ impl MeshGradient {
                 let pixel = patch.eval_color(s, t);
                 let [r, g, b] = pixel.rgb();
                 points.push(MeshPoint {
-                    x: pos.x, y: pos.y,
+                    x: pos.x,
+                    y: pos.y,
                     color: format!("color({color_space} {r} {g} {b})"),
                     opacity: f64::from(pixel.0[3]),
                 });
             }
         }
-        Ok(Self { rows, columns, points })
+        Ok(Self {
+            rows,
+            columns,
+            points,
+        })
     }
 }
 
@@ -182,14 +194,17 @@ pub fn requires_schema38(doc: &Document) -> bool {
             || n.instance.as_ref().is_some_and(|inst| {
                 inst.overrides.values().any(|ov| {
                     ov.get("fills").is_some_and(json_paint_array_has_mesh)
-                        || ov.get("strokes").and_then(|v| v.as_array()).is_some_and(|strokes| {
-                            strokes.iter().any(|s| {
-                                s.get("paint").is_some_and(|p| {
-                                    p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
-                                        || p.get("mesh").is_some_and(|v| !v.is_null())
+                        || ov
+                            .get("strokes")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|strokes| {
+                                strokes.iter().any(|s| {
+                                    s.get("paint").is_some_and(|p| {
+                                        p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                                            || p.get("mesh").is_some_and(|v| !v.is_null())
+                                    })
                                 })
                             })
-                        })
                 })
             })
     }) {
@@ -199,11 +214,7 @@ pub fn requires_schema38(doc: &Document) -> bool {
         ds.styles.values().any(|style| {
             style.strokes.iter().any(|s| paint_is_mesh(&s.paint))
                 || json_paint_array_has_mesh(&style.value)
-                || style
-                    .value
-                    .get("kind")
-                    .and_then(|v| v.as_str())
-                    == Some("mesh")
+                || style.value.get("kind").and_then(|v| v.as_str()) == Some("mesh")
                 || style.value.get("mesh").is_some_and(|v| !v.is_null())
         })
     }) {
@@ -396,10 +407,38 @@ impl Patch {
                 *best_d2 = d2;
             }
         };
-        check_seg(self.p00, self.p10, |u| (u, 0.0), &mut best_s, &mut best_t, &mut best_d2);
-        check_seg(self.p01, self.p11, |u| (u, 1.0), &mut best_s, &mut best_t, &mut best_d2);
-        check_seg(self.p00, self.p01, |u| (0.0, u), &mut best_s, &mut best_t, &mut best_d2);
-        check_seg(self.p10, self.p11, |u| (1.0, u), &mut best_s, &mut best_t, &mut best_d2);
+        check_seg(
+            self.p00,
+            self.p10,
+            |u| (u, 0.0),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            self.p01,
+            self.p11,
+            |u| (u, 1.0),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            self.p00,
+            self.p01,
+            |u| (0.0, u),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            self.p10,
+            self.p11,
+            |u| (1.0, u),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
 
         (best_s, best_t, best_d2)
     }
@@ -544,12 +583,7 @@ fn insert_png_chunk_before_iend(
     Ok(out)
 }
 
-fn encode_extended_hdr_chunk(
-    w: u32,
-    h: u32,
-    pixels: &[Pixel],
-    settings: ColorSettings,
-) -> Vec<u8> {
+fn encode_extended_hdr_chunk(w: u32, h: u32, pixels: &[Pixel], settings: ColorSettings) -> Vec<u8> {
     let mut raw = Vec::with_capacity(pixels.len() * 16);
     for p in pixels {
         for c in p.0 {
@@ -633,11 +667,9 @@ pub(crate) fn decode_extended_hdr_png_chunk(
     let expected_bytes = pixel_count
         .checked_mul(16)
         .ok_or("Extended HDR PNG byte size overflow")?;
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
-        &payload[13..],
-        expected_bytes,
-    )
-    .map_err(|_| "Corrupt extended HDR PNG float payload".to_string())?;
+    let raw =
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&payload[13..], expected_bytes)
+            .map_err(|_| "Corrupt extended HDR PNG float payload".to_string())?;
     if raw.len() != expected_bytes {
         return Err("Truncated extended HDR PNG float payload".into());
     }
@@ -666,14 +698,22 @@ fn managed_png_output(
     mesh: &MeshGradient,
     settings: ColorSettings,
 ) -> Result<Option<ColorOutput>, String> {
-    let colors = mesh.points.iter().map(|point| {
-        let [r, g, b, _] = settings.parse_straight(&point.color)?;
-        Ok([r as f64, g as f64, b as f64])
-    }).collect::<Result<Vec<_>, String>>()?;
+    let colors = mesh
+        .points
+        .iter()
+        .map(|point| {
+            let [r, g, b, _] = settings.parse_straight(&point.color)?;
+            Ok([r as f64, g as f64, b as f64])
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let spaces = [
         (ColorSpace::Srgb, ColorSpace::LinearSrgb, 1.0),
         (ColorSpace::DisplayP3, ColorSpace::LinearP3, 1.0),
-        (ColorSpace::Pq, ColorSpace::LinearRec2020, 10_000.0 / settings.reference_white_nits),
+        (
+            ColorSpace::Pq,
+            ColorSpace::LinearRec2020,
+            10_000.0 / settings.reference_white_nits,
+        ),
     ];
     for (space, linear, ceiling) in spaces {
         // For encoded-P3 compositing the interpolation takes place in P3.
@@ -682,9 +722,16 @@ fn managed_png_output(
         }
         let transform = settings.prepare_from_working(linear);
         let tolerance = 1e-6 * ceiling;
-        if colors.iter().all(|color| transform.apply(*color).into_iter()
-            .all(|value| value >= -tolerance && value <= ceiling + tolerance)) {
-            return Ok(Some(ColorOutput { space, tone_map: ToneMap::None }));
+        if colors.iter().all(|color| {
+            transform
+                .apply(*color)
+                .into_iter()
+                .all(|value| value >= -tolerance && value <= ceiling + tolerance)
+        }) {
+            return Ok(Some(ColorOutput {
+                space,
+                tone_map: ToneMap::None,
+            }));
         }
     }
     Ok(None)
@@ -709,9 +756,14 @@ pub fn rasterize_mesh_png_data_uri(
             Rect::new(0, 0, w, h),
             None,
         )?;
-        let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
-            sampler.sample_uv(Point::new((f64::from(x) + 0.5) / f64::from(w), (f64::from(y) + 0.5) / f64::from(h)))
-        });
+        let pixels = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                sampler.sample_uv(Point::new(
+                    (f64::from(x) + 0.5) / f64::from(w),
+                    (f64::from(y) + 0.5) / f64::from(h),
+                ))
+            });
         let encoded = if let Some(settings) = settings {
             let mesh = paint.mesh.as_deref().ok_or("Missing mesh points")?;
             let buffer: Vec<Pixel> = pixels.collect();
@@ -732,10 +784,12 @@ pub fn rasterize_mesh_png_data_uri(
                 insert_png_chunk_before_iend(&fallback, EXTENDED_HDR_CHUNK_TYPE, &chunk)?
             }
         } else {
-            let rgba: Vec<u8> = pixels.flat_map(|p| {
-                let [r, g, b] = p.rgb();
-                [r, g, b, p.0[3]].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
-            }).collect();
+            let rgba: Vec<u8> = pixels
+                .flat_map(|p| {
+                    let [r, g, b] = p.rgb();
+                    [r, g, b, p.0[3]].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
+                })
+                .collect();
             let mut encoded = Vec::new();
             {
                 let mut encoder = png::Encoder::new(&mut encoded, w, h);
@@ -783,10 +837,30 @@ mod tests {
                 rows: 2,
                 columns: 2,
                 points: vec![
-                    MeshPoint { x: 0.0, y: 0.0, color: "#ff0000".into(), opacity: 1.0 },
-                    MeshPoint { x: 1.0, y: 0.0, color: "#00ff00".into(), opacity: 1.0 },
-                    MeshPoint { x: 0.0, y: 1.0, color: "#0000ff".into(), opacity: 1.0 },
-                    MeshPoint { x: 1.0, y: 1.0, color: "#ffff00".into(), opacity: 1.0 },
+                    MeshPoint {
+                        x: 0.0,
+                        y: 0.0,
+                        color: "#ff0000".into(),
+                        opacity: 1.0,
+                    },
+                    MeshPoint {
+                        x: 1.0,
+                        y: 0.0,
+                        color: "#00ff00".into(),
+                        opacity: 1.0,
+                    },
+                    MeshPoint {
+                        x: 0.0,
+                        y: 1.0,
+                        color: "#0000ff".into(),
+                        opacity: 1.0,
+                    },
+                    MeshPoint {
+                        x: 1.0,
+                        y: 1.0,
+                        color: "#ffff00".into(),
+                        opacity: 1.0,
+                    },
                 ],
             })),
         }

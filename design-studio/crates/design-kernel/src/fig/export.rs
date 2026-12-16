@@ -1981,7 +1981,10 @@ impl<'a> FigExporter<'a> {
                 );
                 let mut paints = Vec::new();
                 for (i, fill) in fills.iter().enumerate() {
-                    let bound = style.bindings.get(&format!("fills.{i}.color")).map(String::as_str);
+                    let bound = style
+                        .bindings
+                        .get(&format!("fills.{i}.color"))
+                        .map(String::as_str);
                     let mut encoded = self.encode_paint(fill, bound)?;
                     if let Some(obj) = encoded.as_object_mut() {
                         if let Some(op_var) = style.bindings.get(&format!("fills.{i}.opacity"))
@@ -2052,7 +2055,8 @@ impl<'a> FigExporter<'a> {
                 if let Some(paints) = node.get_mut("strokePaints").and_then(Value::as_array_mut) {
                     for (i, encoded) in paints.iter_mut().enumerate() {
                         if let Some(obj) = encoded.as_object_mut() {
-                            if let Some(cv) = style.bindings.get(&format!("strokes.{i}.paint.color"))
+                            if let Some(cv) =
+                                style.bindings.get(&format!("strokes.{i}.paint.color"))
                                 && let Some(&vgid) = self.var_guids.get(cv)
                             {
                                 obj.insert(
@@ -3337,8 +3341,9 @@ impl<'a> FigExporter<'a> {
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
-                let effective = crate::components::effective_properties(self.doc, &inst.component_id)
-                    .unwrap_or_else(|_| comp.properties.clone());
+                let effective =
+                    crate::components::effective_properties(self.doc, &inst.component_id)
+                        .unwrap_or_else(|_| comp.properties.clone());
                 let mut assigns = Vec::new();
                 for (prop_id, val) in &inst.property_values {
                     if let (Some(prop), Some(&p_gid)) = (

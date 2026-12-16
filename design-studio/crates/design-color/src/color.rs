@@ -308,10 +308,19 @@ impl ColorSettings {
     }
     pub fn prepare_from_working(&self, space: ColorSpace) -> FromWorkingTransform {
         FromWorkingTransform {
-            settings: *self, space,
+            settings: *self,
+            space,
             from_encoded_p3: self.uses_encoded_p3().then(|| inverse(SRGB)),
-            destination: if matches!(space, ColorSpace::Srgb | ColorSpace::LinearSrgb) { IDENTITY } else { inverse(matrix(space)) },
-            adaptation: if d50(space) { inverse(D50_TO_D65) } else { IDENTITY },
+            destination: if matches!(space, ColorSpace::Srgb | ColorSpace::LinearSrgb) {
+                IDENTITY
+            } else {
+                inverse(matrix(space))
+            },
+            adaptation: if d50(space) {
+                inverse(D50_TO_D65)
+            } else {
+                IDENTITY
+            },
         }
     }
     /// Frame-owned exact source-to-working transform. Fixed matrices and HDR
@@ -352,7 +361,10 @@ impl ColorSettings {
         Ok(Pixel::rgba(c[0], c[1], c[2], c[3] * opacity))
     }
     pub fn prepare_output(&self, output: ColorOutput) -> OutputTransform {
-        OutputTransform { transform: self.prepare_from_working(output.space), output }
+        OutputTransform {
+            transform: self.prepare_from_working(output.space),
+            output,
+        }
     }
     pub fn output(&self, pixel: Pixel, output: ColorOutput) -> [f32; 4] {
         self.prepare_output(output).apply(pixel)
@@ -429,7 +441,8 @@ impl FromWorkingTransform {
     }
 
     fn linear_srgb(&self, rgb: [f64; 3]) -> [f64; 3] {
-        self.from_encoded_p3.map_or(rgb, |matrix| mul(matrix, mul(P3, rgb.map(srgb_decode))))
+        self.from_encoded_p3
+            .map_or(rgb, |matrix| mul(matrix, mul(P3, rgb.map(srgb_decode))))
     }
 
     fn encode_linear(&self, rgb: [f64; 3]) -> [f64; 3] {
@@ -449,7 +462,9 @@ impl FromWorkingTransform {
             v = v.map(|c| c * self.settings.reference_white_nits / 10000.);
         }
         if space == ColorSpace::Hlg {
-            v = v.map(|c| c * self.settings.reference_white_nits / self.settings.peak_luminance_nits);
+            v = v.map(|c| {
+                c * self.settings.reference_white_nits / self.settings.peak_luminance_nits
+            });
             let y = mul(REC2020, v)[1].max(0.);
             let gamma = 1.2 + 0.42 * (self.settings.peak_luminance_nits / 1000.).log10();
             let gain = if y > 0. { y.powf(1. / gamma - 1.) } else { 0. };
@@ -459,7 +474,10 @@ impl FromWorkingTransform {
     }
 }
 #[derive(Clone, Copy)]
-pub struct OutputTransform { transform: FromWorkingTransform, output: ColorOutput }
+pub struct OutputTransform {
+    transform: FromWorkingTransform,
+    output: ColorOutput,
+}
 impl OutputTransform {
     pub fn apply(&self, p: Pixel) -> [f32; 4] {
         let out = self.output;
@@ -470,7 +488,8 @@ impl OutputTransform {
         let mut v = if out.tone_map == ToneMap::Reinhard {
             let linear = self.transform.linear_srgb(rgb);
             let y = mul(SRGB, linear)[1].max(0.);
-            let white = self.transform.settings.peak_luminance_nits / self.transform.settings.reference_white_nits;
+            let white = self.transform.settings.peak_luminance_nits
+                / self.transform.settings.reference_white_nits;
             let gain = (1. + y / (white * white)) / (1. + y);
             self.transform.encode_linear(linear.map(|c| c * gain))
         } else {
@@ -542,5 +561,5 @@ pub fn pixel(settings: Option<ColorSettings>, s: &str, opacity: f32) -> Result<P
 }
 
 #[cfg(test)]
-#[path="color_prepared_tests.rs"]
+#[path = "color_prepared_tests.rs"]
 mod prepared_output_tests;

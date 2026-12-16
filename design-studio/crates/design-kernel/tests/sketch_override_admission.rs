@@ -9,7 +9,10 @@ fn archive(document: Value, layers: Vec<Value>) -> Vec<u8> {
     for (name, value) in [
         ("meta.json", json!({"version": 144, "appVersion": "99"})),
         ("document.json", document),
-        ("pages/page.json", json!({"_class": "page", "do_objectID": "page", "name": "Page", "layers": layers})),
+        (
+            "pages/page.json",
+            json!({"_class": "page", "do_objectID": "page", "name": "Page", "layers": layers}),
+        ),
     ] {
         zip.start_file(name, options).unwrap();
         zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
@@ -69,40 +72,72 @@ fn document_with(extra: Vec<(&str, Value)>) -> Value {
     document
 }
 
-fn resolved_shape(document: &futureox_design_kernel::scene::Document) -> &futureox_design_kernel::scene::Node {
-    document.nodes.values().find(|node| {
-        node.instance_origin.as_ref().is_some_and(|origin| origin.owner == "INSTANCE") && node.name == "SHAPE"
-    }).expect("resolved symbol shape")
+fn resolved_shape(
+    document: &futureox_design_kernel::scene::Document,
+) -> &futureox_design_kernel::scene::Node {
+    document
+        .nodes
+        .values()
+        .find(|node| {
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == "INSTANCE")
+                && node.name == "SHAPE"
+        })
+        .expect("resolved symbol shape")
 }
 
 fn pixel(document: &futureox_design_kernel::scene::Document) -> [u8; 4] {
     let mut engine = futureox_design_kernel::Engine::new();
-    engine.load_document(&serde_json::to_string(document).unwrap()).unwrap();
-    let bytes = engine.render(&futureox_design_kernel::RenderOptions {
-        page_id: document.pages[0].id.clone(),
-        width: 16,
-        height: 16,
-        view: futureox_design_kernel::View { x: 0., y: 0., zoom: 1. },
-        transparent: true,
-        grid: false,
-        pixel_preview: None,
-        animation: None,
-        raster_profile: futureox_design_kernel::fidelity::RasterProfile::Analytic,
-        interactive_effects: false,
-        checkerboard: false,
-    }).unwrap();
+    engine
+        .load_document(&serde_json::to_string(document).unwrap())
+        .unwrap();
+    let bytes = engine
+        .render(&futureox_design_kernel::RenderOptions {
+            page_id: document.pages[0].id.clone(),
+            width: 16,
+            height: 16,
+            view: futureox_design_kernel::View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: futureox_design_kernel::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
     let index = (8 * 16 + 8) * 4;
-    [bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3]]
+    [
+        bytes[index],
+        bytes[index + 1],
+        bytes[index + 2],
+        bytes[index + 3],
+    ]
 }
 
 #[test]
 fn shared_layer_style_override_paints_fill_stroke_and_effect_and_round_trips() {
     let bytes = archive(
-        document_with(vec![("layerStyles", json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}))]),
+        document_with(vec![(
+            "layerStyles",
+            json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}),
+        )]),
         styled_symbol("STYLE-1", json!("STYLE-1")),
     );
     let authored = interop::import_sketch_report(&bytes).unwrap().document;
-    let style_ref = authored.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["SHAPE"]["styleRefs"]["fills"].as_str().unwrap().to_owned();
+    let style_ref = authored.nodes["INSTANCE"]
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides["SHAPE"]["styleRefs"]["fills"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(style_ref, "STYLE-1");
     authored.validate().unwrap();
     let mut resolved = authored.clone();
@@ -112,22 +147,62 @@ fn shared_layer_style_override_paints_fill_stroke_and_effect_and_round_trips() {
     assert_eq!(shape.strokes.len(), 1);
     assert!(shape.strokes[0].width >= 2.);
     assert!(shape.effects.iter().any(|effect| effect.kind == "shadow"));
-    assert_eq!(pixel(&resolved)[0], 255, "shared fill reaches the instance pixel");
+    assert_eq!(
+        pixel(&resolved)[0],
+        255,
+        "shared fill reaches the instance pixel"
+    );
 
     let mut edited = authored.clone();
-    edited.design_system.as_mut().unwrap().styles.get_mut("STYLE-1").unwrap().value[0]["color"] = json!("#00ff00");
+    edited
+        .design_system
+        .as_mut()
+        .unwrap()
+        .styles
+        .get_mut("STYLE-1")
+        .unwrap()
+        .value[0]["color"] = json!("#00ff00");
     components::resolve(&mut edited).unwrap();
     assert_eq!(resolved_shape(&edited).fills[0].color, "#00ff00");
     assert_ne!(pixel(&edited)[1], pixel(&resolved)[1]);
 
     let exported = interop::export_sketch(&authored).unwrap();
     let files = interop::read_zip_public(&exported).unwrap();
-    let page: Value = serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
-    let instance = page["layers"].as_array().unwrap().iter().find(|layer| layer["name"] == "INSTANCE").unwrap();
-    let override_value = instance["overrideValues"].as_array().unwrap().iter().find(|value| value["overrideName"].as_str().unwrap().ends_with("_layerStyle")).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let instance = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "INSTANCE")
+        .unwrap();
+    let override_value = instance["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| {
+            value["overrideName"]
+                .as_str()
+                .unwrap()
+                .ends_with("_layerStyle")
+        })
+        .unwrap();
     assert_eq!(override_value["value"], "STYLE-1");
     let mut reopened = interop::import_sketch_report(&exported).unwrap().document;
-    assert_eq!(reopened.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["SHAPE"]["styleRefs"]["fills"], "STYLE-1");
+    assert_eq!(
+        reopened.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["SHAPE"]["styleRefs"]["fills"],
+        "STYLE-1"
+    );
     components::resolve(&mut reopened).unwrap();
     assert_eq!(resolved_shape(&reopened).fills[0].color, "#ff0000");
     assert_eq!(resolved_shape(&reopened).strokes.len(), 1);
@@ -143,19 +218,48 @@ fn foreign_layer_style_is_addressed_by_remote_id_without_becoming_a_local_duplic
         "remoteStyleID": "REMOTE-STYLE",
         "localSharedStyle": paint_style("LOCAL-STYLE")
     }]);
-    let bytes = archive(document_with(vec![("foreignLayerStyles", foreign.clone())]), styled_symbol("REMOTE-STYLE", json!("REMOTE-STYLE")));
+    let bytes = archive(
+        document_with(vec![("foreignLayerStyles", foreign.clone())]),
+        styled_symbol("REMOTE-STYLE", json!("REMOTE-STYLE")),
+    );
     let document = interop::import_sketch_report(&bytes).unwrap().document;
-    assert_eq!(document.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["SHAPE"]["styleRefs"]["fills"], "LOCAL-STYLE");
-    assert!(document.design_system.as_ref().unwrap().styles["LOCAL-STYLE"].strokes.len() == 1);
+    assert_eq!(
+        document.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["SHAPE"]["styleRefs"]["fills"],
+        "LOCAL-STYLE"
+    );
+    assert!(
+        document.design_system.as_ref().unwrap().styles["LOCAL-STYLE"]
+            .strokes
+            .len()
+            == 1
+    );
     let exported = interop::export_sketch(&document).unwrap();
     let files = interop::read_zip_public(&exported).unwrap();
     let out: Value = serde_json::from_slice(&files["document.json"]).unwrap();
-    assert!(out["layerStyles"]["objects"].as_array().unwrap().iter().all(|style| style["do_objectID"] != "LOCAL-STYLE"));
-    assert_eq!(out["foreignLayerStyles"][0]["remoteStyleID"], "REMOTE-STYLE");
+    assert!(
+        out["layerStyles"]["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|style| style["do_objectID"] != "LOCAL-STYLE")
+    );
+    assert_eq!(
+        out["foreignLayerStyles"][0]["remoteStyleID"],
+        "REMOTE-STYLE"
+    );
     let mut reopened = interop::import_sketch_report(&exported).unwrap().document;
     components::resolve(&mut reopened).unwrap();
     assert_eq!(resolved_shape(&reopened).fills[0].color, "#ff0000");
-    assert!(resolved_shape(&reopened).effects.iter().any(|effect| effect.kind == "shadow"));
+    assert!(
+        resolved_shape(&reopened)
+            .effects
+            .iter()
+            .any(|effect| effect.kind == "shadow")
+    );
 }
 
 #[test]
@@ -168,35 +272,93 @@ fn edited_foreign_layer_style_keeps_stroke_effect_and_instance_link_through_undo
         "remoteStyleID": "REMOTE-STYLE",
         "localSharedStyle": paint_style("LOCAL-STYLE")
     }]);
-    let bytes = archive(document_with(vec![("foreignLayerStyles", foreign)]), styled_symbol("REMOTE-STYLE", json!("REMOTE-STYLE")));
+    let bytes = archive(
+        document_with(vec![("foreignLayerStyles", foreign)]),
+        styled_symbol("REMOTE-STYLE", json!("REMOTE-STYLE")),
+    );
     let imported = interop::import_sketch_report(&bytes).unwrap().document;
     let mut editor = futureox_design_kernel::editing::DocumentEditor::new(imported).unwrap();
     let original = pixel_of(editor.document());
-    assert_eq!(original[0], 255, "foreign fill reaches the instance before the edit");
+    assert_eq!(
+        original[0], 255,
+        "foreign fill reaches the instance before the edit"
+    );
     let mut system = editor.document().design_system.clone().unwrap();
     system.styles.get_mut("LOCAL-STYLE").unwrap().value[0]["color"] = json!("#00ff00");
     let patch = futureox_design_kernel::editing::DocumentPatch {
         nodes: std::collections::BTreeMap::new(),
-        fields: std::collections::BTreeMap::from([("designSystem".into(), serde_json::to_value(system).unwrap())]),
+        fields: std::collections::BTreeMap::from([(
+            "designSystem".into(),
+            serde_json::to_value(system).unwrap(),
+        )]),
     };
     editor.apply(editor.revision(), patch).unwrap();
     let edited = pixel_of(editor.document());
-    assert_eq!(edited[1], 255, "editing the shared layer style changes the instance pixel");
+    assert_eq!(
+        edited[1], 255,
+        "editing the shared layer style changes the instance pixel"
+    );
     assert_ne!(edited[0], original[0]);
     editor.undo().unwrap();
-    assert_eq!(pixel_of(editor.document())[0], 255, "undo restores the foreign layer style");
+    assert_eq!(
+        pixel_of(editor.document())[0],
+        255,
+        "undo restores the foreign layer style"
+    );
     editor.redo().unwrap();
     let saved = interop::export_sketch(editor.document()).unwrap();
     let files = interop::read_zip_public(&saved).unwrap();
     let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
-    let color = &document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["fills"][0]["color"];
-    assert_eq!(color["green"].as_f64().unwrap(), 1.0, "save writes the edited fill into the foreign style");
-    assert!(document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["borders"].as_array().unwrap().iter().any(|border| border["isEnabled"] == true));
-    assert!(document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["shadows"].as_array().unwrap().iter().any(|shadow| shadow["isEnabled"] == true));
-    let page: Value = serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
-    let instance = page["layers"].as_array().unwrap().iter().find(|layer| layer["name"] == "INSTANCE").unwrap();
-    let value = instance["overrideValues"].as_array().unwrap().iter().find(|value| value["overrideName"].as_str().unwrap().ends_with("_layerStyle")).unwrap();
-    assert_eq!(value["value"], "LOCAL-STYLE", "the instance keeps the shared style relationship");
+    let color =
+        &document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["fills"][0]["color"];
+    assert_eq!(
+        color["green"].as_f64().unwrap(),
+        1.0,
+        "save writes the edited fill into the foreign style"
+    );
+    assert!(
+        document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["borders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|border| border["isEnabled"] == true)
+    );
+    assert!(
+        document["foreignLayerStyles"][0]["localSharedStyle"]["value"]["shadows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|shadow| shadow["isEnabled"] == true)
+    );
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let instance = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "INSTANCE")
+        .unwrap();
+    let value = instance["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| {
+            value["overrideName"]
+                .as_str()
+                .unwrap()
+                .ends_with("_layerStyle")
+        })
+        .unwrap();
+    assert_eq!(
+        value["value"], "LOCAL-STYLE",
+        "the instance keeps the shared style relationship"
+    );
     let mut reopened = interop::import_sketch_report(&saved).unwrap().document;
     futureox_design_kernel::components::resolve(&mut reopened).unwrap();
     let shape = resolved_shape(&reopened);
@@ -217,12 +379,23 @@ fn conflicting_foreign_remote_style_aliases_do_not_select_the_last_library_entry
     let mut blue = paint_style("LOCAL-B");
     blue["value"]["fills"][0]["color"]["red"] = json!(0.0);
     blue["value"]["fills"][0]["color"]["blue"] = json!(1.0);
-    let bytes = archive(document_with(vec![("foreignLayerStyles", json!([
-        {"remoteStyleID":"REMOTE", "localSharedStyle":paint_style("LOCAL-A")},
-        {"remoteStyleID":"remote", "localSharedStyle":blue}
-    ]))]), styled_symbol("REMOTE", json!("REMOTE")));
-    let error = interop::import_sketch_report(&bytes).err().expect("ambiguous remote identity must reject");
-    assert!(error.to_string().contains("duplicate shared style alias"), "{error}");
+    let bytes = archive(
+        document_with(vec![(
+            "foreignLayerStyles",
+            json!([
+                {"remoteStyleID":"REMOTE", "localSharedStyle":paint_style("LOCAL-A")},
+                {"remoteStyleID":"remote", "localSharedStyle":blue}
+            ]),
+        )]),
+        styled_symbol("REMOTE", json!("REMOTE")),
+    );
+    let error = interop::import_sketch_report(&bytes)
+        .err()
+        .expect("ambiguous remote identity must reject");
+    assert!(
+        error.to_string().contains("duplicate shared style alias"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -230,15 +403,47 @@ fn inline_layer_style_dict_becomes_editable_paints_and_exports_as_layer_style() 
     let style = paint_style("INLINE")["value"].clone();
     let bytes = archive(document_with(vec![]), styled_symbol("INLINE", style));
     let document = interop::import_sketch_report(&bytes).unwrap().document;
-    let fields = &document.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["SHAPE"];
+    let fields = &document.nodes["INSTANCE"]
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides["SHAPE"];
     assert_eq!(fields["fills"][0]["color"], "#ff0000");
     assert_eq!(fields["strokes"].as_array().unwrap().len(), 1);
-    assert!(fields["effects"].as_array().unwrap().iter().any(|effect| effect["kind"] == "shadow"));
+    assert!(
+        fields["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| effect["kind"] == "shadow")
+    );
     let exported = interop::export_sketch(&document).unwrap();
     let files = interop::read_zip_public(&exported).unwrap();
-    let page: Value = serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
-    let instance = page["layers"].as_array().unwrap().iter().find(|layer| layer["name"] == "INSTANCE").unwrap();
-    let value = instance["overrideValues"].as_array().unwrap().iter().find(|value| value["overrideName"].as_str().unwrap().ends_with("_layerStyle")).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let instance = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "INSTANCE")
+        .unwrap();
+    let value = instance["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| {
+            value["overrideName"]
+                .as_str()
+                .unwrap()
+                .ends_with("_layerStyle")
+        })
+        .unwrap();
     assert_eq!(value["value"]["_class"], "style");
     assert_eq!(value["value"]["fills"][0]["color"]["red"], 1.0);
     let mut reopened = interop::import_sketch_report(&exported).unwrap().document;
@@ -249,19 +454,34 @@ fn inline_layer_style_dict_becomes_editable_paints_and_exports_as_layer_style() 
 
 #[test]
 fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
-    let missing_style = archive(document_with(vec![]), styled_symbol("GONE", json!("GONE-STYLE")));
-    let style_error = interop::import_sketch_report(&missing_style).err().unwrap().to_string();
+    let missing_style = archive(
+        document_with(vec![]),
+        styled_symbol("GONE", json!("GONE-STYLE")),
+    );
+    let style_error = interop::import_sketch_report(&missing_style)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(style_error.contains("GONE-STYLE"), "{style_error}");
     assert!(style_error.contains("缺失的外部库样式"), "{style_error}");
-    assert!(!style_error.contains("no supported editable mapping"), "{style_error}");
+    assert!(
+        !style_error.contains("no supported editable mapping"),
+        "{style_error}"
+    );
     assert!(style_error.contains("不会发明样式"), "{style_error}");
     assert!(style_error.contains("位置："), "{style_error}");
     assert!(style_error.contains("打开前定位并附上"), "{style_error}");
 
     let mut layers = styled_symbol("STYLE-1", json!("STYLE-1"));
     layers[1]["symbolID"] = json!("MISSING-MASTER");
-    let master_error = interop::import_sketch_report(&archive(document_with(vec![]), layers)).err().unwrap().to_string();
-    assert!(master_error.contains("embedded symbol master"), "{master_error}");
+    let master_error = interop::import_sketch_report(&archive(document_with(vec![]), layers))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        master_error.contains("embedded symbol master"),
+        "{master_error}"
+    );
     assert!(master_error.contains("MISSING-MASTER"), "{master_error}");
     assert!(master_error.contains("缺失的外部库符号"), "{master_error}");
     assert!(master_error.contains("不会发明主组件"), "{master_error}");
@@ -277,7 +497,13 @@ fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
     let mut instance = layer("INSTANCE", "symbolInstance");
     instance["symbolID"] = json!("SYMBOL-1");
     instance["overrideValues"] = json!([{"overrideName": "SHAPE_symbolID", "value": "SYMBOL-1"}]);
-    let corrupt = interop::import_sketch_report(&archive(document_with(vec![]), vec![master.clone(), instance])).err().unwrap().to_string();
+    let corrupt = interop::import_sketch_report(&archive(
+        document_with(vec![]),
+        vec![master.clone(), instance],
+    ))
+    .err()
+    .unwrap()
+    .to_string();
     assert!(corrupt.contains("could not be resolved"), "{corrupt}");
     assert!(corrupt.contains("损坏的覆盖引用"), "{corrupt}");
     assert!(corrupt.contains("SHAPE"), "{corrupt}");
@@ -286,27 +512,42 @@ fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
     let mut stale_instance = layer("INSTANCE", "symbolInstance");
     stale_instance["symbolID"] = json!("SYMBOL-1");
     stale_instance["overrideValues"] = json!([{"overrideName": "DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID", "value": "OTHER"}]);
-    let stale_report = interop::import_sketch_report(&archive(document_with(vec![]), vec![master, stale_instance])).expect("dangling historical UUID admits with warning");
-    assert!(stale_report.warnings.iter().any(|w| w.contains("INSTANCE") && w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID")), "{:?}", stale_report.warnings);
+    let stale_report = interop::import_sketch_report(&archive(
+        document_with(vec![]),
+        vec![master, stale_instance],
+    ))
+    .expect("dangling historical UUID admits with warning");
+    assert!(
+        stale_report.warnings.iter().any(|w| w.contains("INSTANCE")
+            && w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID")),
+        "{:?}",
+        stale_report.warnings
+    );
 
     let mut layers = styled_symbol("STYLE-1", json!({}));
     layers[1]["overrideValues"] = json!([{"overrideName": "SHAPE_textStyle", "value": {}}]);
     let unmapped = interop::import_sketch_report(&archive(
         document_with(vec![("layerTextStyles", json!({"objects": []}))]),
         layers,
-    )).err().unwrap().to_string();
-    assert!(unmapped.contains("no supported editable mapping"), "{unmapped}");
+    ))
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        unmapped.contains("no supported editable mapping"),
+        "{unmapped}"
+    );
     assert!(unmapped.contains("无法映射的字段"), "{unmapped}");
 }
 
 #[test]
 fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills() {
     let png: [u8; 67] = [
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0xF8, 0xCF, 0xC0, 0xF0,
-        0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
-        0x4E, 0x44, 0xAE,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
     ];
     let mut sub_master = layer("SUB-MASTER", "symbolMaster");
     sub_master["symbolID"] = json!("SYM-SUB");
@@ -338,12 +579,22 @@ fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills(
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opt = zip::write::SimpleFileOptions::default();
     for (name, bytes) in [
-        ("meta.json", serde_json::to_vec(&json!({"version": 144, "appVersion": "99"})).unwrap()),
-        ("document.json", serde_json::to_vec(&document_with(vec![])).unwrap()),
-        ("pages/page.json", serde_json::to_vec(&json!({
-            "_class": "page", "do_objectID": "page", "name": "Page",
-            "layers": [sub_master, card_master, card_inst]
-        })).unwrap()),
+        (
+            "meta.json",
+            serde_json::to_vec(&json!({"version": 144, "appVersion": "99"})).unwrap(),
+        ),
+        (
+            "document.json",
+            serde_json::to_vec(&document_with(vec![])).unwrap(),
+        ),
+        (
+            "pages/page.json",
+            serde_json::to_vec(&json!({
+                "_class": "page", "do_objectID": "page", "name": "Page",
+                "layers": [sub_master, card_master, card_inst]
+            }))
+            .unwrap(),
+        ),
         ("images/img1", png.to_vec()),
         ("images/img2", png.to_vec()),
     ] {
@@ -355,7 +606,11 @@ fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills(
     doc.validate().unwrap();
     let ovs = &doc.nodes["CARD-INST"].instance.as_ref().unwrap().overrides;
     assert_eq!(ovs["NESTED-INST"]["visible"], json!(false));
-    assert_eq!(ovs["PHOTO"]["fills"].as_array().unwrap().len(), 2, "overlay tint fill preserved");
+    assert_eq!(
+        ovs["PHOTO"]["fills"].as_array().unwrap().len(),
+        2,
+        "overlay tint fill preserved"
+    );
     components::resolve(&mut doc).unwrap();
     doc.validate().unwrap();
     let exported = interop::export_sketch(&doc).unwrap();
@@ -380,7 +635,8 @@ fn overrides_on_swapped_symbol_descendants_follow_the_effective_master() {
     };
     let text = |id| {
         let mut node = layer(id, "text");
-        node["attributedString"] = json!({"_class": "attributedString", "string": "Default", "attributes": []});
+        node["attributedString"] =
+            json!({"_class": "attributedString", "string": "Default", "attributes": []});
         node
     };
     let mut slot = layer(SLOT, "symbolInstance");
@@ -393,44 +649,99 @@ fn overrides_on_swapped_symbol_descendants_follow_the_effective_master() {
             {"_class":"overrideValue", "overrideName": text_name, "value":"Skipped item"},
             {"_class":"overrideValue", "overrideName": format!("{SLOT}_symbolID"), "value":"NEW"}
         ]);
-        let bytes = archive(document_with(vec![]), vec![
-            make_master(OLD, "OLD", vec![text(ORIGINAL_TEXT)]),
-            make_master(NEW, "NEW", vec![text(NEW_TEXT)]),
-            make_master(CARD, "CARD", vec![slot.clone()]), placed,
-        ]);
-        let report = interop::import_sketch_report(&bytes).expect("both active and swapped-out historical overrides admit");
+        let bytes = archive(
+            document_with(vec![]),
+            vec![
+                make_master(OLD, "OLD", vec![text(ORIGINAL_TEXT)]),
+                make_master(NEW, "NEW", vec![text(NEW_TEXT)]),
+                make_master(CARD, "CARD", vec![slot.clone()]),
+                placed,
+            ],
+        );
+        let report = interop::import_sketch_report(&bytes)
+            .expect("both active and swapped-out historical overrides admit");
         let mut doc = report.document;
-        let overrides = doc.nodes[INSTANCE].instance.as_ref().unwrap().overrides.clone();
+        let overrides = doc.nodes[INSTANCE]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides
+            .clone();
         assert_eq!(overrides[SLOT]["swapComponent"], NEW);
         if !valid {
             assert!(!overrides.contains_key(&format!("{SLOT}/{ORIGINAL_TEXT}")));
             assert!(!overrides.contains_key(&format!("{SLOT}/{NEW_TEXT}")));
-            assert!(report.warnings.iter().any(|w| w.contains(INSTANCE) && w.contains(&text_name)), "{:?}", report.warnings);
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(INSTANCE) && w.contains(&text_name)),
+                "{:?}",
+                report.warnings
+            );
             components::resolve(&mut doc).unwrap();
             assert!(!doc.nodes.values().any(|n| n.text == "Skipped item"));
             let exported = interop::export_sketch(&doc).unwrap();
             let files = interop::read_zip_public(&exported).unwrap();
-            let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+            let (_, page) = files
+                .iter()
+                .find(|(name, _)| name.starts_with("pages/"))
+                .unwrap();
             let page: Value = serde_json::from_slice(page).unwrap();
-            let placement = page["layers"].as_array().unwrap().iter().find(|n| n["do_objectID"] == INSTANCE).unwrap();
+            let placement = page["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["do_objectID"] == INSTANCE)
+                .unwrap();
             let values = placement["overrideValues"].as_array().unwrap();
-            assert!(values.iter().any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item"));
+            assert!(
+                values
+                    .iter()
+                    .any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item")
+            );
             continue;
         }
-        assert_eq!(overrides[&format!("{SLOT}/{NEW_TEXT}")]["text"], "Skipped item");
+        assert_eq!(
+            overrides[&format!("{SLOT}/{NEW_TEXT}")]["text"],
+            "Skipped item"
+        );
         components::resolve(&mut doc).unwrap();
-        assert!(doc.nodes.values().any(|n| n.text == "Skipped item"
-            && n.instance_origin.as_ref().is_some_and(|origin| origin.owner == INSTANCE && origin.source == NEW_TEXT)));
+        assert!(doc.nodes.values().any(|n| {
+            n.text == "Skipped item"
+                && n.instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.owner == INSTANCE && origin.source == NEW_TEXT)
+        }));
 
         let exported = interop::export_sketch(&doc).unwrap();
         let files = interop::read_zip_public(&exported).unwrap();
-        let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+        let (_, page) = files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap();
         let page: Value = serde_json::from_slice(page).unwrap();
-        let placement = page["layers"].as_array().unwrap().iter().find(|n| n["do_objectID"] == INSTANCE).unwrap();
+        let placement = page["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["do_objectID"] == INSTANCE)
+            .unwrap();
         let values = placement["overrideValues"].as_array().unwrap();
-        assert!(values.iter().any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item"));
+        assert!(
+            values
+                .iter()
+                .any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item")
+        );
         let reopened = interop::import_sketch_report(&exported).unwrap().document;
-        assert_eq!(reopened.nodes[INSTANCE].instance.as_ref().unwrap().overrides, overrides);
+        assert_eq!(
+            reopened.nodes[INSTANCE]
+                .instance
+                .as_ref()
+                .unwrap()
+                .overrides,
+            overrides
+        );
     }
 }
 
@@ -444,7 +755,8 @@ fn text_style_override_uses_the_embedded_text_style() {
         }}}
     });
     let mut label = layer("LABEL", "text");
-    label["attributedString"] = json!({"_class": "attributedString", "string": "Hi", "attributes": []});
+    label["attributedString"] =
+        json!({"_class": "attributedString", "string": "Hi", "attributes": []});
     let mut master = layer("MASTER", "symbolMaster");
     master["symbolID"] = json!("SYMBOL-1");
     master["layers"] = json!([label]);
@@ -452,22 +764,45 @@ fn text_style_override_uses_the_embedded_text_style() {
     instance["symbolID"] = json!("SYMBOL-1");
     instance["overrideValues"] = json!([{"overrideName": "LABEL_textStyle", "value": "TEXT-1"}]);
     let document = interop::import_sketch_report(&archive(
-        document_with(vec![("layerTextStyles", json!({"_class": "sharedTextStyleContainer", "objects": [text]}))]),
+        document_with(vec![(
+            "layerTextStyles",
+            json!({"_class": "sharedTextStyleContainer", "objects": [text]}),
+        )]),
         vec![master, instance],
-    )).unwrap().document;
-    assert_eq!(document.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["styleRefs"]["textStyle"], "TEXT-1");
+    ))
+    .unwrap()
+    .document;
+    assert_eq!(
+        document.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["styleRefs"]["textStyle"],
+        "TEXT-1"
+    );
     let exported = interop::export_sketch(&document).unwrap();
     let reopened = interop::import_sketch_report(&exported).unwrap().document;
-    assert_eq!(reopened.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["styleRefs"]["textStyle"], "TEXT-1");
+    assert_eq!(
+        reopened.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["styleRefs"]["textStyle"],
+        "TEXT-1"
+    );
 }
 
 #[test]
 fn local_library_supplies_a_missing_master_by_symbol_id_and_preserves_export() {
     let mut project_instance = layer("INSTANCE", "symbolInstance");
     project_instance["symbolID"] = json!("LIB-SYMBOL");
-    project_instance["overrideValues"] = json!([{"overrideName": "LABEL_stringValue", "value": "From project"}]);
+    project_instance["overrideValues"] =
+        json!([{"overrideName": "LABEL_stringValue", "value": "From project"}]);
     let project = archive(
-        document_with(vec![("perDocumentLibraries", json!([{"_class": "MSImmutableDocumentLibraryInfo", "documentID": "LIB-DOC", "name": "uswds", "libraryType": 0}]))]),
+        document_with(vec![(
+            "perDocumentLibraries",
+            json!([{"_class": "MSImmutableDocumentLibraryInfo", "documentID": "LIB-DOC", "name": "uswds", "libraryType": 0}]),
+        )]),
         vec![project_instance],
     );
     let mut label = layer("LABEL", "text");
@@ -478,13 +813,19 @@ fn local_library_supplies_a_missing_master_by_symbol_id_and_preserves_export() {
     let mut library_document = document_with(vec![]);
     library_document["do_objectID"] = json!("LIB-DOC");
     let library = archive(library_document, vec![master]);
-    let wrong = archive(document_with(vec![]), vec![{
-        let mut other = layer("OTHER", "symbolMaster");
-        other["symbolID"] = json!("OTHER-SYMBOL");
-        other["name"] = json!("border color");
-        other
-    }]);
-    let blocked = interop::import_sketch_report_with_libraries(&project, &[&wrong]).err().unwrap().to_string();
+    let wrong = archive(
+        document_with(vec![]),
+        vec![{
+            let mut other = layer("OTHER", "symbolMaster");
+            other["symbolID"] = json!("OTHER-SYMBOL");
+            other["name"] = json!("border color");
+            other
+        }],
+    );
+    let blocked = interop::import_sketch_report_with_libraries(&project, &[&wrong])
+        .err()
+        .unwrap()
+        .to_string();
     assert!(blocked.contains("embedded symbol master"), "{blocked}");
     assert!(blocked.contains("LIB-SYMBOL"), "{blocked}");
     assert!(blocked.contains("已核对本地库"), "{blocked}");
@@ -493,15 +834,39 @@ fn local_library_supplies_a_missing_master_by_symbol_id_and_preserves_export() {
     assert!(!blocked.contains("未展开"), "{blocked}");
     assert!(!blocked.contains("border color"), "{blocked}");
 
-    let mut admitted = interop::import_sketch_report_with_libraries(&project, &[&library]).unwrap().document;
-    assert_eq!(admitted.nodes["INSTANCE"].instance.as_ref().unwrap().component_id, "LIB-MASTER");
-    assert_eq!(admitted.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["text"], "From project");
+    let mut admitted = interop::import_sketch_report_with_libraries(&project, &[&library])
+        .unwrap()
+        .document;
+    assert_eq!(
+        admitted.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .component_id,
+        "LIB-MASTER"
+    );
+    assert_eq!(
+        admitted.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["text"],
+        "From project"
+    );
     let metadata = &admitted.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"];
-    assert_eq!(metadata["LIB-MASTER"]["bindings"]["sketchForeignLibraryID"], "LIB-DOC");
+    assert_eq!(
+        metadata["LIB-MASTER"]["bindings"]["sketchForeignLibraryID"],
+        "LIB-DOC"
+    );
     assert_eq!(metadata["LIB-MASTER"]["bindings"]["symbolID"], "LIB-SYMBOL");
     admitted.validate().unwrap();
     components::resolve(&mut admitted).unwrap();
-    assert!(admitted.nodes.values().any(|node| node.text == "From project"));
+    assert!(
+        admitted
+            .nodes
+            .values()
+            .any(|node| node.text == "From project")
+    );
     let exported = interop::export_sketch(&admitted).unwrap();
     let files = interop::read_zip_public(&exported).unwrap();
     let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
@@ -510,9 +875,21 @@ fn local_library_supplies_a_missing_master_by_symbol_id_and_preserves_export() {
     assert_eq!(foreign[0]["symbolMaster"]["symbolID"], "LIB-SYMBOL");
     assert_eq!(foreign[0]["libraryID"], "LIB-DOC");
     let mut reopened = interop::import_sketch_report(&exported).unwrap().document;
-    assert_eq!(reopened.nodes["INSTANCE"].instance.as_ref().unwrap().overrides["LABEL"]["text"], "From project");
+    assert_eq!(
+        reopened.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["text"],
+        "From project"
+    );
     components::resolve(&mut reopened).unwrap();
-    assert!(reopened.nodes.values().any(|node| node.text == "From project"));
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.text == "From project")
+    );
 }
 
 /// Official archives are not in git. Run with
@@ -520,32 +897,77 @@ fn local_library_supplies_a_missing_master_by_symbol_id_and_preserves_export() {
 #[test]
 #[ignore = "official USWDS and Carbon .sketch files are external"]
 fn official_uswds_and_carbon_override_admission_matches_the_real_archives() {
-    let Some(dir) = std::env::var("SKETCH_OFFICIAL_DIR").ok() else { return };
+    let Some(dir) = std::env::var("SKETCH_OFFICIAL_DIR").ok() else {
+        return;
+    };
     let read = |name: &str| std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
     let project = read("uswds-project.sketch");
     let library = read("uswds.sketch");
-    let project_error = interop::import_sketch_report(&project).err().unwrap().to_string();
-    assert!(project_error.contains("6F0139C2-C417-4447-8E8B-5926F071C14F"), "{project_error}");
-    assert!(project_error.contains("缺失的外部库符号"), "{project_error}");
+    let project_error = interop::import_sketch_report(&project)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        project_error.contains("6F0139C2-C417-4447-8E8B-5926F071C14F"),
+        "{project_error}"
+    );
+    assert!(
+        project_error.contains("缺失的外部库符号"),
+        "{project_error}"
+    );
     assert!(project_error.contains("不会发明主组件"), "{project_error}");
-    let linked = interop::import_sketch_report_with_libraries(&project, &[&library]).err().unwrap().to_string();
-    assert!(linked.contains("6F0139C2-C417-4447-8E8B-5926F071C14F"), "{linked}");
+    let linked = interop::import_sketch_report_with_libraries(&project, &[&library])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        linked.contains("6F0139C2-C417-4447-8E8B-5926F071C14F"),
+        "{linked}"
+    );
     assert!(linked.contains("已核对本地库"), "{linked}");
     assert!(linked.contains("uswds"), "{linked}");
     assert!(linked.contains("不会发明主组件"), "{linked}");
-    let library_report = interop::import_sketch_report(&library).expect("historical dangling override in USWDS library admits with warning");
-    assert!(library_report.warnings.iter().any(|w| w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B")), "{:?}", library_report.warnings);
+    let library_report = interop::import_sketch_report(&library)
+        .expect("historical dangling override in USWDS library admits with warning");
+    assert!(
+        library_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B")),
+        "{:?}",
+        library_report.warnings
+    );
 
     let carbon = read("Carbon_DataViz_Master_v2.sketch");
     let color = carbon_color_window(&carbon);
-    let report = interop::import_sketch_report(&color).expect("Color page layerStyle overrides admit");
+    let report =
+        interop::import_sketch_report(&color).expect("Color page layerStyle overrides admit");
     let mut admitted = report.document;
-    assert!(admitted.nodes.values().any(|node| node.instance.as_ref().is_some_and(|instance| {
-        instance.overrides.values().any(|fields| fields.get("styleRefs").and_then(|refs| refs.get("fills")).is_some())
-    })));
+    assert!(
+        admitted
+            .nodes
+            .values()
+            .any(|node| node.instance.as_ref().is_some_and(|instance| {
+                instance.overrides.values().any(|fields| {
+                    fields
+                        .get("styleRefs")
+                        .and_then(|refs| refs.get("fills"))
+                        .is_some()
+                })
+            }))
+    );
     components::resolve(&mut admitted).unwrap();
-    let painted = admitted.nodes.values().any(|node| node.instance_origin.is_some() && node.fills.iter().any(|paint| paint.visible && !paint.color.is_empty()));
-    assert!(painted, "a resolved instance layer keeps the shared layer style fill");
+    let painted = admitted.nodes.values().any(|node| {
+        node.instance_origin.is_some()
+            && node
+                .fills
+                .iter()
+                .any(|paint| paint.visible && !paint.color.is_empty())
+    });
+    assert!(
+        painted,
+        "a resolved instance layer keeps the shared layer style fill"
+    );
 }
 
 fn carbon_color_window(bytes: &[u8]) -> Vec<u8> {
@@ -556,13 +978,21 @@ fn carbon_color_window(bytes: &[u8]) -> Vec<u8> {
         use std::io::Read;
         let file = zip.by_name(name).unwrap();
         const CONTROL_PART_BYTES: u64 = 16 * 1024 * 1024;
-        assert!(file.size() <= CONTROL_PART_BYTES, "unexpected size of Carbon fixture member {name}");
+        assert!(
+            file.size() <= CONTROL_PART_BYTES,
+            "unexpected size of Carbon fixture member {name}"
+        );
         serde_json::from_reader(file.take(CONTROL_PART_BYTES + 1)).unwrap()
     };
     let meta = part("meta.json");
     let mut document = part("document.json");
-    let color_id = meta["pagesAndArtboards"].as_object().unwrap().iter()
-        .find(|(_, page)| page["name"] == "Color").map(|(id, _)| id).unwrap();
+    let color_id = meta["pagesAndArtboards"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, page)| page["name"] == "Color")
+        .map(|(id, _)| id)
+        .unwrap();
     let mut color = part(&format!("pages/{color_id}.json"));
     let layers = color["layers"].take().as_array().unwrap().clone();
     document["pages"] = json!([{"_class":"MSJSONFileReference","_ref":"pages/page"}]);
@@ -570,12 +1000,14 @@ fn carbon_color_window(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_layer_and_round_trips() {
+fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_layer_and_round_trips()
+{
     const DANGLING_UUID: &str = "A303C6AD-5773-4F42-88D1-87778EF11FBB";
     const INSTANCE_ID: &str = "00EDE996-9837-4974-B8BE-A36FB496496E";
     let mut existing_same_name = layer("ACTIVE-LABEL", "text");
     existing_same_name["name"] = json!(DANGLING_UUID);
-    existing_same_name["attributedString"] = json!({"_class": "attributedString", "string": "Original label", "attributes": []});
+    existing_same_name["attributedString"] =
+        json!({"_class": "attributedString", "string": "Original label", "attributes": []});
     let mut active_rect = layer("ACTIVE-RECT", "rectangle");
     active_rect["name"] = json!("Button Surface");
     active_rect["style"] = json!({"_class": "style", "fills": [{
@@ -597,7 +1029,10 @@ fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_lay
     ]);
 
     let bytes = archive(
-        document_with(vec![("layerStyles", json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}))]),
+        document_with(vec![(
+            "layerStyles",
+            json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}),
+        )]),
         vec![master, instance],
     );
     let report = interop::import_sketch_report(&bytes).expect("dangling override admits");
@@ -613,7 +1048,9 @@ fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_lay
     assert!(
         report.warnings.iter().any(|w| {
             w.contains(INSTANCE_ID)
-                && w.contains(&format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle"))
+                && w.contains(&format!(
+                    "{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle"
+                ))
         }),
         "{:?}",
         report.warnings
@@ -621,8 +1058,16 @@ fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_lay
 
     let mut authored = report.document;
     authored.validate().unwrap();
-    let inst_overrides = &authored.nodes[INSTANCE_ID].instance.as_ref().unwrap().overrides;
-    assert_eq!(inst_overrides.len(), 1, "only active resolved override enters executable overrides");
+    let inst_overrides = &authored.nodes[INSTANCE_ID]
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides;
+    assert_eq!(
+        inst_overrides.len(),
+        1,
+        "only active resolved override enters executable overrides"
+    );
     assert_eq!(inst_overrides["ACTIVE-LABEL"]["text"], "Keep active");
 
     // Add a brand-new text layer inside the master sharing the exact display name "Button Surface"
@@ -632,34 +1077,77 @@ fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_lay
     added.text = "Fresh layer".into();
     added.component_key = Some("NEW-SAME-NAME".into());
     authored.nodes.insert("NEW-SAME-NAME".into(), added);
-    authored.nodes.get_mut("MASTER-DROPDOWN").unwrap().children.push("NEW-SAME-NAME".into());
+    authored
+        .nodes
+        .get_mut("MASTER-DROPDOWN")
+        .unwrap()
+        .children
+        .push("NEW-SAME-NAME".into());
     authored.validate().unwrap();
 
     let mut resolved = authored.clone();
     components::resolve(&mut resolved).unwrap();
-    for node in resolved.nodes.values().filter(|n| n.instance_origin.as_ref().is_some_and(|o| o.owner == INSTANCE_ID)) {
-        assert_ne!(node.text, "Hijacked by name", "dangling UUID must never rebind by display name");
+    for node in resolved.nodes.values().filter(|n| {
+        n.instance_origin
+            .as_ref()
+            .is_some_and(|o| o.owner == INSTANCE_ID)
+    }) {
+        assert_ne!(
+            node.text, "Hijacked by name",
+            "dangling UUID must never rebind by display name"
+        );
         if node.instance_origin.as_ref().unwrap().source == "NEW-SAME-NAME" {
             assert_eq!(node.text, "Fresh layer");
         }
         if node.instance_origin.as_ref().unwrap().source == "ACTIVE-RECT" {
-            assert_eq!(node.fills[0].color, "#00ff00", "STYLE-1 (#ff0000) must not apply to active layers");
+            assert_eq!(
+                node.fills[0].color, "#00ff00",
+                "STYLE-1 (#ff0000) must not apply to active layers"
+            );
         }
     }
 
     let exported = interop::export_sketch(&authored).unwrap();
     let files = interop::read_zip_public(&exported).unwrap();
-    let page: Value = serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
-    let exported_inst = page["layers"].as_array().unwrap().iter().find(|l| l["do_objectID"] == INSTANCE_ID).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let exported_inst = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["do_objectID"] == INSTANCE_ID)
+        .unwrap();
     let ovs = exported_inst["overrideValues"].as_array().unwrap();
-    assert!(ovs.iter().any(|ov| ov["overrideName"] == format!("{DANGLING_UUID}_stringValue") && ov["value"] == "Hijacked by name"));
-    assert!(ovs.iter().any(|ov| ov["overrideName"] == format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle") && ov["value"] == "STYLE-1"));
+    assert!(ovs.iter().any(
+        |ov| ov["overrideName"] == format!("{DANGLING_UUID}_stringValue")
+            && ov["value"] == "Hijacked by name"
+    ));
+    assert!(ovs.iter().any(|ov| ov["overrideName"]
+        == format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle")
+        && ov["value"] == "STYLE-1"));
 
-    let reopened = interop::import_sketch_report(&exported).expect("reopened archive keeps stale overrides");
-    assert!(reopened.warnings.iter().any(|w| w.contains(INSTANCE_ID) && w.contains(DANGLING_UUID)));
+    let reopened =
+        interop::import_sketch_report(&exported).expect("reopened archive keeps stale overrides");
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|w| w.contains(INSTANCE_ID) && w.contains(DANGLING_UUID))
+    );
     let mut reopened_doc = reopened.document;
     components::resolve(&mut reopened_doc).unwrap();
-    assert!(reopened_doc.nodes.values().all(|n| n.text != "Hijacked by name"));
+    assert!(
+        reopened_doc
+            .nodes
+            .values()
+            .all(|n| n.text != "Hijacked by name")
+    );
 }
 
 #[test]
@@ -715,7 +1203,8 @@ fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overri
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testing/fixtures/sketch-public-20261105/free-sketch-bootstrap-ui-kit/free-sketch-bootstrap5-ui-kit.sketch");
     let bytes = std::fs::read(&fixture).expect("Bootstrap 5 UI kit fixture present");
-    let report = interop::import_sketch_report(&bytes).expect("Bootstrap 5 UI kit admits into shared editable model");
+    let report = interop::import_sketch_report(&bytes)
+        .expect("Bootstrap 5 UI kit admits into shared editable model");
     assert_eq!(report.document.pages.len(), 12);
     assert!(report.warnings.len() <= interop::MAX_IMPORT_WARNINGS);
     assert!(
@@ -728,7 +1217,10 @@ fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overri
         report.warnings
     );
     assert!(
-        report.warnings.iter().any(|w| w.contains("additional historical override records")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("additional historical override records")),
         "expected summary count warning for remaining stale overrides, got {:?}",
         report.warnings
     );
@@ -736,7 +1228,8 @@ fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overri
     let mut resolved = report.document.clone();
     components::resolve(&mut resolved).unwrap();
 
-    let exported = interop::export_sketch(&report.document).expect("Bootstrap 5 UI kit exports to .sketch");
+    let exported =
+        interop::export_sketch(&report.document).expect("Bootstrap 5 UI kit exports to .sketch");
     assert!(
         exported.len() < 50 * 1024 * 1024,
         "exported Bootstrap .sketch must externalize userInfo data:image payloads instead of duplicating base64 (got {} bytes)",
@@ -764,11 +1257,20 @@ fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overri
             }
             has_target(&page)
         });
-    assert!(found_stale, "00EDE996-9837-4974-B8BE-A36FB496496E must retain its historical override in exported .sketch");
+    assert!(
+        found_stale,
+        "00EDE996-9837-4974-B8BE-A36FB496496E must retain its historical override in exported .sketch"
+    );
 
-    let reopened = interop::import_sketch_report(&exported).expect("exported Bootstrap .sketch reopens cleanly");
+    let reopened = interop::import_sketch_report(&exported)
+        .expect("exported Bootstrap .sketch reopens cleanly");
     assert_eq!(reopened.document.pages.len(), 12);
-    assert!(reopened.warnings.iter().any(|w| w.contains("00EDE996-9837-4974-B8BE-A36FB496496E")));
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|w| w.contains("00EDE996-9837-4974-B8BE-A36FB496496E"))
+    );
 }
 
 #[test]
@@ -789,26 +1291,41 @@ fn missing_local_replacement_is_dormant_until_an_explicit_swap() {
     let name = format!("{SLOT}_symbolID");
     placed["overrideValues"] = json!([{"overrideName":name,"value":GONE}]);
     let layers = vec![master("Old"), master("New"), card, placed];
-    let linked = document_with(vec![("perDocumentLibraries",json!([{"documentID":"LIB","name":"External"}]))]);
+    let linked = document_with(vec![(
+        "perDocumentLibraries",
+        json!([{"documentID":"LIB","name":"External"}]),
+    )]);
     assert!(interop::import_sketch_report(&archive(linked, layers.clone())).is_err());
     let source = archive(document_with(vec![]), layers);
     let report = interop::import_sketch_report(&source).unwrap();
     assert!(report.warnings.iter().any(|w| w.contains(GONE)));
     let mut doc = report.document;
-    assert!(doc.nodes["Placed"].instance.as_ref().unwrap().overrides.is_empty());
+    assert!(
+        doc.nodes["Placed"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides
+            .is_empty()
+    );
     let bytes = interop::export_sketch(&doc).unwrap();
     let reopened = interop::import_sketch_report(&bytes).unwrap();
     assert!(reopened.warnings.iter().any(|w| w.contains(GONE)));
-    doc.nodes.get_mut("Placed").unwrap().instance.as_mut().unwrap().overrides =
-        serde_json::from_value(json!({SLOT:{"swapComponent":"New"}})).unwrap();
+    doc.nodes
+        .get_mut("Placed")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides = serde_json::from_value(json!({SLOT:{"swapComponent":"New"}})).unwrap();
     let bytes = interop::export_sketch(&doc).unwrap();
     let files = interop::read_zip_public(&bytes).unwrap();
-    let (_, raw) = files.iter().find(|(p,_)|p.starts_with("pages/")).unwrap();
+    let (_, raw) = files.iter().find(|(p, _)| p.starts_with("pages/")).unwrap();
     let page: Value = serde_json::from_slice(raw).unwrap();
     let values = page["layers"][3]["overrideValues"].as_array().unwrap();
-    assert_eq!(values.len(),1);
-    assert_eq!(values[0]["overrideName"],name);
-    assert_eq!(values[0]["value"],"New");
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0]["overrideName"], name);
+    assert_eq!(values[0]["value"], "New");
     let reopened = interop::import_sketch_report(&bytes).unwrap();
     assert!(!reopened.warnings.iter().any(|w| w.contains(GONE)));
 }
@@ -1042,17 +1559,25 @@ fn carbon_white_fill_color_tint_override_is_editable_swatch_linked_and_round_tri
     assert_eq!(exported_fill["value"]["_class"], "color");
     assert_eq!(exported_fill["value"]["swatchID"], FILL_COLOR_SWATCH);
     assert!((exported_fill["value"]["red"].as_f64().unwrap() - 0x16 as f64 / 255.).abs() < 1e-9);
-    let reopened = interop::import_sketch_report(&original_export).unwrap().document;
+    let reopened = interop::import_sketch_report(&original_export)
+        .unwrap()
+        .document;
     assert_eq!(
-        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]
-            ["color"],
+        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]["color"],
         "#161616"
     );
 
     // Edit through the shared editor, verify resolution, undo/redo, save and reopen.
     let mut editor = DocumentEditor::new(doc).unwrap();
     let mut edited = editor.document().clone();
-    edited.nodes.get_mut("SHOW").unwrap().instance.as_mut().unwrap().overrides
+    edited
+        .nodes
+        .get_mut("SHOW")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
         .get_mut(CARBON_ICON_ID)
         .unwrap()
         .get_mut("fills")
@@ -1076,8 +1601,7 @@ fn carbon_white_fill_color_tint_override_is_editable_swatch_linked_and_round_tri
     let saved = interop::export_sketch(editor.document()).unwrap();
     let reopened = interop::import_sketch_report(&saved).unwrap().document;
     assert_eq!(
-        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]
-            ["color"],
+        reopened.nodes["SHOW"].instance.as_ref().unwrap().overrides[CARBON_ICON_ID]["fills"][0]["color"],
         "#0000ff"
     );
     let files = interop::read_zip_public(&saved).unwrap();
@@ -1247,9 +1771,10 @@ fn public_carbon_white_and_tailwind_fill_color_archives_admit() {
     assert!(report.document.nodes.values().any(|node| {
         node.instance.as_ref().is_some_and(|instance| {
             instance.overrides.values().any(|fields| {
-                fields.get("fills").and_then(Value::as_array).is_some_and(|paints| {
-                    paints.iter().any(|paint| paint["color"] == "#161616")
-                })
+                fields
+                    .get("fills")
+                    .and_then(Value::as_array)
+                    .is_some_and(|paints| paints.iter().any(|paint| paint["color"] == "#161616"))
             })
         })
     }));
@@ -1259,9 +1784,10 @@ fn public_carbon_white_and_tailwind_fill_color_archives_admit() {
     assert!(reopened.document.nodes.values().any(|node| {
         node.instance.as_ref().is_some_and(|instance| {
             instance.overrides.values().any(|fields| {
-                fields.get("fills").and_then(Value::as_array).is_some_and(|paints| {
-                    paints.iter().any(|paint| paint["color"] == "#161616")
-                })
+                fields
+                    .get("fills")
+                    .and_then(Value::as_array)
+                    .is_some_and(|paints| paints.iter().any(|paint| paint["color"] == "#161616"))
             })
         })
     }));

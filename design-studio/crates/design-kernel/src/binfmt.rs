@@ -146,9 +146,7 @@ impl<'a> Writer<'a> {
         drop(index);
         let table_len =
             encoded_varuint_len(strings.len() as u64).saturating_add(string_table_bytes);
-        let total_len = 14usize
-            .saturating_add(table_len)
-            .saturating_add(body.len());
+        let total_len = 14usize.saturating_add(table_len).saturating_add(body.len());
         let mut head = Vec::with_capacity(total_len);
         head.extend_from_slice(&MAGIC);
         head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -596,7 +594,8 @@ mod tests {
                 name: "Page 1".into(),
                 children: vec!["n1".into()],
                 background: "#ffffff".into(),
-             variable_modes: Default::default() }],
+                variable_modes: Default::default(),
+            }],
             nodes: Default::default(),
             fonts: Default::default(),
             animations: Vec::new(),
@@ -650,11 +649,17 @@ mod tests {
         doc.validate().unwrap();
         let authored = serde_json::to_string(&doc).unwrap();
         let encoded = encode_authored_json(&authored).unwrap();
-        let reopened: Document = serde_json::from_str(&decode_authored_json(&encoded).unwrap()).unwrap();
+        let reopened: Document =
+            serde_json::from_str(&decode_authored_json(&encoded).unwrap()).unwrap();
         assert_eq!(reopened.schema_version, 34);
         assert_eq!(reopened.nodes["n1"].fills[0], doc.nodes["n1"].fills[0]);
-        doc.nodes.get_mut("n1").unwrap().fills[0].video = Some("https://example.invalid/movie.webm".into());
-        assert!(doc.validate().unwrap_err().contains("Invalid local WebM or MP4"));
+        doc.nodes.get_mut("n1").unwrap().fills[0].video =
+            Some("https://example.invalid/movie.webm".into());
+        assert!(
+            doc.validate()
+                .unwrap_err()
+                .contains("Invalid local WebM or MP4")
+        );
     }
 
     #[test]
@@ -1198,13 +1203,19 @@ mod tests {
         let _ = legacy_encode(&value);
         let t_legacy = std::time::Instant::now();
         for _ in 0..5 {
-            assert_eq!(std::hint::black_box(legacy_encode(&value)).len(), encoded.len());
+            assert_eq!(
+                std::hint::black_box(legacy_encode(&value)).len(),
+                encoded.len()
+            );
         }
         let legacy_ms = t_legacy.elapsed().as_secs_f64() * 1000.0 / 5.0;
 
         let t_new = std::time::Instant::now();
         for _ in 0..5 {
-            assert_eq!(std::hint::black_box(encode_value(&value).unwrap()).len(), encoded.len());
+            assert_eq!(
+                std::hint::black_box(encode_value(&value).unwrap()).len(),
+                encoded.len()
+            );
         }
         let new_ms = t_new.elapsed().as_secs_f64() * 1000.0 / 5.0;
         println!(

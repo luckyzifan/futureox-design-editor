@@ -3196,11 +3196,8 @@ impl Document {
                 .get("spreadMethod")
                 .is_some_and(|value| !value.is_null())
         };
-        let raw_fills = |value: &serde_json::Value| {
-            value
-                .as_array()
-                .is_some_and(|fills| fills.iter().any(raw))
-        };
+        let raw_fills =
+            |value: &serde_json::Value| value.as_array().is_some_and(|fills| fills.iter().any(raw));
         let raw_strokes = |value: &serde_json::Value| {
             value.as_array().is_some_and(|strokes| {
                 strokes

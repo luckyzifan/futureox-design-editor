@@ -9,7 +9,8 @@ async fn linear_gradient_spread_matches_cpu_across_periods() {
     let opts: RenderOptions = serde_json::from_value(json!({
         "pageId":"p", "width":80, "height":80, "transparent":true,
         "rasterProfile":"figma", "view":{"x":0,"y":0,"zoom":1}
-    })).unwrap();
+    }))
+    .unwrap();
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let mut outputs = Vec::new();
     for mode in ["pad", "repeat", "reflect"] {
@@ -26,7 +27,10 @@ async fn linear_gradient_spread_matches_cpu_across_periods() {
         let scene = engine.compile_gpu(&opts).unwrap();
         let rendered = gpu.render(&scene).unwrap();
         assert!(rendered.draw_calls > 0);
-        assert!(rendered.rgba == engine.render(&opts).unwrap(), "spread {mode}");
+        assert!(
+            rendered.rgba == engine.render(&opts).unwrap(),
+            "spread {mode}"
+        );
         assert!(outputs.iter().all(|other| other != &rendered.rgba));
         outputs.push(rendered.rgba);
     }

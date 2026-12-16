@@ -183,7 +183,12 @@ fn issue_3130_text_leading_trim_cap_height_fig_roundtrip() {
         "cap-height"
     );
     assert!(matches!(
-        re_standard.text_style.as_ref().unwrap().leading_trim.as_str(),
+        re_standard
+            .text_style
+            .as_ref()
+            .unwrap()
+            .leading_trim
+            .as_str(),
         "" | "standard"
     ));
 }
@@ -295,7 +300,10 @@ fn issue_3132_vertical_writing_mode_and_explicit_rtl_ltr_fig_roundtrip() {
             .writing_mode,
         "vertical"
     );
-    assert_eq!(find_by_name(&reopened, "VerticalText").text, "竖排第一行\n竖排第二行");
+    assert_eq!(
+        find_by_name(&reopened, "VerticalText").text,
+        "竖排第一行\n竖排第二行"
+    );
     assert_eq!(
         find_by_name(&reopened, "RtlText")
             .text_style
@@ -431,7 +439,10 @@ fn issue_3134_oklab_and_oklch_gradient_fig_export_roundtrip_and_rgb_fail_closed(
         .iter()
         .find(|n| n["name"] == "OklabRect")
         .unwrap();
-    assert_eq!(raw_oklab["fillPaints"][0]["interpolationColorSpace"], "OKLAB");
+    assert_eq!(
+        raw_oklab["fillPaints"][0]["interpolationColorSpace"],
+        "OKLAB"
+    );
 
     let reopened = fig::import_fig_native(&archive).unwrap();
     reopened.validate().unwrap();
@@ -461,7 +472,12 @@ fn issue_3148_cut_corner_styles_fig_export_roundtrip_and_external_vector_fidelit
     sample_a.width = 112.;
     sample_a.height = 67.;
     sample_a.radii = [0., 14., 0., 0.];
-    sample_a.corner_styles = Some(Box::new([None, Some(CornerStyle::InsideSquare), None, None]));
+    sample_a.corner_styles = Some(Box::new([
+        None,
+        Some(CornerStyle::InsideSquare),
+        None,
+        None,
+    ]));
 
     let mut sample_b = sample_node("cut-b", "rectangle");
     sample_b.name = "CutSampleB".into();
@@ -548,7 +564,9 @@ fn issue_3148_cut_corner_styles_fig_export_roundtrip_and_external_vector_fidelit
     assert_eq!(find_by_name(&vector_doc, "CutSampleB").kind, "vector");
     let render = |d: &Document| {
         let mut engine = Engine::new();
-        engine.load_document(&serde_json::to_string(d).unwrap()).unwrap();
+        engine
+            .load_document(&serde_json::to_string(d).unwrap())
+            .unwrap();
         engine
             .render(&RenderOptions {
                 page_id: d.pages[0].id.clone(),
@@ -571,7 +589,10 @@ fn issue_3148_cut_corner_styles_fig_export_roundtrip_and_external_vector_fidelit
     };
     let expected_px = render(&single_b);
     let vector_px = render(&vector_doc);
-    assert_eq!(expected_px, vector_px, "exported vector silhouette must match cut-corner rectangle pixel-for-pixel");
+    assert_eq!(
+        expected_px, vector_px,
+        "exported vector silhouette must match cut-corner rectangle pixel-for-pixel"
+    );
 
     // Negative controls: auto_corners and cut-corner frames stay fail-closed.
     let mut frame_cut = sample_node("f-cut", "frame");
