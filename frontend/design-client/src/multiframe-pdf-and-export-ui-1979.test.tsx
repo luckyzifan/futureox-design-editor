@@ -129,20 +129,37 @@ test('ExportPanel separates image/vector vs design archive groups, hides Figma M
     )
   })
 
-  const formatSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Export image format"]')!
-  const groups = [...formatSelect.querySelectorAll('optgroup')].map(group => group.label)
-  expect(groups).toEqual(['Image & vector', 'Design archive'])
-  expect(formatSelect.value).toBe('png')
+  expect(document.querySelector('select[aria-label="Export image format"]')).toBeNull()
+  const formatTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="Export image format"]')!
+  expect(formatTrigger.getAttribute('role')).toBe('combobox')
+  expect(formatTrigger.querySelector('.app-select-label')?.textContent).toBe('PNG')
+  await act(async () => { formatTrigger.click() })
+  const formatMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Export image format"]')!
+  expect(formatMenu.className).toContain('app-select-menu')
+  const formatOptions = [...formatMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(formatOptions.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
+  expect(formatOptions.map(option => option.textContent)).toEqual([
+    'PNG', 'JPEG', 'WebP (lossless / lossy)', 'AVIF', 'SVG / SVGZ (vector)', 'PDF (vector)',
+    'PDF (exact bitmap)', 'TIFF', 'HEIC', 'Figma (native .fig)', 'Sketch (editable)',
+  ])
+  await act(async () => { formatOptions[0].click() })
 
-  const refSelect = document.querySelector<HTMLSelectElement>('select[aria-label="PNG rendering reference"]')!
-  const refOptions = [...refSelect.querySelectorAll('option')].map(opt => opt.textContent)
+  expect(document.querySelector('select[aria-label="PNG rendering reference"]')).toBeNull()
+  const refTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="PNG rendering reference"]')!
+  expect(refTrigger.getAttribute('role')).toBe('combobox')
+  expect(refTrigger.querySelector('.app-select-label')?.textContent).toBe('Document setting')
+  await act(async () => { refTrigger.click() })
+  const refMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="PNG rendering reference"]')!
+  const refOptions = [...refMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(opt => opt.textContent)
   expect(refOptions).toEqual(['Document setting', 'Figma browser export'])
   expect(refOptions).not.toContain('Figma MCP export')
+  await act(async () => { refMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="document"]')!.click() })
 
+  await act(async () => { formatTrigger.click() })
   await act(async () => {
-    formatSelect.value = 'jpeg'
-    formatSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Export image format"] [role="option"][data-value="jpeg"]')!.click()
   })
+  expect(formatTrigger.querySelector('.app-select-label')?.textContent).toBe('JPEG')
   const qualityInput = document.querySelector<HTMLInputElement>('input[aria-label="JPEG quality"]')!
   expect(qualityInput.value).toBe('100')
 

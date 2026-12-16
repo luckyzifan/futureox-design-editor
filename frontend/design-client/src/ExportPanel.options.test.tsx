@@ -25,7 +25,11 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
-    async function select(label: string, value: string) { await act(async () => { const input = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!; input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })) }) }
+    async function select(label: string, value: string) {
+      expect(document.querySelector(`select[aria-label="${label}"]`)).toBeNull()
+      await act(async () => { document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click() })
+      await act(async () => { document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!.click() })
+    }
     await select('导出图像格式', 'svg'); await select('SVG 坐标精度', '2'); await select('SVG 压缩', 'gzip'); await select('SVG 文字模式', 'editable')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '生成 SVG')!.click())
     await act(async () => { await vi.waitFor(() => expect(blobs).toHaveLength(1)) })
@@ -76,11 +80,12 @@ test('editable FIG page export downloads only the active page and reports its om
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
-    const select = document.querySelector<HTMLSelectElement>('[aria-label="导出图像格式"]')!
+    expect(document.querySelector('select[aria-label="导出图像格式"]')).toBeNull()
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"]')!.click() })
     await act(async () => {
-      select.value = 'fig'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="导出图像格式"] [role="option"][data-value="fig"]')!.click()
     })
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"] .app-select-label')?.textContent).toBe('Figma（原生 .fig）')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
     await act(async () => { await vi.waitFor(() => expect(download).toHaveBeenCalledOnce()) })
     const [filename, blob] = download.mock.calls[0]

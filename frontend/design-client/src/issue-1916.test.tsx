@@ -129,9 +129,16 @@ test('find and replace lists document colors, and the export dialog shows depth 
     await act(async () => {
       root.render(<ExportPanel editor={editor} onClose={() => {}} />)
     })
-    const depth = dom.window.document.querySelector('select[aria-label="导出色深"]') as HTMLSelectElement | null
-    expect(depth?.value).toBe('8')
-    expect([...depth?.options ?? []].map(option => option.value)).toEqual(['8', '16'])
+    expect(dom.window.document.querySelector('select[aria-label="导出色深"]')).toBeNull()
+    const depth = dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="导出色深"]')
+    expect(depth).toBeTruthy()
+    expect(depth?.getAttribute('role')).toBe('combobox')
+    expect(depth?.querySelector('.app-select-label')?.textContent).toBe('8-bit')
+    await act(async () => { depth!.click() })
+    const depthOptions = [...dom.window.document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="导出色深"] [role="option"]')]
+    expect(depthOptions.map(option => option.dataset.value)).toEqual(['8', '16'])
+    expect(depthOptions.map(option => option.textContent)).toEqual(['8-bit', '16-bit'])
+    await act(async () => { depthOptions[0].click() })
     expect(dom.window.document.body.textContent).toContain('Poster')
     await vi.waitFor(() => {
       const size = dom.window.document.querySelector('[data-export-pixel-size]')

@@ -17,14 +17,30 @@ test('the top export offers TIFF and explains bit depth and transparency', async
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
-    const select = document.querySelector<HTMLSelectElement>('[aria-label="导出图像格式"]')!
-    expect([...select.options].map(option => option.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
-    expect(select.querySelector('option[value="tiff"]')?.textContent).toBe('TIFF')
-    expect(select.querySelector('option[value="heic"]')?.textContent).toBe('HEIC')
-    await act(async () => { select.value = 'tiff'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(document.querySelector('select[aria-label="导出图像格式"]')).toBeNull()
+    const formatTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"]')!
+    expect(formatTrigger().getAttribute('role')).toBe('combobox')
+    const openFormatMenu = async () => {
+      await act(async () => { formatTrigger().click() })
+      return document.querySelector<HTMLElement>('[role="listbox"][aria-label="导出图像格式"]')!
+    }
+    const chooseFormat = async (value: string) => {
+      const menu = await openFormatMenu()
+      const option = menu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!
+      await act(async () => { option.click() })
+    }
+    let menu = await openFormatMenu()
+    expect(menu.className).toContain('app-select-menu')
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
+    expect(options.find(option => option.dataset.value === 'tiff')?.textContent).toBe('TIFF')
+    expect(options.find(option => option.dataset.value === 'heic')?.textContent).toBe('HEIC')
+    await act(async () => { options.find(option => option.dataset.value === 'tiff')!.click() })
+    expect(formatTrigger().querySelector('.app-select-label')?.textContent).toBe('TIFF')
     expect(document.body.textContent).toContain('8 位图像')
     expect(document.body.textContent).toContain('透明度')
-    await act(async () => { select.value = 'heic'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    await chooseFormat('heic')
+    expect(formatTrigger().querySelector('.app-select-label')?.textContent).toBe('HEIC')
     expect(document.body.textContent).toContain('无损 HEVC')
     expect(document.body.textContent).toContain('4:4:4')
     expect(document.body.textContent).toContain('直线透明度')

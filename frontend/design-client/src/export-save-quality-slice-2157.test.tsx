@@ -88,11 +88,15 @@ test('ExportPanel routes desktop single/folder saves to native dialogs, shows ma
     expect(transparentCheck.checked).toBe(true)
 
     // Switch to JPEG: transparent toggle hidden, quality & matte controls shown
-    const formatSelect = document.querySelector<HTMLSelectElement>('select[aria-label="导出图像格式"]')!
-    await act(async () => {
-      formatSelect.value = 'jpeg'
-      formatSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    expect(document.querySelector('select[aria-label="导出图像格式"]')).toBeNull()
+    const chooseFormat = async (value: string) => {
+      const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"]')!
+      await act(async () => { trigger.click() })
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="导出图像格式"] [role="option"][data-value="${value}"]`)!.click()
+      })
+    }
+    await chooseFormat('jpeg')
     expect(document.querySelector('input[aria-label="透明背景"]')).toBeNull()
     const matteInput = document.querySelector<HTMLButtonElement>('button[aria-label="JPEG 底色选择器"]')!
     const matteHexInput = document.querySelector<HTMLInputElement>('input[aria-label="JPEG 底色十六进制"]')!
@@ -126,10 +130,7 @@ test('ExportPanel routes desktop single/folder saves to native dialogs, shows ma
     expect(revealExport).toHaveBeenCalledWith({ token: 'tok-folder-2' })
 
     // Switch to WebP: lossless checkbox & lossy slider appear
-    await act(async () => {
-      formatSelect.value = 'webp'
-      formatSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseFormat('webp')
     const webpLossless = document.querySelector<HTMLInputElement>('input[aria-label="WebP 无损编码"]')!
     expect(webpLossless.checked).toBe(true)
     await act(async () => { webpLossless.click() })

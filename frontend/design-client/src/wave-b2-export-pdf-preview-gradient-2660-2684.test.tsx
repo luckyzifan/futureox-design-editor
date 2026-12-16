@@ -243,10 +243,11 @@ test('Slice live export preview renders opaque red pixels (not transparent), for
     expect([...pngBytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
 
     // Switching format to JPEG with quality 55 triggers a worker-side JPEG preview with exportQuality.
-    const formatSelect = document.querySelector<HTMLSelectElement>('[aria-label="导出图像格式"]')!
+    expect(document.querySelector('select[aria-label="导出图像格式"]')).toBeNull()
+    const formatTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"]')!
+    await act(async () => { formatTrigger.click() })
     await act(async () => {
-      formatSelect.value = 'jpeg'
-      formatSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="导出图像格式"] [role="option"][data-value="jpeg"]')!.click()
     })
     const qualityInput = document.querySelector<HTMLInputElement>('[aria-label="JPEG 质量"]')!
     await act(async () => {
