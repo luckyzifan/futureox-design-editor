@@ -110,8 +110,15 @@ test('built-in font search matches its visible translated label without changing
     document.fonts = { alternate: { family: '作者字体名称', data: Buffer.from(bytes).toString('base64'), index: 0 } }
   })
   await act(async () => { interfacePreference.set({ locale: 'en' }) }); await render()
-  const target = mount.querySelector<HTMLSelectElement>('select[aria-label="Target font"]')!
-  await act(async () => { target.value = 'alternate'; target.dispatchEvent(new Event('change', { bubbles: true })) })
+  const target = () => mount.querySelector<HTMLButtonElement>('button[aria-label="Target font"]')!
+  expect(mount.querySelector('select[aria-label="Target font"]')).toBeNull()
+  const targetOptions = () => [...document.querySelector<HTMLElement>('[role="listbox"][aria-label="Target font"]')!
+    .querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    .map(option => [option.dataset.value, option.textContent])
+  await act(async () => target().click())
+  expect(targetOptions()).toEqual([['default', 'Noto Sans SC · Built-in'], ['alternate', '作者字体名称']])
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Target font"] [role="option"][data-value="alternate"]')!.click())
+  expect(target().querySelector('.app-select-label')?.textContent).toBe('作者字体名称')
   const before = editor.state.doc, input = mount.querySelector<HTMLInputElement>('input[aria-label="Search document fonts"]')!
   expect(input).not.toBeNull()
   await act(async () => {
@@ -122,9 +129,9 @@ test('built-in font search matches its visible translated label without changing
   // search result. The default font must be present as an actual match.
   const { documentFontChoices, searchFontChoices } = await import('./font-management')
   expect(searchFontChoices(documentFontChoices(editor.state.doc, 'en'), 'Built-in').map(font => font.id)).toEqual(['default'])
-  expect([...target.options].map(option => option.value)).toEqual(['default', 'alternate'])
-  expect(target.options[0].textContent).toContain('Built-in')
-  expect(target.options[1].textContent).toBe('作者字体名称')
+  await act(async () => target().click())
+  expect(targetOptions()).toEqual([['default', 'Noto Sans SC · Built-in'], ['alternate', '作者字体名称']])
+  await act(async () => target().click())
   expect(editor.state.doc).toBe(before)
 })
 

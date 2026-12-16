@@ -77,8 +77,10 @@ test('document font search preserves query, focus and authored family across loc
   const field = input('搜索文档字体'), before = editor.state.doc
   await type(field, 'Noto'); await locale('en')
   expect(input('Search document fonts')).toBe(field); expect(document.activeElement).toBe(field); expect(field.value).toBe('Noto')
-  const target = mount.querySelector<HTMLSelectElement>('select[aria-label="Target font"]')!
-  expect(target).not.toBeNull(); expect(target.value).toBe('default'); expect(target.options[0].textContent).toContain('Noto Sans SC')
+  const target = mount.querySelector<HTMLButtonElement>('button[aria-label="Target font"]')!
+  expect(target).not.toBeNull(); expect(target.getAttribute('role')).toBe('combobox')
+  expect(target.querySelector('.app-select-label')?.textContent).toContain('Noto Sans SC')
+  expect(mount.querySelector('select[aria-label="Target font"]')).toBeNull()
   expect(editor.state.doc).toBe(before)
 })
 

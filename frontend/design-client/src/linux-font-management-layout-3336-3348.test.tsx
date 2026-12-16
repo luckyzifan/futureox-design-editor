@@ -264,7 +264,7 @@ test('#3345 the source-font select gets the full panel row in both layouts', asy
   expect(declarations(rootCss, '.properties-content .inspector .font-management-panel'))
     .toMatchObject({ 'padding-inline': '0' })
   const figmaCss = css('./figma-editor-workspace.css')
-  expect(declarations(figmaCss, '.editor-shell[data-ui-mode="figma"] .inspector .labeled-select select'))
+  expect(declarations(figmaCss, '.editor-shell[data-ui-mode="figma"] .inspector .labeled-select .app-select'))
     .toMatchObject({ 'min-width': '0', 'max-width': '100%' })
 
   mountCss(['./styles.css', './figma-editor-workspace.css'])
@@ -274,11 +274,12 @@ test('#3345 the source-font select gets the full panel row in both layouts', asy
   editor = new Editor(doc)
   const element = mount()
   await act(async () => { root!.render(fontPanel(editor!, 'figma')) })
-  const select = [...element.querySelectorAll('label.labeled-select')]
+  const trigger = [...element.querySelectorAll('label.labeled-select')]
     .find(label => label.textContent?.includes('原字体'))!
-    .querySelector<HTMLSelectElement>('select')!
-  expect(select).not.toBeNull()
-  expect(select.closest('.font-management-panel')).not.toBeNull()
-  expect(window.getComputedStyle(select).maxWidth).toBe('100%')
+    .querySelector<HTMLButtonElement>('.app-select-trigger')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('role')).toBe('combobox')
+  expect(trigger.closest('.font-management-panel')).not.toBeNull()
+  expect(window.getComputedStyle(trigger.closest('.app-select')!).maxWidth).toBe('100%')
   expect(window.getComputedStyle(element.querySelector('.font-management-panel')!).paddingInline).toBe('0')
 })

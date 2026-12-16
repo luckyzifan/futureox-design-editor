@@ -57,7 +57,20 @@ function field<T extends HTMLElement = HTMLInputElement>(name: string) {
 function button(name: string) { const b = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(e => e.textContent?.trim() === name); expect(b, `Missing button ${name}`).toBeTruthy(); return b! }
 function click(element: HTMLElement) { act(() => element.click()) }
 function type(input: HTMLInputElement, value: string) { act(() => { input.focus(); Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new dom.window.Event('input', { bubbles: true })) }) }
-function choose(name: string, value: string) { const select = field<HTMLSelectElement>(name); act(() => { select.value = value; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })) }) }
+function choose(name: string, value: string) {
+  const control = field<HTMLElement>(name)
+  if (control.getAttribute('role') === 'combobox') {
+    act(() => control.click())
+    const menu = document.querySelector<HTMLElement>(`[role="listbox"][aria-label="${name}"]`)
+    expect(menu, `Missing listbox ${name}`).toBeTruthy()
+    const option = [...menu!.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.dataset.value === value)
+    expect(option, `Missing option ${value}`).toBeTruthy()
+    act(() => option!.click())
+    return
+  }
+  const select = control as HTMLSelectElement
+  act(() => { select.value = value; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+}
 async function settle(check: () => boolean) { for (let i = 0; i < 100 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) }); expect(check()).toBe(true) }
 async function render(editor: Editor, extra?: React.ReactNode) { await act(async () => root.render(<>{extra}<FontManagementPanel editor={editor} /></>)) }
 function nativeCatalog(read?: () => Promise<any>) {

@@ -1538,6 +1538,11 @@
   flex: 1 1 72px;
   max-width: 100%;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .labeled-select .app-select {
+  min-width: 0;
+  flex: 1 1 72px;
+  max-width: 100%;
+}
 .figma-appearance-row .layer-opacity-field {
   margin-bottom: 0;
 }
