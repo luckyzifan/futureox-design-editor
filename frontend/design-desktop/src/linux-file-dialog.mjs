@@ -782,12 +782,21 @@ export function createLinuxDialogFacade({
   const nativeShowSaveDialog = dialog?.showSaveDialog
   // Electron's native dialog methods can be re-wrapped on property access
   // (a fresh [native code] function each read), so identity alone would send
-  // every Linux save/open to the OS file picker. Only a plain JS replacement
-  // (tests or an explicit host override) delegates away from the app dialog.
+  // every Linux save/open to the OS file picker. Electron 44 also exposes the
+  // dialog module as plain JS wrappers around its linked binding
+  // (`function showSaveDialog(window, options) { ... return saveDialog(...) }`);
+  // recognize those built-in wrappers by source as well. Only an explicit plain
+  // JS replacement (tests or a host override) delegates away from the app dialog.
   function isNativeDialogMethod(value, nativeValue) {
     if (value === nativeValue) return true
     if (typeof value !== 'function') return false
-    return /\[native code\]/.test(Function.prototype.toString.call(value))
+    const source = Function.prototype.toString.call(value)
+    if (/\[native code\]/.test(source)) return true
+    const wrapper = /^\s*(?:async\s+)?function\s+(showSaveDialog|showOpenDialog)\s*\(/.exec(source)
+    if (!wrapper) return false
+    return wrapper[1] === 'showSaveDialog'
+      ? /\bsaveDialog\s*\(|\bdialogBinding\s*\.\s*showSaveDialog\s*\(/.test(source)
+      : /\bopenDialog\s*\(|\bdialogBinding\s*\.\s*showOpenDialog\s*\(/.test(source)
   }
   let partition
   let active = null
