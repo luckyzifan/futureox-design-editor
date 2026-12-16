@@ -235,6 +235,10 @@
     padding: 0 16px; min-height: 30px; height: 30px; border: 0; color: inherit; font-size: 11px; font-weight: 600;
   }
   .inspector .sketch-container-type { width: auto; background: transparent; border: 0; padding: 0; font: inherit; }
+  .inspector .boolean-section .app-select-trigger {
+    height: var(--sketch-row); min-height: var(--sketch-row); padding: 0 7px;
+    border: 0; border-radius: 8px; background: var(--workspace-field);
+  }
   .sketch-inspector-alignment { padding: 4px 12px; border: 0; }
   .inspector-scroll { scrollbar-width: thin; }
   .inspector-scroll > section { border: 0; background: white; margin: 0; padding: 10px 16px 12px; }

@@ -438,6 +438,7 @@ export function PrototypePlayer({
     backdrop = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null),
     optionsRef = useRef<HTMLDetailsElement>(null),
+    moreRef = useRef<HTMLDetailsElement>(null),
     exportingRef = useRef(false)
   const [scrollPosition, setScrollPosition] = useState({ left: 0, top: 0 })
   // Figma's Responsive preview relayouts the prototype frame at the preview
@@ -2095,12 +2096,20 @@ export function PrototypePlayer({
               aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
               title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
               onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16} /></button>}
-            {picker && <select className="prototype-display-select prototype-narrow-toolbar" aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
-              onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
-              <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　{formatShortcutCombo('Shift+0', shortcutPlatform())}</option>
-              <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　{formatShortcutCombo('Shift+1', shortcutPlatform())}</option>
-              <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
-            </select>}
+            {picker && <AppSelect
+              className="prototype-display-select prototype-narrow-toolbar"
+              ariaLabel={locale === 'en' ? 'Display mode' : '显示模式'}
+              triggerTestId="prototype-display-select"
+              menuTestId="prototype-display-select-menu"
+              minMenuWidth={180}
+              value={displayMode}
+              options={[
+                { value: 'fit', label: `${locale === 'en' ? 'Fit' : '适应窗口'}　${formatShortcutCombo('Shift+0', shortcutPlatform())}` },
+                { value: 'width', label: `${locale === 'en' ? 'Fill Width' : '填满宽度'}　${formatShortcutCombo('Shift+1', shortcutPlatform())}` },
+                { value: 'actual', label: `${locale === 'en' ? 'Actual Size' : '实际大小'}　Z` },
+              ]}
+              onChange={next => { setDisplayMode(next); closeButton.current?.focus() }}
+            />}
             {nativePreview && <details ref={optionsRef} className="prototype-window-settings">
               <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17} /></summary>
               <div>
@@ -2123,7 +2132,7 @@ export function PrototypePlayer({
             </details>}
             {/* 350pt Sketch previews fold frame/start/display controls into a
                 More menu instead of shrinking them past usable widths. */}
-            <details className="prototype-window-more">
+            <details ref={moreRef} className="prototype-window-more">
               <summary aria-label={locale === 'en' ? 'More toolbar items' : '更多工具栏项'} title={locale === 'en' ? 'More toolbar items' : '更多工具栏项'}><Ellipsis size={17} /></summary>
               <div>
                 {nativePreview && <button type="button" aria-pressed={isStart}
@@ -2131,12 +2140,23 @@ export function PrototypePlayer({
                   onClick={() => nativePreview.onFlag(current, !isStart)}>{locale === 'en' ? 'Use as Start Point' : '设为起点'}</button>}
                 {picker && <SketchFramePicker picker={picker} current={current} locale={locale} onSelect={id => restartFrom(id)} />}
                 {nativePreview && <button type="button" onClick={() => { nativePreview.onReveal(current); }}>{locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}</button>}
-                <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
-                  onChange={event => { setDisplayMode(event.currentTarget.value); event.currentTarget.closest('details')!.open = false; closeButton.current?.focus() }}>
-                  <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}</option>
-                  <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}</option>
-                  <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}</option>
-                </select>
+                <AppSelect
+                  ariaLabel={locale === 'en' ? 'Display mode' : '显示模式'}
+                  triggerTestId="prototype-display-select-more"
+                  menuTestId="prototype-display-select-more-menu"
+                  minMenuWidth={160}
+                  value={displayMode}
+                  options={[
+                    { value: 'fit', label: locale === 'en' ? 'Fit' : '适应窗口' },
+                    { value: 'width', label: locale === 'en' ? 'Fill Width' : '填满宽度' },
+                    { value: 'actual', label: locale === 'en' ? 'Actual Size' : '实际大小' },
+                  ]}
+                  onChange={next => {
+                    setDisplayMode(next)
+                    if (moreRef.current) moreRef.current.open = false
+                    closeButton.current?.focus()
+                  }}
+                />
               </div>
             </details>
             <button type="button" data-testid="prototype-restart" title={`${tr('重新开始')} (R)`} aria-label={tr('重新开始')} onClick={() => restartFrom()}>

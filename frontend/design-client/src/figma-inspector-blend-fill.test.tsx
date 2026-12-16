@@ -61,13 +61,27 @@ test('#1458: Chinese Figma inspector localizes blend modes (separating pass-thro
   // Every blend option is localized in Chinese (no raw ASCII kebab-case values).
   expect(blendOptions.every(([, text]) => text && !/^[a-z-]+$/.test(text))).toBe(true)
 
-  const boolSelect = container.querySelector('select[aria-label="布尔运算"]') as HTMLSelectElement
-  expect(boolSelect).toBeTruthy()
-  const boolOptions = [...boolSelect.options].map((o) => [o.value, o.textContent])
-  expect(boolOptions).toContainEqual(['union', '联集'])
-  expect(boolOptions).toContainEqual(['subtract', '减去'])
-  expect(boolOptions).toContainEqual(['intersect', '相交'])
-  expect(boolOptions).toContainEqual(['exclude', '排除'])
+  // #3603 #3605: boolean operation picker is an in-app listbox, not a native <select>.
+  expect(container.querySelector('select[aria-label="布尔运算"]')).toBeNull()
+  const boolTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="布尔运算"]')!
+  expect(boolTrigger).toBeTruthy()
+  expect(boolTrigger.getAttribute('role')).toBe('combobox')
+  expect(boolTrigger.textContent).toContain('联集')
+  act(() => { boolTrigger.click() })
+  const boolMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="布尔运算"]')!
+  expect(boolMenu).toBeTruthy()
+  const boolOptions = [...boolMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map((o) => [o.dataset.value, o.textContent])
+  expect(boolOptions).toEqual([
+    ['compoundNonzero', '复合路径（非零绕组）'],
+    ['compoundEvenodd', '复合路径（奇偶规则）'],
+    ['union', '联集'],
+    ['subtract', '减去'],
+    ['intersect', '相交'],
+    ['exclude', '排除'],
+  ])
+  expect(boolMenu.querySelector('[data-value="union"]')?.getAttribute('aria-selected')).toBe('true')
+  act(() => { boolTrigger.click() })
+  expect(document.querySelector('[role="listbox"][aria-label="布尔运算"]')).toBeNull()
 
   // Switching to multiply updates the authored model and renders multiply compositing.
   act(() => {

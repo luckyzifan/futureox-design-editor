@@ -3389,10 +3389,15 @@ test('Sketch preview opens the selected frame, supports viewport shortcuts and r
   const player = document.querySelector<HTMLElement>('.prototype-player')!
   expect(player).not.toBeNull()
   expect(player.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')?.dataset.current).toBe(second.id)
-  const mode = player.querySelector<HTMLSelectElement>('[aria-label="显示模式"]')!
-  for (const [code, expected] of [['Digit1', 'width'], ['KeyZ', 'actual'], ['Digit0', 'fit']]) {
+  // #3599: the Sketch preview display mode picker is an in-app listbox, not a native <select>.
+  expect(player.querySelector('select[aria-label="显示模式"]')).toBeNull()
+  const mode = player.querySelector<HTMLButtonElement>('button[aria-label="显示模式"]')!
+  expect(mode).not.toBeNull()
+  expect(mode.getAttribute('role')).toBe('combobox')
+  for (const [code, expected, label] of [['Digit1', 'width', '填满宽度'], ['KeyZ', 'actual', '实际大小'], ['Digit0', 'fit', '适应窗口']] as const) {
     await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { code, key: code.slice(-1), shiftKey: code.startsWith('Digit'), bubbles: true, cancelable: true })))
-    expect(mode.value).toBe(expected)
+    expect(player.dataset.scaleMode).toBe(expected)
+    expect(mode.querySelector('.app-select-label')?.textContent).toContain(label)
   }
   await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
   expect(document.querySelector('.prototype-player')).toBeNull()

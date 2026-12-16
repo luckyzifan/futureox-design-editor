@@ -734,18 +734,30 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
     expect(mount.textContent).toContain('Local Button')
     expect(mount.textContent).toContain('UIKit Card')
 
+    // The source filter is an in-app listbox, not a native <select> (#3601).
+    const sourceSelect = mount.querySelector<HTMLButtonElement>('button[data-testid="sketch-components-source"]')!
+    expect(sourceSelect).not.toBeNull()
+    expect(mount.querySelector('select[data-testid="sketch-components-source"]')).toBeNull()
+    expect(sourceSelect.getAttribute('role')).toBe('combobox')
+    const chooseSource = async (value: string) => {
+      await act(async () => { sourceSelect.click() })
+      const menu = document.querySelector<HTMLElement>('[data-testid="sketch-components-source-menu"]')!
+      expect(menu).not.toBeNull()
+      const option = menu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!
+      expect(option).not.toBeNull()
+      await act(async () => { option.click() })
+      expect(document.querySelector('[data-testid="sketch-components-source-menu"]')).toBeNull()
+    }
+
     // Filter to Current Document hides external library component
-    const sourceSelect = mount.querySelector<HTMLSelectElement>('[data-testid="sketch-components-source"]')!
-    await act(async () => {
-      setInputValue(sourceSelect, 'document')
-    })
+    await chooseSource('document')
+    expect(sourceSelect.textContent).toContain('当前文档')
     expect(mount.textContent).toContain('Local Button')
     expect(mount.textContent).not.toContain('UIKit Card')
 
     // Filter to UIKit library shows only external library component
-    await act(async () => {
-      setInputValue(sourceSelect, 'lib-uikit')
-    })
+    await chooseSource('lib-uikit')
+    expect(sourceSelect.textContent).toContain('UIKit')
     expect(mount.textContent).not.toContain('Local Button')
     expect(mount.textContent).toContain('UIKit Card')
 
@@ -763,9 +775,7 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
     expect(onInsert).toHaveBeenCalledWith(extComp.id)
 
     // Switching back to document components and double-clicking triggers clean React onReturnToCanvas callback
-    await act(async () => {
-      setInputValue(sourceSelect, 'document')
-    })
+    await chooseSource('document')
     const localBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Local Button"]')!
     expect(localBtn).not.toBeNull()
     await act(async () => {

@@ -2,6 +2,7 @@ import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1289,21 +1290,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </button>
               ))}
             </div>
-            <select
-              aria-label={tr("布尔运算")}
+            <AppSelect<NonNullable<DesignNode['booleanOperation']>>
+              ariaLabel={tr("布尔运算")}
+              minMenuWidth={180}
               value={n.booleanOperation}
-              onChange={(e) =>
-                update((n) => {
-                  n.booleanOperation = e.target.value as typeof n.booleanOperation
+              options={[
+                { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
+                { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
+                ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
+                  value: op,
+                  label: booleanOperationLabel(op, locale),
+                })),
+              ]}
+              onChange={(value) =>
+                update((target) => {
+                  target.booleanOperation = value
                 })
               }
-            >
-              <option value="compoundNonzero">{tr("复合路径（非零绕组）")}</option>
-              <option value="compoundEvenodd">{tr("复合路径（奇偶规则）")}</option>
-              {['union', 'subtract', 'intersect', 'exclude'].map((op) => (
-                <option key={op} value={op}>{booleanOperationLabel(op, locale)}</option>
-              ))}
-            </select>
+            />
             {n.children.length > 0 && (
               <div className="boolean-children-list" data-testid="boolean-children-list">
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>
