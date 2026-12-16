@@ -62,6 +62,7 @@ import type {CompilationWitness} from './compilation-witness'
 import type { ColorSettings } from '../color'
 import { intersect, type BackendPreference, type Driver, type GpuNode, type GpuScene, type PathMesh, type Rect } from './gpu/types'
 import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
+import { profilePassTimings } from './gpu/pass-timings'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
 import { imageCacheKey, readCachedImage, writeCachedImage } from './image-mip-cache'
@@ -4253,7 +4254,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     checkpointMs: result.checkpointMs,
                     solidBinDispatches: cached ? 0 : result.solidBinDispatches,
                     solidBinNodes: cached ? 0 : result.solidBinNodes,
-                    passTimings: gpu?.driver.stats?.().passTimings,
+                    passTimings: profilePassTimings(gpu?.driver),
                     peakTextureBytes: result.peakTextureBytes,
                     workingTextureBytes: result.workingTextureBytes,
                     cached,
