@@ -16,10 +16,15 @@ export const NATIVE_ADMISSION_MAX_BATCH = 8
 export const NATIVE_ADMISSION_HIGH_MS = NATIVE_ADMISSION_FRAME_BUDGET_MS
 export const NATIVE_ADMISSION_LOW_MS = NATIVE_ADMISSION_FRAME_BUDGET_MS / 2
 
+const validDisplayFrequencyHz = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) &&
+  value >= 1 && value <= 1000 && Number(value.toFixed(3)) === value
+
 /** Derive a bounded two-frame interactive raster budget from host-owned display
  * refresh policy. 60 Hz and unknown hosts keep the 32 ms baseline; >60 Hz
- * displays and explicit host `tileFrameBudgetMs` pins scale proportionally
- * within [8, 64] ms without trusting caller or document fields. */
+ * displays (including fractional rates such as 119.88 Hz) and explicit host
+ * `tileFrameBudgetMs` pins scale proportionally within [8, 64] ms without
+ * trusting caller or document fields. */
 export function selectNativeAdmissionFrameBudgetMs(
   displayFrequencyHz?: number,
   tileFrameBudgetMs?: number,
@@ -29,12 +34,7 @@ export function selectNativeAdmissionFrameBudgetMs(
   if (typeof tileFrameBudgetMs === 'number' && Number.isFinite(tileFrameBudgetMs) && tileFrameBudgetMs > 0) {
     return clamp(Math.round(tileFrameBudgetMs * 2))
   }
-  if (
-    displayFrequencyHz !== undefined &&
-    Number.isSafeInteger(displayFrequencyHz) &&
-    displayFrequencyHz > 60 &&
-    displayFrequencyHz <= 1000
-  ) {
+  if (validDisplayFrequencyHz(displayFrequencyHz) && displayFrequencyHz > 60) {
     return clamp(Math.ceil(2000 / displayFrequencyHz), NATIVE_ADMISSION_FRAME_BUDGET_MS)
   }
   return NATIVE_ADMISSION_FRAME_BUDGET_MS

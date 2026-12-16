@@ -2934,7 +2934,7 @@ async function buildWindow() {
   // Refresh-rate-aware tile budgets re-derive when the window's display
   // changes: report the owning display's Hz on layout changes and once after
   // each load (correcting a launch on a non-primary display). Only preload-
-  // validated integers reach the renderer; nothing is sent while unchanged.
+  // validated decimals reach the renderer; nothing is sent while unchanged.
   let sentDisplayFrequency
   const pushDisplayFrequency = () => {
     if (ownedWindow.isDestroyed()) return

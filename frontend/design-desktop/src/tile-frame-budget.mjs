@@ -1,7 +1,8 @@
 // Launch-only pin for the tile fill scheduler's per-frame time budget. Without
 // it the budget derives from the window display's refresh rate that the host
-// forwards (`--desktop-display-frequency`, min(16 ms, 1000/Hz)); renderer
-// storage, documents and render requests never set one.
+// forwards (`--desktop-display-frequency`, including bounded decimals such as
+// 119.88 Hz; min(16 ms, 1000/Hz)); renderer storage, documents and render
+// requests never set one.
 export const MIN_TILE_FRAME_BUDGET_MS = 1
 export const MAX_TILE_FRAME_BUDGET_MS = 34
 

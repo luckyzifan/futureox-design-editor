@@ -22,7 +22,7 @@ function syncBridge() {
   })
   const maybeOff = bridge?.onDisplayFrequency?.((hz) => {
     if (bridge !== activeBridge) return
-    // The preload forwards only validated integers (or undefined). Anything
+    // The preload forwards only validated decimals (or undefined). Anything
     // else keeps the last trusted policy instead of applying unverified data.
     if (hz === undefined || validDisplayFrequencyHz(hz)) {
       tileSchedulePolicy = createTileSchedulePolicy({ ...tileSchedulePolicy, displayFrequencyHz: hz })

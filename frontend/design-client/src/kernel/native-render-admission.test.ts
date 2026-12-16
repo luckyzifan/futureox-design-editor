@@ -104,11 +104,21 @@ describe('native render admission loop', () => {
     expect(selectNativeAdmissionFrameBudgetMs(120, 2)).toBe(8)
     expect(selectNativeAdmissionFrameBudgetMs(120, 99)).toBe(64)
     expect(selectNativeAdmissionFrameBudgetMs(Number.NaN)).toBe(32)
+    // Bounded fractional refresh rates now scale the two-frame budget too.
+    expect(selectNativeAdmissionFrameBudgetMs(59.94)).toBe(32)
+    expect(selectNativeAdmissionFrameBudgetMs(23.976)).toBe(32)
+    expect(selectNativeAdmissionFrameBudgetMs(60.5)).toBe(32)
+    expect(selectNativeAdmissionFrameBudgetMs(119.88)).toBe(17)
+    expect(selectNativeAdmissionFrameBudgetMs(144.5)).toBe(14)
+    for (const hz of [0, -60, 1000.001, 1001, 119.8801, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])
+      expect(selectNativeAdmissionFrameBudgetMs(hz)).toBe(32)
 
     const admission120 = new NativeRenderAdmission()
     // At 120 Hz (17 ms two-frame budget), a 22 ms tile exceeds the budget and drops batch to 1,
     // whereas at 60 Hz (32 ms budget) 22 ms is below 32 ms and stays unengaged.
     expect(admission120.limit(8, sample(22, 8), selectNativeAdmissionFrameBudgetMs(120))).toBe(1)
+    const admission119_88 = new NativeRenderAdmission()
+    expect(admission119_88.limit(8, sample(22, 8), selectNativeAdmissionFrameBudgetMs(119.88))).toBe(1)
     const admission60 = new NativeRenderAdmission()
     expect(admission60.limit(8, sample(22, 8), selectNativeAdmissionFrameBudgetMs(60))).toBe(8)
   })

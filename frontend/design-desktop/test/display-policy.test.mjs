@@ -73,7 +73,7 @@ test('only an in-range reported refresh rate reaches the renderer preload', () =
   assert.equal(selectDisplayFrequencyHz({}), undefined)
   // Electron reports 0 when a display has no refresh-rate information.
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 0 }), undefined)
-  for (const invalid of [59.94, 119.88, 60.5, 119.998, 120.002, 0.9999, 1000.0001, 1001, -60, NaN, Infinity, '120', null])
+  for (const invalid of [0.9999, 1000.0001, 1001, -60, NaN, Infinity, -Infinity, '120', null, undefined, {}, []])
     assert.equal(selectDisplayFrequencyHz({ displayFrequency: invalid }), undefined, String(invalid))
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 1 }), 1)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 60 }), 60)
@@ -81,6 +81,14 @@ test('only an in-range reported refresh rate reaches the renderer preload', () =
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 1000 }), 1000)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 120.00000762939453 }), 120)
   assert.equal(selectDisplayFrequencyHz({ displayFrequency: 119.9991 }), 120)
+  // Bounded fractional rates are accepted and normalized to at most 3 decimals.
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 59.94 }), 59.94)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 119.88 }), 119.88)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 23.976 }), 23.976)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 60.5 }), 60.5)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 119.998 }), 119.998)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 119.88000000000001 }), 119.88)
+  assert.equal(selectDisplayFrequencyHz({ displayFrequency: 999.9999 }), 1000)
 })
 
 test('the display frequency launch argument is forwarded only for trusted values', () => {
@@ -90,7 +98,15 @@ test('the display frequency launch argument is forwarded only for trusted values
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 144 }), ['--desktop-display-frequency=144'])
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 120 }), ['--desktop-display-frequency=120'])
   assert.deepEqual(displayFrequencyArgument({ displayFrequency: 120.00000762939453 }), ['--desktop-display-frequency=120'])
-  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 119.88 }), [])
+  // Fractional values use plain decimal text with at most 3 decimal places.
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 59.94 }), ['--desktop-display-frequency=59.94'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 119.88 }), ['--desktop-display-frequency=119.88'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 119.88000000000001 }), ['--desktop-display-frequency=119.88'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 23.976 }), ['--desktop-display-frequency=23.976'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 60.5 }), ['--desktop-display-frequency=60.5'])
+  assert.deepEqual(displayFrequencyArgument({ displayFrequency: 1000.0001 }), [])
+  for (const hz of [59.94, 119.88, 23.976, 60.5, 1.002])
+    assert.match(displayFrequencyArgument({ displayFrequency: hz })[0], /^--desktop-display-frequency=[0-9]+(?:\.[0-9]{1,3})?$/, String(hz))
 })
 
 test('main forwards the HDR bit and display capability before the first window', async () => {

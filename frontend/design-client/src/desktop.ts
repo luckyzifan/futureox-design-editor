@@ -619,11 +619,13 @@ export interface DesktopBridge {
    * (A/B measurement only, 1..34 ms). Absent keeps the product derivation;
    * renderer storage and documents never supply this value. */
   readonly tileFrameBudgetMs?: number
-  /** Integer refresh rate (Hz) of the display owning the editor window, from
-   * trusted host configuration. Absent keeps the 16 ms product default. */
+  /** Refresh rate (Hz) of the display owning the editor window, from trusted
+   * host configuration. Bounded decimals such as 59.94 or 119.88 Hz are
+   * accepted; absent keeps the 16 ms product default. */
   readonly displayFrequencyHz?: number
   /** Host push when the window moves to another display or a display's
-   * metrics change; the preload forwards only integers 1..1000 or undefined. */
+   * metrics change; the preload forwards only validated decimals 1..1000 with
+   * at most 3 decimal places, or undefined. */
   onDisplayFrequency?(callback: (hz?: number) => void): () => void
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
