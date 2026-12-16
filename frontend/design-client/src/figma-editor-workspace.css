@@ -779,7 +779,7 @@
   border-color: var(--workspace-border);
   box-shadow: var(--workspace-shadow);
 }
-.property-color-popover[data-ui-mode="figma"] :is(.property-color-tabs, input:not([type="range"]), select) {
+.property-color-popover[data-ui-mode="figma"] :is(.property-color-tabs, input:not([type="range"]), select, .app-select-trigger) {
   background: var(--workspace-field);
 }
 .property-color-popover[data-ui-mode="figma"] .property-color-tabs [aria-selected="true"] {
@@ -906,7 +906,8 @@
   font-size: 11px;
   color: var(--workspace-muted);
 }
-.property-color-blend select {
+.property-color-blend select,
+.property-color-blend .app-select {
   min-width: 0;
   flex: 1;
 }

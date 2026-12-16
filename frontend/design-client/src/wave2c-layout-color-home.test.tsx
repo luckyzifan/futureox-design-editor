@@ -499,13 +499,19 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
     // 2D SV plane and Hue slider remain rendered and interactive for wide-gamut P3 colors
     expect(dialog.querySelector('.property-color-area')).not.toBeNull()
     expect(dialog.querySelector('.property-color-hue')).not.toBeNull()
-    // 8-bit & 16-bit depth selector options are explicitly labeled
-    const depthSelect = dialog.querySelector<HTMLSelectElement>('select[aria-label="色深"], select[aria-label="Bit depth"]')!
-    expect(depthSelect).not.toBeNull()
-    expect([...depthSelect.options].map(o => o.textContent)).toEqual(expect.arrayContaining([
-      expect.stringMatching(/8-bit.*0–255/),
-      expect.stringMatching(/16-bit.*0–1/),
-    ]))
+    // 8-bit & 16-bit depth selector options are explicitly labeled app listbox rows
+    expect(dialog.querySelector('select[aria-label="色深"], select[aria-label="Bit depth"]')).toBeNull()
+    const depthTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="color-picker-depth"]')!
+    expect(depthTrigger).not.toBeNull()
+    expect(depthTrigger.getAttribute('aria-haspopup')).toBe('listbox')
+    await act(async () => { depthTrigger.click() })
+    const depthMenu = dialog.querySelector<HTMLElement>('[data-testid="color-picker-depth-menu"]')!
+    expect(depthMenu).not.toBeNull()
+    expect([...depthMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(o => o.textContent)).toEqual([
+      '8-bit (0–255)',
+      '16-bit (0–1)',
+    ])
+    await act(async () => { depthTrigger.click() })
     // Document Colors & Recent Colors swatch grids render
     expect(dialog.querySelector('[data-testid="document-colors-grid"]')).not.toBeNull()
     expect(dialog.querySelector('[data-testid="recent-colors-grid"]')).not.toBeNull()

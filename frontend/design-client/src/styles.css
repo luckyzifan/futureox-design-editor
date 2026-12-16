@@ -3018,6 +3018,10 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .property-color-tools label { display: flex; align-items: center; gap: 4px; }
 .property-color-tools select { width: auto; height: 28px; padding: 0 22px 0 8px; }
+.property-color-popover .app-select { min-width: 0; }
+.property-color-popover .app-select-trigger { width: 100%; min-height: 28px; padding: 2px 8px; font-size: 11px; }
+.property-color-tools .app-select { flex: none; }
+.property-color-tools .app-select-trigger { width: auto; padding: 0 8px; }
 .property-color-contrast { margin: 0; font-size: 11px; }
 .property-color-contrast[data-grade="不足"] { color: #8a4b00; }
 .color-gamut-badge { flex: none; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 650; letter-spacing: .02em; line-height: 16px; background: #e7f3ff; color: #0b5cab; }

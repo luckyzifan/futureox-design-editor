@@ -13,13 +13,14 @@ import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
-  pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation,
+  pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type PickerSpace,
 } from './color-field'
 import { eyedropperChord, rememberGradientStop, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
+import { AppSelect } from './AppSelect'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
@@ -884,9 +885,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       </div>}
       {onBlend && <label className="property-color-blend" data-color-popover-blend="">
         <span>{tr('混合模式')}</span>
-        <select aria-label={tr('填充混合模式')} value={blend ?? 'normal'} onChange={event => onBlend(event.target.value as Blend)}>
-          {popoverBlends.map(item => <option key={item} value={item}>{blendModeLabel(item, locale)}</option>)}
-        </select>
+        <AppSelect<Blend>
+          ariaLabel={tr('填充混合模式')}
+          value={blend ?? 'normal'}
+          triggerTestId="color-picker-blend"
+          menuTestId="color-picker-blend-menu"
+          options={popoverBlends.map(item => ({ value: item, label: blendModeLabel(item, locale) }))}
+          onChange={value => onBlend(value)}
+        />
       </label>}
       {kind === 'image' && imageControls}
       {leading}
@@ -929,24 +935,38 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       {!isMedia && editable && parsed && <div className="property-color-tools">
         {parsed.space === 'display-p3' ? <GamutBadge color={draft.color} /> : <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>}
         {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
-        <label>{tr('色域')}<select aria-label={tr('色域')} value={parsed.space} onChange={event => {
-          const next = event.target.value === 'display-p3' ? 'display-p3' : 'srgb'
-          const encoded = reencodeParsed(parsed, next, depth, documentSpace)
-          if (!encoded) return
-          setClipped(encoded.clipped)
-          update({ color: encoded.color })
-        }}>
-          <option value="srgb">sRGB</option>
-          <option value="display-p3">Display P3</option>
-        </select></label>
-        <label>{tr('色深')}<select aria-label={tr('色深')} value={String(depth)} onChange={event => {
-          const next = event.target.value === '16' ? 16 : 8
-          setDepth(next)
-          update({ color: formatPickerColor(parsed.space, parsed.rgb, next, parsed.alpha, documentSpace) })
-        }}>
-          <option value="8">8-bit (0–255)</option>
-          <option value="16">16-bit (0–1)</option>
-        </select></label>
+        <label>{tr('色域')}<AppSelect<PickerSpace>
+          ariaLabel={tr('色域')}
+          value={parsed.space}
+          triggerTestId="color-picker-gamut"
+          menuTestId="color-picker-gamut-menu"
+          options={[
+            { value: 'srgb', label: 'sRGB' },
+            { value: 'display-p3', label: 'Display P3' },
+          ]}
+          onChange={space => {
+            const next = space === 'display-p3' ? 'display-p3' : 'srgb'
+            const encoded = reencodeParsed(parsed, next, depth, documentSpace)
+            if (!encoded) return
+            setClipped(encoded.clipped)
+            update({ color: encoded.color })
+          }}
+        /></label>
+        <label>{tr('色深')}<AppSelect<'8' | '16'>
+          ariaLabel={tr('色深')}
+          value={depth === 16 ? '16' : '8'}
+          triggerTestId="color-picker-depth"
+          menuTestId="color-picker-depth-menu"
+          options={[
+            { value: '8', label: '8-bit (0–255)' },
+            { value: '16', label: '16-bit (0–1)' },
+          ]}
+          onChange={next => {
+            const nextDepth = next === '16' ? 16 : 8
+            setDepth(nextDepth)
+            update({ color: formatPickerColor(parsed.space, parsed.rgb, nextDepth, parsed.alpha, documentSpace) })
+          }}
+        /></label>
       </div>}
       <div className="property-color-mode">
         {!isMedia && <>
