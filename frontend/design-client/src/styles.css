@@ -676,6 +676,30 @@ main {
   white-space: nowrap;
   text-overflow: ellipsis;
   flex: 1;
+  min-width: 0;
+}
+/* Row controls sit in a fixed right gutter instead of consuming flex width,
+   so deep names are never squeezed to zero by hidden lock/eye buttons. */
+.layer-list .layer-row {
+  padding-right: 48px;
+}
+.layer-actions {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+.layer-row:hover > .layer-actions,
+.layer-row:focus-within > .layer-actions,
+.layer-row:has(> .layer-actions > button.always) > .layer-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 .layer-mode-badge {
   margin-left: 6px;
@@ -692,6 +716,12 @@ main {
   opacity: 0;
   pointer-events: none;
 }
+.layer-row .layer-actions button {
+  width: 20px;
+  min-width: 20px;
+  height: 24px;
+  padding: 2px;
+}
 .layer-row:hover button,
 .layer-row:focus-within button,
 .layer-row button.always {
@@ -699,12 +729,16 @@ main {
   pointer-events: auto;
 }
 .mask-crop-arrow {
-  flex: none;
+  position: absolute;
+  left: calc(var(--layer-indent, 28px) - 16px);
+  top: 50%;
+  transform: translateY(-50%);
   width: 14px;
   color: #1bc47d;
   font-size: 13px;
   line-height: 1;
   font-weight: 700;
+  text-align: center;
 }
 .layer-row .disclosure {
   width: 18px;
