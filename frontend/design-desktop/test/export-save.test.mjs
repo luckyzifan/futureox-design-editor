@@ -365,3 +365,25 @@ test('#3145 stageDragExportFiles refuses symlinked drag root without touching ta
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('folder export snapshots a mutable view before opening the staging file', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'export-snapshot-'))
+  try {
+    for (const data of [Buffer.from([1, 2, 3, 4]), new Uint8Array([1, 2, 3, 4])]) {
+      const view = data.subarray(1, 3)
+      const inspection = await inspectFolderExportTargets(dir, validateFolderExportFiles([
+        { relativeName: 'mutable.png', bytes: view },
+      ]))
+      // Queue the writer's source being reused at the first async boundary.
+      Object.defineProperty(inspection.plan[0], 'bytes', { get() {
+        queueMicrotask(() => view.fill(9))
+        return view
+      } })
+      await commitFolderExport(inspection)
+      assert.deepEqual([...view], [9, 9])
+      assert.deepEqual(await readFile(path.join(dir, 'mutable.png')), Buffer.from([2, 3]))
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

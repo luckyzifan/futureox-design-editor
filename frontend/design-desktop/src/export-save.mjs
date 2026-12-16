@@ -166,11 +166,9 @@ export function validateFolderExportFiles(files) {
 }
 
 async function writeAtomicExportFile(target, bytes) {
-  const payload = Buffer.isBuffer(bytes)
-    ? bytes
-    : bytes instanceof Uint8Array
-      ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      : Buffer.from(bytes)
+  // Keep an independent snapshot through open, write, sync and readback.
+  // A caller may reuse its view while the staging file is being opened.
+  const payload = Buffer.from(bytes)
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
   const handle = await open(temporary, flags, 0o644)
