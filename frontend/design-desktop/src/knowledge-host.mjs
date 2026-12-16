@@ -12,7 +12,7 @@ const CHUNK_TARGET = 560
 // Search analysis caches tokenized chunks by document object identity. Updates
 // replace doc objects, so changed/removed docs can never reuse stale entries.
 // Both entry count and total source characters are strictly bounded.
-const SEARCH_CACHE_MAX_DOCS = 16
+const SEARCH_CACHE_MAX_DOCS = 32
 const SEARCH_CACHE_MAX_SOURCE_CHARS = 2_000_000
 
 const fail = createHostErrorFormatter('DESIGN_KB', '知识库操作失败')
