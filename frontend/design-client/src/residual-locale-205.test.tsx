@@ -435,7 +435,15 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       expect(document.querySelector('.figma-effects-menu [data-effect-kind="color-controls"]')?.textContent).toBe('Color adjustments')
       await act(async () => addEffect.click())
     }
-    expect(document.querySelector('option[value="outline"]')?.textContent).toBe('Outline')
+    const expectMaskOutline = async (label: string, value: string) => {
+      const mask = document.querySelector<HTMLButtonElement>(`button.app-select-trigger[aria-label="${label}"]`)!
+      expect(mask.querySelector('.app-select-label')?.textContent).toBe(value)
+      await act(async () => mask.click())
+      const maskMenu = document.querySelector(`[role="listbox"][aria-label="${label}"]`)!
+      expect(maskMenu.querySelector('[role="option"][data-value="outline"]')?.textContent).toBe(value)
+      await act(async () => mask.click())
+    }
+    await expectMaskOutline('Mask type', 'Outline')
     if (uiMode === 'sketch') {
       const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')]
         .map(trigger => trigger.querySelector('.app-select-label')?.textContent)
@@ -459,7 +467,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     await act(async () => { interfacePreference.set({ locale: 'zh-CN', uiMode }) })
     expect(search!.value).toBe('Frame')
     expect(await fillKindOptionText('noise-image')).toBe('噪声图片预设')
-    expect(document.querySelector('option[value="outline"]')?.textContent).toBe('轮廓')
+    await expectMaskOutline('蒙版类型', '轮廓')
     if (uiMode === 'sketch') {
       expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
       const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="模糊类型"]')]
