@@ -84,13 +84,35 @@ function legacySelectionKey(n:DesignNode,kind:SelectionQuery){
 const LEGACY_KEY=Symbol('legacy-selection-key')
 const jsonString=JSON.stringify
 const sortedKeyCache=new Map<string,readonly string[]>()
+function isArrayIndexKey(key:string):boolean {
+  if(!key.length||key.length>10)return false
+  const first=key.charCodeAt(0)
+  if(first===48)return key.length===1
+  if(first<49||first>57)return false
+  let value=0
+  for(let i=0;i<key.length;i++){
+    const code=key.charCodeAt(i)
+    if(code<48||code>57)return false
+    value=value*10+code-48
+  }
+  return value<=4294967294
+}
+function compareCanonicalKeys(a:string,b:string):number {
+  const ai=isArrayIndexKey(a),bi=isArrayIndexKey(b)
+  if(ai!==bi)return ai?-1:1
+  if(ai)return Number(a)-Number(b)
+  return a.localeCompare(b)
+}
 function sortedKeys(value:object):readonly string[] {
   const raw=Object.keys(value)
   if(raw.length<2)return raw.length===1&&raw[0]==='id'?[]:raw
   const cacheKey=jsonString(raw)
   let sorted=sortedKeyCache.get(cacheKey)
   if(!sorted){
-    sorted=raw.filter(key=>key!=='id').sort((a,b)=>a.localeCompare(b))
+    // Object.fromEntries yields integer-index keys in numeric order first,
+    // followed by the locale-sorted string keys, and JSON.stringify follows
+    // that own-key enumeration order.
+    sorted=raw.filter(key=>key!=='id').sort(compareCanonicalKeys)
     if(sortedKeyCache.size>=2048)sortedKeyCache.clear()
     sortedKeyCache.set(cacheKey,sorted)
   }
@@ -387,6 +409,7 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery):string|undefined {
         if(!writeCanonical(n.textStyle,out))out.push('null')
         out.push(',')
         if(!n.textRuns)out.push('null')
+        else if(!Array.isArray(n.textRuns))throw LEGACY_KEY
         else{
           out.push('[')
           for(let i=0;i<n.textRuns.length;i++){

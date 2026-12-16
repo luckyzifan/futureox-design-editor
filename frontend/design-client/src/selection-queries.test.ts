@@ -120,6 +120,24 @@ test('exotic toJSON signatures preserve legacy fallback behavior', () => {
  expect(()=>querySelection(d,d.pages[0].id,[invalid.id],'stroke')).toThrow(TypeError)
 })
 
+test('canonical signatures enumerate integer keys numerically before string keys', () => {
+ const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10),c=node('rectangle',40,0,10,10)
+ const extraA={'10':'ten','2':'two',zeta:'z',alpha:'a'}
+ const extraB={alpha:'a',zeta:'z','2':'two','10':'ten'}
+ a.fills=[{...paint('#123456'),...extraA} as never]
+ b.fills=[{...paint('#123456'),...extraB} as never]
+ c.fills=[{...paint('#123456'),alpha:'a',zeta:'z','2':'different','10':'ten'} as never]
+ d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+ expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id,b.id])
+})
+
+test('malformed non-array text runs keep the legacy TypeError', () => {
+ const d=blank(),a=node('text',0,0,40,20)
+ a.textRuns={not:'an array'} as never
+ d.nodes={[a.id]:a};d.pages[0].children=[a.id]
+ expect(()=>querySelection(d,d.pages[0].id,[a.id],'text')).toThrow(TypeError)
+})
+
 test('hidden groups and inherited locks stay out of matching queries', () => {
  const d=blank(),frame=node('frame',0,0,200,200),group=node('group',0,0,200,200),hidden=node('group',0,0,100,100)
  const inVisible=node('rectangle',10,10,20,20),inHidden=node('rectangle',10,10,20,20),inLocked=node('rectangle',50,10,20,20)
