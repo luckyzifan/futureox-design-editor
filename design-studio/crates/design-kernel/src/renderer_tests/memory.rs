@@ -1182,3 +1182,123 @@ fn backdrop_pan_retains_the_start_until_release_without_adding_a_cache_slot() {
     engine.set_text_quantization(true);
     assert!(engine.recall_exact_viewport(&start).is_none());
 }
+
+#[test]
+fn deep_nested_regional_planner_matches_full_extent_pixels() {
+    let depth = 40;
+    let mut nodes = serde_json::Map::new();
+    for level in (0..depth).rev() {
+        let a = format!("a{level}");
+        let b = format!("b{level}");
+        let mut children = vec![a.clone(), b.clone()];
+        nodes.insert(
+            a.clone(),
+            json!({
+                "id": a, "kind": "rectangle", "width": 6, "height": 5,
+                "transform": [1, 0, 0, 1, 2, 2],
+                "fills": [{"kind": "solid", "color": "#4477dd"}]
+            }),
+        );
+        nodes.insert(
+            b.clone(),
+            json!({
+                "id": b, "kind": "ellipse", "width": 7, "height": 4,
+                "transform": [1, 0, 0, 1, 12, 9], "opacity": 0.75,
+                "fills": [{"kind": "solid", "color": "#dd7744"}]
+            }),
+        );
+        if level + 1 == depth {
+            children.push("lens".into());
+            children.push("hidden-lens".into());
+        } else {
+            children.push(format!("g{}", level + 1));
+        }
+        nodes.insert(
+            format!("g{level}"),
+            json!({
+                "id": format!("g{level}"), "kind": "group", "width": 32, "height": 24,
+                "blend": if level % 2 == 0 { "pass-through" } else { "normal" },
+                "children": children
+            }),
+        );
+    }
+    nodes.insert(
+        "lens".into(),
+        json!({
+            "id": "lens", "kind": "rectangle", "width": 8, "height": 7,
+            "transform": [1, 0, 0, 1, 8, 6],
+            "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.35}],
+            "effects": [{"kind": "background-blur", "radius": 2, "color": "#000000"}]
+        }),
+    );
+    nodes.insert(
+        "hidden-lens".into(),
+        json!({
+            "id": "hidden-lens", "kind": "rectangle", "width": 8, "height": 7,
+            "visible": false, "transform": [1, 0, 0, 1, 8, 6],
+            "effects": [{"kind": "background-blur", "radius": 2, "color": "#000000"}]
+        }),
+    );
+    nodes.insert(
+        "masked".into(),
+        json!({
+            "id": "masked", "kind": "group", "width": 16, "height": 16,
+            "children": ["mask", "masked-ink"]
+        }),
+    );
+    nodes.insert(
+        "mask".into(),
+        json!({
+            "id": "mask", "kind": "rectangle", "width": 16, "height": 16,
+            "mask": true, "maskType": "shape",
+            "fills": [{"kind": "solid", "color": "#ffffff"}]
+        }),
+    );
+    nodes.insert(
+        "masked-ink".into(),
+        json!({
+            "id": "masked-ink", "kind": "rectangle", "width": 16, "height": 16,
+            "fills": [{"kind": "solid", "color": "#22aa66"}]
+        }),
+    );
+    let doc = json!({
+        "schemaVersion": 20, "id": "deep-regional", "name": "deep regional",
+        "pages": [{
+            "id": "p", "name": "p", "background": "#ffffff",
+            "children": ["g0", "masked"]
+        }],
+        "nodes": nodes
+    });
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 32, "height": 24,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let viewport = Rect::new(0, 0, 32, 24);
+    let full = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            false,
+        )
+        .unwrap();
+    let regions = engine
+        .render_surfaces_regions(
+            &options,
+            false,
+            viewport,
+            0,
+            Budget::new(COMPOSITING_BYTES),
+            true,
+        )
+        .unwrap();
+    assert_eq!(full.len(), regions.len());
+    for (a, b) in full.iter().zip(&regions) {
+        assert_eq!(a.rgba8(viewport), b.rgba8(viewport));
+    }
+}

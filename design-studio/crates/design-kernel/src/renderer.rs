@@ -6303,6 +6303,7 @@ impl Engine {
             prefix_allocations: Vec::new(),
             false_half_fixes: Vec::new(),
             inherited_tints: Vec::new(),
+            regional_classes: std::cell::RefCell::new(HashMap::new()),
         };
         let mut needed = viewport;
         let mut outputs = Vec::new();
@@ -8564,6 +8565,18 @@ struct Painter<'a> {
     /// own material before that child's shadows, so a tinted group does not
     /// recolour descendant shadows.
     inherited_tints: Vec<(Pixel, String)>,
+    /// Per-frame regional dependency proofs keyed by immutable node address.
+    /// The document cannot change while a Painter is alive.
+    regional_classes: std::cell::RefCell<HashMap<usize, RegionalClass>>,
+}
+
+#[derive(Clone, Copy)]
+struct RegionalClass {
+    /// Same predicate as the previous recursive `bounded_node` walk.
+    bounded: bool,
+    /// A regional read for this subtree never expands past its requested
+    /// output rectangle (no backdrop capture or unbounded reader below it).
+    within: bool,
 }
 
 enum TextureBundle {
@@ -11634,30 +11647,92 @@ impl Painter<'_> {
     }
     // The regional Gaussian proof is analytic and unmanaged. Unsupported
     // effects and mask subtrees keep their original full-domain evaluation.
-    fn bounded_node(&self, id: &str) -> bool {
-        let n = &self.doc.nodes[id];
+    fn leaf_regional_class(&self, n: &Node) -> RegionalClass {
         if !n.visible || n.opacity <= 0. {
-            return true;
+            return RegionalClass {
+                bounded: true,
+                within: true,
+            };
         }
-        !self.coverage_compatible
+        let backdrop = n.backdrop_effect();
+        let bounded = !self.coverage_compatible
             && self.doc.color_management.is_none()
             && !n.mask
             && self.doc.mask_child(n).is_none()
-            && n.render_children()
-                .iter()
-                .all(|child| self.bounded_node(child))
             && n.effects.iter().filter(|e| e.visible).all(|e| {
-                n.backdrop_effect().is_some_and(|b| std::ptr::eq(e, b))
+                backdrop.is_some_and(|b| std::ptr::eq(e, b))
                     && !e.sketch_backdrop
                     && (e.kind != "glass"
                         || (e.glass.is_some() && crate::optics::GlassShape::from_node(n).is_some()))
-            })
+            });
+        RegionalClass {
+            bounded,
+            within: bounded && backdrop.is_none(),
+        }
+    }
+    fn regional_class(&self, id: &str) -> RegionalClass {
+        let n = &self.doc.nodes[id];
+        let children = n.render_children();
+        if children.is_empty() {
+            return self.leaf_regional_class(n);
+        }
+        let key = n as *const Node as usize;
+        let cached = self.regional_classes.borrow().get(&key).copied();
+        if let Some(class) = cached {
+            return class;
+        }
+        let class = if !n.visible || n.opacity <= 0. {
+            RegionalClass {
+                bounded: true,
+                within: true,
+            }
+        } else {
+            let backdrop = n.backdrop_effect();
+            let bounded = !self.coverage_compatible
+                && self.doc.color_management.is_none()
+                && !n.mask
+                && self.doc.mask_child(n).is_none()
+                && n.effects.iter().filter(|e| e.visible).all(|e| {
+                    backdrop.is_some_and(|b| std::ptr::eq(e, b))
+                        && !e.sketch_backdrop
+                        && (e.kind != "glass"
+                            || (e.glass.is_some()
+                                && crate::optics::GlassShape::from_node(n).is_some()))
+                })
+                && children
+                    .iter()
+                    .all(|child| self.regional_class(child).bounded);
+            if !bounded {
+                RegionalClass {
+                    bounded: false,
+                    within: false,
+                }
+            } else {
+                let within = backdrop.is_none()
+                    && (!n.passes_backdrop()
+                        || children
+                            .iter()
+                            .all(|child| self.regional_class(child).within));
+                RegionalClass { bounded, within }
+            }
+        };
+        self.regional_classes.borrow_mut().insert(key, class);
+        class
+    }
+    fn bounded_node(&self, id: &str) -> bool {
+        self.regional_class(id).bounded
     }
     fn regional_children(
         &self,
         children: &[String],
         output: Rect,
     ) -> Result<(Rect, Vec<Rect>), String> {
+        if children
+            .iter()
+            .all(|child| self.regional_class(child).within)
+        {
+            return Ok((output, vec![output; children.len()]));
+        }
         let mut needed = output;
         let mut outputs = Vec::with_capacity(children.len());
         for child in children.iter().rev() {
@@ -11679,7 +11754,8 @@ impl Painter<'_> {
         if !n.visible || n.opacity <= 0. {
             return Ok((output, None));
         }
-        if !self.bounded_node(id) {
+        let class = self.regional_class(id);
+        if !class.bounded {
             return Ok((self.extent, None));
         }
         let Some(p) = self.prepared.get(id) else {
@@ -11687,7 +11763,7 @@ impl Painter<'_> {
         };
         let basis = p.bounds.intersect(self.extent);
         let output = output.intersect(basis);
-        if output.empty() {
+        if output.empty() || class.within {
             return Ok((output, None));
         }
         let (working, _) = self.regional_children(n.render_children(), output)?;
