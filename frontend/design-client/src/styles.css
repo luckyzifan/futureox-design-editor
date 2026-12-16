@@ -4747,6 +4747,8 @@ html[data-reduced-motion=true] .animation-modal * {
 .vector-quick-tools button { padding: 5px 8px; font-size: 11px; }
 .boolean-op-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 8px; }
 .boolean-op-strip button { padding: 4px 2px; font-size: 11px; }
+.boolean-section .app-select { width: 100%; }
+.boolean-section .app-select-trigger { width: 100%; min-height: 28px; font-size: 11px; }
 .boolean-children-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .boolean-children-label { font-size: 11px; color: var(--workspace-muted); }
 .boolean-children-chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -4986,6 +4988,14 @@ input[type="checkbox"][role="switch"]:disabled {
   border: 1px solid var(--workspace-border);
   background: var(--workspace-field);
   color: var(--workspace-text);
+}
+.asset-source-filter .app-select { max-width: 100%; }
+.asset-source-filter .app-select-trigger {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: 5px;
 }
 .sketch-insert-window-backdrop {
   background: transparent;

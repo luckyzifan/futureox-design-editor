@@ -79,6 +79,11 @@
   background: var(--workspace-field, #f2f2f4); color: inherit; font: inherit; padding: 0 6px; line-height: normal;
 }
 .prototype-player[data-sketch-preview] header select { width: auto; max-width: 175px; }
+.prototype-player[data-sketch-preview] header .prototype-display-select { width: auto; max-width: 175px; }
+.prototype-player[data-sketch-preview] header .app-select-trigger {
+  min-height: 25px; height: 25px; padding: 0 6px; border: 0; border-radius: 6px;
+  background: var(--workspace-field, #f2f2f4); color: inherit; font: inherit; line-height: normal;
+}
 .prototype-player[data-sketch-preview] header { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .prototype-sketch-backdrop { padding: 20px; }
 .prototype-sketch-backdrop .prototype-player[data-sketch-preview] {
@@ -127,10 +132,17 @@
   -webkit-app-region: no-drag;
 }
 .prototype-native .prototype-player > div:last-child { margin-bottom: auto; }
-.prototype-native .prototype-player > header select {
+.prototype-native .prototype-player > header select,
+.prototype-native .prototype-player > header > .app-select .app-select-trigger {
   min-width: 62px; width: 160px; max-width: 28%; flex: 0 1 auto;
   font: 13px -apple-system, system-ui, sans-serif;
   background: #e8e8eb; color: #242426;
+}
+.prototype-native .prototype-player > header > .app-select {
+  min-width: 62px; width: 160px; max-width: 28%; flex: 0 1 auto;
+}
+.prototype-native .prototype-player > header > .app-select .app-select-trigger {
+  width: 100%; min-height: 25px; height: 25px; border: 0; border-radius: 6px;
 }
 .prototype-native header button, .prototype-window-settings summary, .prototype-window-more summary {
   display: grid; place-items: center;
@@ -150,6 +162,7 @@
   max-height: calc(100vh - 60px); overflow: auto;
 }
 .prototype-window-more[open] > div :is(select, button) { width: 100%; min-width: 0; height: 28px; }
+.prototype-window-more[open] > div .app-select { width: 100%; min-width: 0; }
 @media (max-width: 560px) {
   .prototype-native .prototype-player > header > .prototype-narrow-toolbar { display: none; }
   .prototype-native .prototype-window-more { display: block; }
@@ -193,7 +206,8 @@
   .prototype-native .prototype-player > header {
     background: #242426; border-bottom: 1px solid #333337;
   }
-  .prototype-native .prototype-player > header select {
+  .prototype-native .prototype-player > header select,
+  .prototype-native .prototype-player > header > .app-select .app-select-trigger {
     background: #303034; color: #ededee;
   }
   .prototype-native header button,

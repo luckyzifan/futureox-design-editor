@@ -450,10 +450,20 @@ describe('Issue #2245: Sketch 2026.4.1 Assets View templates, Grid/List, and Sho
     })
     const tabs = document.querySelectorAll('[role="tab"]')
     expect(tabs).toHaveLength(6)
-    const sizeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="缩略图大小"], select[aria-label="Thumbnail size"]')!
+    const sizeSelect = document.querySelector<HTMLButtonElement>('button[aria-label="缩略图大小"], button[aria-label="Thumbnail size"]')!
     expect(sizeSelect).not.toBeNull()
-    expect(sizeSelect.value).toBe('list')
-    await act(async () => { setNativeSelectValue(sizeSelect, 'grid') })
+    expect(document.querySelector('select[aria-label="缩略图大小"], select[aria-label="Thumbnail size"]')).toBeNull()
+    expect(sizeSelect.getAttribute('role')).toBe('combobox')
+    expect(sizeSelect.textContent).toContain('紧凑')
+    await act(async () => { sizeSelect.click() })
+    const sizeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="缩略图大小"], [role="listbox"][aria-label="Thumbnail size"]')!
+    expect(sizeMenu).not.toBeNull()
+    expect([...sizeMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => [option.dataset.value, option.textContent])).toEqual([
+      ['list', '紧凑'],
+      ['grid', '标准'],
+    ])
+    await act(async () => { sizeMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="grid"]')!.click() })
+    expect(document.querySelector('[role="listbox"][aria-label="缩略图大小"], [role="listbox"][aria-label="Thumbnail size"]')).toBeNull()
     expect(onViewMode).toHaveBeenCalledWith('grid')
   })
 

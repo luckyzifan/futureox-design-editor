@@ -5,6 +5,7 @@ import { placeSketchTemplate } from './sketch-templates'
 import { sketchComponentEntries, sketchSymbolItems } from './sketch-variants'
 import { validColor } from './color'
 import { ColorSwatchPicker } from './ColorInput'
+import { AppSelect } from './AppSelect'
 import { SketchAssetBrowser, type AssetCommandRef } from './SketchAssetBrowser'
 import { assetDescription, type Asset as Item } from './sketch-assets'
 import './sketch-assets.css'
@@ -395,12 +396,19 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       </div>
       <div className="sketch-components-controls">
         <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
-          <select value={effectiveSource} aria-label={en ? 'Component source' : '资源来源'} data-testid="sketch-components-source"
-            onChange={e => setSourceFilter(e.target.value)}>
-            <option value="all">{en ? 'All Libraries' : '全部资源库'}</option>
-            <option value="document">{en ? 'Current Document' : '当前文档'}</option>
-            {libraries.map(lib => <option key={lib.id} value={lib.id}>{lib.name}</option>)}
-          </select>
+          <AppSelect<SketchComponentsSourceFilter>
+            ariaLabel={en ? 'Component source' : '资源来源'}
+            triggerTestId="sketch-components-source"
+            menuTestId="sketch-components-source-menu"
+            minMenuWidth={160}
+            value={effectiveSource}
+            options={[
+              { value: 'all', label: en ? 'All Libraries' : '全部资源库' },
+              { value: 'document', label: en ? 'Current Document' : '当前文档' },
+              ...libraries.map(lib => ({ value: lib.id, label: lib.name })),
+            ]}
+            onChange={next => setSourceFilter(next)}
+          />
         </label>
         {category === 'color' && activeEditor && (
           <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
@@ -409,12 +417,19 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           </button>
         )}
         <label className="asset-size" title={en ? 'Thumbnail size' : '缩略图大小'}>
-          {viewMode==='grid' ? <LayoutGrid size={17}/> : <List size={17}/>}⌄
-          <select value={viewMode} aria-label={en ? 'Thumbnail size' : '缩略图大小'}
-            onChange={e=>setViewMode(e.target.value as SketchComponentsViewMode)}>
-            <option value="list">{en ? 'Compact' : '紧凑'}</option>
-            <option value="grid">{en ? 'Regular' : '标准'}</option>
-          </select>
+          {viewMode==='grid' ? <LayoutGrid size={17} aria-hidden="true"/> : <List size={17} aria-hidden="true"/>}<span aria-hidden="true">⌄</span>
+          <AppSelect<SketchComponentsViewMode>
+            ariaLabel={en ? 'Thumbnail size' : '缩略图大小'}
+            triggerTestId="sketch-components-size"
+            menuTestId="sketch-components-size-menu"
+            minMenuWidth={140}
+            value={viewMode}
+            options={[
+              { value: 'list', label: en ? 'Compact' : '紧凑' },
+              { value: 'grid', label: en ? 'Regular' : '标准' },
+            ]}
+            onChange={next => setViewMode(next)}
+          />
         </label>
         <label className="layer-search">
           <Search size={14} aria-hidden="true" />

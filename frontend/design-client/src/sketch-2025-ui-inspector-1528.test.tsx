@@ -329,11 +329,15 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await mountCategory('symbols')
     const viewRoot = () => document.querySelector<HTMLElement>('.sketch-components-view')!
     expect(viewRoot().dataset.viewMode).toBe('grid')
-    await act(async () => {
-      const size = document.querySelector<HTMLSelectElement>('select[aria-label="缩略图大小"]')!
-      size.value = 'list'
-      size.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const size = document.querySelector<HTMLButtonElement>('button[aria-label="缩略图大小"]')!
+    expect(document.querySelector('select[aria-label="缩略图大小"]')).toBeNull()
+    expect(size.getAttribute('role')).toBe('combobox')
+    await act(async () => { size.click() })
+    const sizeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="缩略图大小"]')!
+    expect(sizeMenu).not.toBeNull()
+    await act(async () => { sizeMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="list"]')!.click() })
+    expect(document.querySelector('[role="listbox"][aria-label="缩略图大小"]')).toBeNull()
+    expect(size.textContent).toContain('紧凑')
     expect(viewRoot().dataset.viewMode).toBe('list')
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="插入 Primary Symbol"]')!.click())
     expect(Object.values(editor.state.doc.nodes).some(n => n.instance?.componentId === master.id)).toBe(true)
