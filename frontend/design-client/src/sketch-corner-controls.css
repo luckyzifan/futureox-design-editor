@@ -12,5 +12,15 @@
 .sketch-corner-heading button[aria-pressed=true],
 .sketch-corner-heading button[aria-expanded=true] { color: var(--workspace-accent); background: var(--workspace-selected); }
 .sketch-corner-main > * { flex: 1 1 0; min-width: 0; }
-.sketch-corner-main > select { flex-grow: 1.4; }
+.sketch-corner-main > .app-select { flex-grow: 1.4; }
+.sketch-corner-main .app-select > .app-select-trigger {
+  width: 100%;
+  height: 25px;
+  min-height: 25px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
 .sketch-corner-values { display: grid; gap: 4px; grid-template-columns: repeat(2, minmax(0, 1fr)); }

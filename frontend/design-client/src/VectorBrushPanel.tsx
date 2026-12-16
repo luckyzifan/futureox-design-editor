@@ -11,6 +11,7 @@ import {
 import { kernelSvgPaths } from './kernel/picking'
 import { pathNetwork } from './path-network'
 import { NumberField } from './fields'
+import { AppSelect } from './AppSelect'
 
 /** Shared by the Web and Electron inspector. Embedded source is a snapshot;
  * selecting a new source replaces that snapshot without losing the guide. */
@@ -53,15 +54,19 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
           '支持单轮廓、奇偶孔洞与多色编组复合笔刷源，以及数位板真实倾角输入。Scatter 保留贝塞尔曲线；Stretch 在同向直线上是精确仿射，曲线与压感宽度沿有界弧长与法线映射。',
         )}
       </p>
-      <select aria-label={tr('笔刷源图形')} value={source} onChange={e => setSource(e.target.value)}>
-        <option value="">{tr('选择闭合矢量或多色编组源')}</option>
-        {candidates.map(n => (
-          <option key={n.id} value={n.id}>
-            {n.name || n.id}
-            {(n.kind === 'group' || n.kind === 'frame') && ` (${tr('复合源')})`}
-          </option>
-        ))}
-      </select>
+      <AppSelect
+        ariaLabel={tr('笔刷源图形')}
+        value={source}
+        minMenuWidth={220}
+        options={[
+          { value: '', label: tr('选择闭合矢量或多色编组源') },
+          ...candidates.map(n => ({
+            value: n.id,
+            label: `${n.name || n.id}${(n.kind === 'group' || n.kind === 'frame') ? ` (${tr('复合源')})` : ''}`,
+          })),
+        ]}
+        onChange={setSource}
+      />
       <button
         disabled={!source}
         onClick={() =>
@@ -120,34 +125,36 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
               ))}
             </div>
           )}
-          <select
-            aria-label={tr('矢量笔刷模式')}
+          <AppSelect<VectorBrush['mode']>
+            ariaLabel={tr('矢量笔刷模式')}
             value={brush.mode}
-            onChange={e => attempt(() => update({ mode: e.target.value as VectorBrush['mode'] }))}
-          >
-            <option value="scatter">{tr('Scatter 散布')}</option>
-            <option value="stretch">{tr('Stretch 拉伸')}</option>
-          </select>
-          <select
-            aria-label={tr('笔刷方向')}
+            options={[
+              { value: 'scatter', label: tr('Scatter 散布') },
+              { value: 'stretch', label: tr('Stretch 拉伸') },
+            ]}
+            onChange={mode => attempt(() => update({ mode }))}
+          />
+          <AppSelect<'forward' | 'backward'>
+            ariaLabel={tr('笔刷方向')}
             value={brush.direction ?? 'forward'}
-            onChange={e =>
+            options={[
+              { value: 'forward', label: tr('正向 Forward') },
+              { value: 'backward', label: tr('反向 Backward') },
+            ]}
+            onChange={direction =>
               attempt(() =>
                 editor.updateProperties(
                   [node.id],
                   n => {
                     if (!n.vectorBrush) return
-                    if (e.target.value === 'backward') n.vectorBrush.direction = 'backward'
+                    if (direction === 'backward') n.vectorBrush.direction = 'backward'
                     else delete n.vectorBrush.direction
                   },
                   '修改笔刷方向',
                 ),
               )
             }
-          >
-            <option value="forward">{tr('正向 Forward')}</option>
-            <option value="backward">{tr('反向 Backward')}</option>
-          </select>
+          />
           <NumberField label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => update({ width })} />
           {brush.mode === 'scatter' && (
             <>

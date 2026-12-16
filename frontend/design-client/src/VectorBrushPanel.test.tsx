@@ -17,7 +17,7 @@ test('shared brush inspector exposes actual source, deterministic parameters and
   const editor=new Editor(d)
   try {
     const html=renderToStaticMarkup(<VectorBrushPanel editor={editor} node={editor.state.doc.nodes[target.id]}/>)
-    for(const label of ['Brush source','随机种子','散布间距','跟随路径方向','笔刷源网络 JSON','展开为可编辑轮廓','有界弧长与法线映射']) expect(html).toContain(label)
+    for(const label of ['笔刷源图形','选择闭合矢量或多色编组源','随机种子','散布间距','跟随路径方向','笔刷源网络 JSON','展开为可编辑轮廓','有界弧长与法线映射']) expect(html).toContain(label)
   } finally { editor.dispose() }
 })
 test('an unbrushed selection builds the vector source list when its disclosure opens', async () => {
@@ -30,8 +30,13 @@ test('an unbrushed selection builds the vector source list when its disclosure o
   try {
     await act(async () => root.render(<VectorBrushPanel editor={editor} node={editor.state.doc.nodes[target.id]}/>))
     const details = container.querySelector('details')!
-    expect(container.querySelector(`option[value="${source.id}"]`)).toBeNull()
+    expect(container.querySelector('select')).toBeNull()
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="笔刷源图形"]')!
+    expect(trigger.getAttribute('role')).toBe('combobox')
     await act(async () => { details.open = true; details.dispatchEvent(new Event('toggle')) })
-    expect(container.querySelector(`option[value="${source.id}"]`)).not.toBeNull()
+    await act(async () => trigger.click())
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="笔刷源图形"]')!
+    expect(menu.className).toContain('app-select-menu')
+    expect(menu.querySelector(`[role="option"][data-value="${source.id}"]`)).not.toBeNull()
   } finally { await act(async () => root.unmount()); editor.dispose() }
 })

@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, validFrameSize, type FrameCategory } from './frame-presets'
 import { modalKeyDown } from './modal-keyboard'
+import { AppSelect } from './AppSelect'
 import './frame-presets.css'
 
 export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor;onClose:()=>void;intent?:'create'|'apply'}) {
@@ -56,7 +57,16 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
         <div className="frame-preset-toolbar">
           <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}
             onKeyDown={e=>{ if(e.key==='ArrowDown' && presets.length){e.preventDefault(); dialog.current?.querySelector<HTMLButtonElement>('.frame-preset-list button')?.focus()} }}/>
-          <select aria-label={tr('预设分类')} value={activeCategory} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(categories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
+          <AppSelect<FrameCategory | 'all'>
+            ariaLabel={tr('预设分类')}
+            value={activeCategory}
+            minMenuWidth={140}
+            options={[
+              { value: 'all', label: tr('全部分类') },
+              ...Object.entries(categories).map(([id, label]) => ({ value: id as FrameCategory, label: tr(label) })),
+            ]}
+            onChange={setCategory}
+          />
         </div>
         <div className="frame-preset-subbar">
           <label><input type="checkbox" checked={swap} onChange={e=>setSwap(e.target.checked)}/>{tr('交换宽高（横竖方向）')}</label>

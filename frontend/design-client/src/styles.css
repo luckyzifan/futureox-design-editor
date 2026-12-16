@@ -985,6 +985,9 @@ main {
 }
 .labeled-select .app-select > .app-select-trigger {
   width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
   font-size: 10px;
 }
 .property-card .labeled-select { flex-wrap: nowrap; min-width: 0; }
@@ -1738,6 +1741,10 @@ footer button {
 }
 .vector-brush-panel > summary {
   cursor: pointer;
+}
+.vector-brush-panel .app-select,
+.vector-brush-panel .app-select > .app-select-trigger {
+  width: 100%;
 }
 
 .pencil-controls {
