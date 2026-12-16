@@ -21,21 +21,32 @@ import {
 } from './figma-facade-helpers.mjs'
 
 function estimateMcpToolResponseBytes(value) {
-  const copy = { ...value, result: isRecord(value.result) ? { ...value.result } : value.result }
-  const modelText = copy.ok && isRecord(copy.result) && typeof copy.result.modelText === 'string'
-    ? copy.result.modelText
+  const modelText = value.ok === true && isRecord(value.result) && typeof value.result.modelText === 'string'
+    ? value.result.modelText
     : undefined
-  if (modelText !== undefined) delete copy.result.modelText
+  let copy = value
+  if (modelText !== undefined) {
+    copy = { ...value, result: { ...value.result } }
+    delete copy.result.modelText
+  }
   const serialized = JSON.stringify(copy)
-  const text = modelText !== undefined && Buffer.byteLength(modelText) <= 65536
+  const serializedBytes = Buffer.byteLength(serialized)
+  const modelBytes = modelText === undefined ? -1 : Buffer.byteLength(modelText)
+  const text = modelText !== undefined && modelBytes <= 65536
     ? modelText
-    : Buffer.byteLength(serialized) <= 65536
+    : serializedBytes <= 65536
       ? serialized
       : JSON.stringify({
         ok: copy.ok, method: copy.method, documentId: copy.documentId, session: copy.session, revision: copy.revision,
         summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.',
       })
-  return Buffer.byteLength(JSON.stringify({ content: [{ type: 'text', text }], structuredContent: copy, isError: copy.ok === false }))
+  // Exact byte length of {content:[{type:'text',text}], structuredContent: copy, isError}
+  // without stringifying the whole envelope (which would serialize copy a second time).
+  return Buffer.byteLength('{"content":[{"type":"text","text":')
+    + Buffer.byteLength(JSON.stringify(text))
+    + Buffer.byteLength('}],"structuredContent":')
+    + serializedBytes
+    + Buffer.byteLength(',"isError":' + (copy.ok === false) + '}')
 }
 
 function canFitInAssetBatch(budget, bytes) {

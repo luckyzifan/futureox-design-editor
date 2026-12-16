@@ -78,6 +78,9 @@ export class OperationBackend {
     }
   }
 
+  /** Capabilities are immutable for this backend's lifetime; callers may cache the catalog. */
+  get toolCatalogStatic() { return true }
+
   listTools() { return this.tools.slice() }
 
   async callTool(name, args, context = {}) {

@@ -30,6 +30,8 @@ export class SocketDesignBackend {
 
   /** Host-owned lifetime fact, not an input credential or a reconnect capability. */
   get terminalSignal() { return this.#terminal.signal }
+  /** The connected OperationBackend capabilities are immutable for this session. */
+  get toolCatalogStatic() { return true }
 
   constructor({ endpoint, sessionId, token, maxBytes = DEFAULT_MAX_BYTES, timeoutMs = 60000, connectTimeoutMs = 10000, transport = { validateEndpoint, createConnection: options => net.createConnection(options) } }) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256) throw new TypeError('A bridge session ID is required')

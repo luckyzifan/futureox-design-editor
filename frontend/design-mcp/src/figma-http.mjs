@@ -249,6 +249,7 @@ export async function startLoopbackFigmaMcp({
     listTools: (...args) => source.listTools(...args),
     callTool: (...args) => source.callTool(...args),
     terminalSignal: source.terminalSignal,
+    toolCatalogStatic: source.toolCatalogStatic === true,
   }
   const sessions = new Map()
   let closing = false

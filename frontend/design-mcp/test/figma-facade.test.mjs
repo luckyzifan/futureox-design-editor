@@ -1090,3 +1090,11 @@ test('spoken page IDs follow in-place reorders, mutations and reserved ordinals'
   pages.push({ id: '0:1' })
   assert.equal(spokenNodeId('A', pages), '0:3')
 })
+
+test('synthetic spoken node ids are stable across repeated lookups', () => {
+  const pages = [{ id: 'page-1', name: 'Cover' }]
+  const first = spokenNodeId('local-node-cache-1', pages)
+  assert.equal(spokenNodeId('local-node-cache-1', pages), first)
+  assert.notEqual(spokenNodeId('local-node-cache-2', pages), first)
+  assert.match(first, /^\d+:\d+$/)
+})

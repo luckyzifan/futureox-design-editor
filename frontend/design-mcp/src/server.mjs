@@ -66,6 +66,7 @@ export class DesignMcpServer {
     this.heavyRequests = 0
     this.closed = false
     this.started = false
+    this.toolCatalogCache = null
     this.done = new Promise(resolve => { this.resolveDone = resolve })
     this.reader = new JsonLineReader({
       maxBytes: this.limits.messageBytes,
@@ -79,7 +80,7 @@ export class DesignMcpServer {
     // Only trusted construction supplies the backend lifetime. JSON-RPC input
     // cannot provide a signal, substitute a backend or revive an ended grant.
     this.backendTerminalSignal = backend.terminalSignal
-    this.onBackendTerminal = () => this.artifacts.clear()
+    this.onBackendTerminal = () => { this.toolCatalogCache = null; this.artifacts.clear() }
     if (this.backendTerminalSignal?.aborted) this.onBackendTerminal()
     else this.backendTerminalSignal?.addEventListener('abort', this.onBackendTerminal, { once: true })
   }
@@ -299,22 +300,32 @@ export class DesignMcpServer {
     if (params.cursor !== undefined) throw invalid('This server returns the complete bounded catalog; no cursor is supported')
   }
 
-  async listTools(params, context) {
+  async validatedToolCatalog(context) {
+    const cacheable = this.backend.toolCatalogStatic === true
+    if (cacheable && this.toolCatalogCache) return this.toolCatalogCache
     this.assertBackendSession()
-    this.noCursor(params)
     const tools = await this.backend.listTools(context)
     this.assertBackendSession()
     if (!Array.isArray(tools) || tools.length > 512 || tools.some(tool => !validTool(tool)) || new Set(tools.map(tool => tool.name)).size !== tools.length) {
       throw new ProtocolError(-32603, 'Backend returned an invalid tool catalog')
     }
-    return { tools }
+    const catalog = { tools, names: new Set(tools.map(tool => tool.name)) }
+    if (cacheable) this.toolCatalogCache = catalog
+    return catalog
+  }
+
+  async listTools(params, context) {
+    this.assertBackendSession()
+    this.noCursor(params)
+    const catalog = await this.validatedToolCatalog(context)
+    return { tools: catalog.tools.slice() }
   }
 
   async callTool(params, context) {
     if (typeof params.name !== 'string' || (params.arguments !== undefined && !isRecord(params.arguments))) throw invalid('tools/call requires a name and object arguments')
     if (params.task !== undefined) throw invalid('Task-augmented execution is not supported')
-    const { tools } = await this.listTools({}, context)
-    if (!tools.some(tool => tool.name === params.name)) {
+    const catalog = await this.validatedToolCatalog(context)
+    if (!catalog.names.has(params.name)) {
       if (isUnsupportedBranchingMergeTool(params.name)) {
         const failure = unsupportedBranchingMergeFailure(params.name)
         throw new ProtocolError(-32602, failure.error.message, failure.error)
@@ -366,6 +377,7 @@ export class DesignMcpServer {
     if (this.closed) return this.done
     this.closed = true
     this.phase = 'closed'
+    this.toolCatalogCache = null
     this.backendTerminalSignal?.removeEventListener('abort', this.onBackendTerminal)
     this.input.off('data', this.onData)
     this.input.off('end', this.onEnd)
