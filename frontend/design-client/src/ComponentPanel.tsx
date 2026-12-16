@@ -3,6 +3,7 @@ import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { useId, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
@@ -955,18 +956,17 @@ export function ComponentPanel({
               <Orbit size={16}/><span className="component-source">{set?.name || source?.name || tr('主组件缺失')}</span>
               <ChevronDown size={12}/>
             </> : tr('替换组件')}
-            <select
-              aria-label={tr('替换组件')}
+            <AppSelect
+              ariaLabel={tr('替换组件')}
               value={target.instance.componentId}
               disabled={sketch && target.locked}
-              onChange={(e) => editor.swapInstance(target.id, e.target.value, sketch ? sketchPreserveInstanceSize : undefined)}
-            >
-              {(sketch ? sketchComponentEntries(d, target.instance.componentId) : masters).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              minMenuWidth={180}
+              options={(sketch ? sketchComponentEntries(d, target.instance.componentId) : masters).map((c) => ({
+                value: c.id,
+                label: c.name,
+              }))}
+              onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}
+            />
           </label>
           {set && (sketch ? variantAxisOrder(d,set,source.component!.variants)
             : Object.keys(source.component!.variants)).map(axis => {

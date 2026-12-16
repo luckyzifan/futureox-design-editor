@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { MAX_SKETCH_RADIUS, toggleSketchMaxRadius } from './canvas-material-handles'
 import { radiiAreUniform, uniformRadii } from './corner-radius-fields'
 import { ActionContextMenu } from './ActionContextMenu'
+import { AppSelect, type AppSelectOption } from './AppSelect'
 import { NumberField } from './fields'
 import { MixedNumberField } from './MixedNumberField'
 import { propertyExpression } from './numeric-expression'
@@ -71,6 +72,10 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
     : node.radii.every(value => value === MAX_SKETCH_RADIUS)
   const format = (value: number) => value === MAX_SKETCH_RADIUS * unitScale
     ? (en ? 'Max' : '最大') : String(+value.toFixed(2))
+  const styleOptions: AppSelectOption<Style | 'mixed'>[] = [
+    ...(style === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
+    ...styles.map(([value, english, chinese]) => ({ value, label: en ? english : chinese })),
+  ]
   return (
     <div className="sketch-corner-controls" onKeyDown={event => {
       if (settings && event.key === 'Escape') {
@@ -92,24 +97,27 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           onClick={() => setShowCorners(!separate)}><Maximize size={14} /></button>
       </div>
       <div className="sketch-corner-main">
-        <select aria-label={en ? 'Corner style' : '圆角样式'} value={style} onChange={event => {
-          const next = event.currentTarget.value as Style
-          setSettings(false)
-          update(target => {
-            delete target.cornerStyles
-            if (next === 'auto') {
-              target.autoCorners = true
-              return
-            }
-            delete target.autoCorners
-            if (next === 'smooth' || next === 'rounded') delete target.cornerStyle
-            else target.cornerStyle = next
-            target.smoothing = next === 'smooth' ? target.smoothing || 0.6 : 0
-          }, '圆角样式')
-        }}>
-          {style === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
-          {styles.map(([value, english, chinese]) => <option key={value} value={value}>{en ? english : chinese}</option>)}
-        </select>
+        <AppSelect<Style | 'mixed'>
+          ariaLabel={en ? 'Corner style' : '圆角样式'}
+          value={style}
+          minMenuWidth={140}
+          options={styleOptions}
+          onChange={next => {
+            if (next === 'mixed') return
+            setSettings(false)
+            update(target => {
+              delete target.cornerStyles
+              if (next === 'auto') {
+                target.autoCorners = true
+                return
+              }
+              delete target.autoCorners
+              if (next === 'smooth' || next === 'rounded') delete target.cornerStyle
+              else target.cornerStyle = next
+              target.smoothing = next === 'smooth' ? target.smoothing || 0.6 : 0
+            }, '圆角样式')
+          }}
+        />
         {node.autoCorners && <UnitNumberField key="auto" label={tr('圆角')} caption="⌜" historyLabel="圆角"
           min={0} max={MAX_SKETCH_RADIUS} unitScale={unitScale} value={node.radii[0]} commitEqualValue
           unitDescription={unitDescription} unit="length" diagnosticFamily={2}

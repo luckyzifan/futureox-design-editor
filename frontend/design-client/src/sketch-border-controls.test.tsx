@@ -108,11 +108,15 @@ test('Sketch corner picker renders each shape, survives native re-open and targe
   const root = createRoot(host)
   const control = (name: string) => host.querySelector<HTMLElement>(`[aria-label="${name}"]`)!
   const shape = () => editor.authoredDocument.nodes[a.id]
-  const set = (name: string) => act(async () => {
-    const select = control('Corner style') as HTMLSelectElement
-    select.value = name
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const set = async (name: string) => {
+    expect(host.querySelector('select[aria-label="Corner style"]')).toBeNull()
+    const trigger = control('Corner style') as HTMLButtonElement
+    expect(trigger.getAttribute('role')).toBe('combobox')
+    await act(async () => { trigger.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="Corner style"] [role="option"][data-value="${name}"]`)!.click()
+    })
+  }
   try {
     editor.select([a.id])
     await act(async () => root.render(<PendingEditContext.Provider value={editor}>
@@ -183,10 +187,12 @@ test('Auto corners follow a container edit and child placement, and typing a rad
     await act(async () => root.render(<PendingEditContext.Provider value={editor}>
       <Inspector editor={editor} />
     </PendingEditContext.Provider>))
-    const style = host.querySelector<HTMLSelectElement>('[aria-label="Corner style"]')!
+    expect(host.querySelector('select[aria-label="Corner style"]')).toBeNull()
+    const style = host.querySelector<HTMLButtonElement>('[aria-label="Corner style"]')!
+    expect(style.getAttribute('role')).toBe('combobox')
+    await act(async () => { style.click() })
     await act(async () => {
-      style.value = 'auto'
-      style.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Corner style"] [role="option"][data-value="auto"]')!.click()
     })
     expect(editor.authoredDocument.schemaVersion).toBe(38)
     expect(childNow().autoCorners).toBe(true)

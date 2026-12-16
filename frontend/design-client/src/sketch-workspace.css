@@ -1292,6 +1292,14 @@
   font-size: 10.5px;
   line-height: normal;
 }
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .vector-brush-panel .app-select-trigger {
+  height: var(--sketch-row, 25px);
+  min-height: var(--sketch-row, 25px);
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
 
 /* A Sketch tint row packs its color, opacity and blend controls into the shared
    two-column field grid. At the default inspector width 「不透明度」 collapsed

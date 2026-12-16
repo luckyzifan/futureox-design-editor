@@ -268,12 +268,14 @@ describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
         details.open = true
         details.dispatchEvent(new Event('toggle'))
       })
-      const select = host.querySelector('select') as HTMLSelectElement
+      expect(host.querySelector('select')).toBeNull()
+      const sourceTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="笔刷源图形"]')!
+      await act(async () => { sourceTrigger.click() })
+      const sourceMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="笔刷源图形"]')!
       await act(async () => {
-        select.value = srcGroup.id
-        select.dispatchEvent(new Event('change', { bubbles: true }))
+        sourceMenu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${srcGroup.id}"]`)!.click()
       })
-      const applyBtn = host.querySelector('button') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(button => button.textContent === '应用 Scatter 笔刷')!
       await act(async () => {
         applyBtn.click()
       })

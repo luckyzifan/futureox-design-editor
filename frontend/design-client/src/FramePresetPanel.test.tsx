@@ -34,8 +34,14 @@ test('custom inputs create exact editable dimensions; invalid size is disabled',
   expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({name:'Custom board',width:512,height:342})
 })
 test('category selection filters and stale page refuses creation',async()=>{
-  const select=document.querySelector<HTMLSelectElement>('[aria-label="预设分类"]')!
-  await act(async()=>{select.value='watch';select.dispatchEvent(new Event('change',{bubbles:true}))});expect(presets()).toHaveLength(6)
+  expect(document.querySelector('select[aria-label="预设分类"]')).toBeNull()
+  const category=document.querySelector<HTMLButtonElement>('button[aria-label="预设分类"]')!
+  expect(category.getAttribute('role')).toBe('combobox')
+  await act(async()=>category.click())
+  const menu=document.querySelector<HTMLElement>('[role="listbox"][aria-label="预设分类"]')!
+  expect(menu.className).toContain('app-select-menu')
+  await act(async()=>menu.querySelector<HTMLButtonElement>('[role="option"][data-value="watch"]')!.click())
+  expect(category.querySelector('.app-select-label')?.textContent).toBe('手表');expect(presets()).toHaveLength(6)
   editor.set({page:'stale-page'});const before=editor.state.doc
   await act(async()=>presets()[0].click());expect(editor.state.doc).toBe(before);expect(closed).not.toHaveBeenCalled();expect(document.querySelector('[role="alert"]')?.textContent).toContain('页面已变化')
 })
