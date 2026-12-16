@@ -516,9 +516,15 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     // 2. Export Presets (Android prefix + iOS suffix), Affix mode switch, Create Slice, and Include fill in exports
     await act(async () => editor.select([artboard.id]))
     await renderInspector()
-    const presetSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="导出预设"]')!
-    await setSelect(presetSelect(), 'android')
-    await renderInspector()
+    const choosePreset = async (value: string) => {
+      const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="导出预设"]')!
+      await act(async () => { trigger.click() })
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="导出预设"] [role="option"][data-value="${value}"]`)!.click()
+      })
+      await renderInspector()
+    }
+    await choosePreset('android')
     expect(editor.state.doc.nodes[artboard.id].exportSettings).toHaveLength(5)
     const plan = planAllAssets(editor.state.doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 })
     expect(plan.tasks.map(t => t.path)).toEqual([
@@ -530,8 +536,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     ])
 
     // Switch to iOS preset and toggle row 2 affix mode to Prefix.
-    await setSelect(presetSelect(), 'ios')
-    await renderInspector()
+    await choosePreset('ios')
     expect(editor.state.doc.nodes[artboard.id].exportSettings).toHaveLength(3)
     const modeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="前后缀模式 2"]')!
     await setSelect(modeSelect, 'prefix')

@@ -297,11 +297,20 @@ test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x 
     })
   }
   const changeSelect = async (label: string, value: string) => {
-    const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
-      select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const select = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)
+    if (select) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
+        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+    } else {
+      // In-app MenuSelect listbox (#3483): open the trigger and pick an option.
+      const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      await act(async () => { trigger.click() })
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`.menu-select-menu [role="option"][data-value="${value}"]`)!.click()
+      })
+    }
     await renderPanel()
   }
 

@@ -19,7 +19,10 @@ test('vector PDF eligibility is evaluated only when a preset renders its format 
     draw()
     expect(issues).not.toHaveBeenCalled()
     editor.updateProperties([shape.id], n => { n.exportSettings = [{id: uid(), format: 'png', scale: 1, suffix: ''}] }, 'Add export')
-    expect(draw()).toMatch(/<option[^>]*value="pdf-vector"[^>]*disabled/)
+    // Export formats are an in-app MenuSelect (#3483); the trigger renders
+    // statically and the disabled pdf-vector option is pinned by the jsdom
+    // listbox test in linux-ui-followups6-3483.test.tsx.
+    expect(draw()).toContain('aria-label="导出格式 1"')
     expect(issues).toHaveBeenCalledTimes(1)
   } finally { issues.mockRestore() }
 })
@@ -169,18 +172,18 @@ test('Sketch offers vector PDF for Classic, Perceptual and Vibrant ramps and blo
     editors.push(editor)
     return renderToStaticMarkup(createElement(NodeExportPanel, {editor,node:editor.state.doc.nodes[shape.id]}))
   }
-  const disabled = /<option[^>]*value="pdf-vector"[^>]*disabled/
-  expect(draw()).not.toMatch(disabled)
-  shape.fills[0].colorInterpolation = 'oklab'
-  expect(draw()).not.toMatch(disabled)
-  shape.fills[0].colorInterpolation = 'oklch'
-  expect(draw()).not.toMatch(disabled)
+  // The format options render inside the app MenuSelect (#3483); the enabled /
+  // disabled pdf-vector checks for these ramps and HDR live in the jsdom listbox
+  // test in linux-ui-followups6-3483.test.tsx.
+  for (const colorInterpolation of ['rgb', 'oklab', 'oklch'] as const) {
+    shape.fills[0].colorInterpolation = colorInterpolation
+    expect(draw()).toContain('aria-label="导出格式 1"')
+  }
   shape.fills[0].colorInterpolation = 'rgb'
   doc.rasterProfile = 'figma'
   doc.colorManagement = {...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
   shape.fills[0].stops[0].color = 'color(display-p3 1.4 0 0 / 0)'
   const hdr = draw()
-  expect(hdr).toMatch(disabled)
   expect(hdr).toContain('HDR')
   expect(hdr).not.toContain('将回退为位图 PDF')
 })

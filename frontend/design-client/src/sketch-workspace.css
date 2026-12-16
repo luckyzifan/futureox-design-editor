@@ -372,7 +372,8 @@
   .sketch-layer-style-actions button { font-size: 0; width: 22px; height: 22px; padding: 3px; }
   .sketch-style-mix { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; }
   .sketch-style-mix .labeled-select { display: block; font-size: 0; margin: 0; }
-  .sketch-style-mix .labeled-select select { width: 100%; font-size: 11px; }
+  .sketch-style-mix .labeled-select select,
+  .sketch-style-mix .labeled-select .menu-select-trigger { width: 100%; font-size: 11px; }
   .sketch-appearance-opacity { margin: 0; }
   .sketch-appearance-opacity .number-field { min-width: 0; overflow: hidden; padding-inline: 5px; gap: 2px; }
   .sketch-appearance-opacity .number-field input { min-width: 0; width: 0; flex: 1 1 auto; }
@@ -1203,6 +1204,21 @@
 .editor-shell[data-ui-mode="sketch"] .node-export-title-actions select {
   flex: 0 1 auto;
   width: auto;
+}
+/* The export preset and format triggers are in-app listboxes (#3483); keep the
+   Sketch field shape and let the preset button size from its own text. */
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions .menu-select-trigger {
+  flex: 0 1 auto;
+  width: auto;
+}
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions .menu-select-trigger,
+.editor-shell[data-ui-mode="sketch"] .node-export-setting > .menu-select-trigger {
+  height: var(--sketch-row, 25px);
+  min-height: var(--sketch-row, 25px);
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
 }
 
 /* The prototype and paint option controls use an in-app rounded listbox

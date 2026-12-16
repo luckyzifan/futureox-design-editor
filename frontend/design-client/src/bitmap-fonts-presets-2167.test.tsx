@@ -438,9 +438,13 @@ test('Custom Export Presets work across NodeExportPanel (Figma & Sketch), Export
   await act(async () => {
     root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[rect.id]} figmaMode />)
   })
-  const presetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="导出预设"]')!
-  expect(presetSelect).not.toBeNull()
-  await act(async () => { setSelectValue(presetSelect, createdPreset.id) })
+  const presetTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="导出预设"]')!
+  expect(presetTrigger).not.toBeNull()
+  expect(presetTrigger.classList.contains('menu-select-trigger')).toBe(true)
+  await act(async () => { presetTrigger.click() })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="导出预设"] [role="option"][data-value="${createdPreset.id}"]`)!.click()
+  })
   expect(editor.state.doc.nodes[rect.id].exportSettings).toHaveLength(2)
 
   // 3. ExportPanel exposes preset quick-apply and inline preset manager

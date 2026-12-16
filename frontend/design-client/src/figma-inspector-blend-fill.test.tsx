@@ -156,11 +156,11 @@ test('#1458: multiply blend mode changes composited pixels and MultiStylePanel l
   const editor = new Editor(doc)
   editor.select([top.id])
   const container = mountInspector(editor)
-  const blendSelect = container.querySelector('select[aria-label="混合模式"]') as HTMLSelectElement
-  act(() => {
-    blendSelect.value = 'multiply'
-    blendSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const blendTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
+  expect(blendTrigger.classList.contains('menu-select-trigger')).toBe(true)
+  act(() => { blendTrigger.click() })
+  const multiply = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="混合模式"] [role="option"][data-value="multiply"]')!
+  act(() => { multiply.click() })
   expect(editor.state.doc.nodes[top.id].blend).toBe('multiply')
 
   const engine = new VectorEngine()

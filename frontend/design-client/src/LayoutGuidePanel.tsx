@@ -3,6 +3,7 @@ import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-re
 import { ColorInput } from './ColorInput'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { MenuSelect } from './MenuSelect'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { defaultLayoutGrid, MAX_LAYOUT_GRIDS, type DesignNode, type LayoutGrid } from './model'
@@ -15,23 +16,34 @@ function GridFields({ grid, update, unitScale }: {
   grid: LayoutGrid; update: (patch: Partial<LayoutGrid>) => void; unitScale: number
 }) {
   const { tr } = usePropertyText()
+  const alignmentValue: NonNullable<LayoutGrid['alignment']> = grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch')
+    ? 'start' : (grid.alignment ?? 'stretch')
   return <>
-    <label className="labeled-select">{tr('网格方向')}<select aria-label={tr('网格方向')} value={grid.axis}
-      onChange={event => {
-        const axis = event.target.value as LayoutGrid['axis']
+    <label className="labeled-select">{tr('网格方向')}<MenuSelect
+      label={tr('网格方向')}
+      value={grid.axis}
+      options={[
+        { value: 'column' as const, label: tr('列') },
+        { value: 'row' as const, label: tr('行') },
+        { value: 'uniform' as const, label: tr('方块') },
+      ]}
+      onChange={axis => {
         // Uniform grids need a fixed square block size and never stretch across
         // unequal axes; initializing alignment + sectionSize keeps square cells.
         update(axis === 'uniform'
           ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 32 }
           : { axis })
-      }}>
-      <option value="column">{tr('列')}</option>
-      <option value="row">{tr('行')}</option>
-      <option value="uniform">{tr('方块')}</option>
-    </select></label>
-    <label className="labeled-select">{tr('网格对齐')}<select aria-label={tr('网格对齐')} value={grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch') ? 'start' : (grid.alignment ?? 'stretch')}
-      onChange={event => {
-        const alignment = event.target.value as NonNullable<LayoutGrid['alignment']>
+      }} /></label>
+    <label className="labeled-select">{tr('网格对齐')}<MenuSelect
+      label={tr('网格对齐')}
+      value={alignmentValue}
+      options={[
+        { value: 'start' as const, label: tr('起点') },
+        { value: 'center' as const, label: tr('居中') },
+        { value: 'end' as const, label: tr('终点') },
+        { value: 'stretch' as const, label: tr('拉伸'), disabled: grid.axis === 'uniform' },
+      ]}
+      onChange={alignment => {
         if (grid.axis === 'uniform') {
           update({ alignment: alignment === 'stretch' ? 'start' : alignment, sectionSize: grid.sectionSize ?? 32 })
           return
@@ -39,12 +51,7 @@ function GridFields({ grid, update, unitScale }: {
         update(alignment === 'stretch'
           ? { alignment, sectionSize: undefined, count: grid.count || 12 }
           : { alignment, sectionSize: grid.sectionSize ?? 32 })
-      }}>
-      <option value="start">{tr('起点')}</option>
-      <option value="center">{tr('居中')}</option>
-      <option value="end">{tr('终点')}</option>
-      <option value="stretch" disabled={grid.axis === 'uniform'}>{tr('拉伸')}</option>
-    </select></label>
+      }} /></label>
     <div className="field-grid">
       <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
         label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
