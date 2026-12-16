@@ -642,7 +642,13 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         reopened_link.nodes["fig-1-3"].text_runs[0].link.as_deref(),
         Some("https://example.com/spec")
     );
-    assert!(reopened_link.nodes["fig-1-3"].text_style.as_ref().unwrap().hanging_list);
+    assert!(
+        reopened_link.nodes["fig-1-3"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .hanging_list
+    );
     if let Ok(path) = std::env::var("FUTUREOX_WRITE_LIST_FD") {
         std::fs::write(path, futureox_design_kernel::binfmt::encode(&ordered)).unwrap();
     }
@@ -1146,6 +1152,152 @@ fn native_arc_data_preserves_sweep_and_donut_hole_in_actual_pixels() {
     assert_eq!(alpha(20, 12), 0);
     assert_eq!(alpha(30, 18), 255);
     assert_eq!(alpha(20, 2), 0);
+}
+
+#[test]
+fn full_circle_fig_arc_with_nonzero_start_reopens_valid_and_renders() {
+    let tau = std::f64::consts::TAU;
+    let render = |document: &Document| {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": document.pages[0].id,
+            "width": 96,
+            "height": 96,
+            "view": {"x": 0, "y": 0, "zoom": 1},
+            "transparent": true,
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    };
+    for (start, sweep) in [
+        (0.31, tau),
+        (0.31, -tau),
+        (-0.31, tau),
+        (4.0 * std::f64::consts::PI + 0.31, tau),
+    ] {
+        for inner in [0., 0.5, 0.85] {
+            let doc = import(json!({
+                "type": "ELLIPSE",
+                "size": {"x": 64, "y": 64},
+                "arcData": {
+                    "startingAngle": start,
+                    "endingAngle": start + sweep,
+                    "innerRadius": inner,
+                },
+            }));
+            let bytes = fig::export_fig(&doc).unwrap();
+            let (wire, _, _) = fig::read_fig(&bytes).unwrap();
+            let layer = wire["nodeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|layer| layer["type"] == "ELLIPSE")
+                .unwrap();
+            let wire_start = layer["arcData"]["startingAngle"].as_f64().unwrap();
+            let wire_end = layer["arcData"]["endingAngle"].as_f64().unwrap();
+            if start == 0.31 && sweep == tau {
+                // The binary32 wire readback is the out-of-range input from #3674.
+                assert!(wire_end - wire_start > tau);
+            }
+            let reopened = fig::import_fig_native(&bytes).unwrap();
+            reopened.validate().unwrap();
+            let arc = reopened.nodes["fig-1-3"].arc.unwrap();
+            assert_eq!(arc.start_angle, f64::from(start as f32));
+            assert_eq!(arc.sweep_angle, sweep);
+            assert_eq!(arc.inner_radius, f64::from(inner as f32));
+            let pixels = render(&reopened);
+            let alpha = |x: usize, y: usize| pixels[(y * 96 + x) * 4 + 3];
+            assert_eq!(alpha(32, 32), if inner == 0. { 255 } else { 0 });
+            assert_eq!(alpha(60, 32), 255);
+        }
+    }
+}
+
+#[test]
+fn fig_arc_roundtrip_preserves_partial_sweeps_and_rejects_invalid_turns() {
+    let tau = std::f64::consts::TAU;
+    for sweep in [tau / 2., -tau / 2., tau - 0.001, -(tau - 0.001)] {
+        let doc = import(json!({
+            "type": "ELLIPSE",
+            "arcData": {
+                "startingAngle": 0.31,
+                "endingAngle": 0.31 + sweep,
+                "innerRadius": 0.5,
+            },
+        }));
+        let reopened = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+        reopened.validate().unwrap();
+        let arc = reopened.nodes["fig-1-3"].arc.unwrap();
+        assert!(
+            (arc.sweep_angle - sweep).abs() < 1e-5,
+            "{sweep} -> {}",
+            arc.sweep_angle
+        );
+        assert!(arc.sweep_angle.abs() < tau);
+    }
+    let start = f64::from(0.31f32);
+    for sweep in [tau + 0.001, 2. * tau, -2. * tau] {
+        let end = f64::from((0.31 + sweep) as f32);
+        let input = tree(json!({
+            "type": "ELLIPSE",
+            "arcData": {
+                "startingAngle": start,
+                "endingAngle": end,
+                "innerRadius": 0.5,
+            },
+        }));
+        let error = fig::document_from_canvas(&input, BTreeMap::new(), vec![])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Invalid ellipse arc parameters"), "{error}");
+    }
+}
+
+#[test]
+fn full_circle_arc_override_recovers_f32_endpoint_rounding() {
+    let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+    let placed = |kind: &str, local: u64, parent: (u64, u64), position: &str| {
+        json!({
+            "guid": g(1, local),
+            "type": kind,
+            "name": format!("{kind}-{local}"),
+            "parentIndex": {"guid": g(parent.0, parent.1), "position": position},
+            "size": {"x": 64., "y": 64.},
+        })
+    };
+    let tau = std::f64::consts::TAU;
+    let start = 0.31;
+    let mut instance = placed("INSTANCE", 5, (0, 1), "c");
+    instance["symbolData"] = json!({
+        "symbolID": g(1, 2),
+        "symbolOverrides": [{
+            "guidPath": {"guids": [g(1, 3)]},
+            "arcData": {
+                "startingAngle": f64::from(start as f32),
+                "endingAngle": f64::from((start + tau) as f32),
+                "innerRadius": 0.5,
+            },
+        }],
+    });
+    let doc = fig::document_from_canvas(
+        &json!({"nodeChanges": [
+            {"guid": g(0, 1), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": g(0, 0), "position": ""}},
+            placed("SYMBOL", 2, (0, 1), "a"),
+            placed("ELLIPSE", 3, (1, 2), "b"),
+            instance,
+        ]}),
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .expect("the rounded endpoint remains a valid full-circle override");
+    let spec = doc.nodes["fig-1-5"].instance.as_ref().unwrap();
+    let arc = &spec.overrides["fig-1-3"]["arc"];
+    assert_eq!(arc["startAngle"], json!(f64::from(start as f32)));
+    assert_eq!(arc["sweepAngle"], json!(tau));
+    assert_eq!(arc["innerRadius"], json!(0.5));
 }
 
 #[test]
@@ -2270,9 +2422,17 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     layer_blur.nodes.get_mut("card").unwrap().effects[0].kind = "blur".into();
     let bytes = fig::export_fig(&layer_blur).unwrap();
     let roundtrip = fig::import_fig_native(&bytes).unwrap();
-    let effect = &roundtrip.nodes.values().find(|n| n.name == "GlassCard").unwrap().effects[0];
+    let effect = &roundtrip
+        .nodes
+        .values()
+        .find(|n| n.name == "GlassCard")
+        .unwrap()
+        .effects[0];
     assert_eq!(effect.kind, "blur");
-    let ramp = effect.gradient_blur.as_ref().expect("foreground ramp preserved");
+    let ramp = effect
+        .gradient_blur
+        .as_ref()
+        .expect("foreground ramp preserved");
     assert!((ramp.start[0] - 20.).abs() < 1e-3 && (ramp.start[1] - 50.).abs() < 1e-3);
     assert!((ramp.end[0] - 180.).abs() < 1e-3 && (ramp.end[1] - 50.).abs() < 1e-3);
     assert!((ramp.start_count - 2.).abs() < 1e-3 && (ramp.end_count - 18.).abs() < 1e-3);

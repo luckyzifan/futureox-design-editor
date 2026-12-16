@@ -24,10 +24,47 @@ pub(crate) use singular::{SingularRequest, singular_container_decision};
 pub use spatial::fig_spatial_from_json;
 
 use crate::math::Transform;
-use crate::scene::{Document, Effect, Node, Page, Paint, Stroke};
+use crate::scene::{Document, Effect, EllipseArc, Node, Page, Paint, Stroke};
 use crate::stroke::Marker;
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+/// Rebuild a FIG `arcData` arc from its f32-encoded endpoint angles.
+///
+/// Kiwi stores `startingAngle` and `endingAngle` as binary32. A full turn with
+/// a nonzero start angle therefore subtracts two rounded endpoints and can
+/// decode slightly outside `±2π` (or slightly inside, losing the exact
+/// full-circle marker). Restore exactly `±TAU` only when the decoded sweep is
+/// within the endpoints' binary32 rounding error; all other sweeps remain
+/// untouched so document validation accepts or rejects them as authored.
+fn fig_arc(start_angle: f64, ending_angle: f64, inner_radius: f64) -> EllipseArc {
+    let mut sweep = ending_angle - start_angle;
+    let tolerance = f32_half_ulp(start_angle) + f32_half_ulp(ending_angle);
+    if tolerance.is_finite()
+        && tolerance > 0.
+        && (sweep.abs() - std::f64::consts::TAU).abs() <= tolerance
+    {
+        sweep = std::f64::consts::TAU.copysign(sweep);
+    }
+    EllipseArc {
+        start_angle,
+        sweep_angle: sweep,
+        inner_radius,
+    }
+}
+
+fn f32_half_ulp(value: f64) -> f64 {
+    let rounded = value as f32;
+    if !rounded.is_finite() {
+        return f64::NAN;
+    }
+    let magnitude = rounded.abs();
+    let next = magnitude.next_up();
+    if !next.is_finite() {
+        return f64::NAN;
+    }
+    0.5 * (f64::from(next) - f64::from(magnitude))
+}
 
 pub use futureox_design_formats::fig::{
     Error, FieldDef, TypeDef, decode_canvas, encode_canvas_message, rewrite_canvas,
@@ -331,7 +368,12 @@ impl FigImporter {
                         }
                     }
                 }
-                for key in ["fillPaints", "strokePaints", "backgroundPaints", "strokePaint"] {
+                for key in [
+                    "fillPaints",
+                    "strokePaints",
+                    "backgroundPaints",
+                    "strokePaint",
+                ] {
                     for paint in value
                         .get(key)
                         .and_then(Value::as_array)
@@ -1235,23 +1277,24 @@ impl FigImporter {
                     }
                 };
                 let dash = Self::parse_dash_pattern(
-                    entry.get("dashPattern").or_else(|| change.get("dashPattern")),
+                    entry
+                        .get("dashPattern")
+                        .or_else(|| change.get("dashPattern")),
                 );
                 let dash_offset = Self::parse_dash_offset(
                     entry.get("dashOffset").or_else(|| change.get("dashOffset")),
                     untranslated,
                 );
-                let stroke_align = match str_of(entry, "strokeAlign")
-                    .or_else(|| str_of(change, "strokeAlign"))
-                {
-                    Some("INSIDE") => "inside",
-                    Some("OUTSIDE") => "outside",
-                    Some("OFFSET") => {
-                        untranslated.push("strokeAlign=OFFSET->center".into());
-                        "center"
-                    }
-                    _ => "center",
-                };
+                let stroke_align =
+                    match str_of(entry, "strokeAlign").or_else(|| str_of(change, "strokeAlign")) {
+                        Some("INSIDE") => "inside",
+                        Some("OUTSIDE") => "outside",
+                        Some("OFFSET") => {
+                            untranslated.push("strokeAlign=OFFSET->center".into());
+                            "center"
+                        }
+                        _ => "center",
+                    };
                 let entry_paints = entry
                     .get("strokePaint")
                     .and_then(Value::as_array)
@@ -1617,16 +1660,11 @@ impl FigImporter {
             "ELLIPSE" => {
                 if let Some(arc) = change.get("arcData") {
                     node.corner_radius = scalar_radius;
-                    let start = f64_of(Some(arc), "startingAngle");
-                    let mut sweep = f64_of(Some(arc), "endingAngle") - start;
-                    if sweep.abs() == (std::f64::consts::TAU as f32) as f64 {
-                        sweep = std::f64::consts::TAU.copysign(sweep);
-                    }
-                    node.arc = Some(crate::scene::EllipseArc {
-                        start_angle: start,
-                        sweep_angle: sweep,
-                        inner_radius: f64_of(Some(arc), "innerRadius"),
-                    });
+                    node.arc = Some(fig_arc(
+                        f64_of(Some(arc), "startingAngle"),
+                        f64_of(Some(arc), "endingAngle"),
+                        f64_of(Some(arc), "innerRadius"),
+                    ));
                 }
             }
             "STAR" | "REGULAR_POLYGON" => {

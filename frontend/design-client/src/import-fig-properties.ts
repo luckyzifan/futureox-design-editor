@@ -12,6 +12,18 @@ export function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
   return blendModes.includes(mapped) ? mapped : undefined
 }
 
+const f32Scratch = new DataView(new ArrayBuffer(4))
+/** Half the distance to the next binary32 magnitude, matching Rust f32 rounding error. */
+function f32HalfUlp(value: number): number {
+  const magnitude = Math.abs(Math.fround(value))
+  if (!Number.isFinite(magnitude)) return Number.NaN
+  f32Scratch.setFloat32(0, magnitude)
+  const bits = f32Scratch.getUint32(0)
+  if (bits >= 0x7f7fffff) return Number.NaN
+  f32Scratch.setUint32(0, bits + 1)
+  return (f32Scratch.getFloat32(0) - magnitude) / 2
+}
+
 export function figArcData(arcData: any): DesignNode['arc'] | undefined {
   if (!arcData || typeof arcData !== 'object') return undefined
   const start = arcData.startingAngle ?? 0
@@ -20,7 +32,14 @@ export function figArcData(arcData: any): DesignNode['arc'] | undefined {
   if (![start, end, inner].every(v => typeof v === 'number' && Number.isFinite(v))) return undefined
   if (inner < 0 || inner > 1) return undefined
   let sweep = end - start
-  if (Math.abs(sweep) === Math.fround(Math.PI * 2)) sweep = Math.sign(sweep) * Math.PI * 2
+  // Kiwi stores both endpoint angles as f32. Subtracting rounded endpoints for
+  // a nonzero start can land just outside ±2π (or inside it without the exact
+  // full-circle marker). Restore ±2π only within the endpoints' f32 rounding
+  // error; partial arcs and invalid multi-turn sweeps stay as decoded.
+  const tolerance = f32HalfUlp(start) + f32HalfUlp(end)
+  if (Number.isFinite(tolerance) && tolerance > 0 &&
+      Math.abs(Math.abs(sweep) - Math.PI * 2) <= tolerance)
+    sweep = Math.sign(sweep) * Math.PI * 2
   return { startAngle: start, sweepAngle: sweep, innerRadius: inner }
 }
 
