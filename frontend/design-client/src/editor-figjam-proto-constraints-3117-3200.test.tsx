@@ -507,12 +507,14 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
     try {
       editor.select([grp.id])
       await act(async () => { root.render(<Inspector editor={editor} />) })
-      const hSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Horizontal constraints"]')!
+      const hSelect = mount.querySelector<HTMLButtonElement>('button[aria-label="Horizontal constraints"]')!
       expect(hSelect).not.toBeNull()
-      await act(async () => {
-        hSelect.value = 'scale'
-        hSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      expect(hSelect.getAttribute('aria-haspopup')).toBe('listbox')
+      await act(async () => { hSelect.click() })
+      const scaleOption = document.querySelector<HTMLButtonElement>(
+        '[role="listbox"][aria-label="Horizontal constraints"] [role="option"][data-value="scale"]')!
+      expect(scaleOption).not.toBeNull()
+      await act(async () => { scaleOption.click() })
       // Constraints are written onto individual members with enclosing frame reference size
       expect(editor.state.doc.nodes[leftRect.id].constraints).toMatchObject({ horizontal: 'scale', referenceWidth: 300 })
       expect(editor.state.doc.nodes[rightRect.id].constraints).toMatchObject({ horizontal: 'scale', referenceWidth: 300 })

@@ -2085,11 +2085,25 @@ test.each([
     await act(async () => rootRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
   }
   const layerNames = () => Array.from(document.querySelectorAll('[role="treeitem"][aria-level="2"]'), row => row.getAttribute('aria-label'))
-  const order = (value: string) => act(async () => {
-    const select = document.querySelector<HTMLSelectElement>('select[aria-label="重叠顺序"]')!
-    select.value = value
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const order = async (value: string) => {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="重叠顺序"]')
+    if (trigger) {
+      await act(async () => { trigger.click() })
+      await act(async () => {
+        const option = document.querySelector<HTMLButtonElement>(
+          `[role="listbox"][aria-label="重叠顺序"] [role="option"][data-value="${value}"]`)!
+        expect(option).not.toBeNull()
+        option.click()
+      })
+      return
+    }
+    // Sketch stack controls keep their own native select.
+    await act(async () => {
+      const select = document.querySelector<HTMLSelectElement>('select[aria-label="重叠顺序"]')!
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  }
   const authored = () => editor!.authoredDocument
   const initial = authored()
   const revision = editor!.state.version

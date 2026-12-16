@@ -5,6 +5,7 @@ export { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindi
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
+import { MenuSelect } from './MenuSelect'
 
 export type SketchSmartLayoutDirection =
   | 'none'
@@ -207,21 +208,20 @@ export function SketchSmartLayoutEditor({
     <div className="sketch-smart-layout-editor" data-testid="sketch-smart-layout-editor">
       <label className="labeled-select">
         {label}
-        <select
-          aria-label={label}
+        <MenuSelect<SketchSmartLayoutDirection>
+          label={label}
           value={current}
           disabled={node.locked}
-          onChange={event => {
-            const next = event.currentTarget.value as SketchSmartLayoutDirection
+          options={smartLayoutDirections.map(option => ({
+            value: option.id,
+            label: en ? option.en : option.zh,
+          }))}
+          onChange={next => {
             editor.update(ids, (target, draft) => {
               applySketchSmartLayoutDirection(draft, target, next)
             }, '修改智能布局')
           }}
-        >
-          {smartLayoutDirections.map(option => (
-            <option key={option.id} value={option.id}>{en ? option.en : option.zh}</option>
-          ))}
-        </select>
+        />
       </label>
       {current !== 'none' && (
         <>

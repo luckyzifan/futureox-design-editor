@@ -16,6 +16,7 @@ import {
   variationTagValid,
   unmatchedSketchFonts,
 } from './TextStylePanel'
+import { MenuSelect } from './MenuSelect'
 
 // Deterministic component-handler boundary tests, using the same lightweight
 // React internals harness as editor-lifecycle.test.tsx.
@@ -65,7 +66,7 @@ function find(tree: any, predicate: (value: any) => boolean): any {
   if (predicate(tree)) return tree
   for (const child of [tree.props?.children].flat(Infinity)) { const value = find(child, predicate); if (value) return value }
 }
-const byLabel = (label: string) => (element: any) => element?.props?.['aria-label'] === label
+const byLabel = (label: string) => (element: any) => element?.props?.['aria-label'] === label || (element?.type === MenuSelect && element?.props?.label === label)
 
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach((e) => e.dispose()))
@@ -156,8 +157,8 @@ test('the wrap selector authors Pretty on a fixed-width layer and undo restores 
   f.editor.update([f.text.id], { textStyle: { ...defaultTextStyle(), wrap: true } })
   const before = f.editor.state.doc
   const select = find(panel(f, h), byLabel('换行方式'))
-  expect(find(select, option => option.type === 'option' && option.props.value === 'pretty')).toBeTruthy()
-  select.props.onChange({ currentTarget: { value: 'pretty' } })
+  expect(select.props.options.map((option: any) => option.value)).toEqual(['auto', 'balance', 'pretty'])
+  select.props.onChange('pretty')
   const updated = f.editor.state.doc
   expect(updated.schemaVersion).toBeGreaterThanOrEqual(37)
   expect(updated.nodes[f.text.id].textStyle?.wrapStyle).toBe('pretty')
@@ -241,11 +242,11 @@ test('writing mode toggles vertical and clearing returns to the unset default', 
   await loadFontFixture()
   const f = fixture(), h = harness()
   let tree = panel(f, h)
-  find(tree, byLabel('文字排版走向')).props.onChange({ target: { value: 'vertical' } })
+  find(tree, byLabel('文字排版走向')).props.onChange('vertical')
   expect(f.editor.state.doc.nodes[f.text.id].textStyle?.writingMode).toBe('vertical')
   tree = panel(f, h)
   expect(find(tree, byLabel('文字排版走向')).props.value).toBe('vertical')
-  find(tree, byLabel('文字排版走向')).props.onChange({ target: { value: 'horizontal' } })
+  find(tree, byLabel('文字排版走向')).props.onChange('horizontal')
   expect(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle)).not.toContain('writingMode')
 })
 
@@ -262,14 +263,14 @@ test('text case shows imported range overrides and changes the whole layer in on
   const original = f.editor.state.doc
   const node = () => f.editor.state.doc.nodes[f.text.id]
   expect(control().props.value).toBe('mixed')
-  control().props.onChange({ target: { value: 'title' } })
+  control().props.onChange('title')
   expect(node().text).toBe(text)
   expect(node().textStyle?.textCase).toBe('title')
   expect(node().textRuns).toEqual([{ start: 0, end: 5, weight: 700 }])
   expect(validateDocument(f.editor.state.doc).nodes[f.text.id].textStyle?.textCase).toBe('title')
   expect(control().props.value).toBe('title')
 
-  control().props.onChange({ target: { value: 'original' } })
+  control().props.onChange('original')
   expect(node().textStyle?.textCase).toBe('original')
   expect(node().text).toBe(text)
   f.editor.undo()
@@ -430,7 +431,7 @@ test('multi-select OpenType, variations, fallbacks, paragraph edits, partial ita
 
   // Paragraph alignment update applies to ALL selected nodes, not just ids[0].
   tree = renderMulti()
-  find(tree, byLabel('段落对齐')).props.onChange({ target: { value: 'center' } })
+  find(tree, byLabel('段落对齐')).props.onChange('center')
   expect(editor.state.doc.nodes[n1.id].textRuns?.some(r => r.paragraph?.align === 'center')).toBe(true)
   expect(editor.state.doc.nodes[n2.id].textRuns?.some(r => r.paragraph?.align === 'center')).toBe(true)
 

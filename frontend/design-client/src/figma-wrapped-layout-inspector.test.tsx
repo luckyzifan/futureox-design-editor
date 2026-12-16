@@ -69,27 +69,29 @@ test.each(['horizontal', 'vertical'] as const)('disable Wrap on a %s frame with 
   expect(wrap.checked).toBe(false)
 })
 
-test('switch between auto and fixed wrapped-track spacing without losing the fixed gap', () => {
+test('switch between auto and fixed wrapped-track spacing without losing the fixed gap', async () => {
   const frame = mount('horizontal', {})
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Cross-axis gap mode"]')
-  expect(select).toBeInstanceOf(HTMLSelectElement)
-  function choose(value: string) {
-    act(() => {
-      select!.value = value
-      select!.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+  const select = document.querySelector<HTMLButtonElement>('button[aria-label="Cross-axis gap mode"]')
+  expect(select).not.toBeNull()
+  expect(select!.getAttribute('aria-haspopup')).toBe('listbox')
+  async function choose(value: string) {
+    await act(async () => { select!.click() })
+    const option = document.querySelector<HTMLButtonElement>(
+      `[role="listbox"][aria-label="Cross-axis gap mode"] [role="option"][data-value="${value}"]`)!
+    expect(option).not.toBeNull()
+    await act(async () => { option.click() })
   }
   expect(frame.positions()).toEqual([0, 38])
-  choose('space-between')
+  await choose('space-between')
   expect(frame.positions()).toEqual([0, 170])
   expect(document.querySelector('input[aria-label="Cross-axis gap"]')).toBeNull()
-  choose('fixed')
+  await choose('fixed')
   expect(frame.positions()).toEqual([0, 38])
   expect(document.querySelector<HTMLInputElement>('input[aria-label="Cross-axis gap"]')?.value).toBe('8')
   act(() => editor.undo())
-  expect(select!.value).toBe('space-between')
+  expect(select!.dataset.value).toBe('space-between')
   act(() => editor.redo())
-  expect(select!.value).toBe('fixed')
+  expect(select!.dataset.value).toBe('fixed')
 })
 
 test.each(['horizontal', 'vertical'] as const)('keep Figma alignment when editing a %s wrapped frame', mode => {

@@ -73,6 +73,13 @@ async function setSelect(el: HTMLSelectElement, value: string) {
   })
 }
 
+async function chooseMenu(el: HTMLButtonElement, value: string) {
+  await act(async () => { el.click() })
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!
+  expect(option, value).not.toBeNull()
+  await act(async () => { option.click() })
+}
+
 async function commitInput(el: HTMLInputElement, value: string) {
   await act(async () => {
     el.focus()
@@ -498,11 +505,12 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     // 1. Editable Smart Layout direction on Group (Left to Right -> Horizontally Centered -> Vertically Centered -> None)
     await act(async () => editor.select([grp.id]))
     await renderInspector()
-    const smartSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="智能布局"]')!
-    expect(smartSelect().value).toBe('none')
-    await setSelect(smartSelect(), 'h-center')
+    const smartSelect = () => document.querySelector<HTMLButtonElement>('button[aria-label="智能布局"]')!
+    expect(smartSelect().getAttribute('aria-haspopup')).toBe('listbox')
+    expect(smartSelect().dataset.value).toBe('none')
+    await chooseMenu(smartSelect(), 'h-center')
     await renderInspector()
-    expect(smartSelect().value).toBe('h-center')
+    expect(smartSelect().dataset.value).toBe('h-center')
     expect(document.querySelector('[data-testid="sketch-legacy-smart-layout"]')?.textContent).toContain('居中')
     const sketchRoundtripped = roundtripSketch(roundtripFd(editor.state.doc))
     const reimportedGroup = Object.values(sketchRoundtripped.nodes).find(n => n.name === 'Chip')!
@@ -511,7 +519,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
 
     await act(async () => editor.undo())
     await renderInspector()
-    expect(smartSelect().value).toBe('none')
+    expect(smartSelect().dataset.value).toBe('none')
 
     // 2. Export Presets (Android prefix + iOS suffix), Affix mode switch, Create Slice, and Include fill in exports
     await act(async () => editor.select([artboard.id]))

@@ -237,8 +237,13 @@ test('Sketch layer styles can be created, applied, updated and detached without 
   const id = editor.state.doc.nodes[first.id].styleRefs!.fills
   expect(editor.state.doc.designSystem!.styles[id].name).toBe('工作区样式')
   await act(async () => editor.select([second.id]))
-  const select = host.querySelector<HTMLSelectElement>('select[aria-label="图层样式"]')!
-  await act(async () => { select.value = id; select.dispatchEvent(new Event('change', { bubbles:true })) })
+  const select = host.querySelector<HTMLButtonElement>('button[aria-label="图层样式"]')!
+  expect(select.getAttribute('aria-haspopup')).toBe('listbox')
+  await act(async () => { select.click() })
+  const styleOption = document.querySelector<HTMLButtonElement>(
+    `[role="listbox"][aria-label="图层样式"] [role="option"][data-value="${id}"]`)!
+  expect(styleOption).not.toBeNull()
+  await act(async () => { styleOption.click() })
   expect(editor.state.doc.nodes[second.id].styleRefs?.fills).toBe(id)
   expect(editor.state.doc.nodes[second.id].fills[0].color).toBe('#cc3311')
   await act(async () => action('解除图层样式').click())
@@ -250,8 +255,13 @@ test('Sketch layer styles can be created, applied, updated and detached without 
   })
   expect(editor.state.doc.nodes[second.id].fills[0].color).toBe('#2980dd')
   await act(async () => action('更新图层样式').click())
-  const target = host.querySelector<HTMLSelectElement>('select[aria-label="用所选图层更新样式"]')!
-  await act(async () => { target.value = id; target.dispatchEvent(new Event('change', { bubbles:true })) })
+  const target = host.querySelector<HTMLButtonElement>('button[aria-label="用所选图层更新样式"]')!
+  expect(target.getAttribute('aria-haspopup')).toBe('listbox')
+  await act(async () => { target.click() })
+  const updateOption = document.querySelector<HTMLButtonElement>(
+    `[role="listbox"][aria-label="用所选图层更新样式"] [role="option"][data-value="${id}"]`)!
+  expect(updateOption).not.toBeNull()
+  await act(async () => { updateOption.click() })
   expect((editor.state.doc.designSystem!.styles[id].value as typeof first.fills)[0].color, editor.state.message).toBe('#2980dd')
   expect(editor.state.doc.designSystem!.styles[id].value).toEqual(editor.state.doc.nodes[second.id].fills)
   expect(editor.state.doc.nodes[second.id].styleRefs?.fills).toBeUndefined()

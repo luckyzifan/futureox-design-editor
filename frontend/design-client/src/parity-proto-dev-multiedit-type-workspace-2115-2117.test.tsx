@@ -482,11 +482,12 @@ describe('#2116 Multi-Edit, Typography & Auto Layout Grid Handles', () => {
       expect(document.querySelector('[data-testid="text-hanging-list"]')).not.toBeNull()
       expect(document.querySelector('[data-testid="letter-spacing-unit"]')).not.toBeNull()
 
-      const trimSel = document.querySelector<HTMLSelectElement>('[data-testid="text-leading-trim"]')!
-      await act(async () => {
-        trimSel.value = 'cap-height'
-        trimSel.dispatchEvent(new Event('change', { bubbles: true }))
-      })
+      const trimTrigger = document.querySelector<HTMLButtonElement>('[data-testid="text-leading-trim"]')!
+      expect(trimTrigger.getAttribute('aria-haspopup')).toBe('listbox')
+      await act(async () => { trimTrigger.click() })
+      const trimOption = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="cap-height"]')!
+      expect(trimOption).not.toBeNull()
+      await act(async () => { trimOption.click() })
       expect(editor.state.doc.nodes[txt.id].textStyle?.leadingTrim).toBe('cap-height')
     } finally {
       await act(async () => root.unmount())

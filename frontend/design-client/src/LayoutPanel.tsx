@@ -423,11 +423,15 @@ export function LayoutPanel({
           </div>
           {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
             <label className="labeled-select figma-wrap-gap-mode">{tr('换行间距模式')}
-              <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
-                onChange={e => updateLayout({ alignContent: e.currentTarget.value === 'space-between' ? 'space-between' : undefined })}>
-                <option value="fixed">{tr('固定')}</option>
-                <option value="space-between">{tr('自动')}</option>
-              </select>
+              <MenuSelect
+                label={tr('换行间距模式')}
+                value={layout.alignContent === 'space-between' ? 'space-between' : 'fixed'}
+                options={[
+                  { value: 'fixed', label: tr('固定') },
+                  { value: 'space-between', label: tr('自动') },
+                ]}
+                onChange={value => updateLayout({ alignContent: value === 'space-between' ? 'space-between' : undefined })}
+              />
             </label>
           )}
           {layout.mode === 'grid' ? (
@@ -517,15 +521,16 @@ export function LayoutPanel({
           />
           {(() => {
             const advancedControls = <>
-              {!existingGridInSketch && <label className="labeled-select">{tr("排列方式")}<select
-                  aria-label={tr("排列方式")}
+              {!existingGridInSketch && <label className="labeled-select">{tr("排列方式")}<MenuSelect
+                  label={tr("排列方式")}
                   value={layout.mode}
-                  onChange={(e) => setLayoutMode(e.target.value as AutoLayout['mode'])}
-                >
-                  <option value="horizontal">{tr("横向")}</option>
-                  <option value="vertical">{tr("纵向")}</option>
-                  {allowsGrid && <option value="grid">{tr("网格")}</option>}
-                </select>
+                  options={[
+                    { value: 'horizontal', label: tr("横向") },
+                    { value: 'vertical', label: tr("纵向") },
+                    ...(allowsGrid ? [{ value: 'grid', label: tr("网格") }] : []),
+                  ]}
+                  onChange={mode => setLayoutMode(mode as AutoLayout['mode'])}
+                />
               </label>}
               {uiMode === 'figma' && layout.mode !== 'grid' && !layout.wrap && (
                 <UnitNumberField historyLabel="换行间距" unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
@@ -546,44 +551,50 @@ export function LayoutPanel({
                 </label>}
               {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
                 <label className="labeled-select">{tr('重叠顺序')}
-                  <select aria-label={tr('重叠顺序')} value={stackOrder(layout)}
-                    onChange={event => updateStackOrder(event.currentTarget.value as StackingOrder)}>
-                    <option value="first-on-top">{tr('首项在上')}</option>
-                    <option value="last-on-top">{tr('末项在上')}</option>
-                  </select>
+                  <MenuSelect
+                    label={tr('重叠顺序')}
+                    value={stackOrder(layout)}
+                    options={[
+                      { value: 'first-on-top', label: tr('首项在上') },
+                      { value: 'last-on-top', label: tr('末项在上') },
+                    ]}
+                    onChange={order => updateStackOrder(order as StackingOrder)}
+                  />
                 </label>}
               {layout.mode !== 'grid' && (
-                <label className="labeled-select">{tr("主轴分布")}<select
-                    aria-label={tr("主轴分布")}
+                <label className="labeled-select">{tr("主轴分布")}<MenuSelect
+                    label={tr("主轴分布")}
                     value={justifyValue}
-                    onChange={(e) => updateLayout({ justify: e.target.value as AutoLayout['justify'] })}
-                  >
-                    <option value="start">{tr("起点")}</option>
-                    <option value="center">{tr("居中")}</option>
-                    <option value="end">{tr("终点")}</option>
-                    {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
-                    {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
-                    <option value="space-between">{tr("两端对齐")}</option>
-                    <option value="space-around">{tr("环绕等距")}</option>
-                    <option value="space-evenly">{tr("全部等距")}</option>
-                  </select>
+                    options={[
+                      { value: 'start', label: tr("起点") },
+                      { value: 'center', label: tr("居中") },
+                      { value: 'end', label: tr("终点") },
+                      ...(!sketchMode ? [
+                        { value: 'unsafe-center', label: tr("居中（允许溢出）") },
+                        { value: 'unsafe-end', label: tr("终点（允许溢出）") },
+                      ] : []),
+                      { value: 'space-between', label: tr("两端对齐") },
+                      { value: 'space-around', label: tr("环绕等距") },
+                      { value: 'space-evenly', label: tr("全部等距") },
+                    ]}
+                    onChange={justify => updateLayout({ justify: justify as AutoLayout['justify'] })}
+                  />
                 </label>
               )}
-              <label className="labeled-select">{tr("交叉轴对齐")}<select
-                  aria-label={tr("交叉轴对齐")}
+              <label className="labeled-select">{tr("交叉轴对齐")}<MenuSelect
+                  label={tr("交叉轴对齐")}
                   value={alignValue}
-                  onChange={(e) => updateLayout({ align: e.target.value as AutoLayout['align'] })}
-                >
-                  {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
-                  {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
-                  {layout.mode === 'horizontal' && (!sketchMode || layout.align === 'baseline') &&
-                    <option value="baseline">{locale === 'en' ? 'Text baseline' : '文字基线'}</option>}
-                  {alignments.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {tr(label)}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    ...(!sketchMode ? [
+                      { value: 'unsafe-center', label: tr("居中（允许溢出）") },
+                      { value: 'unsafe-end', label: tr("终点（允许溢出）") },
+                    ] : []),
+                    ...(layout.mode === 'horizontal' && (!sketchMode || layout.align === 'baseline')
+                      ? [{ value: 'baseline', label: locale === 'en' ? 'Text baseline' : '文字基线' }] : []),
+                    ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                  ]}
+                  onChange={align => updateLayout({ align: align as AutoLayout['align'] })}
+                />
               </label>
             </>
             return uiMode === 'figma' ? (
@@ -648,25 +659,22 @@ export function LayoutPanel({
           </label>}
           {!sizing.absolute && (
             <>
-              <label className="labeled-select">{tr("自身对齐")}<select
-                  aria-label={tr("自身对齐")}
+              <label className="labeled-select">{tr("自身对齐")}<MenuSelect
+                  label={tr("自身对齐")}
                   value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
-                  onChange={(e) =>
+                  options={[
+                    { value: 'auto', label: tr("跟随容器") },
+                    ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                  ]}
+                  onChange={alignSelf =>
                     updateSize({
                       alignSelf:
-                        e.target.value === 'auto'
+                        alignSelf === 'auto'
                           ? null
-                          : ((sketchMode ? safeAlignment(e.target.value) : e.target.value) as Sizing['alignSelf']),
+                          : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
                     })
                   }
-                >
-                  <option value="auto">{tr("跟随容器")}</option>
-                  {alignments.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {tr(label)}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               {parent.layout?.mode === 'grid' && (
                 <div className="field-grid">
@@ -719,22 +727,26 @@ export function LayoutPanel({
       {uiMode !== 'sketch' && !(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
         (() => {
           const controls = <>
-          {(['horizontal', 'vertical'] as const).map((axis, i) => (
-            <label className="labeled-select" key={axis}>
-              {i ? tr("垂直约束") : tr("水平约束")}
-              <select
-                aria-label={tr(i ? '垂直约束' : '水平约束')}
-                value={n.constraints?.[axis] || 'start'}
-                onChange={(e) => updateConstraint({ [axis]: e.target.value as ConstraintAnchor })}
-              >
-                <option value="start">{i ? tr("顶部") : tr("左侧")}</option>
-                <option value="center">{tr("居中")}</option>
-                <option value="end">{i ? tr("底部") : tr("右侧")}</option>
-                <option value="stretch">{i ? tr("上下拉伸") : tr("左右拉伸")}</option>
-                <option value="scale">{tr("比例缩放")}</option>
-              </select>
-            </label>
-          ))}
+          {(['horizontal', 'vertical'] as const).map((axis, i) => {
+            const constraintOptions: MenuSelectOption<ConstraintAnchor>[] = [
+              { value: 'start', label: i ? tr("顶部") : tr("左侧") },
+              { value: 'center', label: tr("居中") },
+              { value: 'end', label: i ? tr("底部") : tr("右侧") },
+              { value: 'stretch', label: i ? tr("上下拉伸") : tr("左右拉伸") },
+              { value: 'scale', label: tr("比例缩放") },
+            ]
+            return (
+              <label className="labeled-select" key={axis}>
+                {i ? tr("垂直约束") : tr("水平约束")}
+                <MenuSelect<ConstraintAnchor>
+                  label={tr(i ? '垂直约束' : '水平约束')}
+                  value={n.constraints?.[axis] || 'start'}
+                  options={constraintOptions}
+                  onChange={constraint => updateConstraint({ [axis]: constraint })}
+                />
+              </label>
+            )
+          })}
           </>
           return <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
         })()

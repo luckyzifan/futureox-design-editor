@@ -39,7 +39,14 @@ async function mount(grid: boolean) {
 
 const switchMode = async (uiMode: 'sketch' | 'figma') => act(async () => interfacePreference.set({ uiMode }))
 const gridDirection = () => document.querySelector('[role="radio"][aria-label="网格布局"]')
-const gridOption = () => document.querySelector('select[aria-label="排列方式"] option[value="grid"]')
+const gridOption = async () => {
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="排列方式"]')
+  if (!trigger) return null
+  await act(async () => { trigger.click() })
+  const option = document.querySelector('[role="listbox"][aria-label="排列方式"] [role="option"][data-value="grid"]')
+  await act(async () => { trigger.click() })
+  return option
+}
 
 test('Sketch offers horizontal and vertical directions and preserves an existing Figma grid', async () => {
   await switchMode('figma')
@@ -47,14 +54,14 @@ test('Sketch offers horizontal and vertical directions and preserves an existing
   const initial = editor.authoredDocument
   const coordinates = () => children.map(({ id }) => editor.state.doc.nodes[id].transform.slice(4))
   expect(gridDirection()?.getAttribute('aria-checked')).toBe('true')
-  expect(gridOption()).not.toBeNull()
+  expect(await gridOption()).not.toBeNull()
   expect(coordinates()).toEqual([[0, 0], [54, 0], [0, 14]])
 
   await switchMode('sketch')
   expect(document.querySelector('[role="radio"][aria-label="横向布局"]')).not.toBeNull()
   expect(document.querySelector('[role="radio"][aria-label="纵向布局"]')).not.toBeNull()
   expect(gridDirection()).toBeNull()
-  expect(gridOption()).toBeNull()
+  expect(await gridOption()).toBeNull()
   expect(document.querySelector('.layout-panel')?.textContent).toContain('网格以当前位置导出')
   expect(editor.authoredDocument).toBe(initial)
 

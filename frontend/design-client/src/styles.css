@@ -194,6 +194,15 @@
 .text-style-panel select {
   max-width: 150px;
 }
+.text-style-panel .menu-select-trigger {
+  max-width: 150px;
+}
+/* Paragraph/alignment/list rows in 分段样式 are plain labels; keep the
+   listbox at its content width like the native select instead of letting the
+   trigger's shared `flex-basis: auto; grow: 1` stretch it to 150px. */
+.text-style-panel label:not(.labeled-select) > .menu-select-trigger {
+  flex: 0 1 auto;
+}
 .canvas-text-error {
   position: absolute;
   z-index: 25;
@@ -2819,6 +2828,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .text-sizing-axes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .text-sizing-axes label { display: grid; gap: 4px; }
 .text-sizing-axes select { width: 100%; min-width: 0; }
+.text-sizing-axes .menu-select-trigger { width: 100%; min-width: 0; }
 .calculated-dimension input:disabled { color: var(--workspace-muted); cursor: default; }
 .properties-content .geometry-position .number-field,
 .properties-content .geometry-rotation .number-field,
@@ -2841,6 +2851,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .sketch-layer-style { display: grid; gap: 6px; margin: 0 0 10px; }
 .sketch-layer-style > label { display: grid; gap: 4px; color: var(--workspace-muted); font-size: 12px; }
 .sketch-layer-style select { width: 100%; }
+.sketch-layer-style .menu-select-trigger { width: 100%; }
 .sketch-layer-style-actions { display: flex; justify-content: space-between; gap: 3px; }
 .sketch-layer-style-actions button { min-width: 0; padding: 3px; font-size: 11px; white-space: nowrap; }
 .sketch-layer-style form { display: flex; flex-wrap: wrap; gap: 4px; }
