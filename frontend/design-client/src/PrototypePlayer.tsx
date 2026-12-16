@@ -30,6 +30,7 @@ import {
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { TransparentOverlay } from './TransparentOverlay'
+import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
@@ -1536,17 +1537,21 @@ export function PrototypePlayer({
         </label>}
         <label className="prototype-option-field">
           <span>{locale === 'en' ? 'Device' : '设备'}</span>
-          <select
-            aria-label={locale === 'en' ? 'Device frame' : '设备外框'}
-            data-testid="prototype-device-select"
+          <AppSelect<DeviceFramePresetId>
+            ariaLabel={locale === 'en' ? 'Device frame' : '设备外框'}
+            triggerTestId="prototype-device-select"
+            menuTestId="prototype-device-select-menu"
             value={devicePreset}
-            onChange={event => setDeviceOverride(event.currentTarget.value as DeviceFramePresetId)}
-          >
-            <option value="none">{locale === 'en' ? 'No device' : '无外框'}</option>
-            <option value="auto">{locale === 'en' ? 'Auto device' : '自动外框'}</option>
-            {DEVICE_FRAME_PRESETS.filter(preset => preset.id !== 'none').map(preset =>
-              <option key={preset.id} value={preset.id}>{locale === 'en' ? preset.en : preset.zh}</option>)}
-          </select>
+            options={[
+              { value: 'none', label: locale === 'en' ? 'No device' : '无外框' },
+              { value: 'auto', label: locale === 'en' ? 'Auto device' : '自动外框' },
+              ...DEVICE_FRAME_PRESETS.filter(preset => preset.id !== 'none').map(preset => ({
+                value: preset.id,
+                label: locale === 'en' ? preset.en : preset.zh,
+              })),
+            ]}
+            onChange={next => setDeviceOverride(next)}
+          />
         </label>
         {presentMode && (
           <label className="prototype-option-field">
