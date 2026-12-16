@@ -323,11 +323,14 @@ describe('#2115 Prototyping & Dev Mode parity', () => {
       await act(async () => completedBtn.click())
       expect(editor.state.doc.nodes[frame.id].devStatus).toBe('completed')
 
-      const langSelect = document.querySelector<HTMLSelectElement>('[data-testid="dev-code-lang"]')!
-      await act(async () => {
-        langSelect.value = 'swiftui'
-        langSelect.dispatchEvent(new Event('change', { bubbles: true }))
-      })
+      const langTrigger = document.querySelector<HTMLButtonElement>('[data-testid="dev-code-lang"]')!
+      expect(langTrigger.getAttribute('role')).toBe('combobox')
+      await act(async () => langTrigger.click())
+      const swiftOption = document.querySelector<HTMLButtonElement>(
+        '[role="listbox"][aria-label="Code language"] [role="option"][data-value="swiftui"]',
+      )!
+      expect(swiftOption).not.toBeNull()
+      await act(async () => swiftOption.click())
       const genBtn = document.querySelector<HTMLButtonElement>('[data-testid="dev-generate-code"]')!
       await act(async () => genBtn.click())
       expect(document.querySelector('[data-testid="dev-generated-code"]')?.textContent).toContain('RoundedRectangle')
