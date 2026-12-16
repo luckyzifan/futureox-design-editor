@@ -8,8 +8,15 @@ import * as commands from './editor-commands'
 // command-routing tail with controlled dependencies. This is not a mounted App,
 // a synthetic copied routing implementation, or actual Electron GUI evidence.
 const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-const start = app.indexOf("      if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))")
-const end = app.indexOf('\n    }\n    const layout = (e: KeyboardEvent)', start)
+// Anchor on the routing tail's menu reset and closing boundary instead of the
+// unrelated open-file error wording, so error-message changes cannot break the
+// zoom contract.
+const menuReset = app.indexOf('      setMenu(false)\n      if (name === ')
+const start = menuReset < 0 ? -1 : menuReset + '      setMenu(false)\n'.length
+const layout = start < 0 ? -1 : app.indexOf('\n    const layout = (e: KeyboardEvent)', start)
+// Stop before the command callback's own closing brace; the slice is injected
+// as a function body, so it must end with the balanced routing tail.
+const end = layout < 0 ? -1 : app.lastIndexOf('\n    }\n', layout)
 if (start < 0 || end < 0) throw Error('Desktop callback route boundary changed; review this contract')
 // Erase only the baseline's TypeScript-only EditorCommand assertions.
 const route = new Function('name', 'editor', 'editorCommands', 'resolveDesktopEditorCommand', 'dispatchEditorCommand', 'desktopSession', 'blank', app.slice(start, end).replace(/\s+as EditorCommand\b/g, ''))

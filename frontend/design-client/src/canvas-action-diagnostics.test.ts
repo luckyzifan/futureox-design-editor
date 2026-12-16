@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { CanvasActionDiagnostics, CanvasAction, ActionSource, ActionOutcome, ActionReason, sanitizeActionFields } from './canvas-action-diagnostics'
 import { sanitizeRecord } from '../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { actionGeometry, compareActionGeometry } from './canvas-action-geometry'
+import { MAX_LIVE_SELECTION } from './kernel/interaction-limit'
 import { blank, node } from './model'
 
 test('content and geometry never pass action allowlist, including runtime untyped input', () => {
@@ -50,11 +51,17 @@ test('stale session completion cannot claim commit; no handler-return implicit c
   expect(trace.snapshot().rows.at(-1)).toMatchObject({actionOutcome:1,actionFinalRevision:8})
 })
 test('expected/resolved geometry stays in process and exports only equality/unsupported codes', () => {
-  const document=blank(), n=node('rectangle',0,0,100,100); document.nodes[n.id]=n
+  const document=blank(), ids:string[]=[]
+  for(let i=0;i<MAX_LIVE_SELECTION+1;i++){const n=node('rectangle',i*10,0,100,100);document.nodes[n.id]=n;ids.push(n.id)}
+  const n=document.nodes[ids[0]]
   const before=actionGeometry(document,[n.id]), changed=actionGeometry(document,[n.id],{[n.id]:{width:101}})
   expect(compareActionGeometry(before,before)).toBe(1); expect(compareActionGeometry(before,changed)).toBe(2)
   expect(compareActionGeometry(actionGeometry(document,[]),changed)).toBe(3)
-  expect(actionGeometry(document,Array(17).fill(n.id))).toBeUndefined()
+  // Geometry accepts up to the shared live-selection ceiling and fails closed above it.
+  expect(actionGeometry(document,ids.slice(0,17))).toHaveLength(17*8)
+  expect(actionGeometry(document,ids.slice(0,MAX_LIVE_SELECTION))).toHaveLength(MAX_LIVE_SELECTION*8)
+  expect(actionGeometry(document,ids)).toBeUndefined()
+  expect(actionGeometry(document,[])).toBeUndefined()
   expect(sanitizeActionFields({proposalResolvedComparison:compareActionGeometry(before,changed),width:101})).toEqual({proposalResolvedComparison:2})
 })
 

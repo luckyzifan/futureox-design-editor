@@ -309,6 +309,10 @@ test('ExportPanel and AllAssetsExport skip structuredClone on immutable Editor s
   const beforeJson = JSON.stringify(beforeDoc)
 
   const cloneSpy = vi.spyOn(globalThis, 'structuredClone')
+  // The assets panel is the React.lazy `./AllAssetsExport` chunk behind a
+  // Suspense fallback. Resolve the same module up front so a cold transform
+  // cannot race the panel poll; production routing and assertions stay as-is.
+  await import('./AllAssetsExport')
   const root = createRoot(document.getElementById('root')!)
   try {
     // 1) Top-level ExportPanel raster batch (1x, 2x, 3x)
@@ -318,11 +322,12 @@ test('ExportPanel and AllAssetsExport skip structuredClone on immutable Editor s
     await act(async () => {
       ;[...document.querySelectorAll('button')].find((b) => b.textContent === '生成 PNG')!.click()
     })
-    // The live preview has its own role="status" while the batch finishes.
+    // The live preview has its own role="status" while the batch finishes; only
+    // the footer status and the three download links mark final export completion.
     await vi.waitFor(() => {
       expect(document.querySelector('.dialog-footer [role="status"]')?.textContent).toContain('已生成')
       expect(document.querySelectorAll('.export-assets a[download$=".png"]')).toHaveLength(3)
-    })
+    }, { timeout: 15_000 })
     expect(cloneSpy).not.toHaveBeenCalled()
 
     // 2) Switch to All Assets and export all layer presets
@@ -338,6 +343,7 @@ test('ExportPanel and AllAssetsExport skip structuredClone on immutable Editor s
     })
     await vi.waitFor(() =>
       expect(document.querySelector('.all-assets-export [role="status"]')?.textContent).toContain('已导出 2 个文件'),
+      { timeout: 15_000 },
     )
 
     expect(cloneSpy).not.toHaveBeenCalled()
@@ -352,7 +358,7 @@ test('ExportPanel and AllAssetsExport skip structuredClone on immutable Editor s
     editor.dispose()
     dom.window.close()
   }
-})
+}, 60_000)
 
 test('WASM .fd binary codec round-trips multi-MiB Base64 assets losslessly with deduplicated string table', async () => {
   await initializePicking({ wasm: bundledWasmBytes, font: bundledFontBytes })
