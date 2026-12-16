@@ -1804,13 +1804,16 @@
   color: var(--workspace-muted);
   font-size: 11px;
 }
-.figma-sizing-mode-field > select {
+.figma-sizing-mode-field > .menu-select-trigger {
   width: 100%;
   min-width: 0;
-  border: 0 !important;
-  background: transparent !important;
-  padding-inline: 2px !important;
   height: 26px;
+  padding-inline: 2px;
+  gap: 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
 }
 .figma-autolayout-align-gap {
   display: grid;

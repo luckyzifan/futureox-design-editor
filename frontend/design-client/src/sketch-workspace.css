@@ -1236,6 +1236,13 @@
   flex: 1;
   min-width: 0;
 }
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .sketch-sizing-modes label.labeled-select .menu-select-trigger {
+  width: auto;
+  min-width: 0;
+  padding: 0 3px;
+  font-size: 10.5px;
+  line-height: normal;
+}
 
 /* A Sketch tint row packs its color, opacity and blend controls into the shared
    two-column field grid. At the default inspector width 「不透明度」 collapsed
