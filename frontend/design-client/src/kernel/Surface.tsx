@@ -531,7 +531,7 @@ export function ReferenceSurface(
     document, pageId, backend, grid, checkerboard, pixelPreview, rasterProfile,
     animation?.clipId, props.presentationEpoch, displayCapability,
   ])
-  referenceSchedulePending.current = navigationPreviewScheduleKey({
+  const referenceScheduleKey = navigationPreviewScheduleKey({
     holdEnabled: isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD'),
     active: referenceNavigation.active && !animation && !pixelPreview,
     suspended: referenceNavigation.suspended,
@@ -545,6 +545,7 @@ export function ReferenceSurface(
     width, height, dpr: devicePixelRatio,
     x: view.x, y: view.y, zoom: view.zoom,
   })
+  referenceSchedulePending.current = referenceScheduleKey
   useEffect(() => {
     referenceScheduleMounted.current = true
     return () => { referenceScheduleMounted.current = false }
@@ -646,12 +647,12 @@ export function ReferenceSurface(
     props.fallbackFrom,
     props.paused,
     requestedRevision,
-    referenceNavigation.active,
+    // Every camera change already requests full device resolution. Only an
+    // actual sample hold needs to release work on quiet. A timer tick alone
+    // must not cancel the last exact CPU frame and start it over.
+    props.visible,
     referenceNavigation.suspended,
-    referenceNavigation.sample?.sequence,
-    referenceNavigation.zoomingIn,
-    referenceNavigation.zoomingOut,
-    referenceNavigation.panAfterZoomOut,
+    referenceScheduleKey,
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>

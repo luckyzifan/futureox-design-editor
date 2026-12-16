@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
 
-const state = vi.hoisted(() => ({ outcome: 'cancel' as 'cancel' | 'error', renders: 0 }))
+const state = vi.hoisted(() => ({ zoom: false, pending: false, cancels: 0, outcome: 'cancel' as 'cancel' | 'error', renders: 0 }))
 
 vi.mock('./client', () => ({
   RETAINED_DOCUMENT_RELEASE_MS: 1500,
@@ -23,17 +23,18 @@ vi.mock('./client', () => ({
   KernelClient: class {
     render() {
       state.renders++
+      if (state.pending) return new Promise(() => {})
       return Promise.reject(new Error(state.outcome === 'cancel' ? 'PREVIEW_CANCELLED' : 'GPU surface exploded'))
     }
-    cancelPreview() {}
+    cancelPreview() { state.cancels++ }
     dispose() {}
   },
 }))
 vi.mock('./ProgressiveSurface', () => ({ ProgressiveSurface: () => null }))
 vi.mock('./use-navigation-zoom', () => ({
   useNavigationZoom: () => ({
-    active: false, suspended: false, panEnabled: true, sample: undefined,
-    zoomingIn: false, zoomingOut: false, panAfterZoomOut: false,
+    active: state.zoom, suspended: false, panEnabled: true, sample: state.zoom ? { sequence: 1 } : undefined,
+    zoomingIn: state.zoom, zoomingOut: false, panAfterZoomOut: false,
   }),
 }))
 vi.mock('./presentation', async original => ({
@@ -49,6 +50,8 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = undefined
   document.body.innerHTML = ''
+  state.zoom = state.pending = false
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -95,4 +98,33 @@ test('#3264 a cancelled live preview is not shown as a red render failure while 
   })
   expect(host.querySelector('.kernel-status.error')?.textContent).toBe('GPU surface exploded')
   expect(onRenderFailure).toHaveBeenCalledOnce()
+})
+
+test.each([false, true])('reference wheel quiet preserves an identical in-flight exact frame unless a sample was held (hold=%s)', async hold => {
+  vi.stubEnv('VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD', hold ? '1' : '0')
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  const doc = blank('Zoom')
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const props = {
+    document: doc, pageId: doc.pages[0].id, width: 800, height: 600,
+    grid: false, backend: 'cpu' as const,
+  }
+  const render = async (zoom: number) => act(async () => {
+    root!.render(<ReferenceSurface {...props} view={{ x: 0, y: 0, zoom }} />)
+  })
+  state.pending = state.zoom = true
+  state.renders = state.cancels = 0
+  await render(2)
+  expect(state.renders).toBe(1)
+  const initial = state.cancels
+  state.zoom = false
+  await render(2)
+  expect(state.cancels).toBe(initial + Number(hold))
+  const quiet = state.cancels
+  await render(1)
+  expect(state.cancels).toBeGreaterThan(quiet)
+  expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('false')
 })
