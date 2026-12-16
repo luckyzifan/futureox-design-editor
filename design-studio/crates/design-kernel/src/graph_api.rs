@@ -34,7 +34,10 @@ impl std::fmt::Display for Error {
             Error::UnknownHandle(raw) => write!(f, "stale or unknown handle {raw}"),
             Error::UnknownFacet(kind) => write!(f, "unknown facet `{kind}`"),
             Error::Protocol(e) => write!(f, "protocol error: {e}"),
-            Error::ReadOnly => write!(f, "document is read-only; write requires writeInReadonly scope"),
+            Error::ReadOnly => write!(
+                f,
+                "document is read-only; write requires writeInReadonly scope"
+            ),
         }
     }
 }
@@ -92,7 +95,8 @@ impl GraphApi {
     pub fn new(document_json: &str) -> Result<Self, Error> {
         let mut document: Document =
             serde_json::from_str(document_json).map_err(|e| Error::Json(e.to_string()))?;
-        let store = NodeStore::from_owned_json_nodes(std::mem::take(&mut document.nodes), document_json);
+        let store =
+            NodeStore::from_owned_json_nodes(std::mem::take(&mut document.nodes), document_json);
         Ok(GraphApi {
             store,
             base: Arc::new(document),
@@ -151,8 +155,7 @@ impl GraphApi {
             .handles()
             .filter(|h| {
                 self.nodes.get(*h).is_some_and(|id| {
-                    self.store.get(id).is_none()
-                        && !self.base.pages.iter().any(|p| &p.id == id)
+                    self.store.get(id).is_none() && !self.base.pages.iter().any(|p| &p.id == id)
                 })
             })
             .collect();
@@ -330,8 +333,7 @@ impl GraphApi {
     }
 
     pub fn document_json(&self) -> String {
-        serde_json::to_string(&self.store.to_document(&self.base))
-            .expect("document serializes")
+        serde_json::to_string(&self.store.to_document(&self.base)).expect("document serializes")
     }
 
     // -- handle plumbing ----------------------------------------------------
@@ -399,7 +401,8 @@ impl GraphApi {
 
     pub fn node_parent(&mut self, handle: u32) -> Result<u32, Error> {
         let id = self.node_id(handle)?.to_owned();
-        let parent = self.store
+        let parent = self
+            .store
             .ids()
             .find(|pid| {
                 self.store
@@ -522,9 +525,7 @@ impl GraphApi {
             return Err(Error::Protocol("scale factor out of range".into()));
         }
         let id = self.node_id(handle)?.to_owned();
-        let node = self.store
-            .get(&id)
-            .ok_or(Error::UnknownHandle(handle))?;
+        let node = self.store.get(&id).ok_or(Error::UnknownHandle(handle))?;
         let m = node.transform.0;
         let scaled = [
             m[0] * factor,
@@ -660,7 +661,7 @@ impl GraphApi {
             _ => {
                 return Err(Error::Protocol(
                     "ops submission must be an array or an envelope object".into(),
-                ))
+                ));
             }
         };
         self.apply_scoped(ops, scope)
@@ -804,7 +805,8 @@ mod tests {
                 name: "Page 1".into(),
                 children: vec!["f1".into()],
                 background: "#ffffff".into(),
-             variable_modes: Default::default() }],
+                variable_modes: Default::default(),
+            }],
             nodes: Default::default(),
             fonts: Default::default(),
             animations: Vec::new(),
@@ -894,13 +896,16 @@ mod tests {
         // leave neither a history entry nor a retired handle on failure.
         let revision = api.revision();
         assert!(matches!(
-            api.apply_ops_json(r#"[{"type":"removeNode","id":"f1"},{"type":"removeNode","id":"p1"}]"#),
+            api.apply_ops_json(
+                r#"[{"type":"removeNode","id":"f1"},{"type":"removeNode","id":"p1"}]"#
+            ),
             Err(Error::Op(OpError::UnknownParent(_)))
         ));
         assert_eq!(api.revision(), revision);
         assert_eq!(api.undo_depth(), 1);
         assert!(api.node_exists(frame));
-        api.apply_ops_json(r#"[{"type":"removeNode","id":"f1"}]"#).unwrap();
+        api.apply_ops_json(r#"[{"type":"removeNode","id":"f1"}]"#)
+            .unwrap();
         assert!(!api.node_exists(frame));
         assert!(api.undo().unwrap());
         let restored = api.node_handle("f1");
@@ -969,7 +974,12 @@ mod tests {
             {"type":"setName","id":"f1","name":"Must not commit"},
             {"type":"applyFacet","id":"f1","kind":"effects","facet":{"kind":"effects","count":2}}
         ]"#;
-        assert!(api.apply_ops_json(batch).unwrap_err().to_string().contains("read-only"));
+        assert!(
+            api.apply_ops_json(batch)
+                .unwrap_err()
+                .to_string()
+                .contains("read-only")
+        );
         assert_eq!(api.document_json(), before);
         assert_eq!(api.revision(), revision);
         assert_eq!((api.undo_depth(), api.redo_depth()), history);
@@ -982,11 +992,19 @@ mod tests {
     fn facet_capabilities_distinguish_optional_values_and_read_only_summaries() {
         let mut api = GraphApi::new(&document_json()).unwrap();
         let handle = api.node_handle("f1");
-        let capabilities: serde_json::Value = serde_json::from_str(
-            &api.facet_capabilities_json(handle).unwrap()).unwrap();
+        let capabilities: serde_json::Value =
+            serde_json::from_str(&api.facet_capabilities_json(handle).unwrap()).unwrap();
         let capabilities = capabilities.as_array().unwrap();
-        assert!(capabilities.iter().any(|c| c["kind"] == "effects" && c["access"] == "readOnly"));
-        assert!(capabilities.iter().any(|c| c["kind"] == "stack" && c["access"] == "readWrite" && c["present"] == false));
+        assert!(
+            capabilities
+                .iter()
+                .any(|c| c["kind"] == "effects" && c["access"] == "readOnly")
+        );
+        assert!(
+            capabilities.iter().any(|c| c["kind"] == "stack"
+                && c["access"] == "readWrite"
+                && c["present"] == false)
+        );
         assert_eq!(api.facet_json(handle, "text").unwrap(), None);
     }
 
@@ -1015,10 +1033,18 @@ mod tests {
             "fills":[{"id":"paint","kind":"solid","color":"#123456"}]
         }}],"source":"plugin"}"##;
         api.apply_ops_json(submitted).unwrap();
-        assert_eq!(api.node_handle("f1"), frame, "content replacement keeps the handle");
+        assert_eq!(
+            api.node_handle("f1"),
+            frame,
+            "content replacement keeps the handle"
+        );
         assert_eq!(api.node_parent(frame).unwrap(), page);
         assert_eq!(api.node_children(page).unwrap(), vec![frame]);
-        assert_eq!(api.store.arc_ptr("p1").unwrap(), parent, "parent children allocation stays shared");
+        assert_eq!(
+            api.store.arc_ptr("p1").unwrap(),
+            parent,
+            "parent children allocation stays shared"
+        );
         assert!(api.store.shares_node_ids(&api.undo.last().unwrap().store));
         assert_eq!(api.undo_depth(), 1);
         assert_eq!(api.last_commit_scope().unwrap().source, EditSource::Plugin);
@@ -1029,11 +1055,23 @@ mod tests {
         assert_eq!(node["fontSize"], 12.5);
         assert_eq!(node["text"], "你好");
         assert_eq!(node["fills"][0]["color"], "#123456");
-        assert_eq!(node["fills"][0]["opacity"], 1.0, "typed admission fills paint defaults");
+        assert_eq!(
+            node["fills"][0]["opacity"], 1.0,
+            "typed admission fills paint defaults"
+        );
         assert_eq!(node["visible"], true, "typed admission fills node defaults");
-        assert!(node.get("network").is_none_or(serde_json::Value::is_null), "explicit null does not invent a network");
-        assert!(node.get("futureNodeData").is_none(), "unknown node extensions are not a second document model");
-        assert_eq!(document["nodes"]["p1"]["children"], serde_json::json!(["f1"]));
+        assert!(
+            node.get("network").is_none_or(serde_json::Value::is_null),
+            "explicit null does not invent a network"
+        );
+        assert!(
+            node.get("futureNodeData").is_none(),
+            "unknown node extensions are not a second document model"
+        );
+        assert_eq!(
+            document["nodes"]["p1"]["children"],
+            serde_json::json!(["f1"])
+        );
         api.undo().unwrap();
         assert_eq!(api.document_json(), before);
         assert_eq!(api.node_handle("f1"), frame);
@@ -1052,9 +1090,19 @@ mod tests {
         assert_eq!(api.undo_depth(), depth);
         assert_eq!(api.node_name(frame).unwrap(), "Filled");
         let identity = r#"[{"type":"updateNodeContent","id":"f1","node":{"id":"other","kind":"frame","width":1,"height":1,"children":[]}}]"#;
-        assert!(api.apply_ops_json(identity).unwrap_err().to_string().contains("id"));
+        assert!(
+            api.apply_ops_json(identity)
+                .unwrap_err()
+                .to_string()
+                .contains("id")
+        );
         let missing = r#"[{"type":"updateNodeContent","id":"ghost","node":{"id":"ghost","kind":"frame","width":1,"height":1,"children":[]}}]"#;
-        assert!(api.apply_ops_json(missing).unwrap_err().to_string().contains("ghost"));
+        assert!(
+            api.apply_ops_json(missing)
+                .unwrap_err()
+                .to_string()
+                .contains("ghost")
+        );
         assert_eq!(api.document_json(), current);
         assert_eq!(api.node_handle("f1"), frame);
         assert!(api.undo().unwrap());
@@ -1107,7 +1155,8 @@ mod tests {
         let initial = api.document_json();
         let page = api.node_handle("p1");
         let frame = api.node_handle("f1");
-        api.set_transform(frame, [0.0, 1.0, -1.0, 0.0, 21.0, 9.0]).unwrap();
+        api.set_transform(frame, [0.0, 1.0, -1.0, 0.0, 21.0, 9.0])
+            .unwrap();
         let rotated = api.document_json();
         assert!(api.undo().unwrap());
         assert_eq!(api.document_json(), initial);
@@ -1115,10 +1164,14 @@ mod tests {
         assert_eq!(api.document_json(), rotated);
         assert_eq!(api.node_handle("f1"), frame);
 
-        api.apply_ops_json(&serde_json::json!([
-            {"type":"removeNode","id":"f1"},
-            {"type":"insertNode","parent":"p1","index":0,"node":sample_node("f2","frame")}
-        ]).to_string()).unwrap();
+        api.apply_ops_json(
+            &serde_json::json!([
+                {"type":"removeNode","id":"f1"},
+                {"type":"insertNode","parent":"p1","index":0,"node":sample_node("f2","frame")}
+            ])
+            .to_string(),
+        )
+        .unwrap();
         let replacement = api.node_handle("f2");
         assert!(!api.node_exists(frame));
         assert!(api.node_exists(replacement));
@@ -1235,26 +1288,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             api.undo_edit_sources(),
-            vec![
-                EditSource::User,
-                EditSource::Ai,
-                EditSource::Plugin
-            ]
+            vec![EditSource::User, EditSource::Ai, EditSource::Plugin]
         );
         assert_eq!(api.last_commit_scope().unwrap().source, EditSource::Plugin);
         api.undo().unwrap();
         let handle = api.node_handle("f1");
         assert_eq!(api.node_name(handle).unwrap(), "by-ai");
-        assert_eq!(api.undo_edit_sources(), vec![EditSource::User, EditSource::Ai]);
+        assert_eq!(
+            api.undo_edit_sources(),
+            vec![EditSource::User, EditSource::Ai]
+        );
         assert_eq!(api.redo_edit_sources(), vec![EditSource::Plugin]);
         api.redo().unwrap();
         assert_eq!(
             api.undo_edit_sources(),
-            vec![
-                EditSource::User,
-                EditSource::Ai,
-                EditSource::Plugin
-            ],
+            vec![EditSource::User, EditSource::Ai, EditSource::Plugin],
             "provenance survives undo/redo round trips"
         );
     }
@@ -1267,13 +1315,15 @@ mod tests {
         assert_eq!(api.undo_edit_sources(), vec![EditSource::User]);
         let before = api.document_json();
         let err = api
-            .apply_ops_json(
-                r#"{"ops":[{"type":"setName","id":"f1","name":"x"}],"source":"typo"}"#,
-            )
+            .apply_ops_json(r#"{"ops":[{"type":"setName","id":"f1","name":"x"}],"source":"typo"}"#)
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown variant `typo`"), "{err}");
-        assert_eq!(api.document_json(), before, "failed envelope changes nothing");
+        assert_eq!(
+            api.document_json(),
+            before,
+            "failed envelope changes nothing"
+        );
         // Envelope without a source degrades to the default user scope.
         api.apply_ops_json(r#"{"ops":[{"type":"setName","id":"f1","name":"y"}]}"#)
             .unwrap();
@@ -1296,8 +1346,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(api.node_name(handle).unwrap(), "silent");
-        assert_eq!(api.undo_depth(), 0, "ignored commit stays out of the undo stack");
-        assert_eq!(api.redo_depth(), 0, "redo chain is stale after the document moved on");
+        assert_eq!(
+            api.undo_depth(),
+            0,
+            "ignored commit stays out of the undo stack"
+        );
+        assert_eq!(
+            api.redo_depth(),
+            0,
+            "redo chain is stale after the document moved on"
+        );
         assert!(api.revision() > revision);
         let scope = api.last_commit_scope().unwrap();
         assert!(scope.ignore_undo_redo && scope.source == EditSource::System);
@@ -1316,7 +1374,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains(NO_EDIT_SCOPE_ACTIVE), "{err}");
-        let err = api.replace_document(&document_json()).unwrap_err().to_string();
+        let err = api
+            .replace_document(&document_json())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains(NO_EDIT_SCOPE_ACTIVE), "{err}");
         // An enveloped source passes without an ambient session.
         api.apply_ops_json(
@@ -1327,7 +1388,10 @@ mod tests {
         // The ambient session unlocks the convenience setters too.
         let token = api.open_edit_scope(EditScope::from_source(EditSource::Ai));
         api.set_name(handle, "assisted").unwrap();
-        assert_eq!(api.undo_edit_sources(), vec![EditSource::User, EditSource::Ai]);
+        assert_eq!(
+            api.undo_edit_sources(),
+            vec![EditSource::User, EditSource::Ai]
+        );
         api.close_edit_scope(token).unwrap();
         assert!(api.set_name(handle, "blocked-again").is_err());
         // Strict off restores the old permissive default.
@@ -1343,7 +1407,10 @@ mod tests {
         let outer = api.open_edit_scope(EditScope::from_source(EditSource::Autosave));
         assert_eq!(api.edit_scope_depth(), 1);
         let inner = api.open_edit_scope(EditScope::from_source(EditSource::Onboarding));
-        assert_eq!(api.active_edit_scope().unwrap().source, EditSource::Onboarding);
+        assert_eq!(
+            api.active_edit_scope().unwrap().source,
+            EditSource::Onboarding
+        );
         api.set_name(handle, "nested").unwrap();
         // Out-of-order closes are rejected instead of silently unwinding.
         assert!(api.close_edit_scope(outer).is_err());
@@ -1407,7 +1474,10 @@ mod tests {
         )
         .unwrap();
         assert!(api.document_json().contains("authorized"));
-        assert!(api.undo().is_err(), "undo is a write while the document is read-only");
+        assert!(
+            api.undo().is_err(),
+            "undo is a write while the document is read-only"
+        );
         api.set_document_readonly(false);
         assert!(api.undo().unwrap());
         assert_eq!(
@@ -1426,19 +1496,28 @@ mod tests {
 
         let before_rev = api.revision();
         let blocked = api.apply_ops_json(r#"[{"type":"setName","id":"f1","name":"blocked"}]"#);
-        assert!(matches!(blocked, Err(Error::ReadOnly)), "expected Err(Error::ReadOnly), got {blocked:?}");
+        assert!(
+            matches!(blocked, Err(Error::ReadOnly)),
+            "expected Err(Error::ReadOnly), got {blocked:?}"
+        );
         assert_eq!(api.revision(), before_rev);
         assert!(!api.document_json().contains("blocked"));
 
         let allowed = api.apply_ops_json(
             r#"{"ops":[{"type":"setName","id":"f1","name":"authorized"}],"source":"system","writeInReadonly":true}"#,
         );
-        assert!(allowed.is_ok(), "writeInReadonly scope must be allowed: {allowed:?}");
+        assert!(
+            allowed.is_ok(),
+            "writeInReadonly scope must be allowed: {allowed:?}"
+        );
         assert!(api.document_json().contains("authorized"));
         assert!(api.last_commit_scope().unwrap().write_in_readonly);
 
         api.set_read_only(false);
-        assert!(api.apply_ops_json(r#"[{"type":"setName","id":"f1","name":"normal"}]"#).is_ok());
+        assert!(
+            api.apply_ops_json(r#"[{"type":"setName","id":"f1","name":"normal"}]"#)
+                .is_ok()
+        );
     }
     #[test]
     fn replacement_reuses_unchanged_nodes_and_preserves_metadata() {
@@ -1449,18 +1528,33 @@ mod tests {
         next.name = "Appended document".into();
         next.pages[0].name = "Renamed page".into();
         next.pages[0].children.push("new".into());
-        next.nodes.get_mut("p1").unwrap().children.push("new".into());
+        next.nodes
+            .get_mut("p1")
+            .unwrap()
+            .children
+            .push("new".into());
         next.nodes.insert("new".into(), sample_node("new", "frame"));
         let expected = serde_json::to_value(&next).unwrap();
-        api.replace_document(&serde_json::to_string(&next).unwrap()).unwrap();
-        assert_eq!(api.store.arc_ptr("f1").unwrap(), unchanged, "whole replacements must share unchanged native nodes");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(), expected);
+        api.replace_document(&serde_json::to_string(&next).unwrap())
+            .unwrap();
+        assert_eq!(
+            api.store.arc_ptr("f1").unwrap(),
+            unchanged,
+            "whole replacements must share unchanged native nodes"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+            expected
+        );
         assert_eq!(api.undo_depth(), 1);
         assert!(api.undo().unwrap());
         assert_eq!(api.document_json(), original);
         assert_eq!(api.store.arc_ptr("f1").unwrap(), unchanged);
         assert!(api.redo().unwrap());
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+            expected
+        );
     }
 
     #[test]
@@ -1471,7 +1565,9 @@ mod tests {
             |n| n.width += 1.0,
             |n| n.height += 1.0,
             |n| n.opacity = 0.25,
-            |n| { n.bindings.insert("fill".into(), "new-token".into()); },
+            |n| {
+                n.bindings.insert("fill".into(), "new-token".into());
+            },
         ];
         for mutate in mutations {
             let old = api.store.arc_ptr("f1").unwrap();
@@ -1480,14 +1576,21 @@ mod tests {
             let mut next: Document = serde_json::from_str(&before).unwrap();
             mutate(next.nodes.get_mut("f1").unwrap());
             let expected = serde_json::to_value(&next).unwrap();
-            api.replace_document(&serde_json::to_string(&next).unwrap()).unwrap();
+            api.replace_document(&serde_json::to_string(&next).unwrap())
+                .unwrap();
             assert_ne!(api.store.arc_ptr("f1").unwrap(), old);
             assert_eq!(api.store.arc_ptr("p1").unwrap(), page);
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+                expected
+            );
             assert!(api.undo().unwrap());
             assert_eq!(api.document_json(), before);
             assert!(api.redo().unwrap());
-            assert_eq!(serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+                expected
+            );
         }
     }
 
@@ -1505,7 +1608,10 @@ mod tests {
         assert!(api.store.get("f1").is_none());
         api.replace_document(&original).unwrap();
         let readded = api.store.arc_ptr("f1").unwrap();
-        assert_ne!(readded, old, "do not search deleted historical nodes or cross ownership boundaries");
+        assert_ne!(
+            readded, old,
+            "do not search deleted historical nodes or cross ownership boundaries"
+        );
         assert_eq!(api.document_json(), original);
         assert!(api.undo().unwrap());
         assert_eq!(api.document_json(), removed_json);
@@ -1524,7 +1630,8 @@ mod tests {
         let old = api.store.arc_ptr("f1").unwrap();
         let mut next: Document = serde_json::from_str(&api.document_json()).unwrap();
         next.id = "different-document".into();
-        api.replace_document(&serde_json::to_string(&next).unwrap()).unwrap();
+        api.replace_document(&serde_json::to_string(&next).unwrap())
+            .unwrap();
         assert_ne!(api.store.arc_ptr("f1").unwrap(), old);
         assert_eq!(api.base.id, "different-document");
         assert!(api.undo().unwrap());
@@ -1541,14 +1648,19 @@ mod tests {
         let mut next: Document = serde_json::from_str(&api.document_json()).unwrap();
         for revision in 1..=130 {
             next.name = format!("revision-{revision}");
-            api.replace_document(&serde_json::to_string(&next).unwrap()).unwrap();
+            api.replace_document(&serde_json::to_string(&next).unwrap())
+                .unwrap();
             assert_eq!(api.store.arc_ptr("f1").unwrap(), original);
         }
         assert_eq!(api.undo_depth(), 128);
-        for _ in 0..128 { assert!(api.undo().unwrap()); }
+        for _ in 0..128 {
+            assert!(api.undo().unwrap());
+        }
         assert_eq!(api.base.name, "revision-2");
         assert!(!api.undo().unwrap());
-        for _ in 0..128 { assert!(api.redo().unwrap()); }
+        for _ in 0..128 {
+            assert!(api.redo().unwrap());
+        }
         assert_eq!(api.base.name, "revision-130");
         assert!(!api.redo().unwrap());
         assert_eq!(api.store.arc_ptr("f1").unwrap(), original);
@@ -1567,9 +1679,16 @@ mod tests {
             api.replace_document(&after).unwrap();
             assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), to.to_bits());
             assert_eq!(api.document_json(), after);
-            assert_ne!(api.store.arc_ptr("f1").unwrap(), old, "signed-zero projections conservatively allocate fresh nodes");
+            assert_ne!(
+                api.store.arc_ptr("f1").unwrap(),
+                old,
+                "signed-zero projections conservatively allocate fresh nodes"
+            );
             assert!(api.undo().unwrap());
-            assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), from.to_bits());
+            assert_eq!(
+                api.store.get("f1").unwrap().opacity.to_bits(),
+                from.to_bits()
+            );
             assert_eq!(api.document_json(), before);
             assert!(api.redo().unwrap());
             assert_eq!(api.document_json(), after);
@@ -1578,21 +1697,51 @@ mod tests {
     #[test]
     fn replacement_preserves_nested_json_signed_zero() {
         let mut source: Document = serde_json::from_str(&document_json()).unwrap();
-        source.nodes.get_mut("f1").unwrap().instance = Some(Box::new(crate::components::Instance {
-            slot_contents: Default::default(), component_id: "source".into(), overrides: Default::default(),
-            property_values: [("nested".into(), serde_json::from_str(r#"{"items":[0.0]}"#).unwrap())].into(),
-        }));
+        source.nodes.get_mut("f1").unwrap().instance =
+            Some(Box::new(crate::components::Instance {
+                slot_contents: Default::default(),
+                component_id: "source".into(),
+                overrides: Default::default(),
+                property_values: [(
+                    "nested".into(),
+                    serde_json::from_str(r#"{"items":[0.0]}"#).unwrap(),
+                )]
+                .into(),
+            }));
         let before = serde_json::to_string(&source).unwrap();
         let mut api = GraphApi::new(&before).unwrap();
-        source.nodes.get_mut("f1").unwrap().instance.as_mut().unwrap().property_values
-            .insert("nested".into(), serde_json::from_str(r#"{"items":[-0.0]}"#).unwrap());
+        source
+            .nodes
+            .get_mut("f1")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .property_values
+            .insert(
+                "nested".into(),
+                serde_json::from_str(r#"{"items":[-0.0]}"#).unwrap(),
+            );
         let after = serde_json::to_string(&source).unwrap();
         api.replace_document(&after).unwrap();
-        let value = &api.store.get("f1").unwrap().instance.as_ref().unwrap().property_values["nested"]["items"][0];
+        let value = &api
+            .store
+            .get("f1")
+            .unwrap()
+            .instance
+            .as_ref()
+            .unwrap()
+            .property_values["nested"]["items"][0];
         assert_eq!(value.as_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(api.document_json(), after, "Value::PartialEq is not a signed-zero oracle");
-        assert!(api.undo().unwrap()); assert_eq!(api.document_json(), before);
-        assert!(api.redo().unwrap()); assert_eq!(api.document_json(), after);
+        assert_eq!(
+            api.document_json(),
+            after,
+            "Value::PartialEq is not a signed-zero oracle"
+        );
+        assert!(api.undo().unwrap());
+        assert_eq!(api.document_json(), before);
+        assert!(api.redo().unwrap());
+        assert_eq!(api.document_json(), after);
     }
 
     #[test]
@@ -1606,18 +1755,35 @@ mod tests {
         source.name = "metadata-only".into();
         let metadata = serde_json::to_string(&source).unwrap();
         api.replace_document(&metadata).unwrap();
-        assert_eq!(api.store.arc_ptr("f1").unwrap(), old, "escaped text does not disable safe reuse");
+        assert_eq!(
+            api.store.arc_ptr("f1").unwrap(),
+            old,
+            "escaped text does not disable safe reuse"
+        );
         let raw = metadata.replace("\"opacity\":0.0", "\"opacity\":-1e-999");
         assert_ne!(raw, metadata);
         let normalized: Document = serde_json::from_str(&raw).unwrap();
-        assert_eq!(normalized.nodes["f1"].opacity.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            normalized.nodes["f1"].opacity.to_bits(),
+            (-0.0_f64).to_bits()
+        );
         api.replace_document(&raw).unwrap();
-        assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(api.document_json(), serde_json::to_string(&normalized).unwrap());
-        assert!(api.undo().unwrap()); assert_eq!(api.document_json(), metadata);
+        assert_eq!(
+            api.store.get("f1").unwrap().opacity.to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            api.document_json(),
+            serde_json::to_string(&normalized).unwrap()
+        );
+        assert!(api.undo().unwrap());
+        assert_eq!(api.document_json(), metadata);
         assert_eq!(api.store.arc_ptr("f1").unwrap(), old);
         assert!(api.redo().unwrap());
-        assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            api.store.get("f1").unwrap().opacity.to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 
     #[test]
@@ -1627,18 +1793,28 @@ mod tests {
         let mut api = GraphApi::new(&serde_json::to_string(&source).unwrap()).unwrap();
         let handle = api.node_handle("f1");
         api.set_opacity(handle, -0.0).unwrap();
-        assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            api.store.get("f1").unwrap().opacity.to_bits(),
+            (-0.0_f64).to_bits()
+        );
         let positive = serde_json::to_string(&source).unwrap();
         api.replace_document(&positive).unwrap();
-        assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            api.store.get("f1").unwrap().opacity.to_bits(),
+            0.0_f64.to_bits()
+        );
         assert_eq!(api.document_json(), positive);
         assert!(api.undo().unwrap());
-        assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), (-0.0_f64).to_bits());
-        assert!(api.redo().unwrap()); assert_eq!(api.document_json(), positive);
+        assert_eq!(
+            api.store.get("f1").unwrap().opacity.to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert!(api.redo().unwrap());
+        assert_eq!(api.document_json(), positive);
         let restored = api.store.arc_ptr("f1").unwrap();
         source.name = "proof restored by redo".into();
-        api.replace_document(&serde_json::to_string(&source).unwrap()).unwrap();
+        api.replace_document(&serde_json::to_string(&source).unwrap())
+            .unwrap();
         assert_eq!(api.store.arc_ptr("f1").unwrap(), restored);
     }
-
 }

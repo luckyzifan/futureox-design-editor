@@ -1,8 +1,8 @@
 //! Derived page working sets. Original JSON and assets remain in source storage;
 //! conversion windows and ordinary live-scene admission are independent bounds.
 use super::*;
-use std::collections::BTreeSet;
 use futureox_design_kernel::{capacity, fidelity::RasterProfile, interop, scene::Document};
+use std::collections::BTreeSet;
 
 pub(super) struct Scene {
     pub key: String,
@@ -26,13 +26,14 @@ struct NodeEdit {
     variant_catalog: Option<variants::Catalog>,
 }
 #[derive(Deserialize)]
-#[serde(rename_all="camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PageEdit {
-    nodes: BTreeMap<String,NodeEdit>,
+    nodes: BTreeMap<String, NodeEdit>,
     #[serde(default)]
     page_color: Option<page_color::Change>,
     #[serde(default)]
-    prototype_interactions: Option<BTreeMap<String,Vec<futureox_design_kernel::prototype::Interaction>>>,
+    prototype_interactions:
+        Option<BTreeMap<String, Vec<futureox_design_kernel::prototype::Interaction>>>,
 }
 
 // The shared Editor mirrors an instance resize into its $root overrides.
@@ -43,15 +44,25 @@ fn instance_resize_only(
     next: &futureox_design_kernel::scene::Node,
     patch: &BTreeMap<String, Value>,
 ) -> bool {
-    if old.instance == next.instance { return true; }
-    let (Some(a), Some(b)) = (&old.instance, &next.instance) else { return false; };
-    if a.component_id != b.component_id || a.property_values != b.property_values
-        || a.slot_contents != b.slot_contents { return false; }
+    if old.instance == next.instance {
+        return true;
+    }
+    let (Some(a), Some(b)) = (&old.instance, &next.instance) else {
+        return false;
+    };
+    if a.component_id != b.component_id
+        || a.property_values != b.property_values
+        || a.slot_contents != b.slot_contents
+    {
+        return false;
+    }
     let mut a_overrides = a.overrides.clone();
     let mut b_overrides = b.overrides.clone();
     let a_root = a_overrides.remove("$root").unwrap_or_default();
     let b_root = b_overrides.remove("$root").unwrap_or_default();
-    if a_overrides != b_overrides { return false; }
+    if a_overrides != b_overrides {
+        return false;
+    }
     a_root.keys().chain(b_root.keys()).all(|field| {
         let before = a_root.get(field);
         let after = b_root.get(field);
@@ -69,16 +80,20 @@ mod tests {
     #[test]
     fn counting_output_preserves_exact_utf8_float_and_escape_sizes() {
         let value = json!({"text":"中文\n\t\"\\🙂", "floats":[-0.0,1e-200,1e20,0.125],"opaque":{"keep":null}});
-        assert_eq!(serialized_size(&value).unwrap(), serde_json::to_vec(&value).unwrap().len());
+        assert_eq!(
+            serialized_size(&value).unwrap(),
+            serde_json::to_vec(&value).unwrap().len()
+        );
     }
     #[test]
     fn dependency_roots_keep_original_order_and_only_skip_incoming_duplicates() {
         let mut full: Document = serde_json::from_value(json!({"schemaVersion":1,"id":"s","name":"source","pages":[
             {"id":"p","name":"page","background":"#ffffff","children":[]},
             {"id":"deps","name":"deps","background":"#ffffff","children":["a","b","a"]}],"nodes":{}})).unwrap();
-        let mut window = full.clone(); window.pages[1].children = vec!["b".into(),"c".into(),"c".into(),"d".into()];
+        let mut window = full.clone();
+        window.pages[1].children = vec!["b".into(), "c".into(), "c".into(), "d".into()];
         merge_window(&mut full, window).unwrap();
-        assert_eq!(full.pages[1].children, ["a","b","a","c","d"]);
+        assert_eq!(full.pages[1].children, ["a", "b", "a", "c", "d"]);
     }
     #[test]
     fn typed_design_system_merge_matches_the_original_json_merge_and_conflict_rules() {
@@ -87,46 +102,92 @@ mod tests {
             "sketchContainers":{"assets":{"untouched":[1,-0.0,1e20]},"nodeMetadata":{"a":{"nested":{"x":1}}}}})).unwrap();
         let second:DesignSystem=serde_json::from_value(json!({"fontSources":{"n":{"runs":{"1":"source-b"}}},
             "sketchContainers":{"assets":{"untouched":[1,-0.0,1e20]},"nodeMetadata":{"a":{"nested":{"y":2}},"b":{"retained":"all bytes"}}}})).unwrap();
-        let mut oracle=serde_json::to_value(&first).unwrap();merge(&mut oracle,serde_json::to_value(&second).unwrap()).unwrap();
-        let mut actual=first.clone();merge_design_system(&mut actual,second).unwrap();
-        assert_eq!(serde_json::to_value(actual).unwrap(),oracle);
-        let conflict:DesignSystem=serde_json::from_value(json!({"sketchContainers":{"nodeMetadata":{"a":{"nested":{"x":2}}}}})).unwrap();
-        assert!(merge_design_system(&mut first.clone(),conflict.clone()).is_err());
-        assert!(merge(&mut serde_json::to_value(first).unwrap(),serde_json::to_value(conflict).unwrap()).is_err());
+        let mut oracle = serde_json::to_value(&first).unwrap();
+        merge(&mut oracle, serde_json::to_value(&second).unwrap()).unwrap();
+        let mut actual = first.clone();
+        merge_design_system(&mut actual, second).unwrap();
+        assert_eq!(serde_json::to_value(actual).unwrap(), oracle);
+        let conflict: DesignSystem = serde_json::from_value(
+            json!({"sketchContainers":{"nodeMetadata":{"a":{"nested":{"x":2}}}}}),
+        )
+        .unwrap();
+        assert!(merge_design_system(&mut first.clone(), conflict.clone()).is_err());
+        assert!(
+            merge(
+                &mut serde_json::to_value(first).unwrap(),
+                serde_json::to_value(conflict).unwrap()
+            )
+            .is_err()
+        );
     }
     #[test]
     fn shared_window_retention_is_conservative_without_recharging_node_values() {
         let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"source","name":"source","pages":[{"id":"p","name":"page","background":"#ffffff","children":["n"]}],"nodes":{"n":futureox_design_kernel::facet::sample_node("n","frame")}})).unwrap();
-        let bytes=serde_json::to_vec(&doc).unwrap().len();
-        let added=unique_window_bytes(&doc,&doc,bytes).unwrap();
-        assert!(added<bytes);assert!(added>0);
+        let bytes = serde_json::to_vec(&doc).unwrap().len();
+        let added = unique_window_bytes(&doc, &doc, bytes).unwrap();
+        assert!(added < bytes);
+        assert!(added > 0);
         // The merged identical scene is still bounded from above, including
         // every root/optional metadata field serialized by Document itself.
-        assert!(bytes+added>=bytes);
-        let mut other=doc.clone();other.nodes.get_mut("n").unwrap().width+=1.;
-        assert!(unique_window_bytes(&doc,&other,serde_json::to_vec(&other).unwrap().len()).is_err());
-        other.nodes.clear();other.pages[0].children.clear();
-        let standalone=serde_json::to_vec(&other).unwrap().len();
-        assert_eq!(unique_window_bytes(&doc,&other,standalone).unwrap(),standalone);
+        assert!(bytes + added >= bytes);
+        let mut other = doc.clone();
+        other.nodes.get_mut("n").unwrap().width += 1.;
+        assert!(
+            unique_window_bytes(&doc, &other, serde_json::to_vec(&other).unwrap().len()).is_err()
+        );
+        other.nodes.clear();
+        other.pages[0].children.clear();
+        let standalone = serde_json::to_vec(&other).unwrap().len();
+        assert_eq!(
+            unique_window_bytes(&doc, &other, standalone).unwrap(),
+            standalone
+        );
     }
 
     #[test]
     fn instance_resize_keeps_component_identity_and_other_overrides() {
-        let mut old=futureox_design_kernel::facet::sample_node("instance", "frame");
-        old.instance=Some(serde_json::from_value(json!({"componentId":"master","overrides":{},"propertyValues":{}})).unwrap());
-        let mut next=old.clone();next.width=120.;
-        next.instance.as_mut().unwrap().overrides.insert("$root".into(),BTreeMap::from([("width".into(),json!(120))]));
-        let patch=BTreeMap::from([("width".into(),json!(120))]);
-        assert!(instance_resize_only(&old,&next,&patch));
-        assert!(!instance_resize_only(&old,&next,&BTreeMap::new()));
-        assert!(!instance_resize_only(&old,&next,&BTreeMap::from([("width".into(),json!(121))])));
-        let mut bad=next.clone();bad.instance.as_mut().unwrap().component_id="another".into();
-        assert!(!instance_resize_only(&old,&bad,&patch));
-        let mut bad=next.clone();bad.instance.as_mut().unwrap().overrides.insert("child".into(),BTreeMap::from([("width".into(),json!(120))]));
-        assert!(!instance_resize_only(&old,&bad,&patch));
-        assert!(instance_resize_only(&next,&old,&BTreeMap::from([("width".into(),json!(old.width))])));
-        let mut bad=next.clone();bad.instance.as_mut().unwrap().slot_contents.insert("slot".into(),vec!["child".into()]);
-        assert!(!instance_resize_only(&old,&bad,&patch));
+        let mut old = futureox_design_kernel::facet::sample_node("instance", "frame");
+        old.instance = Some(
+            serde_json::from_value(
+                json!({"componentId":"master","overrides":{},"propertyValues":{}}),
+            )
+            .unwrap(),
+        );
+        let mut next = old.clone();
+        next.width = 120.;
+        next.instance.as_mut().unwrap().overrides.insert(
+            "$root".into(),
+            BTreeMap::from([("width".into(), json!(120))]),
+        );
+        let patch = BTreeMap::from([("width".into(), json!(120))]);
+        assert!(instance_resize_only(&old, &next, &patch));
+        assert!(!instance_resize_only(&old, &next, &BTreeMap::new()));
+        assert!(!instance_resize_only(
+            &old,
+            &next,
+            &BTreeMap::from([("width".into(), json!(121))])
+        ));
+        let mut bad = next.clone();
+        bad.instance.as_mut().unwrap().component_id = "another".into();
+        assert!(!instance_resize_only(&old, &bad, &patch));
+        let mut bad = next.clone();
+        bad.instance.as_mut().unwrap().overrides.insert(
+            "child".into(),
+            BTreeMap::from([("width".into(), json!(120))]),
+        );
+        assert!(!instance_resize_only(&old, &bad, &patch));
+        assert!(instance_resize_only(
+            &next,
+            &old,
+            &BTreeMap::from([("width".into(), json!(old.width))])
+        ));
+        let mut bad = next.clone();
+        bad.instance
+            .as_mut()
+            .unwrap()
+            .slot_contents
+            .insert("slot".into(), vec!["child".into()]);
+        assert!(!instance_resize_only(&old, &bad, &patch));
     }
 }
 fn merge(a: &mut Value, b: Value) -> Result<()> {
@@ -146,31 +207,42 @@ fn merge(a: &mut Value, b: Value) -> Result<()> {
         Err(issue("Conflicting shared source metadata in page windows"))
     }
 }
-fn merge_entries<T: PartialEq + Serialize + serde::de::DeserializeOwned>(a: &mut BTreeMap<String,T>, b: BTreeMap<String,T>) -> Result<()> {
-    for (key,value) in b {
-        if let Some(old)=a.get_mut(&key) {
-            if *old!=value {
-                let mut merged=serde_json::to_value(&*old).map_err(issue)?;
-                merge(&mut merged,serde_json::to_value(value).map_err(issue)?)?;
-                *old=serde_json::from_value(merged).map_err(issue)?;
+fn merge_entries<T: PartialEq + Serialize + serde::de::DeserializeOwned>(
+    a: &mut BTreeMap<String, T>,
+    b: BTreeMap<String, T>,
+) -> Result<()> {
+    for (key, value) in b {
+        if let Some(old) = a.get_mut(&key) {
+            if *old != value {
+                let mut merged = serde_json::to_value(&*old).map_err(issue)?;
+                merge(&mut merged, serde_json::to_value(value).map_err(issue)?)?;
+                *old = serde_json::from_value(merged).map_err(issue)?;
             }
-        } else {a.insert(key,value);}
+        } else {
+            a.insert(key, value);
+        }
     }
     Ok(())
 }
-fn merge_design_system(a: &mut futureox_design_kernel::design_system::DesignSystem, b: futureox_design_kernel::design_system::DesignSystem) -> Result<()> {
-    merge_entries(&mut a.font_sources,b.font_sources)?;
-    merge_entries(&mut a.collections,b.collections)?;
-    merge_entries(&mut a.variables,b.variables)?;
-    merge_entries(&mut a.active_modes,b.active_modes)?;
-    merge_entries(&mut a.styles,b.styles)?;
-    merge_entries(&mut a.libraries,b.libraries)?;
+fn merge_design_system(
+    a: &mut futureox_design_kernel::design_system::DesignSystem,
+    b: futureox_design_kernel::design_system::DesignSystem,
+) -> Result<()> {
+    merge_entries(&mut a.font_sources, b.font_sources)?;
+    merge_entries(&mut a.collections, b.collections)?;
+    merge_entries(&mut a.variables, b.variables)?;
+    merge_entries(&mut a.active_modes, b.active_modes)?;
+    merge_entries(&mut a.styles, b.styles)?;
+    merge_entries(&mut a.libraries, b.libraries)?;
     // Large per-node Sketch provenance is already a JSON map. Merge owned
     // incoming entries in place instead of cloning and re-decoding the entire
     // accumulated document metadata for every converted source object.
-    for (key,value) in b.sketch_containers {
-        if let Some(old)=a.sketch_containers.get_mut(&key){merge(old,value)?;}
-        else{a.sketch_containers.insert(key,value);}
+    for (key, value) in b.sketch_containers {
+        if let Some(old) = a.sketch_containers.get_mut(&key) {
+            merge(old, value)?;
+        } else {
+            a.sketch_containers.insert(key, value);
+        }
     }
     Ok(())
 }
@@ -181,10 +253,15 @@ fn serialized_size(value: &impl Serialize) -> Result<usize> {
     struct Count(usize);
     impl Write for Count {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self.0.checked_add(bytes.len()).ok_or_else(|| io::Error::other("Scene byte overflow"))?;
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("Scene byte overflow"))?;
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
     let mut count = Count(0);
     serde_json::to_writer(&mut count, value).map_err(issue)?;
@@ -194,15 +271,21 @@ fn unique_window_bytes(full: &Document, window: &Document, bytes: usize) -> Resu
     let mut added = bytes;
     for (id, node) in &window.nodes {
         if let Some(old) = full.nodes.get(id) {
-            if old != node { return Err(issue("Conflicting source node in page dependency closure")); }
-            added = added.checked_sub(serialized_size(node)?)
+            if old != node {
+                return Err(issue("Conflicting source node in page dependency closure"));
+            }
+            added = added
+                .checked_sub(serialized_size(node)?)
                 .ok_or_else(|| issue("Scene byte accounting underflow"))?;
         }
     }
     for (id, font) in &window.fonts {
         if let Some(old) = full.fonts.get(id) {
-            if old != font { return Err(issue("Conflicting source font in page dependency closure")); }
-            added = added.checked_sub(serialized_size(font)?)
+            if old != font {
+                return Err(issue("Conflicting source font in page dependency closure"));
+            }
+            added = added
+                .checked_sub(serialized_size(font)?)
                 .ok_or_else(|| issue("Scene byte accounting underflow"))?;
         }
     }
@@ -231,7 +314,7 @@ pub(super) fn merge_window(full: &mut Document, mut doc: Document) -> Result<()>
     }
     match (&mut full.design_system, doc.design_system) {
         (Some(a), Some(b)) => {
-            merge_design_system(a,b)?;
+            merge_design_system(a, b)?;
         }
         (a @ None, Some(b)) => *a = Some(b),
         _ => {}
@@ -240,8 +323,10 @@ pub(super) fn merge_window(full: &mut Document, mut doc: Document) -> Result<()>
         return Err(issue("Page window color contract changed"));
     }
     for (id, font) in doc.fonts {
-        if let Some(old)=full.fonts.get(&id) {
-            if old!=&font{return Err(issue("Conflicting source font in page dependency closure"));}
+        if let Some(old) = full.fonts.get(&id) {
+            if old != &font {
+                return Err(issue("Conflicting source font in page dependency closure"));
+            }
         } else {
             full.fonts.insert(id, font);
         }
@@ -275,13 +360,28 @@ pub(super) fn build(
     n: usize,
     cancel: &AtomicBool,
 ) -> Result<(Document, Vec<String>)> {
-    let (doc, warnings, _) = build_range(s, p, n, cancel, 0, false, capacity::document_byte_limit(), None)?;
+    let (doc, warnings, _) = build_range(
+        s,
+        p,
+        n,
+        cancel,
+        0,
+        false,
+        capacity::document_byte_limit(),
+        None,
+    )?;
     Ok((doc, warnings))
 }
 
 pub(super) fn build_range(
-    s: &Session, p: usize, n: usize, cancel: &AtomicBool,
-    offset: usize, segmented: bool, byte_limit: usize, root_limit: Option<usize>,
+    s: &Session,
+    p: usize,
+    n: usize,
+    cancel: &AtomicBool,
+    offset: usize,
+    segmented: bool,
+    byte_limit: usize,
+    root_limit: Option<usize>,
 ) -> Result<(Document, Vec<String>, Option<PageRange>)> {
     if s.format != "sketch" {
         return Err(issue(
@@ -312,15 +412,19 @@ pub(super) fn build_range(
         vec![n]
     };
     let empty_page = entry.kind == "page" && roots.is_empty() && offset == 0;
-    if (offset >= roots.len() && !empty_page) || root_limit == Some(0) ||
-        (entry.kind != "page" && (offset != 0 || root_limit.is_some())) {
+    if (offset >= roots.len() && !empty_page)
+        || root_limit == Some(0)
+        || (entry.kind != "page" && (offset != 0 || root_limit.is_some()))
+    {
         return Err(issue("Invalid page working-set offset"));
     }
     let total_roots = roots.len();
     // The UI may request a smaller contiguous range after the authoritative
     // WASM derivation expands component instances beyond live-scene admission.
     // This only narrows source work; it never changes either byte allowance.
-    let range_end = root_limit.map_or(total_roots, |limit| offset.saturating_add(limit).min(total_roots));
+    let range_end = root_limit.map_or(total_roots, |limit| {
+        offset.saturating_add(limit).min(total_roots)
+    });
     let mut end = offset;
     let byte_limit = byte_limit.min(capacity::document_byte_limit());
     let context = projection::SketchContext::new(s)?;
@@ -337,7 +441,11 @@ pub(super) fn build_range(
     // At most two conversion windows, only with enough trusted startup memory.
     // Merge in source order and join every worker before returning on failure
     // or cancellation. No detached jobs or new Tokio blocking lanes.
-    let concurrency = if capacity::memory_budget_bytes() >= 2 * 1024 * 1024 * 1024 { 2 } else { 1 };
+    let concurrency = if capacity::memory_budget_bytes() >= 2 * 1024 * 1024 * 1024 {
+        2
+    } else {
+        1
+    };
     'windows: for batch in roots[offset..range_end].chunks(concurrency) {
         check_cancel(cancel).map_err(issue)?;
         let convert = |root| {
@@ -356,8 +464,7 @@ pub(super) fn build_range(
             },
         );
         for (_, slot) in slots {
-            let converted =
-                slot.unwrap_or_else(|| Err(issue("Source conversion worker failed")));
+            let converted = slot.unwrap_or_else(|| Err(issue("Source conversion worker failed")));
             check_cancel(cancel).map_err(issue)?;
             let (doc, notes) = converted?;
             let window_bytes = serialized_size(&doc)?;
@@ -367,17 +474,28 @@ pub(super) fn build_range(
             // conservatively counted. The incoming window is independently bounded.
             let added = if let Some(full) = &full {
                 unique_window_bytes(full, &doc, window_bytes)?
-            } else { window_bytes };
-            let next_retained = retained.checked_add(added).ok_or_else(|| issue("Scene byte overflow"))?;
+            } else {
+                window_bytes
+            };
+            let next_retained = retained
+                .checked_add(added)
+                .ok_or_else(|| issue("Scene byte overflow"))?;
             if next_retained > byte_limit {
-                if segmented && entry.kind == "page" && full.is_some() { break 'windows; }
-                return Err(issue(format!("DOCUMENT_RESOURCE_LIMIT: page working set needs {next_retained} bytes; allowance is {byte_limit} bytes. Select a smaller source object.")));
+                if segmented && entry.kind == "page" && full.is_some() {
+                    break 'windows;
+                }
+                return Err(issue(format!(
+                    "DOCUMENT_RESOURCE_LIMIT: page working set needs {next_retained} bytes; allowance is {byte_limit} bytes. Select a smaller source object."
+                )));
             }
             retained = next_retained;
             capacity::check_document_bytes(retained).map_err(issue)?;
             warnings.extend(notes);
-            if let Some(full) = &mut full { merge_window(full, doc)?; }
-            else { full = Some(doc); }
+            if let Some(full) = &mut full {
+                merge_window(full, doc)?;
+            } else {
+                full = Some(doc);
+            }
             end += 1;
         }
     }
@@ -385,7 +503,7 @@ pub(super) fn build_range(
     doc.id = s.owner.document_id.clone();
     doc.name = format!("{} · {}", s.name, entry.name);
     doc.pages[0].name = entry.name.clone();
-    if part.name.starts_with("pages/") && page_color::load(s,p,&mut doc).is_err(){
+    if part.name.starts_with("pages/") && page_color::load(s, p, &mut doc).is_err() {
         warnings.insert("Sketch page style is outside the editable color window.".into());
     }
 
@@ -396,7 +514,9 @@ pub(super) fn build_range(
         let mut pending: Vec<_> = doc.pages[0].children.iter().collect();
         let mut seen = HashSet::new();
         while let Some(id) = pending.pop() {
-            if !seen.insert(id) { return Err(issue("Repeated source tree member")); }
+            if !seen.insert(id) {
+                return Err(issue("Repeated source tree member"));
+            }
             dependencies.remove(id);
             pending.extend(doc.nodes[id].children.iter());
         }
@@ -409,13 +529,25 @@ pub(super) fn build_range(
     });
     doc.validate().map_err(issue)?;
     let range = (entry.kind == "page").then_some(PageRange {
-        offset, end, total_roots, next_offset: (end < total_roots).then_some(end),
+        offset,
+        end,
+        total_roots,
+        next_offset: (end < total_roots).then_some(end),
     });
     Ok((doc, warnings.into_iter().collect(), range))
 }
 pub(super) fn load(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value> {
     let (p, n) = location(s, request.key.as_deref())?;
-    let (document, warnings, range) = build_range(s, p, n, cancel, request.offset, true, capacity::document_byte_limit(), request.limit)?;
+    let (document, warnings, range) = build_range(
+        s,
+        p,
+        n,
+        cancel,
+        request.offset,
+        true,
+        capacity::document_byte_limit(),
+        request.limit,
+    )?;
     let bytes = serde_json::to_vec(&document).map_err(issue)?;
     capacity::check_document_bytes(bytes.len()).map_err(issue)?;
     check_cancel(cancel).map_err(issue)?;
@@ -531,10 +663,11 @@ fn promote_schema_version(doc: &mut Document) {
         doc.schema_version = 4;
     }
     if doc.schema_version < 5
-        && doc
-            .nodes
-            .values()
-            .any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some()))
+        && doc.nodes.values().any(|n| {
+            n.effects
+                .iter()
+                .any(|e| e.glass.is_some() || e.texture.is_some())
+        })
     {
         doc.schema_version = 5;
     }
@@ -625,9 +758,9 @@ fn promote_schema_version(doc: &mut Document) {
                 || n.instance
                     .as_ref()
                     .is_some_and(|i| !i.slot_contents.is_empty())
-                || n.text_style
-                    .as_ref()
-                    .is_some_and(|s| s.text_case != futureox_design_kernel::font::TextCase::Original)
+                || n.text_style.as_ref().is_some_and(|s| {
+                    s.text_case != futureox_design_kernel::font::TextCase::Original
+                })
                 || n.text_runs.iter().any(|r| r.text_case.is_some())
         })
     {
@@ -714,10 +847,11 @@ fn promote_schema_version(doc: &mut Document) {
         doc.schema_version = 30;
     }
     if doc.schema_version < 31
-        && doc
-            .nodes
-            .values()
-            .any(|n| n.layout.as_ref().is_some_and(|l| l.stacking_order.is_some()))
+        && doc.nodes.values().any(|n| {
+            n.layout
+                .as_ref()
+                .is_some_and(|l| l.stacking_order.is_some())
+        })
     {
         doc.schema_version = 31;
     }
@@ -738,8 +872,14 @@ fn promote_schema_version(doc: &mut Document) {
     }
     if doc.schema_version < 38
         && (doc.requires_schema38()
-            || doc.prototype.as_ref().is_some_and(|prototype| prototype.interactions.values()
-                .flatten().flat_map(|event| &event.actions).any(|action| action.kind == "set-visibility"))
+            || doc.prototype.as_ref().is_some_and(|prototype| {
+                prototype
+                    .interactions
+                    .values()
+                    .flatten()
+                    .flat_map(|event| &event.actions)
+                    .any(|action| action.kind == "set-visibility")
+            })
             || doc.nodes.values().any(|n| {
                 n.layout.as_deref().is_some_and(|l| {
                     l.align_content.is_some()
@@ -773,11 +913,17 @@ fn stage_subtree(
         check_cancel(cancel).map_err(issue)?;
         if patch.subtree.contains_key(&id)
             || fields.set.contains_key("id")
-            || fields.remove.iter().any(|key| key == "id" || fields.set.contains_key(key))
+            || fields
+                .remove
+                .iter()
+                .any(|key| key == "id" || fields.set.contains_key(key))
         {
             return Err(issue("Conflicting source node edits"));
         }
-        let mut node = current.nodes.get(&id).cloned()
+        let mut node = current
+            .nodes
+            .get(&id)
+            .cloned()
             .ok_or_else(|| issue("Changed node is outside this editing window"))?;
         if let Some(children) = fields.set.remove("children") {
             node.children = serde_json::from_value(children).map_err(issue)?;
@@ -821,20 +967,36 @@ fn stage_subtree(
     }
     for (id, bindings) in patch.copied_export_metadata {
         check_cancel(cancel).map_err(issue)?;
-        let node = next.nodes.get(&id).ok_or_else(|| issue("Missing layer for inherited export metadata"))?;
-        if current.nodes.contains_key(&id) || bindings.is_empty()
+        let node = next
+            .nodes
+            .get(&id)
+            .ok_or_else(|| issue("Missing layer for inherited export metadata"))?;
+        if current.nodes.contains_key(&id)
+            || bindings.is_empty()
             || patch.restored_node_metadata.contains_key(&id)
-            || bindings.keys().any(|key| !interop::SKETCH_COPIED_NODE_BINDINGS.contains(&key.as_str()))
-            || interop::SKETCH_COPIED_NODE_BINDINGS.iter().any(|key| node.bindings.contains_key(*key))
-            || bindings.get("sketchSourceBitmap").is_some_and(|v| v != "true")
-            || bindings.get("sketchSourceHotspot").is_some_and(|v| v != "true")
+            || bindings
+                .keys()
+                .any(|key| !interop::SKETCH_COPIED_NODE_BINDINGS.contains(&key.as_str()))
+            || interop::SKETCH_COPIED_NODE_BINDINGS
+                .iter()
+                .any(|key| node.bindings.contains_key(*key))
+            || bindings
+                .get("sketchSourceBitmap")
+                .is_some_and(|v| v != "true")
+            || bindings
+                .get("sketchSourceHotspot")
+                .is_some_and(|v| v != "true")
         {
             return Err(issue("Invalid inherited source export metadata"));
         }
-        let metadata = next.design_system.get_or_insert_with(Default::default)
-            .sketch_containers.entry("nodeMetadata".into())
+        let metadata = next
+            .design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .entry("nodeMetadata".into())
             .or_insert_with(|| Value::Object(serde_json::Map::new()))
-            .as_object_mut().ok_or_else(|| issue("Invalid source node metadata"))?;
+            .as_object_mut()
+            .ok_or_else(|| issue("Invalid source node metadata"))?;
         if metadata.insert(id, json!({"bindings":bindings})).is_some() {
             return Err(issue("Conflicting source node metadata"));
         }
@@ -849,10 +1011,14 @@ fn stage_subtree(
         {
             return Err(issue("Invalid restored source node metadata"));
         }
-        let metadata = next.design_system.get_or_insert_with(Default::default)
-            .sketch_containers.entry("nodeMetadata".into())
+        let metadata = next
+            .design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .entry("nodeMetadata".into())
             .or_insert_with(|| Value::Object(serde_json::Map::new()))
-            .as_object_mut().ok_or_else(|| issue("Invalid source node metadata"))?;
+            .as_object_mut()
+            .ok_or_else(|| issue("Invalid source node metadata"))?;
         if metadata.insert(id, value).is_some() {
             return Err(issue("Conflicting source node metadata"));
         }
@@ -890,7 +1056,10 @@ pub(super) fn commit_nodes(
             let page = patch.page_roots.is_some();
             let candidate = stage_subtree(&baseline, patch, &scene.retained_node_metadata, cancel)?;
             let (key, receipt) = if page {
-                let range = scene.page_range.as_ref().ok_or_else(|| issue("Open a source page before editing its layer order"))?;
+                let range = scene
+                    .page_range
+                    .as_ref()
+                    .ok_or_else(|| issue("Open a source page before editing its layer order"))?;
                 let (key, range, receipt) = projection::commit_scene_page_window(
                     s,
                     &scene.key,
@@ -920,21 +1089,31 @@ pub(super) fn commit_nodes(
         }
         // Keep the established node-only message. Color edits additionally
         // carry the working page ID, never a filename or a source offset.
-        let (updates,page_edit,prototype_interactions)=match serde_json::from_str::<BTreeMap<String,NodeEdit>>(text){
-            Ok(nodes) => (nodes,None,None),
-            Err(err) => {
-                let edit:PageEdit=serde_json::from_str(text).map_err(|_|issue(err))?;
-                (edit.nodes,edit.page_color,edit.prototype_interactions)
-            }
-        };
+        let (updates, page_edit, prototype_interactions) =
+            match serde_json::from_str::<BTreeMap<String, NodeEdit>>(text) {
+                Ok(nodes) => (nodes, None, None),
+                Err(err) => {
+                    let edit: PageEdit = serde_json::from_str(text).map_err(|_| issue(err))?;
+                    (edit.nodes, edit.page_color, edit.prototype_interactions)
+                }
+            };
         let (p, root) = location(s, request.key.as_deref())?;
         let root_id = s.parts[p].index.entries[root].id.clone();
-        let page_edit=page_edit.map(|change|page_color::stage(s,p,&mut scene.document,change)).transpose()?;
+        let page_edit = page_edit
+            .map(|change| page_color::stage(s, p, &mut scene.document, change))
+            .transpose()?;
         if let Some(interactions) = prototype_interactions {
-            let prototype = scene.document.prototype.get_or_insert_with(Default::default);
+            let prototype = scene
+                .document
+                .prototype
+                .get_or_insert_with(Default::default);
             prototype.interactions = interactions;
-            if prototype.interactions.is_empty() && prototype.start_node.is_none()
-                && prototype.flows.as_ref().is_none_or(|flows| flows.is_empty())
+            if prototype.interactions.is_empty()
+                && prototype.start_node.is_none()
+                && prototype
+                    .flows
+                    .as_ref()
+                    .is_none_or(|flows| flows.is_empty())
             {
                 scene.document.prototype = None;
             }
@@ -942,14 +1121,33 @@ pub(super) fn commit_nodes(
         let prototype_changed = scene.document.prototype != baseline.prototype;
         let mut prototype_layers = BTreeSet::new();
         if prototype_changed {
-            let before = baseline.prototype.as_ref().map(|prototype| &prototype.interactions);
-            let after = scene.document.prototype.as_ref().map(|prototype| &prototype.interactions);
-            let ids = before.into_iter().flat_map(|values| values.keys())
-                .chain(after.into_iter().flat_map(|values| values.keys())).collect::<BTreeSet<_>>();
+            let before = baseline
+                .prototype
+                .as_ref()
+                .map(|prototype| &prototype.interactions);
+            let after = scene
+                .document
+                .prototype
+                .as_ref()
+                .map(|prototype| &prototype.interactions);
+            let ids = before
+                .into_iter()
+                .flat_map(|values| values.keys())
+                .chain(after.into_iter().flat_map(|values| values.keys()))
+                .collect::<BTreeSet<_>>();
             for id in ids {
-                if before.and_then(|values| values.get(id)) == after.and_then(|values| values.get(id)) { continue; }
-                if !baseline.nodes.contains_key(id) || !scene.document.nodes.contains_key(id) || !updates.contains_key(id) {
-                    return Err(issue("Prototype interaction edits must name each changed source layer"));
+                if before.and_then(|values| values.get(id))
+                    == after.and_then(|values| values.get(id))
+                {
+                    continue;
+                }
+                if !baseline.nodes.contains_key(id)
+                    || !scene.document.nodes.contains_key(id)
+                    || !updates.contains_key(id)
+                {
+                    return Err(issue(
+                        "Prototype interaction edits must name each changed source layer",
+                    ));
                 }
                 prototype_layers.insert(id.clone());
             }
@@ -957,9 +1155,17 @@ pub(super) fn commit_nodes(
         let mut source_nodes = Vec::new();
         let mut override_swaps = BTreeMap::new();
         let mut hierarchy = BTreeMap::new();
-        let variant_edit = updates.values().any(|e|e.variant_catalog.is_some() ||
-            ["component","componentSet","instance"].iter().any(|k|e.patch.contains_key(*k)));
-        let members = if variant_edit {variants::membership(&baseline)} else { BTreeMap::new() };
+        let variant_edit = updates.values().any(|e| {
+            e.variant_catalog.is_some()
+                || ["component", "componentSet", "instance"]
+                    .iter()
+                    .any(|k| e.patch.contains_key(*k))
+        });
+        let members = if variant_edit {
+            variants::membership(&baseline)
+        } else {
+            BTreeMap::new()
+        };
         let mut sets = std::collections::BTreeSet::new();
         for (id, edit) in &updates {
             let old = baseline
@@ -971,7 +1177,11 @@ pub(super) fn commit_nodes(
                 if projection::equal(value.get(key), Some(next)) {
                     continue;
                 }
-                if !matches!(key.as_str(),"children"|"instance"|"component"|"componentSet") && !futureox_design_kernel::components::FIELDS.contains(&key.as_str()) {
+                if !matches!(
+                    key.as_str(),
+                    "children" | "instance" | "component" | "componentSet"
+                ) && !futureox_design_kernel::components::FIELDS.contains(&key.as_str())
+                {
                     return Err(issue(format!(
                         "Source field {key} requires a dedicated structural transaction",
                     )));
@@ -989,31 +1199,39 @@ pub(super) fn commit_nodes(
                 {
                     return Err(issue("Invalid source geometry scale proof"));
                 }
-                std::sync::Arc::make_mut(node.vector_geometry
-                    .as_mut()
-                    .ok_or_else(|| issue("No owned render geometry to scale"))?)
-                    .scale(sx, sy);
+                std::sync::Arc::make_mut(
+                    node.vector_geometry
+                        .as_mut()
+                        .ok_or_else(|| issue("No owned render geometry to scale"))?,
+                )
+                .scale(sx, sy);
             }
             projection::preserve_point_order(old, &node)?;
             if old.component != node.component {
-                let set=members.get(id).ok_or_else(||issue("Open the complete variant set before editing a component"))?;
+                let set = members.get(id).ok_or_else(|| {
+                    issue("Open the complete variant set before editing a component")
+                })?;
                 sets.insert(set.clone());
             }
-            if edit.variant_catalog.is_some() || old.component_set!=node.component_set {
+            if edit.variant_catalog.is_some() || old.component_set != node.component_set {
                 sets.insert(id.clone());
             }
-            if let Some(catalog)=&edit.variant_catalog {
+            if let Some(catalog) = &edit.variant_catalog {
                 if node.component_set == catalog.inactive.is_some() {
-                    return Err(issue("Variant catalog state does not match its component set"));
+                    return Err(issue(
+                        "Variant catalog state does not match its component set",
+                    ));
                 }
-                variants::set_catalog(&mut scene.document,id,catalog,&members)?;
+                variants::set_catalog(&mut scene.document, id, catalog, &members)?;
             }
             if !instance_resize_only(old, &node, &edit.patch) {
                 let swap = variants::swap_names(&baseline,old,&node,&members).ok_or_else(||
                     issue("This swap requires complete local variant sets and unique matching override targets"))?;
-                if !swap.names.is_empty(){
-                    for master in &swap.masters { variants::check_target(s,p,master)?; }
-                    override_swaps.insert(id.clone(),swap);
+                if !swap.names.is_empty() {
+                    for master in &swap.masters {
+                        variants::check_target(s, p, master)?;
+                    }
+                    override_swaps.insert(id.clone(), swap);
                 }
             }
             if id != &node.id
@@ -1035,20 +1253,28 @@ pub(super) fn commit_nodes(
             if found.len() != 1 {
                 return Err(issue("Edit this dependency in its original source page"));
             }
-            if old.children != node.children &&
-                (old.instance.is_some() || !matches!(old.kind.as_str(), "group"|"frame"|"section")) {
+            if old.children != node.children
+                && (old.instance.is_some()
+                    || !matches!(old.kind.as_str(), "group" | "frame" | "section"))
+            {
                 return Err(issue("Only source containers can change layer order"));
             }
             let reverse_archive = |node: &futureox_design_kernel::scene::Node| {
-                node.layout.as_ref().and_then(|layout| layout.stacking_order)
+                node.layout
+                    .as_ref()
+                    .and_then(|layout| layout.stacking_order)
                     == Some(futureox_design_kernel::layout::StackingOrder::LastOnTop)
             };
             let (old_reverse, new_reverse) = (reverse_archive(old), reverse_archive(&node));
             if old.children != node.children || old_reverse != new_reverse {
                 let mut before = old.children.clone();
                 let mut after = node.children.clone();
-                if old_reverse { before.reverse(); }
-                if new_reverse { after.reverse(); }
+                if old_reverse {
+                    before.reverse();
+                }
+                if new_reverse {
+                    after.reverse();
+                }
                 if before != after {
                     hierarchy.insert(id.clone(), (before, after));
                 }
@@ -1064,46 +1290,91 @@ pub(super) fn commit_nodes(
             result["key"] = json!(scene.key);
             return Ok(result);
         }
-        let mut added_fields=page_edit.is_some();
-        let mut edits:Vec<_>=page_edit.into_iter().collect();
+        let mut added_fields = page_edit.is_some();
+        let mut edits: Vec<_> = page_edit.into_iter().collect();
         let mut next = s.state.clone();
-        let codec=working_groups::codec_views(s,p,&source_nodes,&baseline,&scene.document,&mut next)?;
-        let (codec_before,codec_after)=codec.as_ref().map(|(a,b)|(a,b)).unwrap_or((&baseline,&scene.document));
+        let codec = working_groups::codec_views(
+            s,
+            p,
+            &source_nodes,
+            &baseline,
+            &scene.document,
+            &mut next,
+        )?;
+        let (codec_before, codec_after) = codec
+            .as_ref()
+            .map(|(a, b)| (a, b))
+            .unwrap_or((&baseline, &scene.document));
         let mut links = scene.retained_links.clone();
         if s.format == "sketch" {
             links.extend(super::bitmaps::existing_links(s, codec_before, cancel)?);
         }
-        let mut variant_changes=BTreeMap::new();
+        let mut variant_changes = BTreeMap::new();
         if !sets.is_empty() {
-            let mut owned=HashSet::new();
-            let mut pending=baseline.pages[0].children.clone();
-            while let Some(id)=pending.pop(){
-                if owned.insert(id.clone()){pending.extend(baseline.nodes[&id].children.iter().cloned());}
+            let mut owned = HashSet::new();
+            let mut pending = baseline.pages[0].children.clone();
+            while let Some(id) = pending.pop() {
+                if owned.insert(id.clone()) {
+                    pending.extend(baseline.nodes[&id].children.iter().cloned());
+                }
             }
-            let mut recorded:HashSet<_>=source_nodes.iter().map(|(id,_)|id.clone()).collect();
+            let mut recorded: HashSet<_> = source_nodes.iter().map(|(id, _)| id.clone()).collect();
             for set in &sets {
-                if !owned.contains(set){return Err(issue("Edit variants on the page that owns the complete set"));}
-                let records=futureox_design_kernel::interop::sketch_variant_source_changes_with_links(codec_before,codec_after,set,Some(&links)).map_err(issue)?;
-                for (id,values) in records {
-                    if recorded.insert(id.clone()){
-                        let matches:Vec<_>=s.parts[p].index.entries.iter().enumerate().filter(|(_,e)|e.id.eq_ignore_ascii_case(&id)).collect();
-                        if matches.len()!=1{return Err(issue("Ambiguous source variant identity"));}
-                        source_nodes.push((id.clone(),matches[0].0));
+                if !owned.contains(set) {
+                    return Err(issue(
+                        "Edit variants on the page that owns the complete set",
+                    ));
+                }
+                let records =
+                    futureox_design_kernel::interop::sketch_variant_source_changes_with_links(
+                        codec_before,
+                        codec_after,
+                        set,
+                        Some(&links),
+                    )
+                    .map_err(issue)?;
+                for (id, values) in records {
+                    if recorded.insert(id.clone()) {
+                        let matches: Vec<_> = s.parts[p]
+                            .index
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| e.id.eq_ignore_ascii_case(&id))
+                            .collect();
+                        if matches.len() != 1 {
+                            return Err(issue("Ambiguous source variant identity"));
+                        }
+                        source_nodes.push((id.clone(), matches[0].0));
                     }
-                    if variant_changes.insert(id,values).is_some(){return Err(issue("Overlapping variant edits"));}
+                    if variant_changes.insert(id, values).is_some() {
+                        return Err(issue("Overlapping variant edits"));
+                    }
                 }
             }
         }
         for (id, n) in source_nodes {
             check_cancel(cancel).map_err(issue)?;
-            let (before,after)=if let Some(pair)=variant_changes.remove(&id){pair}else{
-                if baseline.nodes[&id] == scene.document.nodes[&id] && !prototype_layers.contains(&id) { continue; }
-                futureox_design_kernel::interop::export_sketch_layer_edit_with_links(codec_before, codec_after, &id, Some(&links)).map_err(issue)?
+            let (before, after) = if let Some(pair) = variant_changes.remove(&id) {
+                pair
+            } else {
+                if baseline.nodes[&id] == scene.document.nodes[&id]
+                    && !prototype_layers.contains(&id)
+                {
+                    continue;
+                }
+                futureox_design_kernel::interop::export_sketch_layer_edit_with_links(
+                    codec_before,
+                    codec_after,
+                    &id,
+                    Some(&links),
+                )
+                .map_err(issue)?
             };
-            let (mut original,mut omitted) = properties(s, p, n)?;
+            let (mut original, mut omitted) = properties(s, p, n)?;
             if sets.contains(&id) {
-                variants::include_catalog(s,p,n,&mut original,&mut omitted)?;
-                added_fields=true;
+                variants::include_catalog(s, p, n, &mut original, &mut omitted)?;
+                added_fields = true;
             }
             let normalized = if before.get("_class").and_then(Value::as_str) == Some("shapePath") {
                 projection::source_normalized(s, p, n)?
@@ -1160,19 +1431,37 @@ pub(super) fn commit_nodes(
                 serde_json::from_str(&original).map_err(issue)?;
             let mut new: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_slice(&merged).map_err(issue)?;
-            if let Some(swap)=override_swaps.get(&id) {
+            if let Some(swap) = override_swaps.get(&id) {
                 // A concurrent source edit in the same transaction must not
                 // change the path that justified a swap on the baseline.
-                if variants::swap_names(codec_after,&codec_before.nodes[&id],&codec_after.nodes[&id],&members).as_ref()!=Some(swap) {
+                if variants::swap_names(
+                    codec_after,
+                    &codec_before.nodes[&id],
+                    &codec_after.nodes[&id],
+                    &members,
+                )
+                .as_ref()
+                    != Some(swap)
+                {
                     return Err(issue("Sketch override targets changed during the swap"));
                 }
-                let raw=old.get("overrideValues").ok_or_else(|| issue("Sketch override values are outside this working set"))?;
-                let rebased=variants::rebase_overrides(&swap.names,raw,&before["overrideValues"],&after["overrideValues"])?;
-                new.insert("overrideValues".into(),rebased);
+                let raw = old
+                    .get("overrideValues")
+                    .ok_or_else(|| issue("Sketch override values are outside this working set"))?;
+                let rebased = variants::rebase_overrides(
+                    &swap.names,
+                    raw,
+                    &before["overrideValues"],
+                    &after["overrideValues"],
+                )?;
+                new.insert("overrideValues".into(), rebased);
             }
             let entry = s.parts[p].index.entry(n, &s.directory)?;
             let removed: HashSet<_> = old.keys().filter(|key| !new.contains_key(*key)).collect();
-            if removed.iter().any(|key| matches!(key.as_str(), "do_objectID" | "_class" | "layers")) {
+            if removed
+                .iter()
+                .any(|key| matches!(key.as_str(), "do_objectID" | "_class" | "layers"))
+            {
                 return Err(issue("Source hierarchy changed"));
             }
             // Remove complete property runs, including exactly one separating
@@ -1182,14 +1471,27 @@ pub(super) fn commit_nodes(
             let fields = &entry.fields;
             let mut i = 0;
             while i < fields.len() {
-                if !removed.contains(&fields[i].key) { i += 1; continue; }
+                if !removed.contains(&fields[i].key) {
+                    i += 1;
+                    continue;
+                }
                 let first = i;
-                while i < fields.len() && removed.contains(&fields[i].key) { i += 1; }
+                while i < fields.len() && removed.contains(&fields[i].key) {
+                    i += 1;
+                }
                 let span = if i < fields.len() {
-                    Span { start: fields[first].member.start, end: fields[i].member.start }
+                    Span {
+                        start: fields[first].member.start,
+                        end: fields[i].member.start,
+                    }
                 } else if first > 0 {
-                    Span { start: fields[first-1].value.end, end: fields[i-1].value.end }
-                } else { return Err(issue("Cannot remove every source property")); };
+                    Span {
+                        start: fields[first - 1].value.end,
+                        end: fields[i - 1].value.end,
+                    }
+                } else {
+                    return Err(issue("Cannot remove every source property"));
+                };
                 edits.push((span, Vec::new()));
                 added_fields = true;
             }
@@ -1219,13 +1521,22 @@ pub(super) fn commit_nodes(
                 edits.push((span, value.get().as_bytes().to_vec()));
             }
             if !appended.is_empty() {
-                let at = entry.span.end.checked_sub(1).ok_or_else(|| issue("Invalid source object span"))?;
+                let at = entry
+                    .span
+                    .end
+                    .checked_sub(1)
+                    .ok_or_else(|| issue("Invalid source object span"))?;
                 edits.push((Span { start: at, end: at }, appended));
                 added_fields = true;
             }
         }
-        if edits.is_empty() && hierarchy.is_empty() && next.group_placements==s.state.group_placements {
-            return Err(issue("Source edit has no lossless Sketch representation; keep the draft or save a native document"));
+        if edits.is_empty()
+            && hierarchy.is_empty()
+            && next.group_placements == s.state.group_placements
+        {
+            return Err(issue(
+                "Source edit has no lossless Sketch representation; keep the draft or save a native document",
+            ));
         }
         edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
@@ -1235,9 +1546,13 @@ pub(super) fn commit_nodes(
             if span.start == span.end || bytes.is_empty() {
                 // A member insertion is not a standalone JSON value. The
                 // complete virtual source is scanned below before commit.
-                next.changes[p].splice(*span, bytes.clone(), s.parts[p].base_bytes).map_err(issue)?;
+                next.changes[p]
+                    .splice(*span, bytes.clone(), s.parts[p].base_bytes)
+                    .map_err(issue)?;
             } else {
-                next.changes[p].replace(*span, bytes.clone(), s.parts[p].base_bytes).map_err(issue)?;
+                next.changes[p]
+                    .replace(*span, bytes.clone(), s.parts[p].base_bytes)
+                    .map_err(issue)?;
             }
         }
         let mut index = if added_fields {
@@ -1246,20 +1561,40 @@ pub(super) fn commit_nodes(
             adjusted_index(s, p, &next.changes[p], &edits, cancel)?
         };
         if !hierarchy.is_empty() {
-            next.changes[p] = super::hierarchy::reorder(s, p, &root_id, &index, &next.changes[p], &hierarchy, cancel)?;
+            next.changes[p] = super::hierarchy::reorder(
+                s,
+                p,
+                &root_id,
+                &index,
+                &next.changes[p],
+                &hierarchy,
+                cancel,
+            )?;
             index = rebuild_index(s, p, &next.changes[p], cancel)?;
         }
         // A new object-valued property can shift later catalog ordinals.
         // Resolve the selected source identity before publishing, never reuse a
         // stale ordinal or choose an ambiguous duplicate after a successful save.
-        let roots = index.entries.iter().enumerate()
+        let roots = index
+            .entries
+            .iter()
+            .enumerate()
             .filter(|(_, entry)| !root_id.is_empty() && entry.id.eq_ignore_ascii_case(&root_id))
-            .map(|(n, _)| n).collect::<Vec<_>>();
+            .map(|(n, _)| n)
+            .collect::<Vec<_>>();
         if roots.len() != 1 {
-            return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
+            return Err(issue(
+                "Source canvas identity is ambiguous; reload the source before saving",
+            ));
         }
         let next_key = format!("{p}:{}", roots[0]);
-        let mut result = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
+        let mut result = commit(
+            s,
+            next,
+            HistoryTransition::PushEdit,
+            Some((p, index)),
+            cancel,
+        )?;
         scene.key = next_key;
         result["key"] = json!(scene.key);
         Ok(result)
@@ -1270,7 +1605,9 @@ pub(super) fn commit_nodes(
         scene.revision = s.revision;
         // Only successful edits invalidate the initial chunk DTO. Rejections
         // preserve the exact scene/read state as well as source/revision/history.
-        if scene.document != baseline { scene.bytes = 0; }
+        if scene.document != baseline {
+            scene.bytes = 0;
+        }
     }
     s.scene = Some(scene);
     result

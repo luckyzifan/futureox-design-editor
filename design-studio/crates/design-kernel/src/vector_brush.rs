@@ -1342,7 +1342,6 @@ fn stretch_key(guide: &Network, brush: &VectorBrush, profile: &[WidthPoint]) -> 
     Some(key.0)
 }
 
-
 pub fn node_paths(
     guide: &Network,
     brush: &VectorBrush,

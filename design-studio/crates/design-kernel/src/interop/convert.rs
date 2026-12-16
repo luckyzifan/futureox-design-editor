@@ -3900,9 +3900,7 @@ impl<'a> Importer<'a> {
                     .insert("sketchPluginUserInfo".into(), json!(plugin).to_string());
             }
         }
-        if let Some(binding) = layer
-            .pointer("/userInfo/com.futureox.design-kernel/sketchData")
-        {
+        if let Some(binding) = layer.pointer("/userInfo/com.futureox.design-kernel/sketchData") {
             // Typed admission happens after the whole archive is decoded so a
             // malformed optional extension fails the import instead of
             // silently dropping the binding.

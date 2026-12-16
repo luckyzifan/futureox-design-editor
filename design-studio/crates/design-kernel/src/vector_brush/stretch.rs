@@ -13,7 +13,7 @@
 //! deviation from `M` is at most [`super::ARC_ERROR`], on top of the existing
 //! inverse-length budget, for a total of `2 * ARC_ERROR` local units. A budget
 //! miss rejects the brush instead of coarsening it.
-use super::{Curve, Point, Segment, Track, ARC_ERROR, LIMIT, WORK_LIMIT};
+use super::{ARC_ERROR, Curve, LIMIT, Point, Segment, Track, WORK_LIMIT};
 use crate::{path::Command, stroke::WidthPoint};
 
 const FIT_ERROR: f64 = ARC_ERROR;
@@ -688,7 +688,8 @@ fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String
                 let threshold = 1e-8 * scale;
                 if possible_cusp(curve.0, threshold)
                     && let (t, speed) = min_interior_speed(curve.0)
-                    && (0.02..0.98).contains(&t) && speed < threshold
+                    && (0.02..0.98).contains(&t)
+                    && speed < threshold
                 {
                     let (left, right) = split_bezier(curve.0, t);
                     let mut left_work = 0;
@@ -887,7 +888,9 @@ impl Mapper {
     }
 
     fn segment_index(&self, s: f64) -> usize {
-        self.segs.partition_point(|seg| seg.s1 + 1e-12 < s).min(self.segs.len() - 1)
+        self.segs
+            .partition_point(|seg| seg.s1 + 1e-12 < s)
+            .min(self.segs.len() - 1)
     }
 
     // The certified arc intervals partition the guide in source order.
@@ -1067,7 +1070,9 @@ impl Mapper {
         }
         let tangent = tangent?;
         let origin = self.segs.get(self.segment_index(s0))?;
-        if s0 > origin.s1 + 1e-12 { return None; }
+        if s0 > origin.s1 + 1e-12 {
+            return None;
+        }
         let Piece::Line { a, b } = origin.piece else {
             return None;
         };
@@ -1430,8 +1435,7 @@ impl Mapper {
             (corner.normal_in, corner.theta)
         } else {
             (corner.normal_out, -corner.theta)
-        }
-        ;
+        };
         let vector = from * h;
         push_command(
             out,
@@ -1486,8 +1490,17 @@ impl Mapper {
             let end_low = p0.x < p1.x;
             let g0 = self.map_point(p0.x, p0.y, start_incoming, work)?;
             let g1 = self.map_point(p1.x, p1.y, end_incoming, work)?;
-            let d0 = self.map_derivative(p0.x, p0.y, d0_src.x, d0_src.y, start_incoming, start_low, work)?;
-            let d1 = self.map_derivative(p1.x, p1.y, d1_src.x, d1_src.y, end_incoming, end_low, work)?;
+            let d0 = self.map_derivative(
+                p0.x,
+                p0.y,
+                d0_src.x,
+                d0_src.y,
+                start_incoming,
+                start_low,
+                work,
+            )?;
+            let d1 =
+                self.map_derivative(p1.x, p1.y, d1_src.x, d1_src.y, end_incoming, end_low, work)?;
             let c1 = g0 + d0 * (du / 3.);
             let c2 = g1 - d1 * (du / 3.);
             let mut samples_ok = c1.finite() && c2.finite();
@@ -1735,7 +1748,7 @@ mod tests {
                     for end in start..=3 {
                         let a = Iv::new(lo as f64, hi as f64);
                         let b = Iv::new(start as f64, end as f64);
-                        let v = [a.lo*b.lo, a.lo*b.hi, a.hi*b.lo, a.hi*b.hi];
+                        let v = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi];
                         let product = a.mul(b);
                         assert_eq!(product.lo, v.into_iter().fold(f64::INFINITY, f64::min));
                         assert_eq!(product.hi, v.into_iter().fold(f64::NEG_INFINITY, f64::max));
@@ -1747,11 +1760,11 @@ mod tests {
 
     #[test]
     fn cusp_filter_keeps_turnarounds_and_stationary_controls() {
-        let points = |xs: [f64;4]| xs.map(|x| Point::new(x, 1.));
-        assert!(!possible_cusp(points([0.,1.,2.,3.]), 1e-8));
-        assert!(!possible_cusp(points([3.,2.,1.,0.]), 1e-8));
-        assert!(possible_cusp(points([0.,1.,0.,1.]), 1e-8));
-        assert!(possible_cusp(points([0.,0.,0.,1.]), 1e-8));
+        let points = |xs: [f64; 4]| xs.map(|x| Point::new(x, 1.));
+        assert!(!possible_cusp(points([0., 1., 2., 3.]), 1e-8));
+        assert!(!possible_cusp(points([3., 2., 1., 0.]), 1e-8));
+        assert!(possible_cusp(points([0., 1., 0., 1.]), 1e-8));
+        assert!(possible_cusp(points([0., 0., 0., 1.]), 1e-8));
     }
 
     #[test]

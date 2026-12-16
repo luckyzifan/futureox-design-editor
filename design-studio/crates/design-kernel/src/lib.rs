@@ -1232,7 +1232,9 @@ mod wasm {
         let error = |e: String| JsValue::from_str(&e);
         let geometry: vector_geometry::VectorGeometry =
             serde_json::from_str(geometry).map_err(|e| error(e.to_string()))?;
-        let edited = geometry.edit_corners_per_point(radii, smoothings).map_err(error)?;
+        let edited = geometry
+            .edit_corners_per_point(radii, smoothings)
+            .map_err(error)?;
         serde_json::to_string(&edited).map_err(|e| error(e.to_string()))
     }
     #[wasm_bindgen]
@@ -1289,8 +1291,12 @@ mod wasm {
     #[wasm_bindgen]
     pub fn validate_sketch_srgb_png(bytes: &[u8]) -> Result<(), JsValue> {
         let mime = scene::validate_embedded_image_bytes_with_limit(
-            bytes, false, true, scene::embedded_image_uri_limit("data:image/png;base64,"),
-        ).map_err(|e| JsValue::from_str(&e))?;
+            bytes,
+            false,
+            true,
+            scene::embedded_image_uri_limit("data:image/png;base64,"),
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
         if mime != "image/png" {
             return Err(JsValue::from_str("Expected a Sketch PNG"));
         }
@@ -4119,8 +4125,8 @@ mod wasm {
     /// immediately. The JS document is published only after the last node.
     #[wasm_bindgen]
     pub fn import_sketch_document(bytes: &[u8]) -> Result<JsValue, JsValue> {
-        let mut report = interop::import_sketch_report(bytes)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mut report =
+            interop::import_sketch_report(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let nodes = std::mem::take(&mut report.document.nodes);
         let parse = |json: Result<String, serde_json::Error>| {
             js_sys::JSON::parse(&json.map_err(|e| JsValue::from_str(&e.to_string()))?)
@@ -4134,7 +4140,9 @@ mod wasm {
         }
         let table = js_sys::Object::from_entries(&entries)?;
         if !js_sys::Reflect::set(&document, &"nodes".into(), &table)? {
-            return Err(JsValue::from_str("Sketch layer table could not be installed"));
+            return Err(JsValue::from_str(
+                "Sketch layer table could not be installed",
+            ));
         }
         Ok(result)
     }
@@ -4193,8 +4201,8 @@ mod wasm {
             serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&document)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let diagnostics = serde_json::to_string(&diagnostics)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let diagnostics =
+            serde_json::to_string(&diagnostics).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let bytes = js_sys::Uint8Array::from(bytes.as_slice());
         Ok(js_sys::Array::of2(
             bytes.as_ref(),
