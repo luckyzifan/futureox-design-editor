@@ -12,6 +12,7 @@ import {
   uid,
   defaultTextStyle,
   type Blend,
+  type Bounds,
   type DesignDocument,
   type DesignNode,
   type Effect,
@@ -23,7 +24,7 @@ import {
   type TextRun,
 } from './model'
 import { emptySystem } from './design-system'
-import { apply, inverse, multiply, translate, rotate } from './geometry'
+import { apply, bounds, boxPoints, inverse, multiply, translate, rotate, unionBounds } from './geometry'
 import { geometry_bounds_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import {
   createSvgStylesheet,
@@ -836,6 +837,92 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     return gradient(ref(value), n, box, viewport, opacity)
   }
 
+  // SVG objectBoundingBox uses the tight fill-geometry box of the clipped
+  // element in its own user space. For a group, union every rendered descendant
+  // in that local space (transforms applied, masks and hidden/empty layers
+  // excluded). Reuse the kernel's exact curve extrema instead of AABB corners
+  // so rotated and nested content matches shape-level objectBoundingBox clips.
+  const groupObjectBoundingBox = (group: DesignNode): Bounds => {
+    const unreliable = () =>
+      new Error('SVG 编组的 objectBoundingBox 裁剪边界为空或无法可靠计算，暂不能无损导入；原文件未修改')
+    const measure = (nd: DesignNode, parentMatrix: Matrix, depth: number): Bounds | null => {
+      if (depth > 128) throw unreliable()
+      if (!nd.visible || nd.mask) return null
+      if (!nd.transform.every(Number.isFinite) || !parentMatrix.every(Number.isFinite)) throw unreliable()
+      const matrix = multiply(parentMatrix, nd.transform)
+      if (!matrix.every(Number.isFinite)) throw unreliable()
+      if (nd.kind === 'group') {
+        let union: Bounds | null = null
+        for (const childId of nd.children) {
+          const child = doc.nodes[childId]
+          if (!child) continue
+          const childBounds = measure(child, matrix, depth + 1)
+          if (childBounds) union = union ? unionBounds([union, childBounds]) : childBounds
+        }
+        return union
+      }
+      // Text bounding boxes depend on font metrics and cannot be measured
+      // reliably here; keep the explicit diagnostic instead of guessing.
+      if (nd.kind === 'text') throw unreliable()
+      if (nd.kind === 'frame') {
+        return bounds(
+          boxPoints({ x: 0, y: 0, width: nd.width, height: nd.height }).map(point => apply(matrix, point)),
+        )
+      }
+      let measured: Bounds | null
+      try {
+        measured = JSON.parse(
+          geometry_bounds_json(
+            JSON.stringify({
+              id: nd.id,
+              kind: nd.kind,
+              width: nd.width,
+              height: nd.height,
+              network: nd.network,
+              vectorGeometry: nd.vectorGeometry,
+              vectorBrush: nd.vectorBrush,
+              dynamicStroke: nd.dynamicStroke,
+              radii: nd.radii,
+              cornerStyle: nd.cornerStyle,
+              cornerStyles: nd.cornerStyles,
+              smoothing: nd.smoothing,
+              arc: nd.arc,
+              cornerRadius: nd.cornerRadius,
+              pathOffset: nd.pathOffset,
+              points: nd.points,
+              innerRadius: nd.innerRadius,
+            }),
+            JSON.stringify(matrix),
+          ),
+        ) as Bounds | null
+      } catch {
+        throw unreliable()
+      }
+      if (measured === null) return null
+      if (!measured || ![measured.x, measured.y, measured.width, measured.height].every(Number.isFinite)) {
+        throw unreliable()
+      }
+      return measured
+    }
+    let groupBox: Bounds | null = null
+    for (const childId of group.children) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      const childBounds = measure(child, identity(), 0)
+      if (childBounds) groupBox = groupBox ? unionBounds([groupBox, childBounds]) : childBounds
+    }
+    if (
+      !groupBox ||
+      ![groupBox.x, groupBox.y, groupBox.width, groupBox.height].every(
+        value => Number.isFinite(value) && Math.abs(value) <= 1e7,
+      ) ||
+      !(groupBox.width > 0) ||
+      !(groupBox.height > 0)
+    ) {
+      throw unreliable()
+    }
+    return groupBox
+  }
   const attachMask = (
     el: Element,
     n: DesignNode,
@@ -882,15 +969,23 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       definition.getAttribute(clipValue ? 'clipPathUnits' : 'maskContentUnits') || 'userSpaceOnUse'
     if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse')
       throw new Error(`不支持的 SVG 蒙版坐标单位 ${units}`)
-    if (units === 'objectBoundingBox' && n.kind === 'group')
-      throw new Error('SVG 容器的 objectBoundingBox 裁剪或蒙版内容暂不能无损导入，请先展开；原文件未修改')
+    if (!clipValue && units === 'objectBoundingBox' && n.kind === 'group')
+      throw new Error('SVG 容器的 objectBoundingBox 蒙版内容暂不能无损导入，请先展开；原文件未修改')
     const definitionStyle = defPres.inline
     if (definitionStyle.transform || definitionStyle['transform-origin'])
       throw new Error('SVG 裁剪定义的 CSS 变换暂不能无损导入，请转换为 transform 属性')
     if (!clipValue && definition.hasAttribute('transform'))
       throw new Error('SVG mask 定义的 transform 暂不能无损导入，请将变换放入其内容组')
+    const groupBox =
+      units === 'objectBoundingBox' && clipValue && n.kind === 'group'
+        ? groupObjectBoundingBox(n)
+        : null
     const maskSpace: Matrix =
-      units === 'objectBoundingBox' ? [n.width, 0, 0, n.height, 0, 0] : translate(-box.x, -box.y)
+      units === 'objectBoundingBox'
+        ? groupBox
+          ? [groupBox.width, 0, 0, groupBox.height, groupBox.x, groupBox.y]
+          : [n.width, 0, 0, n.height, 0, 0]
+        : translate(-box.x, -box.y)
     mask.transform = multiply(maskSpace, svgTransform(definition.getAttribute('transform') || ''))
     doc.nodes[mask.id] = mask
     doc.nodes[wrapper.id] = wrapper
