@@ -1093,9 +1093,10 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[blurred, layer]);
                 layer = next;
             } else {
-                let frost = n.glass_shape.as_ref().and_then(|_| {
-                    fx.sketch_frost_aperture(n.matrix, n.backdrop_box)
-                });
+                let frost = n
+                    .glass_shape
+                    .as_ref()
+                    .and_then(|_| fx.sketch_frost_aperture(n.matrix, n.backdrop_box));
                 let mixed = if let Some(aperture) = frost {
                     let copy = self.copy(backdrop, aperture)?;
                     self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
@@ -3146,7 +3147,10 @@ impl Compositor<'_, '_, '_> {
             {
                 let cropped = fx.kind == "background-blur";
                 let b = n.backdrop_box;
-                let frost = n.glass_shape.as_ref().and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
+                let frost = n
+                    .glass_shape
+                    .as_ref()
+                    .and_then(|_| fx.sketch_frost_aperture(n.matrix, b));
                 let capture = if cropped {
                     Rect::new(b[0] as i32, b[1] as i32, b[2] as u32, b[3] as u32)
                 } else {
@@ -4575,9 +4579,16 @@ impl Compositor<'_, '_, '_> {
     ) -> Result<Surface, String> {
         self.color_controls_clamped(input, controls, false, false)
     }
-    fn backdrop_color_controls(&mut self, input: Surface, effect: &Effect) -> Result<Surface, String> {
+    fn backdrop_color_controls(
+        &mut self,
+        input: Surface,
+        effect: &Effect,
+    ) -> Result<Surface, String> {
         let clamp = effect.sketch_backdrop
-            || effect.gradient_blur.as_ref().is_some_and(|ramp| ramp.sketch.is_some());
+            || effect
+                .gradient_blur
+                .as_ref()
+                .is_some_and(|ramp| ramp.sketch.is_some());
         self.color_controls_clamped(
             input,
             effect.color_controls.as_ref(),
