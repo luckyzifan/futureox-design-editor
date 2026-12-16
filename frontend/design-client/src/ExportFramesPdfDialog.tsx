@@ -1,5 +1,6 @@
 import { zipSync } from 'fflate'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
 import { desktopPet } from './desktop-pet'
 import { withDesktopProgress } from './desktop-progress'
@@ -287,65 +288,89 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
         <div className="dialog-body">
           <fieldset className="dialog-card" disabled={busy}>
             <div className="dialog-grid-2">
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('范围', 'Scope')}</span>
-                <select
-                  aria-label={tx('导出画框范围', 'Frame export scope')}
+                <AppSelect
+                  ariaLabel={tx('导出画框范围', 'Frame export scope')}
                   value={scope}
-                  onChange={event => {
-                    setScope(event.target.value as typeof scope)
+                  disabled={busy}
+                  triggerTestId="export-frames-pdf-scope"
+                  menuTestId="export-frames-pdf-scope-menu"
+                  options={[
+                    { value: 'current-page', label: tx('当前页面画框', 'Current page frames') },
+                    { value: 'all-pages', label: tx('文档全部页面画框', 'All pages in document') },
+                  ]}
+                  onChange={value => {
+                    setScope(value)
                     setManualOrder(null)
                     setStatus('')
                   }}
-                >
-                  <option value="current-page">{tx('当前页面画框', 'Current page frames')}</option>
-                  <option value="all-pages">{tx('文档全部页面画框', 'All pages in document')}</option>
-                </select>
-              </label>
-              <label className="dialog-field">
+                />
+              </div>
+              <div className="dialog-field">
                 <span>{tx('页面顺序', 'Page order')}</span>
-                <select
-                  aria-label={tx('PDF 页面顺序', 'PDF page order')}
+                <AppSelect
+                  ariaLabel={tx('PDF 页面顺序', 'PDF page order')}
                   value={manualOrder ? 'manual' : automaticOrder}
-                  onChange={event => {
-                    if (event.target.value === 'manual') setManualOrder(frames.map(frame => frame.id))
+                  disabled={busy}
+                  triggerTestId="export-frames-pdf-order"
+                  menuTestId="export-frames-pdf-order-menu"
+                  options={[
+                    { value: 'reading-row', label: tx('从左到右、从上到下', 'Left to right, top to bottom') },
+                    { value: 'reading-column', label: tx('从上到下、从左到右', 'Top to bottom, left to right') },
+                    { value: 'layer-order', label: tx('图层列表顺序', 'Layer list order') },
+                    { value: 'reverse-layer-order', label: tx('图层列表逆序', 'Reverse layer order') },
+                    { value: 'manual', label: tx('手动排序', 'Manual order') },
+                  ]}
+                  onChange={value => {
+                    if (value === 'manual') setManualOrder(frames.map(frame => frame.id))
                     else {
-                      setAutomaticOrder(event.target.value as FramePdfOrder)
+                      setAutomaticOrder(value as FramePdfOrder)
                       setManualOrder(null)
                     }
                     setStatus('')
                   }}
-                >
-                  <option value="reading-row">{tx('从左到右、从上到下', 'Left to right, top to bottom')}</option>
-                  <option value="reading-column">{tx('从上到下、从左到右', 'Top to bottom, left to right')}</option>
-                  <option value="layer-order">{tx('图层列表顺序', 'Layer list order')}</option>
-                  <option value="reverse-layer-order">{tx('图层列表逆序', 'Reverse layer order')}</option>
-                  <option value="manual">{tx('手动排序', 'Manual order')}</option>
-                </select>
-              </label>
-              <label className="dialog-field">
+                />
+              </div>
+              <div className="dialog-field">
                 <span>{tx('保存为', 'Save as')}</span>
-                <select value={output} onChange={event => {
-                  setOutput(event.target.value as typeof output)
-                  setStatus('')
-                }}>
-                  <option value="book">{tx('单个多页 PDF', 'One multi-page PDF')}</option>
-                  <option value="separate">{desktop
-                    ? tx('独立 PDF（保存到新文件夹）', 'Separate PDFs in a new folder')
-                    : tx('独立 PDF（ZIP 下载）', 'Separate PDFs in a ZIP')}</option>
-                </select>
-              </label>
-              <label className="dialog-field">
+                <AppSelect
+                  ariaLabel={tx('保存为', 'Save as')}
+                  value={output}
+                  disabled={busy}
+                  triggerTestId="export-frames-pdf-output"
+                  menuTestId="export-frames-pdf-output-menu"
+                  options={[
+                    { value: 'book', label: tx('单个多页 PDF', 'One multi-page PDF') },
+                    { value: 'separate', label: desktop
+                      ? tx('独立 PDF（保存到新文件夹）', 'Separate PDFs in a new folder')
+                      : tx('独立 PDF（ZIP 下载）', 'Separate PDFs in a ZIP') },
+                  ]}
+                  onChange={value => {
+                    setOutput(value)
+                    setStatus('')
+                  }}
+                />
+              </div>
+              <div className="dialog-field">
                 <span>{tx('位图回退分辨率', 'Raster fallback resolution')}</span>
-                <select value={quality} onChange={event => {
-                  setQuality(event.target.value as FramePdfQuality)
-                  setStatus('')
-                }}>
-                  <option value="high">{tx('高（2×）', 'High (2×)')}</option>
-                  <option value="medium">{tx('中（1.5×）', 'Medium (1.5×)')}</option>
-                  <option value="low">{tx('低（1×）', 'Low (1×)')}</option>
-                </select>
-              </label>
+                <AppSelect
+                  ariaLabel={tx('位图回退分辨率', 'Raster fallback resolution')}
+                  value={quality}
+                  disabled={busy}
+                  triggerTestId="export-frames-pdf-quality"
+                  menuTestId="export-frames-pdf-quality-menu"
+                  options={[
+                    { value: 'high', label: tx('高（2×）', 'High (2×)') },
+                    { value: 'medium', label: tx('中（1.5×）', 'Medium (1.5×)') },
+                    { value: 'low', label: tx('低（1×）', 'Low (1×)') },
+                  ]}
+                  onChange={value => {
+                    setQuality(value as FramePdfQuality)
+                    setStatus('')
+                  }}
+                />
+              </div>
             </div>
 
             <label className="pdf-background">

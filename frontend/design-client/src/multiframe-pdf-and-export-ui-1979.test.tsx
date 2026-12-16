@@ -227,18 +227,18 @@ test('an explicitly cleared frame selection stays empty across page order and sc
   const selectAll = findButton('Select all')
   expect(document.activeElement).toBe(selectAll)
 
-  const order = document.querySelector<HTMLSelectElement>('[aria-label="PDF page order"]')!
+  const orderTrigger = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-order"]')!
+  await act(async () => { orderTrigger.click() })
   await act(async () => {
-    order.value = 'reverse-layer-order'
-    order.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-order-menu"] [role="option"][data-value="reverse-layer-order"]')!.click()
   })
   expect(checkedCount()).toBe(0)
   expect(submit.disabled).toBe(true)
 
-  const scope = document.querySelector<HTMLSelectElement>('[aria-label="Frame export scope"]')!
+  const scopeTrigger = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-scope"]')!
+  await act(async () => { scopeTrigger.click() })
   await act(async () => {
-    scope.value = 'all-pages'
-    scope.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-scope-menu"] [role="option"][data-value="all-pages"]')!.click()
   })
   expect(checkedCount()).toBe(0)
   expect(submit.disabled).toBe(true)
