@@ -72,6 +72,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
+import { AppSelect } from './AppSelect'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
   if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
@@ -1509,17 +1510,19 @@ export function PrototypePlayer({
       <div className="prototype-figma-options-menu" onClick={event => event.stopPropagation()}>
         <label className="prototype-option-field">
           <span>{locale === 'en' ? 'Scale' : '缩放'}</span>
-          <select
-            aria-label={locale === 'en' ? 'Scale mode' : '缩放模式'}
-            data-testid="prototype-scale-select"
+          <AppSelect<FigmaScaleMode>
+            ariaLabel={locale === 'en' ? 'Scale mode' : '缩放模式'}
+            triggerTestId="prototype-scale-select"
+            menuTestId="prototype-scale-select-menu"
             value={figmaScaleMode}
-            onChange={event => { setResponsive(false); setFigmaScaleMode(event.currentTarget.value as FigmaScaleMode) }}
-          >
-            <option value="actual">{locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)'}</option>
-            <option value="fit">{locale === 'en' ? 'Fit to screen' : '适应屏幕'}</option>
-            <option value="width">{locale === 'en' ? 'Fit width' : '适应宽度'}</option>
-            <option value="fill">{locale === 'en' ? 'Fill screen' : '填满屏幕'}</option>
-          </select>
+            options={[
+              { value: 'actual', label: locale === 'en' ? 'Actual size (100%)' : '实际大小 (100%)' },
+              { value: 'fit', label: locale === 'en' ? 'Fit to screen' : '适应屏幕' },
+              { value: 'width', label: locale === 'en' ? 'Fit width' : '适应宽度' },
+              { value: 'fill', label: locale === 'en' ? 'Fill screen' : '填满屏幕' },
+            ]}
+            onChange={next => { setResponsive(false); setFigmaScaleMode(next) }}
+          />
         </label>
         {inline && <label className="prototype-option-check">
           <input type="checkbox" data-testid="prototype-responsive-toggle" checked={responsive}
