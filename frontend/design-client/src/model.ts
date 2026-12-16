@@ -1,4 +1,5 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
+import { getGraphemeSegmenter, isPrintableAscii } from './intl-text'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
@@ -1428,7 +1429,6 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       (p.videoSettings.posterTime === undefined || finite(p.videoSettings.posterTime, 0, 86400))))
   const paints = (list: Paint[]) => Array.isArray(list) && list.length <= 16 && list.every(validPaint)
   const defaultStyle = defaultTextStyle()
-  let segmenter: Intl.Segmenter | undefined
   function validateText(n: DesignNode) {
     const style = n?.textStyle === undefined ? defaultStyle : { ...defaultStyle, ...n.textStyle }
     const cases = [style.textCase, ...(n.textRuns || []).map(r => r.textCase)]
@@ -1468,17 +1468,22 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.textRuns !== undefined) {
       if (!Array.isArray(n.textRuns) || n.textRuns.length > 4096 || typeof n.text !== 'string')
         throw new Error('文字样式区间无效')
-      const boundaries = new Set([0, n.text.length])
-      if (n.textRuns.length) {
-        segmenter ??= new Intl.Segmenter('und', { granularity: 'grapheme' })
-        for (const part of segmenter.segment(n.text)) boundaries.add(part.index)
+      const textLength = n.text.length
+      const asciiBoundaries = n.textRuns.length > 0 && isPrintableAscii(n.text)
+      let boundaries: Set<number> | undefined
+      if (n.textRuns.length > 0 && !asciiBoundaries) {
+        boundaries = new Set([0, textLength])
+        for (const part of getGraphemeSegmenter().segment(n.text)) boundaries.add(part.index)
       }
+      const onBoundary = (offset: unknown) => asciiBoundaries
+        ? typeof offset === 'number' && Number.isInteger(offset) && offset >= 0 && offset <= textLength
+        : boundaries !== undefined && boundaries.has(offset as number)
       let end = 0
       for (const run of n.textRuns) {
         if (
           !isObject(run) ||
-          !boundaries.has(run.start) ||
-          !boundaries.has(run.end) ||
+          !onBoundary(run.start) ||
+          !onBoundary(run.end) ||
           run.start < end ||
           (run.paragraph !== undefined && !validTextParagraph(run.paragraph)) ||
           run.start >= run.end ||

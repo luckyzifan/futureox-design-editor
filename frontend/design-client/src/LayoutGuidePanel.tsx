@@ -7,6 +7,7 @@ import { MenuSelect } from './MenuSelect'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { defaultLayoutGrid, MAX_LAYOUT_GRIDS, type DesignNode, type LayoutGrid } from './model'
+import { getNumberFormat } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 import { propertyUnits } from './property-units'
@@ -168,7 +169,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
   </div>
 
   const settings = tr('布局辅助线设置')
-  const formatter = new Intl.NumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
+  const formatter = getNumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
   return <section className="layout-guide-section">
     <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} node={frame} field="layoutGrids" />{add}</span></h3>
     <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />

@@ -1,5 +1,6 @@
 import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embedding'
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
+import { graphemeBoundarySet } from './intl-text'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
@@ -271,10 +272,7 @@ function estimateSvgTextWidth(text: string, fontSize: number, letterSpacing: num
 }
 
 function graphemeBoundaries(text: string): Set<number> {
-  const set = new Set([0, text.length])
-  const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
-  for (const part of segmenter.segment(text)) set.add(part.index)
-  return set
+  return graphemeBoundarySet(text)
 }
 const transformArities: Record<string, number[]> = { matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1] }
 export function svgTransform(value: string): Matrix {
