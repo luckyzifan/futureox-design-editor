@@ -35,7 +35,17 @@ pub fn fitted_radii(width: f64, height: f64, radii: [f64; 4]) -> [f64; 4] {
 
 pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Path {
     let radii = radii.map(|r| r.max(0.));
-    let mut corners = Vec::with_capacity(4);
+    let mut path = Path::default();
+    let mut bias = Vec::new();
+    let push = |path: &mut Path,
+                bias: &mut Vec<Option<crate::path::SmoothCoverageBias>>,
+                command,
+                coverage| {
+        path.commands.push(command);
+        if smoothing != 0. {
+            bias.push(coverage);
+        }
+    };
     for i in 0..4 {
         let r = radii[i];
         let horizontal = if i == 0 {
@@ -87,22 +97,11 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             2 => Point::new(width - p.x, height - p.y),
             _ => Point::new(p.y, height - p.x),
         };
-        corners.push((r, s, points.map(orient)));
-    }
-    let mut path = Path::default();
-    let mut bias = Vec::new();
-    let push = |path: &mut Path,
-                bias: &mut Vec<Option<crate::path::SmoothCoverageBias>>,
-                command,
-                coverage| {
-        path.commands.push(command);
-        bias.push(coverage);
-    };
-    for (index, (r, s, p)) in corners.into_iter().enumerate() {
+        let p = points.map(orient);
         push(
             &mut path,
             &mut bias,
-            if index == 0 {
+            if i == 0 {
                 Command::Move(p[0])
             } else {
                 Command::Line(p[0])
@@ -113,7 +112,7 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             continue;
         }
         if smoothing == 0. {
-            let center = match index {
+            let center = match i {
                 0 => Point::new(r, r),
                 1 => Point::new(width - r, r),
                 2 => Point::new(width - r, height - r),
@@ -125,7 +124,7 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
                 Command::Arc {
                     center,
                     radius: Point::new(r, r),
-                    start: std::f64::consts::PI + index as f64 * std::f64::consts::FRAC_PI_2,
+                    start: std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2,
                     sweep: std::f64::consts::FRAC_PI_2,
                 },
                 None,
