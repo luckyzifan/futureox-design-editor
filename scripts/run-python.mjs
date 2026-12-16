@@ -9,8 +9,10 @@ if (!script) {
   process.exit(2)
 }
 
+const utf8Environment = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+
 function run(interpreter, launcher = []) {
-  const child = spawnSync(interpreter, [...launcher, script, ...args], { stdio: 'inherit' })
+  const child = spawnSync(interpreter, [...launcher, script, ...args], { stdio: 'inherit', env: utf8Environment })
   if (child.error) throw child.error
   process.exit(child.status ?? 1)
 }
@@ -21,7 +23,7 @@ const candidates = process.env.PYTHON ? [process.env.PYTHON] : ['py', 'python', 
 
 for (const candidate of candidates) {
   const launcher = candidate === 'py' ? ['-3'] : []
-  if (spawnSync(candidate, [...launcher, '--version'], { stdio: 'ignore' }).status !== 0) continue
+  if (spawnSync(candidate, [...launcher, '--version'], { stdio: 'ignore', env: utf8Environment }).status !== 0) continue
   run(candidate, launcher)
 }
 

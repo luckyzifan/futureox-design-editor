@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import time
 import uuid
 
@@ -61,7 +62,7 @@ def run(name, command, directory=ROOT):
                 process.wait()
             raise
     if name in {'native', 'arithmetic'} and code == 0:
-        summaries = re.findall(r'test result: ok\. (\d+) passed; \d+ failed; (\d+) ignored', log.read_text())
+        summaries = re.findall(r'test result: ok\. (\d+) passed; \d+ failed; (\d+) ignored', log.read_text(encoding='utf-8', errors='replace'))
         if not summaries or sum(int(p) for p, _ in summaries) == 0 or any(int(i) for _, i in summaries):
             code = 2
     result = {'stage': name, 'command': command, 'exit': code,
@@ -71,13 +72,13 @@ def run(name, command, directory=ROOT):
 
 
 try:
-    run('oracle', ['python3', 'design-studio/scripts/generate-precision-vectors.py', '--check'])
-    run('sampling-oracle', ['python3', 'design-studio/scripts/generate-sampling-vectors.py', '--check'])
-    run('filter-oracle', ['python3', 'design-studio/scripts/generate-filter-vectors.py', '--check'])
-    run('coverage-oracle', ['python3', 'design-studio/scripts/generate-coverage-vectors.py', '--check'])
-    run('texture-copyback-oracle', ['python3', 'design-studio/scripts/generate-texture-copyback-vectors.py', '--check'])
-    run('icc-patch', ['python3', 'design-studio/scripts/check-moxcms-patch.py'])
-    run('generated-shaders', ['python3', 'design-studio/scripts/generate-rational-glsl.py', '--check'])
+    run('oracle', [sys.executable, 'design-studio/scripts/generate-precision-vectors.py', '--check'])
+    run('sampling-oracle', [sys.executable, 'design-studio/scripts/generate-sampling-vectors.py', '--check'])
+    run('filter-oracle', [sys.executable, 'design-studio/scripts/generate-filter-vectors.py', '--check'])
+    run('coverage-oracle', [sys.executable, 'design-studio/scripts/generate-coverage-vectors.py', '--check'])
+    run('texture-copyback-oracle', [sys.executable, 'design-studio/scripts/generate-texture-copyback-vectors.py', '--check'])
+    run('icc-patch', [sys.executable, 'design-studio/scripts/check-moxcms-patch.py'])
+    run('generated-shaders', [sys.executable, 'design-studio/scripts/generate-rational-glsl.py', '--check'])
     if 'kernel' in stages:
         run('kernel', ['cargo', 'test', '--locked', '--manifest-path', 'design-studio/Cargo.toml',
                        '-p', 'futureox-design-kernel', '--no-fail-fast', '--', '--test-threads=2'])
@@ -95,7 +96,7 @@ try:
     if 'browser' in stages:
         run('browser', ['bun', 'scripts/check-gpu-parity.ts'], ROOT / 'frontend/design-client')
     if {'native', 'browser'} <= set(stages):
-        run('cross', ['python3', 'design-studio/scripts/compare-precision-readbacks.py', str(output), '--profiles', args.profiles])
+        run('cross', [sys.executable, 'design-studio/scripts/compare-precision-readbacks.py', str(output), '--profiles', args.profiles])
 finally:
     corpus = ROOT / 'testing/fixtures/design/precision-corpus.json'
     passed = {c['stage'] for c in checks} == expected and all(c['exit'] == 0 for c in checks)
@@ -110,6 +111,6 @@ finally:
               'textureCopybackSha256': hashlib.sha256((ROOT / 'testing/fixtures/design/texture-copyback-vectors.json').read_bytes()).hexdigest(),
               'checks': checks,
               'scope': 'Exact RGBA8 and managed binary32 bit comparisons on all requested profiles; independent arithmetic oracle. Missing backends fail. External Figma PNG similarity remains separate.'}
-    (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+    (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')
     print(json.dumps({'output': str(output), 'passed': report['passed']}), flush=True)
 raise SystemExit(0 if report['passed'] else 1)
