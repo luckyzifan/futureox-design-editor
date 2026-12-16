@@ -184,21 +184,21 @@ test('ExportFramesPdfDialog resets manualOrder and checks all eligible frames wh
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => { root.render(<ExportFramesPdfDialog editor={editor} onClose={() => {}} />) })
-    // Switch order to manual, then switch Scope to all-pages.
-    const orderSelect = document.querySelector<HTMLSelectElement>('[aria-label="PDF 页面顺序"]')!
+    // Switch order to manual, then switch Scope to all-pages using the app listboxes.
+    const orderTrigger = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-order"]')!
+    await act(async () => { orderTrigger.click() })
     await act(async () => {
-      orderSelect.value = 'manual'
-      orderSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-order-menu"] [role="option"][data-value="manual"]')!.click()
     })
-    expect(orderSelect.value).toBe('manual')
+    expect(orderTrigger.querySelector('.app-select-label')!.textContent).toBe('手动排序')
 
-    const scopeSelect = document.querySelector<HTMLSelectElement>('[aria-label="导出画框范围"]')!
+    const scopeTrigger = document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-scope"]')!
+    await act(async () => { scopeTrigger.click() })
     await act(async () => {
-      scopeSelect.value = 'all-pages'
-      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-scope-menu"] [role="option"][data-value="all-pages"]')!.click()
     })
     // Switching Scope clears manualOrder and checks BOTH frames (Page1Frame + Page2Frame).
-    expect(orderSelect.value).toBe('reading-row')
+    expect(orderTrigger.querySelector('.app-select-label')!.textContent).toBe('从左到右、从上到下')
     const checkboxes = [...document.querySelectorAll<HTMLInputElement>('.pdf-frames-list input[type="checkbox"]')]
     expect(checkboxes).toHaveLength(2)
     expect(checkboxes.every(box => box.checked)).toBe(true)
