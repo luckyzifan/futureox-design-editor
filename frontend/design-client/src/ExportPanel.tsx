@@ -1248,51 +1248,80 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               <div className="dialog-grid-2">
                 <label className="dialog-field">
                   <span>{tx('格式', 'Format')}</span>
-                  <select aria-label={tx('导出图像格式', 'Export image format')} value={format} disabled={busy} onChange={e=>{const next=e.target.value as typeof format;setFormat(next);if(next==='sketch')setKind('selection');else if(next==='fig' && kind==='slice')setKind('page');setStatus('');release();setAssets([])}}>
-                    <optgroup label={tx('图像与矢量', 'Image & vector')}>
-                      <option value="png">PNG</option>
-                      <option value="jpeg">JPEG</option>
-                      <option value="webp">{tx('WebP（无损 / 有损）', 'WebP (lossless / lossy)')}</option>
-                      <option value="avif">AVIF</option>
-                      <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
-                      <option value="pdf-vector" disabled={vectorPdfBlocked}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
-                      <option value="pdf">{tx('PDF（精确位图）', 'PDF (exact bitmap)')}</option>
-                      <option value="tiff">TIFF</option>
-                      <option value="heic">HEIC</option>
-                    </optgroup>
-                    <optgroup label={tx('设计归档', 'Design archive')}>
-                      <option value="fig">{tx('Figma（原生 .fig）','Figma (native .fig)')}</option>
-                      <option value="sketch" disabled={!s.selection.length}>{tx('Sketch（可编辑）','Sketch (editable)')}</option>
-                    </optgroup>
-                  </select>
+                  <AppSelect
+                    ariaLabel={tx('导出图像格式', 'Export image format')}
+                    value={format}
+                    disabled={busy}
+                    minMenuWidth={220}
+                    options={[
+                      { value: 'png', label: 'PNG' },
+                      { value: 'jpeg', label: 'JPEG' },
+                      { value: 'webp', label: tx('WebP（无损 / 有损）', 'WebP (lossless / lossy)') },
+                      { value: 'avif', label: 'AVIF' },
+                      { value: 'svg', label: tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)') },
+                      { value: 'pdf-vector', label: tx('PDF（矢量）', 'PDF (vector)'), disabled: vectorPdfBlocked },
+                      { value: 'pdf', label: tx('PDF（精确位图）', 'PDF (exact bitmap)') },
+                      { value: 'tiff', label: 'TIFF' },
+                      { value: 'heic', label: 'HEIC' },
+                      { value: 'fig', label: tx('Figma（原生 .fig）','Figma (native .fig)') },
+                      { value: 'sketch', label: tx('Sketch（可编辑）','Sketch (editable)'), disabled: !s.selection.length },
+                    ]}
+                    onChange={next => {
+                      setFormat(next)
+                      if (next === 'sketch') setKind('selection')
+                      else if (next === 'fig' && kind === 'slice') setKind('page')
+                      setStatus('')
+                      release()
+                      setAssets([])
+                    }}
+                  />
                 </label>
                 {format === 'png' && !s.doc.colorManagement && (
                   <label className="dialog-field">
                     <span>{tx('渲染参考', 'Rendering reference')}</span>
-                    <select aria-label={tx('PNG 渲染参考', 'PNG rendering reference')} value={figmaTarget} disabled={busy}
-                      onChange={event => { setFigmaTarget(event.target.value as typeof figmaTarget); release(); setAssets([]); setStatus('') }}>
-                      <option value="document">{tx('跟随文档', 'Document setting')}</option>
-                      <option value="browser">{tx('Figma 浏览器导出', 'Figma browser export')}</option>
-                    </select>
+                    <AppSelect
+                      ariaLabel={tx('PNG 渲染参考', 'PNG rendering reference')}
+                      value={figmaTarget}
+                      disabled={busy}
+                      minMenuWidth={200}
+                      options={[
+                        { value: 'document', label: tx('跟随文档', 'Document setting') },
+                        { value: 'browser', label: tx('Figma 浏览器导出', 'Figma browser export') },
+                      ]}
+                      onChange={next => { setFigmaTarget(next); release(); setAssets([]); setStatus('') }}
+                    />
                   </label>
                 )}
                 {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'avif' || format === 'tiff' || format === 'heic' || format === 'pdf') && (
                   <label className="dialog-field">
                     <span>{tx('色彩空间', 'Color space')}</span>
-                    <select aria-label={tx('导出色彩空间', 'Export color space')} value={gamut} disabled={busy} onChange={event => setGamut(event.target.value as 'srgb' | 'display-p3')}>
-                      <option value="srgb">sRGB</option>
-                      <option value="display-p3">Display P3</option>
-                    </select>
+                    <AppSelect
+                      ariaLabel={tx('导出色彩空间', 'Export color space')}
+                      value={gamut}
+                      disabled={busy}
+                      minMenuWidth={140}
+                      options={[
+                        { value: 'srgb', label: 'sRGB' },
+                        { value: 'display-p3', label: 'Display P3' },
+                      ]}
+                      onChange={next => setGamut(next)}
+                    />
                   </label>
                 )}
                 {format === 'png' && (s.doc.colorManagement || figmaTarget === 'document') && (
                   <label className="dialog-field">
                     <span>{tx('色深', 'Color depth')}</span>
-                    <select aria-label={tx('导出色深', 'Export color depth')} value={String(pngDepth)} disabled={busy}
-                      onChange={event => { setPngDepth(event.target.value === '16' ? 16 : 8); release(); setAssets([]); setStatus('') }}>
-                      <option value="8">8-bit</option>
-                      <option value="16">16-bit</option>
-                    </select>
+                    <AppSelect
+                      ariaLabel={tx('导出色深', 'Export color depth')}
+                      value={String(pngDepth)}
+                      disabled={busy}
+                      minMenuWidth={120}
+                      options={[
+                        { value: '8', label: '8-bit' },
+                        { value: '16', label: '16-bit' },
+                      ]}
+                      onChange={next => { setPngDepth(next === '16' ? 16 : 8); release(); setAssets([]); setStatus('') }}
+                    />
                   </label>
                 )}
               </div>
@@ -1437,9 +1466,45 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             <legend>{tx('SVG 矢量选项', 'SVG vector options')}</legend>
             <div className="dialog-grid-2">
               <label className="dialog-field"><span>{tx('视口倍率', 'Viewport scale')}</span><input aria-label={tx('SVG 视口倍率', 'SVG viewport scale')} type="number" min="0.001" max="128" step="any" value={svgScale} onChange={e => setSvgScale(e.target.value)} /></label>
-              <label className="dialog-field"><span>{tx('文字模式', 'Text mode')}</span><select aria-label={tx('SVG 文字模式', 'SVG text mode')} value={textMode} onChange={e => setTextMode(e.target.value as typeof textMode)}><option value="outlines">{tx('轮廓（保持外观）', 'Outlines (keep appearance)')}</option><option value="editable">{tx('可编辑文字（需要对应字体）', 'Editable text (needs the font)')}</option></select></label>
-              <label className="dialog-field"><span>{tx('坐标精度', 'Coordinate precision')}</span><select aria-label={tx('SVG 坐标精度', 'SVG coordinate precision')} value={precision} onChange={e => setPrecision(e.target.value)}><option value="">{tx('保留原始精度', 'Keep original precision')}</option>{[0,1,2,3,4,5,6,7,8].map(n => <option key={n} value={n}>{tx(`${n} 位小数（有损）`, `${n} decimal places (lossy)`)}</option>)}</select></label>
-              <label className="dialog-field"><span>{tx('压缩', 'Compression')}</span><select aria-label={tx('SVG 压缩', 'SVG compression')} value={compression} onChange={e => setCompression(e.target.value as typeof compression)}><option value="none">{tx('无（.svg）', 'None (.svg)')}</option><option value="gzip">{tx('无损 gzip（.svgz）', 'Lossless gzip (.svgz)')}</option></select></label>
+              <label className="dialog-field"><span>{tx('文字模式', 'Text mode')}</span>
+                <AppSelect
+                  ariaLabel={tx('SVG 文字模式', 'SVG text mode')}
+                  value={textMode}
+                  disabled={busy}
+                  minMenuWidth={240}
+                  options={[
+                    { value: 'outlines', label: tx('轮廓（保持外观）', 'Outlines (keep appearance)') },
+                    { value: 'editable', label: tx('可编辑文字（需要对应字体）', 'Editable text (needs the font)') },
+                  ]}
+                  onChange={next => setTextMode(next)}
+                />
+              </label>
+              <label className="dialog-field"><span>{tx('坐标精度', 'Coordinate precision')}</span>
+                <AppSelect
+                  ariaLabel={tx('SVG 坐标精度', 'SVG coordinate precision')}
+                  value={precision}
+                  disabled={busy}
+                  minMenuWidth={220}
+                  options={[
+                    { value: '', label: tx('保留原始精度', 'Keep original precision') },
+                    ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ value: String(n), label: tx(`${n} 位小数（有损）`, `${n} decimal places (lossy)`) })),
+                  ]}
+                  onChange={next => setPrecision(next)}
+                />
+              </label>
+              <label className="dialog-field"><span>{tx('压缩', 'Compression')}</span>
+                <AppSelect
+                  ariaLabel={tx('SVG 压缩', 'SVG compression')}
+                  value={compression}
+                  disabled={busy}
+                  minMenuWidth={200}
+                  options={[
+                    { value: 'none', label: tx('无（.svg）', 'None (.svg)') },
+                    { value: 'gzip', label: tx('无损 gzip（.svgz）', 'Lossless gzip (.svgz)') },
+                  ]}
+                  onChange={next => setCompression(next)}
+                />
+              </label>
             </div>
             {textMode === 'editable' && <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11 }}><input type="checkbox" checked={embedFonts} onChange={e => setEmbedFonts(e.target.checked)} /><span>{tx('嵌入本地字体（我确认拥有可编辑再分发授权；TTF/OTF 含内置字体总计不超过 24 MiB；宿主可能忽略嵌入字体）', 'Embed local fonts (I confirm an editable redistribution license; TTF/OTF plus built-in fonts stay within 24 MiB; the host may ignore embedded fonts)')}</span></label>}
             {textMode === 'editable' && !embedFonts && <p className="dialog-status-note">{tx('字体不会嵌入；缺失字体、回退和浏览器排版可能改变外观。高级文字样式需使用轮廓模式。', 'Fonts are not embedded. Missing fonts, fallback and browser layout can change the appearance. Advanced text styles need outline mode.')}</p>}
