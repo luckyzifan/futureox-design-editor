@@ -2058,6 +2058,9 @@ footer button {
 .embedded-design-tools .design-tools section { padding: 0; border: 0; }
 .embedded-design-tools .design-tools input, .embedded-design-tools .design-tools select { width: 100%; max-width: 100%; margin: 4px 0; box-sizing: border-box; }
 .embedded-design-tools .design-tools h3 { margin-top: 16px; font-size: 11px; }
+.prototype-interactions-heading { min-width: 0; justify-content: flex-start; white-space: nowrap; }
+.prototype-interactions-heading-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prototype-interactions-heading-affix { flex: 0 0 auto; white-space: pre; }
 .embedded-design-tools .interaction-card { padding: 9px; border-color: var(--workspace-border); }
 .action-advanced { flex-basis: 100%; margin: 4px 0; }
 .action-advanced summary { cursor: pointer; font-size: 12px; color: var(--workspace-muted, #666); }
