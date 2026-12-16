@@ -624,15 +624,17 @@ function isSvgNativeEffect(n: DesignNode, e: DesignNode['effects'][number]): boo
   return e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'gaussian-blur'
 }
 
-function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
-  doc = withSketchMaskCoverage(doc)
+function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,sceneEntries?:readonly SceneEntry[]) {
+  const covered = withSketchMaskCoverage(doc)
+  const entries = sceneEntries && covered === doc ? sceneEntries : scene(covered, pageId)
+  doc = covered
   const issues = new Set<string>()
   const p3=doc.colorManagement?.compositingSpace==='display-p3'
   if (doc.colorManagement && !p3) issues.add('线性光广色域/HDR 合成')
   if (doc.rasterProfile === 'figmaSoftware' && !doc.colorManagement)
     issues.add('软件渲染的精确像素取整')
   let hasFade = false, dependentBlend = false
-  for (const { id } of scene(doc, pageId)) {
+  for (const { id } of entries) {
     const n = doc.nodes[id]
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (p3 && !boundedVectorColors(n)) issues.add('线性光广色域/HDR 合成')
@@ -790,13 +792,14 @@ function svgSourceFromAuthored(
       doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
     }
   }
-  if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
-  if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
+  const entries = scene(doc, pageId)
+  if (entries.some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
+  if (entries.some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
   const localOrigin = target.kind === 'selection' || target.kind === 'slice' || trim || !!clip
   const translateOrigin = trim || !!clip || target.kind === 'slice' || target.kind === 'selection' && (b.x !== 0 || b.y !== 0)
   const dimension = (value: number) => target.kind === 'selection' ? Number(value.toPrecision(10)) : value
   const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
-  const issues=svgIssues(doc,pageId,ramps)
+  const issues=svgIssues(doc,pageId,ramps,entries)
   if (ramps && issues.length)throw new Error(`SVG 暂不能保留${issues.join('、')}`)
   // Kernel-only effects must fail closed before the renderer throws from deep
   // inside an SVG filter primitive or silently drops the blend.
@@ -812,7 +815,7 @@ function svgSourceFromAuthored(
     >
       <title>{doc.name}</title>
       {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
-      {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
+      {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
       {(() => {
         const content = translateOrigin

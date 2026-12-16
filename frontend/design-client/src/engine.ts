@@ -822,7 +822,22 @@ export class Editor {
     return true
   }
   private panelState: Omit<EditorState, 'view'> | undefined
+  private panelStateSource: EditorState | undefined
   private clearDeferredPanelCommit() {}
+  /** Compare a state to an existing view-free snapshot without allocating a
+   * rest copy or Object.keys array for every subscriber on every frame. */
+  private samePanelStateExceptView(cached: Omit<EditorState, 'view'>): boolean {
+    const state = this.state
+    let count = 0
+    for (const key in state) {
+      if (key === 'view') continue
+      count++
+      if ((state as unknown as Record<string, unknown>)[key] !== (cached as unknown as Record<string, unknown>)[key]) return false
+    }
+    let cachedCount = 0
+    for (const key in cached) cachedCount++
+    return count === cachedCount
+  }
   /** The panel snapshot a canvas gesture release published, for panels that
    * adopt it one transition late (see usePanelSnapshot). Nothing else reads it. */
   private panelRelease: Omit<EditorState, 'view'> | undefined
@@ -832,17 +847,21 @@ export class Editor {
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
     const state = this.state
-    const { view: _view, ...next } = state
+    if (this.panelState && this.panelStateSource === state && this.panelReleaseState === undefined) return this.panelState
     // A canvas preview transaction keeps the last authored Layers/Inspector
     // tree until release, undo, or a selection/page/tool change. Property
     // preview still publishes because the inspector owns that draft.
     // Angle, blur endpoints, and zoom focus use their live readouts, not this snapshot.
-    if (this.transaction && !this.propertyPreview && this.panelState && next.page === this.panelState.page &&
-      next.selection === this.panelState.selection && next.tool === this.panelState.tool &&
-      next.renamingLayer === this.panelState.renamingLayer &&
-      next.doc.id === this.panelState.doc.id) return this.panelState
-    if (!this.panelState || (Object.keys(next) as (keyof typeof next)[])
-      .some(key => next[key] !== this.panelState![key])) this.panelState = next
+    if (this.transaction && !this.propertyPreview && this.panelState &&
+      state.page === this.panelState.page &&
+      state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
+      state.renamingLayer === this.panelState.renamingLayer &&
+      state.doc.id === this.panelState.doc.id) return this.panelState
+    if (!this.panelState || !this.samePanelStateExceptView(this.panelState)) {
+      const { view: _view, ...next } = state
+      this.panelState = next
+    }
+    this.panelStateSource = state
     // The first snapshot read after a gesture release is the released one
     // unless a newer change got there first; either way it is consumed.
     if (this.panelReleaseState !== undefined) {
@@ -852,14 +871,19 @@ export class Editor {
     return this.panelState
   }
   private canvasState: Omit<EditorState, 'view'> | undefined
+  private canvasStateSource: EditorState | undefined
   /** View-free snapshot for the canvas shell. Unlike panelSnapshot nothing is
    * held back during a canvas transaction: overlays must see drag previews, so
    * every committed change republishes and only camera-only writes keep the
    * previous identity. Camera readout goes through subscribeCamera, not here. */
   canvasSnapshot = () => {
-    const { view: _view, ...next } = this.state
-    if (!this.canvasState || (Object.keys(next) as (keyof typeof next)[])
-      .some(key => next[key] !== this.canvasState![key])) this.canvasState = next
+    const state = this.state
+    if (this.canvasState && this.canvasStateSource === state) return this.canvasState
+    if (!this.canvasState || !this.samePanelStateExceptView(this.canvasState)) {
+      const { view: _view, ...next } = state
+      this.canvasState = next
+    }
+    this.canvasStateSource = state
     return this.canvasState
   }
   /** Committed camera for canvas children that follow every view write. The

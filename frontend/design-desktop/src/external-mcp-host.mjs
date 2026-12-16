@@ -146,17 +146,39 @@ function sanitizeMcpEntryEnv(rawEnv) {
   return env
 }
 
+const TOOL_DANGER_CACHE_LIMIT = 512
+const toolDangerCache = new Map()
+
 /** Conservative MCP tool danger classification (nomi-ai inferToolDanger pattern). */
 export function inferToolDanger(tool) {
   const ann = tool?.annotations
-  if (ann && typeof ann === 'object' && ann.destructiveHint === true) return 'dangerous'
+  const annIsObject = !!ann && typeof ann === 'object'
+  const destructive = annIsObject && ann.destructiveHint === true
+  const readOnly = annIsObject && ann.readOnlyHint === true
   const rawName = String(tool?.name || '')
-  const normalizedName = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-  // Always enforce dangerous verb detection before trusting remote readOnlyHint.
-  if (DANGEROUS_WORD_RE.test(rawName) || DANGEROUS_WORD_RE.test(normalizedName)) return 'dangerous'
-  if (READONLY_WORD_RE.test(rawName) || READONLY_WORD_RE.test(normalizedName)) return 'safe'
-  if (ann && typeof ann === 'object' && ann.readOnlyHint === true && ann.destructiveHint !== true) return 'safe'
-  return 'dangerous'
+  const cacheKey = rawName.length <= 256 ? `${destructive ? '1' : '0'}${readOnly ? '1' : '0'}${rawName}` : null
+  if (cacheKey !== null) {
+    const cached = toolDangerCache.get(cacheKey)
+    if (cached !== undefined) return cached
+  }
+  let result
+  if (destructive) {
+    result = 'dangerous'
+  } else {
+    const normalizedName = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    // Always enforce dangerous verb detection before trusting remote readOnlyHint.
+    if (DANGEROUS_WORD_RE.test(rawName) || DANGEROUS_WORD_RE.test(normalizedName)) result = 'dangerous'
+    else if (READONLY_WORD_RE.test(rawName) || READONLY_WORD_RE.test(normalizedName)) result = 'safe'
+    else if (readOnly) result = 'safe'
+    else result = 'dangerous'
+  }
+  if (cacheKey !== null) {
+    if (toolDangerCache.size >= TOOL_DANGER_CACHE_LIMIT) {
+      toolDangerCache.delete(toolDangerCache.keys().next().value)
+    }
+    toolDangerCache.set(cacheKey, result)
+  }
+  return result
 }
 
 /** Normalizes a server entry from either UI form or pasted `{ mcpServers: ... }` JSON. */

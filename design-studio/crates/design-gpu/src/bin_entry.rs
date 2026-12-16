@@ -7,9 +7,7 @@ use crate::frame_shm::FrameShm;
 use crate::serve_protocol::{
     self, ChunkedLoadAssembler, ChunkedLoadOutcome, Correlation, Protocol, Reply,
 };
-use crate::{
-    Backends, NativeGpu, TileCache, TiledFrameHost, encode_png,
-};
+use crate::{Backends, NativeGpu, TileCache, TiledFrameHost, encode_png};
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
 use futureox_design_kernel::{
     Engine,
@@ -487,6 +485,7 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
         let mut tile_cache_bytes = 0_usize;
         let mut tile_fallbacks = 0_usize;
         let mut tile_fallback_reason = String::new();
+        let output_transform = settings.map(|s| s.prepare_output(Default::default()));
         let start = Instant::now();
         let scene = if gpu.is_some() {
             Some(engine.compile_gpu(&options)?)
@@ -536,13 +535,13 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
                 frame_report = serde_json::to_value(&result).map_err(|e| e.to_string())?;
                 rgba = result.rgba;
                 linear = result.linear;
-            } else if let Some(settings) = settings {
+            } else if let Some(transform) = output_transform.as_ref() {
                 let pixels = engine.render_linear(&options)?;
                 rgba = pixels
                     .iter()
                     .flat_map(|p| {
-                        settings
-                            .output(*p, Default::default())
+                        transform
+                            .apply(*p)
                             .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
                     })
                     .collect();
@@ -773,7 +772,12 @@ fn recover_lost_gpu(
 }
 
 fn serve_pan_reuse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
+    value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -806,7 +810,9 @@ fn serve_loop(
     let mut host: Option<TiledFrameHost> = None;
     // The host opts in once at launch. Documents and frame requests cannot enable reuse.
     let mut native_tiles = NativeServeTiles {
-        pan_reuse: serve_pan_reuse_enabled(std::env::var("FUTUREOX_SERVE_PAN_REUSE").ok().as_deref()),
+        pan_reuse: serve_pan_reuse_enabled(
+            std::env::var("FUTUREOX_SERVE_PAN_REUSE").ok().as_deref(),
+        ),
         ..NativeServeTiles::default()
     };
     let mut frames = 0_usize;
@@ -1122,7 +1128,11 @@ fn serve_frame(
         host.render(engine, &options, damage.as_deref())?
     } else if let Some(gpu) = gpu {
         let served = native_tiles.cache.draw_desktop(
-            gpu, engine, &options, damage.as_deref(), native_tiles.pan_reuse,
+            gpu,
+            engine,
+            &options,
+            damage.as_deref(),
+            native_tiles.pan_reuse,
         )?;
         if served.from_tiles {
             let tiled = &native_tiles.cache.stats;
@@ -1246,7 +1256,10 @@ fn serve_frame_reports_exact_viewport_reuse_and_rasterised_stats() {
     .unwrap();
     assert_eq!(first.metadata["stats"]["frames"], 1);
     assert_eq!(first.metadata["stats"]["full_frames"], 1);
-    assert_eq!(first.metadata["stats"]["exact_viewport_rasterised_frames"], 1);
+    assert_eq!(
+        first.metadata["stats"]["exact_viewport_rasterised_frames"],
+        1
+    );
     assert_eq!(first.metadata["stats"]["exact_viewport_reused_frames"], 0);
     assert_eq!(first.metadata["stats"]["unchanged_frames"], 0);
 
@@ -1264,7 +1277,10 @@ fn serve_frame_reports_exact_viewport_reuse_and_rasterised_stats() {
     .unwrap();
     assert_eq!(second.metadata["stats"]["frames"], 2);
     assert_eq!(second.metadata["stats"]["full_frames"], 2);
-    assert_eq!(second.metadata["stats"]["exact_viewport_rasterised_frames"], 2);
+    assert_eq!(
+        second.metadata["stats"]["exact_viewport_rasterised_frames"],
+        2
+    );
     assert_eq!(second.metadata["stats"]["exact_viewport_reused_frames"], 0);
     assert_eq!(second.metadata["stats"]["unchanged_frames"], 0);
     assert_eq!(second.rgba, first.rgba);
@@ -1283,7 +1299,10 @@ fn serve_frame_reports_exact_viewport_reuse_and_rasterised_stats() {
     .unwrap();
     assert_eq!(third.metadata["stats"]["frames"], 3);
     assert_eq!(third.metadata["stats"]["full_frames"], 3);
-    assert_eq!(third.metadata["stats"]["exact_viewport_rasterised_frames"], 2);
+    assert_eq!(
+        third.metadata["stats"]["exact_viewport_rasterised_frames"],
+        2
+    );
     assert_eq!(third.metadata["stats"]["exact_viewport_reused_frames"], 1);
     assert_eq!(third.metadata["stats"]["unchanged_frames"], 1);
     assert_eq!(third.rgba, first.rgba);

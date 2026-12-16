@@ -9,6 +9,11 @@ import { tokenizeTextTerms } from './text-tokenize.mjs'
 const MAX_DOCS = 80
 const MAX_DOC_CHARS = 200_000
 const CHUNK_TARGET = 560
+// Search analysis caches tokenized chunks by document object identity. Updates
+// replace doc objects, so changed/removed docs can never reuse stale entries.
+// Both entry count and total source characters are strictly bounded.
+const SEARCH_CACHE_MAX_DOCS = 32
+const SEARCH_CACHE_MAX_SOURCE_CHARS = 2_000_000
 
 const fail = createHostErrorFormatter('DESIGN_KB', '知识库操作失败')
 
@@ -85,6 +90,68 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       preview: String(doc.content || '').slice(0, 180),
       updatedAt: doc.updatedAt,
     }
+  }
+
+  const docAnalysisCache = new Map()
+  let docAnalysisChars = 0
+
+  function buildDocAnalysis(doc) {
+    const chunks = doc.chunks || []
+    const prefix = `${doc.title} ${(doc.tags || []).join(' ')} `
+    const declaredChars = typeof doc.content === 'string'
+      ? doc.content.length
+      : Number.isSafeInteger(doc.charCount) && doc.charCount > 0 ? doc.charCount : 0
+    let analyzedChars = 0
+    const analyzedChunks = new Array(chunks.length)
+    for (let i = 0; i < chunks.length; i += 1) {
+      const ch = chunks[i]
+      const source = `${prefix}${ch.heading} ${ch.text}`
+      analyzedChars += source.length
+      const textTerms = termsOf(source)
+      const tf = new Map()
+      for (const t of textTerms) tf.set(t, (tf.get(t) || 0) + 1)
+      analyzedChunks[i] = { tf, len: textTerms.length || 1, textLower: ch.text.toLowerCase() }
+    }
+    return {
+      titleLower: doc.title.toLowerCase(),
+      chunks: analyzedChunks,
+      sourceChars: Math.max(declaredChars, analyzedChars),
+    }
+  }
+
+  function pruneDocAnalysisCache(docs) {
+    if (!docAnalysisCache.size) return
+    const live = new Set(docs)
+    for (const [doc, entry] of docAnalysisCache) {
+      if (!live.has(doc)) {
+        docAnalysisCache.delete(doc)
+        docAnalysisChars -= entry.sourceChars
+      }
+    }
+  }
+
+  function analyzeDoc(doc) {
+    const cached = docAnalysisCache.get(doc)
+    if (cached) {
+      // Refresh LRU position.
+      docAnalysisCache.delete(doc)
+      docAnalysisCache.set(doc, cached)
+      return cached
+    }
+    const analysis = buildDocAnalysis(doc)
+    if (analysis.sourceChars > SEARCH_CACHE_MAX_SOURCE_CHARS) return analysis
+    docAnalysisCache.set(doc, analysis)
+    docAnalysisChars += analysis.sourceChars
+    while (
+      docAnalysisCache.size > SEARCH_CACHE_MAX_DOCS ||
+      docAnalysisChars > SEARCH_CACHE_MAX_SOURCE_CHARS
+    ) {
+      const oldest = docAnalysisCache.keys().next().value
+      const entry = docAnalysisCache.get(oldest)
+      docAnalysisCache.delete(oldest)
+      docAnalysisChars -= entry.sourceChars
+    }
+    return analysis
   }
 
   return {
@@ -183,6 +250,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
     async search(value) {
       try {
         const state = await load()
+        pruneDocAnalysisCache(state.docs)
         const query = String(value?.query || '').trim()
         const limit = Math.min(12, Math.max(1, Number(value?.limit) || 5))
         const enabledDocs = state.docs.filter(d => d.enabled !== false)
@@ -193,12 +261,19 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
 
         const allChunks = []
         for (const doc of enabledDocs) {
-          for (let i = 0; i < (doc.chunks || []).length; i += 1) {
+          const analysis = analyzeDoc(doc)
+          for (let i = 0; i < analysis.chunks.length; i += 1) {
             const ch = doc.chunks[i]
-            const textTerms = termsOf(`${doc.title} ${(doc.tags || []).join(' ')} ${ch.heading} ${ch.text}`)
-            const tf = new Map()
-            for (const t of textTerms) tf.set(t, (tf.get(t) || 0) + 1)
-            allChunks.push({ doc, chunk: ch, index: i, tf, len: textTerms.length || 1 })
+            const analyzed = analysis.chunks[i]
+            allChunks.push({
+              doc,
+              chunk: ch,
+              index: i,
+              tf: analyzed.tf,
+              len: analyzed.len,
+              textLower: analyzed.textLower,
+              titleLower: analysis.titleLower,
+            })
           }
         }
         if (!allChunks.length) return { status: 'ok', hits: [] }
@@ -225,7 +300,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
               const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5))
               score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (entry.len / avgLen))))
             }
-            if (entry.chunk.text.toLowerCase().includes(qLower) || entry.doc.title.toLowerCase().includes(qLower)) {
+            if (entry.textLower.includes(qLower) || entry.titleLower.includes(qLower)) {
               score += 3
             }
             return { entry, score }

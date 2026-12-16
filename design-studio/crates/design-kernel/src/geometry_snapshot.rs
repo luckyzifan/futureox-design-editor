@@ -8,6 +8,31 @@ use crate::{
     stroke,
 };
 use std::{collections::HashMap, sync::Arc};
+fn pair_control_bounds(
+    fill: &crate::path::Path,
+    stroke: &crate::path::Path,
+    matrix: Transform,
+) -> Rect {
+    let bounds = fill.control_bounds(matrix);
+    if std::ptr::eq(fill, stroke) {
+        bounds
+    } else {
+        bounds.union(stroke.control_bounds(matrix))
+    }
+}
+fn visible_stroke_padding(node: &Node, scale: f64) -> i32 {
+    (node
+        .strokes
+        .iter()
+        .filter(|s| s.visible)
+        .map(|s| {
+            crate::individual_stroke::node_max_stroke_width(node, s)
+                * stroke::allowance_scale(s)
+                * scale
+        })
+        .fold(0., f64::max))
+    .ceil() as i32
+}
 fn subtree_effect_halo(doc: &Document, node: &Node, matrix: Transform) -> i32 {
     let mut halo = effect_read_halo(doc, node, matrix);
     for child_id in node.render_children() {
@@ -526,28 +551,27 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     // A neutral clipped frame cannot expose any descendant outside its own
     // clip. Reject the whole branch before shaping text/building paths in it.
     // The guard already contains the caller's complete backdrop/effect halo.
+    let mut neutral_local_paths = None;
+    let mut neutral_stroke_padding = None;
     if n.kind == "frame"
         && n.clip
         && !n.mask
         && n.blend == "normal"
         && n.effects.iter().all(|effect| !effect.visible)
     {
-        let (fill, stroke_path) = n.paths()?;
-        let padding = (n
-            .strokes
-            .iter()
-            .filter(|s| s.visible)
-            .map(|s| {
-                crate::individual_stroke::node_max_stroke_width(n, s)
-                    * stroke::allowance_scale(s)
-                    * scale
-            })
-            .fold(0., f64::max))
-        .ceil() as i32;
-        let bound = fill
-            .control_bounds(matrix)
-            .union(stroke_path.control_bounds(matrix))
-            .expand(padding.saturating_add(2));
+        let stroke_padding = visible_stroke_padding(n, scale);
+        let bound = if let Some(cached) = paths.get(id) {
+            let (fill, stroke_path) = cached.pair();
+            pair_control_bounds(fill, stroke_path, matrix)
+        } else {
+            let local = n.local_paths()?;
+            let (fill, stroke_path) = local.pair();
+            let bound = pair_control_bounds(fill, stroke_path, matrix);
+            neutral_local_paths = Some(local);
+            bound
+        }
+        .expand(stroke_padding.saturating_add(2));
+        neutral_stroke_padding = Some(stroke_padding);
         if bound.intersect(guard).empty() {
             if FRAME && let Some(cache) = reuse.as_deref_mut() {
                 cache.cull(n, matrix, bound);
@@ -574,7 +598,9 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         }
     }
     if !paths.contains_key(id) {
-        let p = if n.kind == "text" {
+        let p = if let Some(local) = neutral_local_paths {
+            local
+        } else if n.kind == "text" {
             crate::path::LocalPaths::Text(fonts.node_path_shared(n)?)
         } else {
             n.local_paths()?
@@ -582,9 +608,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         paths.insert(id.to_owned(), Arc::new(p));
     }
     let (fill_path, stroke_path) = paths[id].pair();
-    let conservative = fill_path
-        .control_bounds(matrix)
-        .union(stroke_path.control_bounds(matrix));
+    let conservative = pair_control_bounds(fill_path, stroke_path, matrix);
     // Reject in floating point before conversion or padding arithmetic.
     let halo_value = if compatible {
         n.effect_outset(scale)
@@ -599,18 +623,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     }
     let own_halo = halo_value.ceil() as i32;
     let padding = own_halo
-        .saturating_add(
-            n.strokes
-                .iter()
-                .filter(|s| s.visible)
-                .map(|s| {
-                    crate::individual_stroke::node_max_stroke_width(n, s)
-                        * stroke::allowance_scale(s)
-                        * scale
-                })
-                .fold(0., f64::max)
-                .ceil() as i32,
-        )
+        .saturating_add(neutral_stroke_padding.unwrap_or_else(|| visible_stroke_padding(n, scale)))
         .saturating_add(2);
     let support_bounds = if n.children.is_empty() {
         conservative.expand(padding)
@@ -1306,5 +1319,173 @@ mod early_support_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn neutral_clipped_frame_reuses_cached_path_and_keeps_identical_prepared_output() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16,
+            "id": "d-neutral-clip",
+            "name": "neutral clip",
+            "pages": [{"id": "p", "name": "p", "children": ["frame"], "background": "#ffffff"}],
+            "nodes": {
+                "frame": {
+                    "id": "frame",
+                    "kind": "frame",
+                    "width": 80.,
+                    "height": 60.,
+                    "clip": true,
+                    "fills": [{"kind": "solid", "color": "#123456"}],
+                    "strokes": [{
+                        "visible": true,
+                        "width": 2.,
+                        "align": "inside",
+                        "paint": {"kind": "solid", "color": "#222222"}
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        let fonts = Fonts::new();
+        let camera = Transform::default();
+        let guard = Rect::new(0, 0, 64, 64);
+
+        let mut fresh_paths = HashMap::new();
+        let mut fresh_strokes = Default::default();
+        let mut fresh = HashMap::new();
+        let mut fresh_segments = 0;
+        let fresh_rect = prepare_node_geometry_impl(
+            "frame",
+            camera,
+            (&doc, &fonts, guard, true),
+            &mut fresh_paths,
+            &mut fresh_strokes,
+            &mut fresh,
+            &mut fresh_segments,
+            false,
+        )
+        .unwrap();
+
+        let cached = Arc::new(doc.nodes["frame"].local_paths().unwrap());
+        let mut cached_paths = HashMap::from([("frame".to_owned(), Arc::clone(&cached))]);
+        let mut cached_strokes = Default::default();
+        let mut cached_prepared = HashMap::new();
+        let mut cached_segments = 0;
+        let cached_rect = prepare_node_geometry_impl(
+            "frame",
+            camera,
+            (&doc, &fonts, guard, true),
+            &mut cached_paths,
+            &mut cached_strokes,
+            &mut cached_prepared,
+            &mut cached_segments,
+            false,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&cached_paths["frame"], &cached));
+        assert_eq!(cached_segments, fresh_segments);
+        assert_eq!(cached_rect, fresh_rect);
+        let actual = &cached_prepared["frame"];
+        let expected = &fresh["frame"];
+        assert_eq!(actual.bounds, expected.bounds);
+        assert_eq!(actual.matrix, expected.matrix);
+        assert_eq!(actual.halo, expected.halo);
+        assert_eq!(actual.segments, expected.segments);
+        assert_eq!(actual.fill_program_bounds, expected.fill_program_bounds);
+        assert_eq!(actual.stroke_program_bounds, expected.stroke_program_bounds);
+        assert_eq!(
+            serde_json::to_vec(&actual.fill_bounds).unwrap(),
+            serde_json::to_vec(&expected.fill_bounds).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_vec(&*actual.fill).unwrap(),
+            serde_json::to_vec(&*expected.fill).unwrap()
+        );
+        assert_eq!(actual.strokes.len(), expected.strokes.len());
+        for (a, b) in actual.strokes.iter().zip(&expected.strokes) {
+            assert_eq!(
+                serde_json::to_vec(&**a).unwrap(),
+                serde_json::to_vec(&**b).unwrap()
+            );
+        }
+
+        let far = Arc::new(crate::path::LocalPaths::Uniform(
+            crate::path::Path::polygon(
+                &[
+                    crate::math::Point::new(1000., 1000.),
+                    crate::math::Point::new(1010., 1000.),
+                    crate::math::Point::new(1010., 1010.),
+                    crate::math::Point::new(1000., 1010.),
+                ],
+                true,
+            ),
+        ));
+        let mut far_paths = HashMap::from([("frame".to_owned(), Arc::clone(&far))]);
+        let mut far_strokes = Default::default();
+        let mut far_prepared = HashMap::new();
+        let mut far_segments = 0;
+        let far_rect = prepare_node_geometry_impl(
+            "frame",
+            camera,
+            (&doc, &fonts, guard, true),
+            &mut far_paths,
+            &mut far_strokes,
+            &mut far_prepared,
+            &mut far_segments,
+            false,
+        )
+        .unwrap();
+        assert_eq!(far_rect, Rect::default());
+        assert!(Arc::ptr_eq(&far_paths["frame"], &far));
+        assert_eq!(far_paths.len(), 1);
+        assert!(far_prepared["frame"].fill.is_empty());
+        assert!(far_prepared["frame"].bounds.empty());
+
+        let vector_doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16,
+            "id": "d-neutral-vector",
+            "name": "neutral vector",
+            "pages": [{"id": "p", "name": "p", "children": ["vector_frame"], "background": "#ffffff"}],
+            "nodes": {
+                "vector_frame": {
+                    "id": "vector_frame",
+                    "kind": "frame",
+                    "width": 80.,
+                    "height": 60.,
+                    "clip": true,
+                    "fills": [{"kind": "solid", "color": "#123456"}],
+                    "vectorGeometry": {
+                        "fillRule": "nonzero",
+                        "fill": [
+                            {"move": [5000., 5000.]},
+                            {"line": [5010., 5000.]},
+                            {"line": [5010., 5010.]},
+                            {"line": [5000., 5010.]},
+                            "close"
+                        ]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let mut absent_paths = HashMap::new();
+        let mut absent_strokes = Default::default();
+        let mut absent_prepared = HashMap::new();
+        let mut absent_segments = 0;
+        let absent_rect = prepare_node_geometry_impl(
+            "vector_frame",
+            camera,
+            (&vector_doc, &fonts, guard, true),
+            &mut absent_paths,
+            &mut absent_strokes,
+            &mut absent_prepared,
+            &mut absent_segments,
+            false,
+        )
+        .unwrap();
+        assert_eq!(absent_rect, Rect::default());
+        assert!(absent_paths.is_empty());
+        assert!(absent_prepared["vector_frame"].fill.is_empty());
+        assert!(absent_prepared["vector_frame"].bounds.empty());
     }
 }

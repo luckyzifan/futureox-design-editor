@@ -215,9 +215,8 @@ export async function configureIsolatedSession({
               'X-Content-Type-Options': 'nosniff',
               'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
             }
-            if (verified.size >= STREAM_THRESHOLD_BYTES) {
-              return new Response(Readable.toWeb(createReadStream(verified.path)), { headers })
-            }
+            // resolveAuthenticatedOfflineFont already read and SHA-verified the
+            // bytes into memory; never open a second read stream for the same file.
             return new Response(verified.bytes, { headers })
           }
         }

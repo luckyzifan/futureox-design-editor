@@ -211,8 +211,8 @@ impl Stream for SseChannelStream {
     }
 }
 
-async fn emit(tx: &mpsc::Sender<StreamEvent>, ev: &StreamEvent) -> bool {
-    tx.send(ev.clone()).await.is_ok()
+async fn emit(tx: &mpsc::Sender<StreamEvent>, ev: StreamEvent) -> bool {
+    tx.send(ev).await.is_ok()
 }
 
 async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: &StreamEvent) -> bool {
@@ -658,7 +658,7 @@ async fn run_provider_events(
         match candidates.into_iter().next() {
             Some(candidate) => candidate,
             None => {
-                let _ = emit(&tx, &StreamEvent::Error {
+                let _ = emit(&tx, StreamEvent::Error {
                     code: "not_configured".into(),
                     status: None,
                     message: "未找到可用的 CC Switch 上游配置（需要有效的地址和密钥）。".into(),
@@ -671,7 +671,7 @@ async fn run_provider_events(
     };
 
     if resolved.kind == ProviderKind::Local || resolved.base_for_wire(resolved.wire).trim().is_empty() {
-        let _ = emit(&tx, &StreamEvent::Error {
+        let _ = emit(&tx, StreamEvent::Error {
             code: "local_mode".into(),
             status: None,
             message: "当前处于本机规则模式，请在设置中配置或启用一个云端/本地模型以使用实时流式对话与 MCP 工具调用。".into(),
@@ -688,7 +688,7 @@ async fn run_provider_events(
         .to_string();
 
     if model.is_empty() {
-        let _ = emit(&tx, &StreamEvent::Error {
+        let _ = emit(&tx, StreamEvent::Error {
             code: "invalid_model".into(),
             status: None,
             message: "未指定模型名称，请先在模型选择器或设置中填写模型 ID。".into(),
@@ -707,7 +707,7 @@ async fn run_provider_events(
 
     for (key_index, secret) in keys.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            let _ = emit(&tx, &StreamEvent::Error {
+            let _ = emit(&tx, StreamEvent::Error {
                 code: "cancelled".into(),
                 status: None,
                 message: "已停止生成。".into(),
@@ -742,7 +742,7 @@ async fn run_provider_events(
                 if can_failover {
                     continue;
                 }
-                let _ = emit(&tx, &StreamEvent::Error { code, status, message }).await;
+                let _ = emit(&tx, StreamEvent::Error { code, status, message }).await;
                 return;
             }
         }
@@ -953,7 +953,7 @@ async fn stream_openai_chat(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let _ = emit(tx, &StreamEvent::Meta {
+    let _ = emit(tx, StreamEvent::Meta {
         provider: provider.name.clone(),
         model: model.to_string(),
         wire: Wire::OpenaiChat,
@@ -979,10 +979,10 @@ async fn stream_openai_chat(
             .map(str::to_string)
             .filter(|s| !s.is_empty());
         if let Some(r) = &reasoning {
-            let _ = emit(tx, &StreamEvent::Reasoning { text: r.clone() }).await;
+            let _ = emit(tx, StreamEvent::Reasoning { text: r.clone() }).await;
         }
         if !text.is_empty() {
-            let _ = emit(tx, &StreamEvent::Delta { text: text.clone() }).await;
+            let _ = emit(tx, StreamEvent::Delta { text: text.clone() }).await;
         }
         let tool_calls: Vec<StreamToolCall> = msg
             .get("tool_calls")
@@ -1003,7 +1003,7 @@ async fn stream_openai_chat(
             })
             .unwrap_or_default();
         for tc in &tool_calls {
-            let _ = emit(tx, &StreamEvent::ToolCall {
+            let _ = emit(tx, StreamEvent::ToolCall {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
                 arguments: tc.arguments.clone(),
@@ -1011,14 +1011,14 @@ async fn stream_openai_chat(
         }
         let usage = parse_openai_usage(val.get("usage"));
         if let Some(u) = &usage {
-            let _ = emit(tx, &StreamEvent::Usage { usage: u.clone() }).await;
+            let _ = emit(tx, StreamEvent::Usage { usage: u.clone() }).await;
         }
         let finish_reason = val
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
             .unwrap_or(if tool_calls.is_empty() { "stop" } else { "tool_calls" })
             .to_string();
-        let _ = emit(tx, &StreamEvent::Done { finish_reason, text, reasoning, tool_calls, usage }).await;
+        let _ = emit(tx, StreamEvent::Done { finish_reason, text, reasoning, tool_calls, usage }).await;
         return Ok(());
     }
 
@@ -1044,7 +1044,7 @@ async fn stream_openai_chat(
             };
             if let Some(u) = parse_openai_usage(val.get("usage")) {
                 usage = Some(u.clone());
-                let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+                let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
             }
             if let Some(choice) = val.pointer("/choices/0") {
                 if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
@@ -1061,14 +1061,14 @@ async fn stream_openai_chat(
                         if !r.is_empty() {
                             emitted_any = true;
                             full_reasoning.push_str(r);
-                            let _ = emit(tx, &StreamEvent::Reasoning { text: r.to_string() }).await;
+                            let _ = emit(tx, StreamEvent::Reasoning { text: r.to_string() }).await;
                         }
                     }
                     if let Some(content) = delta.get("content").and_then(Value::as_str) {
                         if !content.is_empty() {
                             emitted_any = true;
                             full_text.push_str(content);
-                            let _ = emit(tx, &StreamEvent::Delta { text: content.to_string() }).await;
+                            let _ = emit(tx, StreamEvent::Delta { text: content.to_string() }).await;
                         }
                     }
                     if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -1106,7 +1106,7 @@ async fn stream_openai_chat(
         .collect();
 
     for tc in &tool_calls {
-        let _ = emit(tx, &StreamEvent::ToolCall {
+        let _ = emit(tx, StreamEvent::ToolCall {
             id: tc.id.clone(),
             name: tc.name.clone(),
             arguments: tc.arguments.clone(),
@@ -1116,7 +1116,7 @@ async fn stream_openai_chat(
     if finish_reason.is_empty() {
         finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
     }
-    let _ = emit(tx, &StreamEvent::Done {
+    let _ = emit(tx, StreamEvent::Done {
         finish_reason,
         text: full_text,
         reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
@@ -1267,7 +1267,7 @@ async fn stream_openai_responses(
         return Err(StepError { status: Some(status), code, message, emitted_any: false });
     }
 
-    let _ = emit(tx, &StreamEvent::Meta {
+    let _ = emit(tx, StreamEvent::Meta {
         provider: provider.name.clone(),
         model: model.to_string(),
         wire: Wire::OpenaiResponses,
@@ -1302,7 +1302,7 @@ async fn stream_openai_responses(
                         if !delta.is_empty() {
                             emitted_any = true;
                             full_text.push_str(delta);
-                            let _ = emit(tx, &StreamEvent::Delta { text: delta.to_string() }).await;
+                            let _ = emit(tx, StreamEvent::Delta { text: delta.to_string() }).await;
                         }
                     }
                 }
@@ -1311,7 +1311,7 @@ async fn stream_openai_responses(
                         if !delta.is_empty() {
                             emitted_any = true;
                             full_reasoning.push_str(delta);
-                            let _ = emit(tx, &StreamEvent::Reasoning { text: delta.to_string() }).await;
+                            let _ = emit(tx, StreamEvent::Reasoning { text: delta.to_string() }).await;
                         }
                     }
                 }
@@ -1350,7 +1350,7 @@ async fn stream_openai_responses(
                 "response.completed" => {
                     if let Some(u) = parse_openai_usage(val.pointer("/response/usage")) {
                         usage = Some(u.clone());
-                        let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+                        let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
                     }
                 }
                 "error" | "response.failed" => {
@@ -1378,7 +1378,7 @@ async fn stream_openai_responses(
         .collect();
 
     for tc in &tool_calls {
-        let _ = emit(tx, &StreamEvent::ToolCall {
+        let _ = emit(tx, StreamEvent::ToolCall {
             id: tc.id.clone(),
             name: tc.name.clone(),
             arguments: tc.arguments.clone(),
@@ -1386,7 +1386,7 @@ async fn stream_openai_responses(
     }
 
     let finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
-    let _ = emit(tx, &StreamEvent::Done {
+    let _ = emit(tx, StreamEvent::Done {
         finish_reason,
         text: full_text,
         reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
@@ -1532,7 +1532,7 @@ async fn stream_anthropic(
         return Err(StepError { status: Some(status), code, message, emitted_any: false });
     }
 
-    let _ = emit(tx, &StreamEvent::Meta {
+    let _ = emit(tx, StreamEvent::Meta {
         provider: provider.name.clone(),
         model: model.to_string(),
         wire: Wire::Anthropic,
@@ -1582,16 +1582,16 @@ async fn stream_anthropic(
             }
         }
         if !reasoning.is_empty() {
-            let _ = emit(tx, &StreamEvent::Reasoning { text: reasoning.clone() }).await;
+            let _ = emit(tx, StreamEvent::Reasoning { text: reasoning.clone() }).await;
         }
         if !text.is_empty() {
-            let _ = emit(tx, &StreamEvent::Delta { text: text.clone() }).await;
+            let _ = emit(tx, StreamEvent::Delta { text: text.clone() }).await;
         }
         for tc in &tool_calls {
-            let _ = emit(tx, &StreamEvent::ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() }).await;
+            let _ = emit(tx, StreamEvent::ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() }).await;
         }
         let finish_reason = val.get("stop_reason").and_then(Value::as_str).unwrap_or("end_turn").to_string();
-        let _ = emit(tx, &StreamEvent::Done {
+        let _ = emit(tx, StreamEvent::Done {
             finish_reason,
             text,
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
@@ -1653,7 +1653,7 @@ async fn stream_anthropic(
                                     if !text.is_empty() {
                                         emitted_any = true;
                                         full_text.push_str(text);
-                                        let _ = emit(tx, &StreamEvent::Delta { text: text.to_string() }).await;
+                                        let _ = emit(tx, StreamEvent::Delta { text: text.to_string() }).await;
                                     }
                                 }
                             }
@@ -1662,7 +1662,7 @@ async fn stream_anthropic(
                                     if !text.is_empty() {
                                         emitted_any = true;
                                         full_reasoning.push_str(text);
-                                        let _ = emit(tx, &StreamEvent::Reasoning { text: text.to_string() }).await;
+                                        let _ = emit(tx, StreamEvent::Reasoning { text: text.to_string() }).await;
                                     }
                                 }
                             }
@@ -1712,7 +1712,7 @@ async fn stream_anthropic(
         .collect();
 
     for tc in &tool_calls {
-        let _ = emit(tx, &StreamEvent::ToolCall {
+        let _ = emit(tx, StreamEvent::ToolCall {
             id: tc.id.clone(),
             name: tc.name.clone(),
             arguments: tc.arguments.clone(),
@@ -1721,12 +1721,12 @@ async fn stream_anthropic(
 
     let final_usage = has_usage.then_some(usage);
     if let Some(u) = &final_usage {
-        let _ = emit(tx, &StreamEvent::Usage { usage: u.clone() }).await;
+        let _ = emit(tx, StreamEvent::Usage { usage: u.clone() }).await;
     }
     if finish_reason.is_empty() {
         finish_reason = if tool_calls.is_empty() { "end_turn".into() } else { "tool_use".into() };
     }
-    let _ = emit(tx, &StreamEvent::Done {
+    let _ = emit(tx, StreamEvent::Done {
         finish_reason,
         text: full_text,
         reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
@@ -1847,7 +1847,7 @@ async fn stream_gemini(
         return Err(StepError { status: Some(status), code, message, emitted_any: false });
     }
 
-    let _ = emit(tx, &StreamEvent::Meta {
+    let _ = emit(tx, StreamEvent::Meta {
         provider: provider.name.clone(),
         model: model.to_string(),
         wire: Wire::Gemini,
@@ -1882,7 +1882,7 @@ async fn stream_gemini(
                 let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64);
                 let u = StreamUsage { input_tokens: input, output_tokens: output, total_tokens: total, cache_read_tokens: cached, cache_write_tokens: None };
                 usage = Some(u.clone());
-                let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+                let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
             }
             if let Some(parts) = val.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
                 for part in parts {
@@ -1891,10 +1891,10 @@ async fn stream_gemini(
                             emitted_any = true;
                             if part.get("thought").and_then(Value::as_bool) == Some(true) {
                                 full_reasoning.push_str(text);
-                                let _ = emit(tx, &StreamEvent::Reasoning { text: text.to_string() }).await;
+                                let _ = emit(tx, StreamEvent::Reasoning { text: text.to_string() }).await;
                             } else {
                                 full_text.push_str(text);
-                                let _ = emit(tx, &StreamEvent::Delta { text: text.to_string() }).await;
+                                let _ = emit(tx, StreamEvent::Delta { text: text.to_string() }).await;
                             }
                         }
                     }
@@ -1902,10 +1902,14 @@ async fn stream_gemini(
                         if let Some(name) = fc.get("name").and_then(Value::as_str) {
                             emitted_any = true;
                             let id = format!("gem_{}", tool_calls.len() + 1);
+                            let name = name.to_string();
                             let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                            let tc = StreamToolCall { id: id.clone(), name: name.to_string(), arguments: arguments.clone() };
-                            let _ = emit(tx, &StreamEvent::ToolCall { id, name: name.to_string(), arguments }).await;
-                            tool_calls.push(tc);
+                            let _ = emit(tx, StreamEvent::ToolCall {
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                            }).await;
+                            tool_calls.push(StreamToolCall { id, name, arguments });
                         }
                     }
                 }
@@ -1914,7 +1918,7 @@ async fn stream_gemini(
     }
 
     let finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
-    let _ = emit(tx, &StreamEvent::Done {
+    let _ = emit(tx, StreamEvent::Done {
         finish_reason,
         text: full_text,
         reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),

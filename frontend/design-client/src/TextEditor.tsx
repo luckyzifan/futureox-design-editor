@@ -1208,7 +1208,7 @@ export function CanvasTextEditor({
       </svg>
       <textarea
         ref={input}
-        aria-label="画布文字编辑"
+        aria-label={tr('画布文字编辑')}
         data-canvas-text-editor=""
         value={compositionText ?? draft.text}
         spellCheck={false}

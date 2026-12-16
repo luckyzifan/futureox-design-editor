@@ -1,5 +1,5 @@
 //! Wire schema for a saved NODE_CHANGES snapshot.
-use super::{Error, FieldDef, TypeDef, Writer, encode_schema, encode_value};
+use super::{EncodePlan, Error, FieldDef, TypeDef, Writer, encode_schema, encode_value};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -1957,6 +1957,7 @@ fn encode_export_message(
         .find(|ty| ty.name == "Message")
         .ok_or_else(|| Error::Malformed("missing Message schema".into()))?;
     let nodes = Value::Array(nodes);
+    let plan = EncodePlan::new(types, true);
     let mut writer = Writer(Vec::new());
     for field in &message.fields {
         writer.uint(field.ordinal);
@@ -1981,7 +1982,7 @@ fn encode_export_message(
                 )));
             }
         };
-        encode_value(&mut writer, types, field.type_id, field.array, value, true)?;
+        encode_value(&mut writer, &plan, field.type_id, field.array, value)?;
     }
     writer.uint(0);
     Ok(writer.0)

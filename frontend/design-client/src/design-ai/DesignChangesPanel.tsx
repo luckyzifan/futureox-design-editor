@@ -70,8 +70,8 @@ export function DesignChangesPanel({
           </button>
           {onRevertTurn && turnCount > 0 && (
             <button type="button" className="nomi-mini-btn" data-revert-turn onClick={onRevertTurn}
-              title="用一个原子事务还原本轮 AI 对话触碰的全部图层">
-              <RotateCcw size={11} /> 撤销本轮 ({turnCount})
+              title={tr("用一个原子事务还原本轮 AI 对话触碰的全部图层")}>
+              <RotateCcw size={11} /> {tr("撤销本轮")} ({turnCount})
             </button>
           )}
           {changes.length > 0 && (
@@ -107,7 +107,7 @@ export function DesignChangesPanel({
                     type="button"
                     className="nomi-change-node-btn"
                     onClick={() => onSelectNode(item.nodeId)}
-                    title={`点击定位图层 ${item.nodeId}`}
+                    title={`${tr("点击定位图层")} ${item.nodeId}`}
                   >
                     <Layers size={11} />
                     <span>{item.name}</span>
@@ -125,7 +125,7 @@ export function DesignChangesPanel({
                     <button
                       type="button"
                       className="nomi-mini-btn"
-                      aria-label={`撤销图层 ${item.name}`}
+                      aria-label={`${tr("撤销图层")} ${item.name}`}
                       title={tr("仅还原这一个图层的改动，不影响其他图层")}
                       onClick={() => onRevertItem(item)}
                     >

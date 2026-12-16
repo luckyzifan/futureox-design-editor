@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deflateSync } from 'node:zlib'
+import { crc32 as zlibCrc32, deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import { FigmaFacade, LocalWeaveRuntime, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { decodeRgbaPng, encodeRgbaPng } from '../src/figma-weave.mjs'
@@ -132,6 +132,46 @@ test('PNG codec roundtrips all five PNG scanline filter types (None, Sub, Up, Av
     assert.equal(decoded.height, 2)
     assert.deepEqual([...decoded.rgba], [...rgba], `filter ${filterType}`)
   }
+})
+
+test('encoded PNG chunks match the reference CRC32 and remain byte-identical', () => {
+  const rgba = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
+  const encoded = encodeRgbaPng(2, 2, rgba)
+  assert.equal(encoded.toString('base64'), 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR4nGP4z8DwHwwZGP7//w9kAABHygj4/BTyWgAAAABJRU5ErkJggg==')
+  const referenceCrc32 = buf => {
+    let c = 0xffffffff
+    for (const b of buf) {
+      c ^= b
+      for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+    }
+    return (c ^ 0xffffffff) >>> 0
+  }
+  assert.equal(referenceCrc32(Buffer.from('123456789')), 0xcbf43926)
+  assert.equal(zlibCrc32(Buffer.from('123456789')), 0xcbf43926)
+  const chunks = []
+  let offset = 8
+  while (offset < encoded.length) {
+    const length = encoded.readUInt32BE(offset)
+    const tag = encoded.subarray(offset + 4, offset + 8)
+    const data = encoded.subarray(offset + 8, offset + 8 + length)
+    const stored = encoded.readUInt32BE(offset + 8 + length)
+    const expected = referenceCrc32(Buffer.concat([tag, data]))
+    assert.equal(stored, expected, tag.toString('ascii'))
+    assert.equal(zlibCrc32(data, zlibCrc32(tag)) >>> 0, expected, `${tag.toString('ascii')} chained crc32`)
+    chunks.push({ type: tag.toString('ascii'), length })
+    offset += 12 + length
+  }
+  assert.equal(offset, encoded.length)
+  assert.deepEqual(chunks, [
+    { type: 'IHDR', length: 13 },
+    { type: 'IDAT', length: 22 },
+    { type: 'IEND', length: 0 },
+  ])
+  assert.equal(encoded.readUInt32BE(encoded.length - 4), 0xae426082)
+  const decoded = decodeRgbaPng(encoded)
+  assert.equal(decoded.width, 2)
+  assert.equal(decoded.height, 2)
+  assert.deepEqual(decoded.rgba, rgba)
 })
 
 test('LocalWeaveRuntime executes all 10 weave_* tools end-to-end with zero cloud credits', async t => {

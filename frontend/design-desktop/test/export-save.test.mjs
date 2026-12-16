@@ -66,6 +66,53 @@ test('validateFolderExportFiles rejects duplicates, empty batches, oversized pay
   assert.throws(() => validateExportBytes(new Uint8Array(0)), error => error?.code === 'EXPORT_SAVE_REJECTED')
 })
 
+test('export-save writes Buffer and offset Uint8Array views byte-exact without copying surrounding bytes', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-views-')))
+  try {
+    const payload = Buffer.from([0, 1, 2, 250, 251, 252, 10, 13, 255, 127])
+    const bufferBacking = Buffer.concat([Buffer.from('PREFIX'), payload, Buffer.from('SUFFIX')])
+    const bufferView = bufferBacking.subarray(6, 6 + payload.length)
+    const typedBacking = new Uint8Array(payload.length + 8)
+    typedBacking.set(payload, 4)
+    const typedView = typedBacking.subarray(4, 4 + payload.length)
+    assert.equal(Buffer.isBuffer(bufferView), true)
+    assert.equal(Buffer.isBuffer(typedView), false)
+
+    const normalizedBuffer = validateExportBytes(bufferView)
+    const normalizedTyped = validateExportBytes(typedView)
+    assert.equal(normalizedBuffer.equals(payload), true)
+    assert.equal(normalizedTyped.equals(payload), true)
+    assert.equal(normalizedBuffer.byteLength, payload.length)
+    assert.equal(normalizedTyped.byteLength, payload.length)
+
+    const choice = normalizeSingleExportChoice(path.join(dir, 'buffer-view'), new Set(['png']), 'png')
+    assert.equal(await publishSingleExportFile(choice, bufferView), path.join(dir, 'buffer-view.png'))
+    assert.deepEqual(await readFile(path.join(dir, 'buffer-view.png')), payload)
+
+    const typedChoice = normalizeSingleExportChoice(path.join(dir, 'typed-view.webp'), new Set(['webp']), 'webp')
+    assert.equal(await publishSingleExportFile(typedChoice, typedView), path.join(dir, 'typed-view.webp'))
+    assert.deepEqual(await readFile(path.join(dir, 'typed-view.webp')), payload)
+
+    const validated = validateFolderExportFiles([
+      { relativeName: 'folder-buffer.png', bytes: bufferView },
+      { relativeName: 'folder-typed.svg', bytes: typedView },
+    ])
+    const plan = await inspectFolderExportTargets(dir, validated)
+    await commitFolderExport(plan)
+    assert.deepEqual(await readFile(path.join(dir, 'folder-buffer.png')), payload)
+    assert.deepEqual(await readFile(path.join(dir, 'folder-typed.svg')), payload)
+
+    const staged = await stageDragExportFiles(dir, [
+      { filename: 'drag-buffer.png', bytes: bufferView },
+      { filename: 'drag-typed.webp', bytes: typedView },
+    ])
+    for (const stagedPath of staged.paths) assert.deepEqual(await readFile(stagedPath), payload)
+    assert.throws(() => validateExportBytes(new ArrayBuffer(4)), error => error?.code === 'EXPORT_SAVE_REJECTED')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('publishSingleExportFile and commitFolderExport write atomically and refuse symlink escapes', async () => {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-save-')))
   try {

@@ -2,10 +2,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfaceLayoutFromShortcut } from './interface-layout'
-import { adjacentLayerFindResult, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, type LayerFindOptions } from './layer-find'
+import { adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, type LayerFindOptions } from './layer-find'
 import { topPerformanceFindDocument } from './layer-find-fixture'
 import { closeLayerFind, layerFindRefocus, layerFindSnapshot } from './layer-find-session'
-import { blank, node, paint, type DesignDocument } from './model'
+import { emptySystem } from './design-system'
+import { allParents } from './geometry'
+import { blank, node, paint, uid, type DesignDocument } from './model'
 import { resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 
 const editors: Editor[] = []
@@ -198,4 +200,95 @@ test('replace rewrites every text match in one undo and skips locked copy', () =
   expect(locked).toBe(0)
   expect(editor.state.doc.nodes[fixture.otherTextId].text).toBe('Top Performance')
   expect(editor.canUndo).toBe(false)
+})
+
+test('read-only library closure follows transitive instance owners and terminates on cycles', () => {
+  const doc = blank('Library closure')
+  doc.schemaVersion = 4
+  const libId = '11111111-1111-4111-8111-111111111111'
+  const libPage = { id: uid(), name: 'Library page', background: '#ffffff', children: [] as string[] }
+  doc.pages.push(libPage)
+  const fromNodeMap = node('text'); fromNodeMap.name = 'Master'; fromNodeMap.text = 'Needle'
+  const fromComponentIds = node('frame'); fromComponentIds.name = 'Master frame'
+  const hop1 = node('text'); hop1.name = 'Hop 1'; hop1.text = 'Needle'
+  hop1.instanceOrigin = { owner: fromNodeMap.id, key: 'a', source: libId }
+  const hop2 = node('frame'); hop2.name = 'Hop 2'
+  hop2.instanceOrigin = { owner: hop1.id, key: 'b', source: libId }
+  const hop3 = node('text'); hop3.name = 'Hop 3'; hop3.text = 'Needle'
+  hop3.instanceOrigin = { owner: hop2.id, key: 'c', source: libId }
+  // Reachable owner cycle: the componentIds seed points back into the hop chain.
+  fromComponentIds.instanceOrigin = { owner: hop3.id, key: 'd', source: libId }
+  // Unreachable cycle and dangling owner must stay out of the closure.
+  const cycleA = node('text'); const cycleB = node('text')
+  cycleA.instanceOrigin = { owner: cycleB.id, key: 'ca', source: libId }
+  cycleB.instanceOrigin = { owner: cycleA.id, key: 'cb', source: libId }
+  const orphan = node('text')
+  orphan.instanceOrigin = { owner: 'missing-owner', key: 'x', source: libId }
+  const free = node('text'); free.name = 'Free'
+  for (const item of [fromNodeMap, fromComponentIds, hop1, hop2, hop3, cycleA, cycleB, orphan, free]) doc.nodes[item.id] = item
+  doc.designSystem = emptySystem()
+  doc.designSystem.libraries[libId] = {
+    name: 'Library', version: 1, digest: 'd',
+    componentIds: [fromComponentIds.id],
+    nodeMap: { [fromNodeMap.id]: fromNodeMap.id },
+    pageId: libPage.id,
+  }
+  const exclusions = layerFindExclusions(doc)
+  expect([...exclusions.readOnlyLibraryNodes].sort()).toEqual(
+    [fromNodeMap.id, fromComponentIds.id, hop1.id, hop2.id, hop3.id].sort(),
+  )
+  expect([...exclusions.hiddenPageIds]).toEqual([libPage.id])
+  expect(exclusions.readOnlyLibraryNodes.has(cycleA.id)).toBe(false)
+  expect(exclusions.readOnlyLibraryNodes.has(orphan.id)).toBe(false)
+  expect(exclusions.readOnlyLibraryNodes.has(free.id)).toBe(false)
+  const plain = blank('No library')
+  expect(layerFindExclusions(plain).readOnlyLibraryNodes.size).toBe(0)
+  expect(layerFindExclusions(plain).hiddenPageIds.size).toBe(0)
+})
+
+test('find exclusions combine hidden pages, portable library closure and cached replace checks', () => {
+  const doc = blank('Find exclusions')
+  doc.schemaVersion = 4
+  const visible = doc.pages[0]
+  const internal = { id: uid(), name: 'Internal', background: '#ffffff', children: [] as string[] }
+  const auxiliary = { id: uid(), name: 'Auxiliary', background: '#ffffff', children: [] as string[] }
+  const libraryPage = { id: uid(), name: 'Library', background: '#ffffff', children: [] as string[] }
+  doc.pages.push(internal, auxiliary, libraryPage)
+  const libraryNode = node('text'); libraryNode.name = 'Library text'; libraryNode.text = 'Needle'
+  const derived = node('text'); derived.name = 'Derived text'; derived.text = 'Needle'
+  derived.instanceOrigin = { owner: libraryNode.id, key: 'derived', source: 'lib' }
+  const userText = node('text'); userText.name = 'User text'; userText.text = 'Needle'
+  const lockedText = node('text'); lockedText.name = 'Locked text'; lockedText.text = 'Needle'; lockedText.locked = true
+  const hiddenText = node('text'); hiddenText.name = 'Hidden text'; hiddenText.text = 'Needle'
+  const shape = node('rectangle'); shape.name = 'Needle shape'
+  doc.nodes = {
+    [libraryNode.id]: libraryNode, [derived.id]: derived, [userText.id]: userText,
+    [lockedText.id]: lockedText, [hiddenText.id]: hiddenText, [shape.id]: shape,
+  }
+  visible.children = [userText.id, libraryNode.id, derived.id, lockedText.id, shape.id]
+  internal.children = [hiddenText.id]
+  doc.designSystem = emptySystem()
+  doc.designSystem.sketchContainers = {
+    figDocument: { source: 'figma', internalPages: [internal.id] },
+    sketchAuxiliaryPages: { [auxiliary.id]: auxiliary.name },
+  }
+  doc.designSystem.libraries.lib = {
+    name: 'Library', version: 1, digest: 'd', componentIds: [],
+    nodeMap: { [libraryNode.id]: libraryNode.id }, pageId: libraryPage.id,
+  }
+  const exclusions = layerFindExclusions(doc)
+  expect([...exclusions.hiddenPageIds].sort()).toEqual([internal.id, auxiliary.id, libraryPage.id].sort())
+  expect([...exclusions.readOnlyLibraryNodes].sort()).toEqual([libraryNode.id, derived.id].sort())
+  const parents = allParents(doc)
+  const cached = Object.keys(doc.nodes).map(id => canReplaceLayerFindTarget(doc, id, parents, exclusions))
+  const uncached = Object.keys(doc.nodes).map(id => canReplaceLayerFindTarget(doc, id, parents))
+  expect(cached).toEqual(uncached)
+  expect(canReplaceLayerFindTarget(doc, userText.id, parents, exclusions)).toBe(true)
+  expect(canReplaceLayerFindTarget(doc, libraryNode.id, parents, exclusions)).toBe(false)
+  expect(canReplaceLayerFindTarget(doc, derived.id, parents, exclusions)).toBe(false)
+  expect(canReplaceLayerFindTarget(doc, hiddenText.id, parents, exclusions)).toBe(false)
+  expect(canReplaceLayerFindTarget(doc, lockedText.id, parents, exclusions)).toBe(false)
+  expect(canReplaceLayerFindTarget(doc, shape.id, parents, exclusions)).toBe(false)
+  expect(layerFindResults(doc, options(doc, { query: 'Needle', scope: 'file' })).map(result => result.id))
+    .toEqual([shape.id, lockedText.id, userText.id])
 })

@@ -430,6 +430,9 @@ pub fn cmyk8_icc_to_working(
     out.resize(expected, 0.0f32);
     let stride = width as usize * 4;
     let mut in_row = vec![0.0f32; stride];
+    let encoded_p3 = settings
+        .uses_encoded_p3()
+        .then(|| settings.prepare_to_working(ColorSpace::LinearSrgb));
     for (src_row, dst_row) in cmyk.chunks_exact(stride).zip(out.chunks_exact_mut(stride)) {
         for (dst, &src) in in_row.iter_mut().zip(src_row.iter()) {
             *dst = f32::from(src) * (1.0 / 255.0);
@@ -439,8 +442,8 @@ pub fn cmyk8_icc_to_working(
             .map_err(|e| e.to_string())?;
         for px in dst_row.chunks_exact_mut(4) {
             px[3] = 1.0;
-            if settings.uses_encoded_p3() {
-                let rgb = settings.linear_srgb_to_working([
+            if let Some(transform) = &encoded_p3 {
+                let rgb = transform.apply_linear_srgb([
                     f64::from(px[0]),
                     f64::from(px[1]),
                     f64::from(px[2]),
@@ -596,16 +599,13 @@ pub fn to_sdr(
     icc: Option<&[u8]>,
 ) -> Result<(), String> {
     to_sdr_working(image, space, icc)?;
-    let settings = ColorSettings::default();
+    let transform = ColorSettings::default().prepare_from_working(ColorSpace::Srgb);
     for pixel in image.pixels_mut() {
-        let rgb = settings.from_working(
-            [
-                f64::from(pixel[0]),
-                f64::from(pixel[1]),
-                f64::from(pixel[2]),
-            ],
-            ColorSpace::Srgb,
-        );
+        let rgb = transform.apply([
+            f64::from(pixel[0]),
+            f64::from(pixel[1]),
+            f64::from(pixel[2]),
+        ]);
         for channel in 0..3 {
             pixel[channel] = rgb[channel].clamp(0.0, 1.0) as f32;
         }

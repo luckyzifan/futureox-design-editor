@@ -1,5 +1,14 @@
 import { defaultTextStyle, type DesignDocument, type DesignNode, type TextCase, type TextRun, type TextStyle } from './model'
 import { remapSourceFontRuns, type FontSourceRecord } from './font-matching'
+import {
+  getGraphemeSegmenter,
+  getWordSegmenter,
+  graphemeBoundaries,
+  graphemeBoundarySet,
+  isPrintableAscii,
+} from './intl-text'
+
+export { graphemeBoundaries }
 
 /** Inline text previews may raise the document schema for italic runs but must
  * never lower an authored document. The kernel validates the previewed
@@ -109,9 +118,6 @@ export function importFonts(target: DesignDocument, source: DesignDocument, node
     target.fonts = { ...target.fonts, [id]: resource }
   }
 }
-const graphemeSegmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
-const wordSegmenter = new Intl.Segmenter('und', { granularity: 'word' })
-
 /** Double-click range. The platform word segmenter supplies the boundary
  * (scripts, CJK runs and punctuation all follow the host rules). A
  * non-word-like segment resolves to the single grapheme under the caret so a
@@ -119,14 +125,14 @@ const wordSegmenter = new Intl.Segmenter('und', { granularity: 'word' })
 export function wordRangeAt(text: string, offset: number): [number, number] | null {
   if (!text.length) return null
   const at = Math.max(0, Math.min(text.length, offset))
-  for (const part of wordSegmenter.segment(text)) {
+  for (const part of getWordSegmenter().segment(text)) {
     if (part.index > at) break
     const end = part.index + part.segment.length
     if (at >= end) continue
     if (part.isWordLike) return [part.index, end]
     // A non-word segment (spaces, punctuation) resolves to the single
     // grapheme under the caret instead of the whole run.
-    for (const grapheme of graphemeSegmenter.segment(part.segment)) {
+    for (const grapheme of getGraphemeSegmenter().segment(part.segment)) {
       const start = part.index + grapheme.index
       const graphemeEnd = start + grapheme.segment.length
       if (at < graphemeEnd) return [start, graphemeEnd]
@@ -137,7 +143,7 @@ export function wordRangeAt(text: string, offset: number): [number, number] | nu
   // empty position after it.
   if (at === text.length) {
     let last: [number, number] | null = null
-    for (const part of wordSegmenter.segment(text)) {
+    for (const part of getWordSegmenter().segment(text)) {
       if (part.isWordLike) last = [part.index, part.index + part.segment.length]
     }
     if (last) return last
@@ -150,7 +156,7 @@ export function wordRangeAt(text: string, offset: number): [number, number] | nu
 export function adjacentWordBoundary(text: string, offset: number, direction: -1 | 1): number {
   const at = Math.max(0, Math.min(text.length, offset))
   if (direction > 0) {
-    for (const part of wordSegmenter.segment(text)) {
+    for (const part of getWordSegmenter().segment(text)) {
       if (!part.isWordLike) continue
       const end = part.index + part.segment.length
       if (end > at) return end
@@ -158,7 +164,7 @@ export function adjacentWordBoundary(text: string, offset: number, direction: -1
     return text.length
   }
   let previous = 0
-  for (const part of wordSegmenter.segment(text)) {
+  for (const part of getWordSegmenter().segment(text)) {
     if (!part.isWordLike) continue
     const start = part.index
     const end = start + part.segment.length
@@ -178,20 +184,20 @@ export function paragraphRangeAt(text: string, offset: number): [number, number]
   if (end > start && text[end - 1] === '\r') end -= 1
   return [start, Math.max(start, end)]
 }
-/** Ascending grapheme starts, plus the end offset. */
-export function graphemeBoundaries(text: string): number[] {
-  const out = [0]
-  for (const part of graphemeSegmenter.segment(text)) if (part.index) out.push(part.index)
-  if (text.length) out.push(text.length)
-  return out
-}
-const boundaries = (text: string) => new Set(graphemeBoundaries(text))
+const boundaries = (text: string) => graphemeBoundarySet(text)
 /** Step to the neighbouring grapheme boundary without materializing them all.
  * `index` must be a boundary; anything else clamps to the start like the
  * previous full scan did. */
 export function adjacentGraphemeBoundary(text: string, index: number, direction: -1 | 1): number {
+  if (isPrintableAscii(text)) {
+    if (!Number.isInteger(index)) return 0
+    if (index === text.length && text.length) return direction < 0 ? text.length - 1 : text.length
+    if (index === 0 && direction > 0 && text.length) return 1
+    if (index > 0 && index < text.length) return index + direction
+    return 0
+  }
   let previous = 0
-  const segments = graphemeSegmenter.segment(text)[Symbol.iterator]()
+  const segments = getGraphemeSegmenter().segment(text)[Symbol.iterator]()
   for (let step = segments.next(); !step.done; step = segments.next()) {
     if (step.value.index === index) {
       if (direction < 0) return previous

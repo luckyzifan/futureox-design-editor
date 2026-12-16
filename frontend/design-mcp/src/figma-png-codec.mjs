@@ -1,26 +1,16 @@
-import { deflateSync, inflateSync } from 'node:zlib'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 export const MAX_DIMENSION = 4096
 
-function crc32(buffer) {
-  let crc = 0xffffffff
-  for (const byte of buffer) {
-    crc ^= byte
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0
-}
-
 function pngChunk(type, data) {
-  const length = Buffer.alloc(4)
-  length.writeUInt32BE(data.length, 0)
   const tag = Buffer.from(type, 'ascii')
-  const check = Buffer.alloc(4)
-  check.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
-  return Buffer.concat([length, tag, data, check])
+  const chunk = Buffer.allocUnsafe(12 + data.length)
+  chunk.writeUInt32BE(data.length, 0)
+  tag.copy(chunk, 4)
+  data.copy(chunk, 8)
+  chunk.writeUInt32BE(crc32(data, crc32(tag)) >>> 0, 8 + data.length)
+  return chunk
 }
 
 export function encodeRgbaPng(width, height, rgba) {

@@ -6,7 +6,10 @@ export function publishedDocumentJson(result) {
   const body = document !== undefined && document !== null ? document : documentJson
   if (typeof body === 'string') return body.length ? (body.charCodeAt(0) === 0xfeff ? body.slice(1) : body) : undefined
   if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
-    const text = Buffer.from(body).toString('utf8')
+    const view = Buffer.isBuffer(body)
+      ? body
+      : Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+    const text = view.toString('utf8')
     if (!text || text === '\ufeff') return undefined
     return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
   }

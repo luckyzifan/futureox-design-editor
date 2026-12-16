@@ -28,7 +28,10 @@ import {
 } from './annotation-constants'
 import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
+import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
+
+const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
 type CodeTab = 'css' | 'scss' | 'html'
 
@@ -221,7 +224,8 @@ function BoxModel({ document, node, parents, locale, unit }: {
   const box = devBoxModel(node, document, parents)
   const en = locale === 'en'
   const conv = (px: number) => convertDevLength(px, unit)
-  const format = (px: number) => conv(px).toLocaleString(locale, { maximumFractionDigits: 3 })
+  const formatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
+  const format = (px: number) => formatter.format(conv(px))
   const scaledWidth = conv(box.width)
   const scaledHeight = conv(box.height)
   const scaledPadding = box.padding.map(conv)
@@ -245,7 +249,8 @@ function BoxModel({ document, node, parents, locale, unit }: {
 function pinnedPropertySummary(document: DesignDocument, node: DesignNode | undefined, prop: string, unit: DevUnit, locale: string, parents: ParentMap): string {
   if (!node) return prop
   const units = propertyUnits(document, node.id, parents)
-  const fmt = (px: number) => `${convertDevLength(px, unit).toLocaleString(locale, { maximumFractionDigits: 3 })}${unit}`
+  const formatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
+  const fmt = (px: number) => `${formatter.format(convertDevLength(px, unit))}${unit}`
   switch (prop) {
     case 'width': return `width: ${fmt(node.width * units.x)}`
     case 'height': return `height: ${fmt(node.height * units.y)}`
@@ -457,7 +462,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const en = locale === 'en'
   const parents = useMemo(() => allParents(document), [document])
   const codeDisplay = useMemo(() => (syntax === 'css' ? breakableCode(code) : code), [code, syntax])
-  const formatNumber = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
+  const numberFormatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
+  const formatNumber = (value: number) => numberFormatter.format(value)
   const formatLength = (px: number) => {
     const converted = convertDevLength(px, devUnit)
     return devUnit === 'px' ? formatNumber(converted) : `${formatNumber(converted)}${devUnit}`

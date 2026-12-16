@@ -179,6 +179,21 @@ test('list cursors reject a changed database snapshot and backend root errors do
   await assert.rejects(f.run('workspace.list', base), error => error.code === 'WORKSPACE_ROOT_STALE' && !error.message.includes('/private'))
 })
 
+test('workspace listing orders opaque row IDs by deterministic UTF-16 code units', async () => {
+  const f = await fixture(), base = { rootHandle: f.grant.rootHandle }
+  f.rows.splice(0, f.rows.length,
+    { id: 'doc-b', name: 'doc-b', revision: 1, updatedAt: 1 },
+    { id: 'doc-A', name: 'doc-A', revision: 1, updatedAt: 1 },
+    { id: 'doc-a', name: 'doc-a', revision: 1, updatedAt: 1 },
+    { id: 'doc-B', name: 'doc-B', revision: 1, updatedAt: 1 },
+  )
+  const first = (await f.run('workspace.list', { ...base, limit: 2 })).result
+  assert.deepEqual(first.documents.map(doc => doc.name), ['doc-A', 'doc-B'])
+  const second = (await f.run('workspace.list', { ...base, cursor: first.nextCursor, limit: 2 })).result
+  assert.deepEqual(second.documents.map(doc => doc.name), ['doc-a', 'doc-b'])
+  assert.equal(second.nextCursor, null)
+})
+
 test('mutation schema and runtime use the exact v5 ASCII identity grammar before reserving receipts', async () => {
   const f = await fixture()
   const schema = WORKSPACE_AUTOMATION_METHODS.find(method => method.name === 'workspace.save').inputSchema.properties.mutationId

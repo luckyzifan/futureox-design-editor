@@ -3,7 +3,7 @@ import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind } from './layer-find-session'
@@ -91,12 +91,16 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     previousSearch.current = search
     if (query.trim() && results.length) locateLayerFindResult(editor, results[0])
   }, [editor, search, results, query])
+  const exclusions = useMemo(() => layerFindExclusions(s.doc), [s.doc])
   const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
   const selectedResult = selectedIndex >= 0 ? results[selectedIndex] : null
-  const selectedEditable = !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents)
+  const selectedEditable = useMemo(
+    () => !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents, exclusions),
+    [s.doc, selectedResult, parents, exclusions],
+  )
   const editableCount = useMemo(
-    () => mode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents)).length : 0,
-    [mode, results, s.doc, parents],
+    () => mode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents, exclusions)).length : 0,
+    [mode, results, s.doc, parents, exclusions],
   )
   const [replaceNotice, setReplaceNotice] = useState('')
   useEffect(() => { setReplaceNotice('') }, [query, replacement, mode, selectedIndex, s.doc])

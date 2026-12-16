@@ -30,6 +30,16 @@ test('inferToolDanger classifies MCP tools conservatively like nomi-ai', () => {
   assert.equal(inferToolDanger({ name: 'mystery_action' }), 'dangerous')
   assert.equal(inferToolDanger({ name: 'mystery_action', annotations: { readOnlyHint: true } }), 'safe')
   assert.equal(inferToolDanger({ name: 'get_stuff', annotations: { destructiveHint: true } }), 'dangerous')
+  // Cached classification follows annotation changes on the same tool object.
+  const mutable = { name: 'mystery_action', annotations: { readOnlyHint: true } }
+  assert.equal(inferToolDanger(mutable), 'safe')
+  assert.equal(inferToolDanger(mutable), 'safe')
+  mutable.annotations.destructiveHint = true
+  assert.equal(inferToolDanger(mutable), 'dangerous')
+  mutable.annotations.destructiveHint = false
+  mutable.annotations.readOnlyHint = false
+  assert.equal(inferToolDanger(mutable), 'dangerous')
+  assert.equal(inferToolDanger({ name: 'x'.repeat(300) }), 'dangerous')
 })
 
 test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, and calls tools', async () => {
@@ -323,6 +333,41 @@ test('memory-host persists design memories, blocks secret leaks, and searches lo
   }
 })
 
+test('memory-host search caches item analysis case-insensitively and invalidates on content/category updates', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'design-mem-cache-'))
+  const host = createDesignMemoryHost({ storePath: path.join(dir, 'design-memory.json') })
+  try {
+    const first = await host.add({ content: 'Brand Primary Color #C45425 圆角统一', category: 'color' })
+    const second = await host.add({ content: 'Typography Inter 14px line height', category: 'typography' })
+    assert.equal(first.status, 'ok')
+    assert.equal(second.status, 'ok')
+
+    const lower = await host.search({ query: 'brand primary', limit: 5 })
+    const upper = await host.search({ query: 'BRAND PRIMARY', limit: 5 })
+    assert.equal(lower.status, 'ok')
+    assert.equal(lower.hits[0].id, first.item.id)
+    assert.deepEqual(upper, lower, 'cached analysis must preserve case-insensitive substring and token scoring')
+
+    // Updating content replaces cached tokens and lowercase content.
+    assert.equal((await host.update({ id: first.item.id, content: 'Layout Grid Spacing 8px', category: 'layout' })).status, 'ok')
+    const stale = await host.search({ query: 'brand primary', limit: 5 })
+    assert.equal(stale.hits.some(hit => hit.id === first.item.id), false)
+    const fresh = await host.search({ query: 'GRID spacing', limit: 5 })
+    assert.equal(fresh.hits[0].id, first.item.id)
+
+    // Category-only update invalidates the cached category tokens.
+    const categoryItem = await host.add({ content: 'Acme wordmark', category: 'brand' })
+    assert.equal((await host.search({ query: 'brand acme' })).hits.some(hit => hit.id === categoryItem.item.id), true)
+    assert.equal((await host.update({ id: categoryItem.item.id, category: 'layout', content: 'Zephyr wordmark' })).status, 'ok')
+    assert.equal((await host.search({ query: 'brand acme' })).hits.some(hit => hit.id === categoryItem.item.id), false)
+    const updated = await host.search({ query: 'layout zephyr' })
+    assert.equal(updated.hits[0].id, categoryItem.item.id)
+    assert.deepEqual(await host.search({ query: 'layout zephyr' }), updated)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('knowledge-host chunks Markdown specs and retrieves with offline BM25 + CJK bigrams', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-kb-'))
   const file = path.join(dir, 'design-knowledge.json')
@@ -346,6 +391,77 @@ test('knowledge-host chunks Markdown specs and retrieves with offline BM25 + CJK
     const empty = await host.search({ query: '卡片内边距' })
     assert.equal(empty.status, 'ok')
     assert.equal(empty.hits.length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('knowledge-host caches repeated searches and invalidates on title/content/enabled/remove updates', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'design-kb-cache-'))
+  const host = createDesignKnowledgeHost({ storePath: path.join(dir, 'design-knowledge.json') })
+  try {
+    const first = await host.add({ title: 'ZebraTitle 规范', tags: ['alpha-tag'], content: '# 按钮\n\nPrimary spacing 44px 圆角' })
+    const second = await host.add({ title: 'Other 规范', content: '# 颜色\n\nSecondary palette #C45425' })
+    assert.equal(first.status, 'ok')
+    assert.equal(second.status, 'ok')
+    const id = first.doc.id
+
+    const repeated = await host.search({ query: 'zebratitle', limit: 5 })
+    assert.equal(repeated.hits[0].docId, id)
+    assert.deepEqual(await host.search({ query: 'zebratitle', limit: 5 }), repeated)
+
+    // Title-only update replaces the doc object and invalidates cached title tokens/substring.
+    assert.equal((await host.update({ id, title: 'QuokkaTitle 规范' })).status, 'ok')
+    assert.equal((await host.search({ query: 'zebratitle' })).hits.length, 0)
+    assert.equal((await host.search({ query: 'quokkatitle' })).hits[0].docId, id)
+
+    // Content update replaces chunks and invalidates cached token maps/text.
+    assert.equal((await host.update({ id, content: '# 阴影\n\nNebula shadow blur 8px' })).status, 'ok')
+    assert.equal((await host.search({ query: 'primary spacing' })).hits.length, 0)
+    const nebula = await host.search({ query: 'nebula shadow', limit: 5 })
+    assert.equal(nebula.hits[0].docId, id)
+    assert.deepEqual(await host.search({ query: 'nebula shadow', limit: 5 }), nebula)
+
+    // Enabled-only update creates a new doc object; re-enabling must search fresh state.
+    assert.equal((await host.update({ id, enabled: false })).status, 'ok')
+    assert.equal((await host.search({ query: 'nebula shadow' })).hits.length, 0)
+    assert.equal((await host.update({ id, enabled: true })).status, 'ok')
+    assert.equal((await host.search({ query: 'nebula shadow' })).hits[0].docId, id)
+
+    // Removal drops cached analysis.
+    assert.equal((await host.remove({ id })).status, 'ok')
+    assert.equal((await host.search({ query: 'nebula shadow' })).hits.length, 0)
+    assert.equal((await host.search({ query: 'secondary palette' })).hits[0].docId, second.doc.id)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('knowledge-host searches an oversized document transiently without caching it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'design-kb-huge-'))
+  const file = path.join(dir, 'design-knowledge.json')
+  try {
+    const content = 'x'.repeat(2_000_001)
+    await writeFile(file, JSON.stringify({
+      docs: [{
+        id: 'huge-doc',
+        title: 'HugeTitle 规范',
+        tags: ['huge-tag'],
+        content,
+        chunks: [{ heading: '大文档', text: 'needle 超大文档内容 oversized-token' }],
+        charCount: content.length,
+        enabled: true,
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    }))
+    const host = createDesignKnowledgeHost({ storePath: file })
+    const first = await host.search({ query: 'oversized-token', limit: 3 })
+    assert.equal(first.status, 'ok')
+    assert.equal(first.hits[0].docId, 'huge-doc')
+    const second = await host.search({ query: 'oversized-token', limit: 3 })
+    assert.deepEqual(second, first)
+    assert.equal((await host.search({ query: 'hugetitle', limit: 3 })).hits[0].docId, 'huge-doc')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

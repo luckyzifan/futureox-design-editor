@@ -113,6 +113,11 @@ function hiddenPageIds(doc: DesignDocument): Set<string> {
   return hidden
 }
 
+export type LayerFindExclusions = {
+  hiddenPageIds: ReadonlySet<string>
+  readOnlyLibraryNodes: ReadonlySet<string>
+}
+
 function readOnlyLibraryNodes(doc: DesignDocument): Set<string> {
   const ids = new Set<string>()
   for (const library of Object.values(doc.designSystem?.libraries || {})) {
@@ -120,17 +125,29 @@ function readOnlyLibraryNodes(doc: DesignDocument): Set<string> {
     for (const id of library.componentIds) ids.add(id)
   }
   if (!ids.size) return ids
-  let grew = true
-  while (grew) {
-    grew = false
-    for (const node of Object.values(doc.nodes)) {
-      if (!ids.has(node.id) && node.instanceOrigin && ids.has(node.instanceOrigin.owner)) {
-        ids.add(node.id)
-        grew = true
-      }
+  const childrenByOwner = new Map<string, string[]>()
+  for (const node of Object.values(doc.nodes)) {
+    const origin = node.instanceOrigin
+    if (!origin) continue
+    const children = childrenByOwner.get(origin.owner)
+    if (children) children.push(node.id)
+    else childrenByOwner.set(origin.owner, [node.id])
+  }
+  const queue = [...ids]
+  for (let owner = queue.pop(); owner !== undefined; owner = queue.pop()) {
+    const children = childrenByOwner.get(owner)
+    if (!children) continue
+    for (const id of children) {
+      if (ids.has(id)) continue
+      ids.add(id)
+      queue.push(id)
     }
   }
   return ids
+}
+
+export function layerFindExclusions(doc: DesignDocument): LayerFindExclusions {
+  return { hiddenPageIds: hiddenPageIds(doc), readOnlyLibraryNodes: readOnlyLibraryNodes(doc) }
 }
 
 function owningPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): string | undefined {
@@ -281,11 +298,18 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
  * recording redundant overrides that sever inheritance.
  * Returns how many layers changed.
  */
-export function canReplaceLayerFindTarget(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): boolean {
+export function canReplaceLayerFindTarget(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+  exclusions?: LayerFindExclusions,
+): boolean {
   const node = doc.nodes[id]
-  if (node?.kind !== 'text' || readOnlyLibraryNodes(doc).has(id)) return false
+  if (node?.kind !== 'text') return false
+  const excluded = exclusions ?? layerFindExclusions(doc)
+  if (excluded.readOnlyLibraryNodes.has(id)) return false
   const ownerPage = owningPageId(doc, id, parents)
-  return !!ownerPage && !hiddenPageIds(doc).has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
+  return !!ownerPage && !excluded.hiddenPageIds.has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
 }
 
 export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {

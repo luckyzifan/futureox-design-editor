@@ -1,5 +1,6 @@
 import { presentChrome, presentChromePhrase } from './english-chrome'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { getDateTimeFormat } from './intl-text'
 import { surfaceEnglish } from './surface-dialog-catalog'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
@@ -281,12 +282,15 @@ export function previewPageLabel(name: string, locale: InterfaceLocale) {
 export function libraryVersionLine(revision: number, when: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Version ${revision} · ${when}` : `版本 ${revision} · ${when}`
 }
+const LOCAL_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+})
 /** Locale-aware local timestamp for library, history and home rows. Stored values stay epoch milliseconds. */
 export function formatLocalTimestamp(value: number | string | Date, locale: InterfaceLocale): string {
   const date = value instanceof Date ? value : new Date(value)
   if (!Number.isFinite(date.getTime())) return ''
   try {
-    return date.toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')
+    return getDateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', LOCAL_TIMESTAMP_OPTIONS).format(date)
   } catch {
     return date.toISOString()
   }

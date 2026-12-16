@@ -11,6 +11,7 @@
 //! - struct: every field in ordinal order; enum(kind 0): uvarint → name
 //! - arrays: uvarint count then items
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 mod schema;
 pub use schema::{OPEN_TYPE_FEATURES, encode_snapshot};
@@ -563,13 +564,12 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
         *p += 4;
         let raw = data
             .get(*p..*p + size)
-            .ok_or(Error::Malformed("segment body".into()))?
-            .to_vec();
+            .ok_or(Error::Malformed("segment body".into()))?;
         *p += size;
-        if is_zstd_stream(&raw) {
-            zstd_decompress(&raw)
+        if is_zstd_stream(raw) {
+            zstd_decompress(raw)
         } else {
-            zlib_inflate(&raw)
+            zlib_inflate(raw)
         }
     };
     let schema_data = seg(&mut p)?;
@@ -790,13 +790,62 @@ impl Writer {
     }
 }
 
+struct TypeEncodePlan<'a> {
+    ordered: Vec<&'a FieldDef>,
+    strict_names: Option<HashSet<&'a str>>,
+    enum_ordinals: HashMap<&'a str, u64>,
+}
+
+impl<'a> TypeEncodePlan<'a> {
+    fn new(ty: &'a TypeDef, strict_fields: bool) -> Self {
+        let mut ordered: Vec<&FieldDef> = ty.fields.iter().collect();
+        // Stable sort matches the original per-value sort for equal ordinals.
+        ordered.sort_by_key(|f| f.ordinal);
+        let strict_names = (strict_fields && ty.kind != 0).then(|| {
+            let mut names = HashSet::with_capacity(ordered.len());
+            names.extend(ordered.iter().map(|f| f.name.as_str()));
+            names
+        });
+        let enum_ordinals = if ty.kind == 0 {
+            let mut members = HashMap::with_capacity(ordered.len());
+            for f in &ordered {
+                members.entry(f.name.as_str()).or_insert(f.ordinal);
+            }
+            members
+        } else {
+            HashMap::new()
+        };
+        Self {
+            ordered,
+            strict_names,
+            enum_ordinals,
+        }
+    }
+}
+
+struct EncodePlan<'a> {
+    types: &'a [TypeDef],
+    type_plans: Vec<TypeEncodePlan<'a>>,
+}
+
+impl<'a> EncodePlan<'a> {
+    fn new(types: &'a [TypeDef], strict_fields: bool) -> Self {
+        Self {
+            types,
+            type_plans: types
+                .iter()
+                .map(|ty| TypeEncodePlan::new(ty, strict_fields))
+                .collect(),
+        }
+    }
+}
+
 fn encode_value(
     w: &mut Writer,
-    types: &[TypeDef],
+    plan: &EncodePlan<'_>,
     type_id: i64,
     array: bool,
     v: &Value,
-    strict_fields: bool,
 ) -> Result<(), Error> {
     if array {
         let items = v
@@ -804,7 +853,7 @@ fn encode_value(
             .ok_or_else(|| Error::Malformed("expected array".into()))?;
         w.uint(items.len() as u64);
         for item in items {
-            encode_value(w, types, type_id, false, item, strict_fields)?;
+            encode_value(w, plan, type_id, false, item)?;
         }
         return Ok(());
     }
@@ -837,51 +886,44 @@ fn encode_value(
         }
         return Ok(());
     }
-    let ty = usize::try_from(type_id)
+    let index = usize::try_from(type_id)
         .ok()
-        .and_then(|index| types.get(index))
+        .filter(|&index| index < plan.types.len())
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
-    if strict_fields && ty.kind != 0 {
+    let ty = &plan.types[index];
+    let type_plan = &plan.type_plans[index];
+    if let Some(names) = type_plan.strict_names.as_ref() {
         let fields = v
             .as_object()
             .ok_or_else(|| Error::Malformed(format!("expected {}", ty.name)))?;
-        if let Some(key) = fields
-            .keys()
-            .find(|key| !ty.fields.iter().any(|f| &f.name == *key))
-        {
+        if let Some(key) = fields.keys().find(|key| !names.contains(key.as_str())) {
             return Err(Error::Unsupported(format!(
                 "FIG schema cannot encode {}.{key}",
                 ty.name
             )));
         }
     }
-    let mut ordered: Vec<&FieldDef> = ty.fields.iter().collect();
-    ordered.sort_by_key(|f| f.ordinal);
     match ty.kind {
         0 => {
             let name = v.as_str().unwrap_or("");
-            let ordinal = ordered
-                .iter()
-                .find(|f| f.name == name)
-                .map(|f| f.ordinal)
-                .ok_or_else(|| {
-                    Error::Malformed(format!("enum member {name} not in {}", ty.name))
-                })?;
+            let ordinal = type_plan.enum_ordinals.get(name).copied().ok_or_else(|| {
+                Error::Malformed(format!("enum member {name} not in {}", ty.name))
+            })?;
             w.uint(ordinal);
         }
         1 => {
-            for f in ordered {
+            for f in &type_plan.ordered {
                 let value = v.get(&f.name).ok_or_else(|| {
                     Error::Malformed(format!("struct field {} missing in {}", f.name, ty.name))
                 })?;
-                encode_value(w, types, f.type_id, f.array, value, strict_fields)?;
+                encode_value(w, plan, f.type_id, f.array, value)?;
             }
         }
         _ => {
-            for f in ordered {
+            for f in &type_plan.ordered {
                 if let Some(value) = v.get(&f.name) {
                     w.uint(f.ordinal);
-                    encode_value(w, types, f.type_id, f.array, value, strict_fields)?;
+                    encode_value(w, plan, f.type_id, f.array, value)?;
                 }
             }
             w.uint(0);
@@ -910,8 +952,9 @@ pub(super) fn encode_schema(types: &[TypeDef]) -> Vec<u8> {
 /// Encode a decoded canvas tree back into the kiwi message body.
 pub fn encode_canvas_message(types: &[TypeDef], tree: &Value) -> Result<Vec<u8>, Error> {
     let root_id = types.iter().position(|t| t.name == "Message").unwrap_or(0) as i64;
+    let plan = EncodePlan::new(types, false);
     let mut w = Writer(Vec::new());
-    encode_value(&mut w, types, root_id, false, tree, false)?;
+    encode_value(&mut w, &plan, root_id, false, tree)?;
     Ok(w.0)
 }
 
@@ -1321,5 +1364,44 @@ mod tests {
             let err = zstd_decompress_bounded(&bounded, 16).unwrap_err();
             assert!(format!("{err:?}").contains("exceeds 16 byte limit"));
         }
+    }
+
+    #[test]
+    fn encode_plan_preserves_stable_field_order_enum_lookup_and_strict_errors() {
+        let types = vec![
+            TypeDef {
+                name: "Choice".into(),
+                kind: 0,
+                fields: vec![field_def("B", 0, false, 0), field_def("A", 0, false, 1)],
+            },
+            TypeDef {
+                name: "Message".into(),
+                kind: 2,
+                fields: vec![
+                    field_def("second", -4, false, 1),
+                    field_def("first", -4, false, 1),
+                    field_def("choice", 0, false, 2),
+                ],
+            },
+        ];
+        let tree = serde_json::json!({"second": 1, "first": 2, "choice": "A"});
+        let message = encode_canvas_message(&types, &tree).unwrap();
+        // Equal ordinals keep schema order: second, first, then enum choice A.
+        assert_eq!(message, vec![1, 1, 1, 2, 2, 1, 0]);
+
+        let plan = EncodePlan::new(&types, true);
+        let mut w = Writer(Vec::new());
+        let invalid = serde_json::json!({"second": 1, "first": 2, "zzz": 9, "aaa": 8});
+        let err = encode_value(&mut w, &plan, 1, false, &invalid).unwrap_err();
+        assert!(
+            matches!(err, Error::Unsupported(ref message) if message == "FIG schema cannot encode Message.aaa")
+        );
+        assert!(w.0.is_empty());
+
+        let invalid = serde_json::json!({"second": 1, "first": 2, "choice": "C"});
+        let err = encode_value(&mut w, &plan, 1, false, &invalid).unwrap_err();
+        assert!(
+            matches!(err, Error::Malformed(ref message) if message == "enum member C not in Choice")
+        );
     }
 }

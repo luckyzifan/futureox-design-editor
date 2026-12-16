@@ -163,7 +163,7 @@ export class WorkspaceAutomationHost {
         const value = await this.storage('workspace.list', { includeDeleted: !!params.includeDeleted }); await checkGrant()
         const rows = value.documents, limit = params.limit ?? 50
         if (!Array.isArray(rows)) throw fail('INVALID_RESPONSE', 'Invalid workspace listing')
-        const sorted = [...rows].sort((a, b) => a.id.localeCompare(b.id)), page = sorted.slice(offset, offset + limit)
+        const sorted = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), page = sorted.slice(offset, offset + limit)
         const stamp = createHash('sha256').update(JSON.stringify(sorted.map(row => [row.id, row.revision, row.deleted]))).digest('hex')
         if (cursor && cursor.stamp !== stamp) throw fail('STALE_CURSOR', 'The workspace listing changed; restart pagination')
         for (const row of page) grant.names.set(row.id, String(row.name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 256))
