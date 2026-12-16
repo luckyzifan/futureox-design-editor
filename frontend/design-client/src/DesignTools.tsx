@@ -464,7 +464,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       }}
                     />
                   </label>}
-                  <h3>{interactionsHeading(n.name, locale)}</h3>
+                  <h3 className="prototype-interactions-heading" title={interactionsHeading(n.name, locale)}>
+                    {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
+                    <span className="prototype-interactions-heading-name" data-prototype-layer-name>{n.name}</span>
+                    {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
+                  </h3>
                   <button
                     type="button"
                     onClick={() =>
