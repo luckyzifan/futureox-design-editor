@@ -2,6 +2,7 @@ import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1991,16 +1992,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {allowSpatial && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
-          {sketchStyles && <select className="sketch-effects-add-select" aria-label={tr("添加 3D 效果")} value=""
-            onChange={event => {
-              const choice = event.currentTarget.value as SpatialKind | ''
+          {sketchStyles && <AppSelect
+            ariaLabel={tr("添加 3D 效果")}
+            className="sketch-effects-add-select"
+            value=""
+            options={[
+              { value: '', label: tr('＋ 添加') },
+              { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },
+              { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
+            ]}
+            onChange={choice => {
               if ((choice === 'pose' || choice === 'perspective') && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
-              event.currentTarget.value = ''
-            }}>
-            <option value="">{tr('＋ 添加')}</option>
-            <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
-            <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
-          </select>}
+            }}
+          />}
           {(['pose', 'perspective'] as const).map(kind => n.spatial?.[kind] &&
             <SpatialEffectRow key={kind} editor={editor} layer={n} kind={kind} open={spatialOpen === kind}
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}

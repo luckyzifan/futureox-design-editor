@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { AppSelect } from './AppSelect'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
@@ -30,6 +31,7 @@ import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
 
 const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur', 'glass'] as const
+type SketchBlurType = 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur'
 const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
@@ -598,11 +600,23 @@ export function SketchStyleSections({
               >
                 {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
               </button>
-              <select
-                aria-label={tr('添加效果')}
+              <AppSelect
+                ariaLabel={tr('添加效果')}
                 value=""
-                onChange={event => {
-                  const value = event.currentTarget.value
+                options={[
+                  { value: '', label: tr('＋ 添加') },
+                  {
+                    value: 'fade',
+                    label: en ? 'Fade' : '淡化',
+                    disabled: !canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc, n, 'sketchSourceFade'),
+                  },
+                  ...SKETCH_BLUR_ADD_KINDS.map(kind => ({
+                    value: kind,
+                    label: tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃'),
+                    disabled: !canAddSketchEffect(kind, n.effects),
+                  })),
+                ]}
+                onChange={value => {
                   if (value === 'fade') {
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加淡化')
                     editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
@@ -610,17 +624,7 @@ export function SketchStyleSections({
                     addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
                   }
                 }}
-              >
-                <option value="">{tr('＋ 添加')}</option>
-                <option value="fade" disabled={!canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc,n,'sketchSourceFade')}>
-                  {en ? 'Fade' : '淡化'}
-                </option>
-                {SKETCH_BLUR_ADD_KINDS.map(kind => (
-                  <option key={kind} value={kind} disabled={!canAddSketchEffect(kind, n.effects)}>
-                    {tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃')}
-                  </option>
-                ))}
-              </select>
+              />
             </>
           }
         />
@@ -630,11 +634,16 @@ export function SketchStyleSections({
               {fx.kind !== 'glass' && (
                 <label className="labeled-select">
                   {en ? 'Blur type' : '模糊类型'}
-                  <select
-                    aria-label={en ? 'Blur type' : '模糊类型'}
-                    value={fx.kind === 'blur' ? 'gaussian-blur' : fx.kind}
-                    onChange={event => {
-                      const nextKind = event.currentTarget.value as 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur'
+                  <AppSelect<SketchBlurType>
+                    ariaLabel={en ? 'Blur type' : '模糊类型'}
+                    value={(fx.kind === 'blur' ? 'gaussian-blur' : fx.kind) as SketchBlurType}
+                    options={[
+                      { value: 'gaussian-blur', label: en ? 'Layer blur' : '图层模糊' },
+                      { value: 'motion-blur', label: en ? 'Motion Blur' : '动感模糊' },
+                      { value: 'zoom-blur', label: en ? 'Zoom Blur' : '缩放模糊' },
+                      { value: 'background-blur', label: en ? 'Background Blur' : '背景模糊' },
+                    ]}
+                    onChange={nextKind => {
                       onEditBlur?.(null)
                       update((target, document) => {
                         const current = target.effects.find(item => item.id === fx.id)
@@ -646,12 +655,7 @@ export function SketchStyleSections({
                           document.schemaVersion = 19
                       }, '切换模糊类型')
                     }}
-                  >
-                    <option value="gaussian-blur">{en ? 'Layer blur' : '图层模糊'}</option>
-                    <option value="motion-blur">{en ? 'Motion Blur' : '动感模糊'}</option>
-                    <option value="zoom-blur">{en ? 'Zoom Blur' : '缩放模糊'}</option>
-                    <option value="background-blur">{en ? 'Background Blur' : '背景模糊'}</option>
-                  </select>
+                  />
                 </label>
               )}
               {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) || fx.kind === 'blur' ? (
@@ -721,12 +725,16 @@ export function SketchStyleSections({
           onToggle={() => toggleSection('noiseTexture')}
           title={en ? 'Noise & Texture' : '噪声与纹理'}
           trailing={
-            <select
-              aria-label={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
+            <AppSelect
+              ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
               value=""
               disabled={n.effects.length >= 16}
-              onChange={event => {
-                const value = event.currentTarget.value
+              options={[
+                { value: '', label: tr('＋ 添加') },
+                { value: 'noise', label: tr('噪声') },
+                { value: 'texture', label: tr('纹理') },
+              ]}
+              onChange={value => {
                 if (value === 'noise' || value === 'texture') {
                   update(target => {
                     if (target.effects.length < 16) target.effects.push(effect(value))
@@ -734,11 +742,7 @@ export function SketchStyleSections({
                   setOpenSections(current => ({ ...current, noiseTexture: true }))
                 }
               }}
-            >
-              <option value="">{tr('＋ 添加')}</option>
-              <option value="noise">{tr('噪声')}</option>
-              <option value="texture">{tr('纹理')}</option>
-            </select>
+            />
           }
         />
         {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {

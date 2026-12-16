@@ -425,12 +425,14 @@ describe('Issue #2610: 2.5D / 3D Spatial transforms', () => {
           </PendingEditContext.Provider>,
         )
       })
-      const addSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="添加 3D 效果"]')!
-      expect(addSelect).toBeTruthy()
-      await act(async () => {
-        addSelect.value = 'pose'
-        addSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      expect(mount.querySelector('select[aria-label="添加 3D 效果"]')).toBeNull()
+      const addTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="添加 3D 效果"]')!
+      expect(addTrigger).toBeTruthy()
+      expect(addTrigger.classList.contains('app-select-trigger')).toBe(true)
+      await act(async () => { addTrigger.click() })
+      const pose = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="添加 3D 效果"] [role="option"][data-value="pose"]')!
+      expect(pose).toBeTruthy()
+      await act(async () => { pose.click() })
       expect(editor.authoredDocument.nodes[sketchRect.id].spatial?.pose).toMatchObject({
         rotateX: 0,
         rotateY: 0,

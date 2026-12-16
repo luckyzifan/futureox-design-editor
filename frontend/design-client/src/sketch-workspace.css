@@ -243,14 +243,34 @@
     background: var(--workspace-field); border: 0; border-radius: 8px; height: var(--sketch-row);
   }
   .inspector .labeled-select select,
-  .properties-content .inspector select,
-  .sketch-effects-add-select {
+  .properties-content .inspector select {
     height: 25px;
     min-height: 25px;
     padding: 0 22px 0 7px;
     line-height: 23px;
     box-sizing: border-box;
   }
+  /* Sketch effect add menus and blur type use app-owned listboxes
+     (#3519 #3522 #3523 #3631). Match the 25px Sketch field row. */
+  .inspector .app-select { min-width: 0; }
+  .inspector .app-select > .app-select-trigger {
+    height: var(--sketch-row);
+    min-height: var(--sketch-row);
+    padding: 0 7px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--workspace-field);
+    font-size: 11px;
+  }
+  .inspector .labeled-select > .app-select {
+    flex: 1 1 auto;
+    min-width: 96px;
+    max-width: 156px;
+  }
+  .inspector .labeled-select > .app-select > .app-select-trigger { width: 100%; }
+  .inspector .sketch-style-section-actions > .app-select { flex: 0 1 auto; min-width: 0; }
+  .inspector .sketch-style-section-actions > .app-select > .app-select-trigger { width: auto; max-width: 100%; }
+  .inspector .app-select.sketch-effects-add-select { display: inline-block; width: auto; max-width: 100%; }
   .inspector .number-field { padding-inline: 7px; gap: 2px; }
   .inspector .number-field input { height: 100%; padding-block: 0; line-height: normal; box-sizing: border-box; text-align: right; font-size: 11.5px; }
   .inspector .number-field:focus-within { outline: 2px solid var(--workspace-accent); box-shadow: none; background: #fff; }

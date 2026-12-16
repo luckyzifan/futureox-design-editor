@@ -280,13 +280,27 @@ test('#3397 Sketch blur type uses 图层模糊 / Layer blur everywhere the same 
   editor.select([shape.id])
   const element = mount()
   await renderInspector()
-  const type = element.querySelector<HTMLSelectElement>('select[aria-label="模糊类型"]')!
+  expect(element.querySelector('select[aria-label="模糊类型"]')).toBeNull()
+  const type = element.querySelector<HTMLButtonElement>('button[aria-label="模糊类型"]')!
   expect(type).not.toBeNull()
-  expect(type.value).toBe('gaussian-blur')
-  expect(type.selectedOptions[0]?.textContent).toBe('图层模糊')
-  const add = [...element.querySelectorAll<HTMLSelectElement>('select[aria-label="添加效果"]')]
-    .find(select => select.querySelector('option[value="gaussian-blur"]'))!
-  expect(add.querySelector('option[value="gaussian-blur"]')?.textContent).toBe('图层模糊')
+  expect(type.classList.contains('app-select-trigger')).toBe(true)
+  expect(type.textContent).toContain('图层模糊')
+  click(type)
+  const typeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="模糊类型"]')!
+  expect(typeMenu).not.toBeNull()
+  expect(typeMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.getAttribute('aria-selected')).toBe('true')
+  expect(typeMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('图层模糊')
+  click(type)
+  expect(element.querySelector('select[aria-label="添加效果"]')).toBeNull()
+  const add = element.querySelector<HTMLButtonElement>('button[aria-label="添加效果"]')!
+  expect(add).not.toBeNull()
+  expect(add.classList.contains('app-select-trigger')).toBe(true)
+  click(add)
+  const addMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="添加效果"]')!
+  expect(addMenu).not.toBeNull()
+  expect(addMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('图层模糊')
+  click(add)
+  expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
   const row = element.querySelector('.sketch-blur-entry')!
   expect(row.textContent).toContain('图层模糊')
   expect(row.querySelector('.blur-settings-trigger')?.textContent).toContain('图层模糊')
@@ -302,11 +316,21 @@ test('#3397 Sketch blur type uses 图层模糊 / Layer blur everywhere the same 
   editor.select([enShape.id])
   const english = mount()
   await renderInspector()
-  const enType = english.querySelector<HTMLSelectElement>('select[aria-label="Blur type"]')!
-  expect(enType.selectedOptions[0]?.textContent).toBe('Layer blur')
-  const enAdd = [...english.querySelectorAll<HTMLSelectElement>('select[aria-label="Add effect"]')]
-    .find(select => select.querySelector('option[value="gaussian-blur"]'))!
-  expect(enAdd.querySelector('option[value="gaussian-blur"]')?.textContent).toBe('Layer blur')
+  expect(english.querySelector('select[aria-label="Blur type"]')).toBeNull()
+  const enType = english.querySelector<HTMLButtonElement>('button[aria-label="Blur type"]')!
+  expect(enType).not.toBeNull()
+  expect(enType.textContent).toContain('Layer blur')
+  click(enType)
+  const enTypeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Blur type"]')!
+  expect(enTypeMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('Layer blur')
+  click(enType)
+  expect(english.querySelector('select[aria-label="Add effect"]')).toBeNull()
+  const enAdd = english.querySelector<HTMLButtonElement>('button[aria-label="Add effect"]')!
+  expect(enAdd).not.toBeNull()
+  click(enAdd)
+  const enAddMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Add effect"]')!
+  expect(enAddMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('Layer blur')
+  click(enAdd)
   expect(english.querySelector('.sketch-blur-entry')?.textContent).toContain('Layer blur')
 })
 
