@@ -74,6 +74,47 @@ test('a cleared rectangle takes the nearest pixel outside its border', () => {
   expect(pixels[(1 * width + 1) * 4]).toBe(90)
 })
 
+test('fillHoleFromBorder matches the scalar reference for ties, edges, fractions and full-image holes', () => {
+  const width = 9, height = 7
+  const original = new Uint8ClampedArray(width * height * 4)
+  for (let i = 0; i < original.length; i++) original[i] = (i * 73 + 19) & 255
+  const reference = (pixels: Uint8ClampedArray, hole: { x: number; y: number; width: number; height: number }) => {
+    const x0 = Math.max(0, Math.floor(hole.x)), y0 = Math.max(0, Math.floor(hole.y))
+    const x1 = Math.min(width, Math.ceil(hole.x + hole.width)), y1 = Math.min(height, Math.ceil(hole.y + hole.height))
+    if (!(x1 > x0) || !(y1 > y0)) return
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const candidates: Array<[number, number, number]> = [
+        [x0 - 1, y, x - (x0 - 1)], [x1, y, x1 - x], [x, y0 - 1, y - (y0 - 1)], [x, y1, y1 - y],
+      ]
+      let source: [number, number] | null = null, distance = Infinity
+      for (const [sx, sy, span] of candidates) {
+        if (sx < 0 || sy < 0 || sx >= width || sy >= height || span >= distance) continue
+        distance = span; source = [sx, sy]
+      }
+      if (!source) continue
+      const from = (source[1] * width + source[0]) * 4, to = (y * width + x) * 4
+      for (let c = 0; c < 4; c++) pixels[to + c] = pixels[from + c]
+    }
+  }
+  const holes = [
+    { x: 2, y: 2, width: 3, height: 3 }, { x: 0, y: 0, width: 4, height: 3 },
+    { x: 5, y: 4, width: 4, height: 3 }, { x: 1.2, y: 1.8, width: 2.1, height: 1.3 },
+    { x: 2.5, y: 2.5, width: 0.1, height: 0.1 }, { x: 0, y: 0, width, height },
+    { x: -3, y: -2, width: 2.5, height: 2.5 }, { x: width, y: 0, width: 2, height: 2 },
+    { x: 1, y: 1, width: 0, height: 2 }, { x: width + 1, y: height + 1, width: 3, height: 3 },
+  ]
+  for (const hole of holes) {
+    const expected = original.slice(), actual = original.slice()
+    reference(expected, hole)
+    fillHoleFromBorder(actual, width, height, hole)
+    expect(Array.from(actual), JSON.stringify(hole)).toEqual(Array.from(expected))
+  }
+  // Short buffers are rejected without mutation.
+  const short = new Uint8ClampedArray(8)
+  fillHoleFromBorder(short, width, height, { x: 1, y: 1, width: 2, height: 2 })
+  expect(Array.from(short)).toEqual(new Array(8).fill(0))
+})
+
 test('a leaf over an ancestor backdrop can follow, and an overlapping later sibling cannot', () => {
   const document = blank()
   const frame = node('frame', 0, 0, 400, 300)

@@ -106,24 +106,34 @@ export function fillHoleFromBorder(pixels: Uint8ClampedArray, width: number, hei
   const x1 = Math.min(width, Math.ceil(hole.x + hole.width))
   const y1 = Math.min(height, Math.ceil(hole.y + hole.height))
   if (!(x1 > x0) || !(y1 > y0) || pixels.length < width * height * 4) return
+  // Coordinates inside the clipped hole are in range, so validity reduces to
+  // whether each side of the hole exists. Left, right, top, bottom wins ties
+  // in exactly that original order.
+  const hasLeft = x0 > 0, hasRight = x1 < width, hasTop = y0 > 0, hasBottom = y1 < height
+  if (!hasLeft && !hasRight && !hasTop && !hasBottom) return
   for (let y = y0; y < y1; y++) {
+    const rowBase = y * width
     for (let x = x0; x < x1; x++) {
-      const candidates: Array<[number, number, number]> = [
-        [x0 - 1, y, x - (x0 - 1)],
-        [x1, y, x1 - x],
-        [x, y0 - 1, y - (y0 - 1)],
-        [x, y1, y1 - y],
-      ]
-      let source: [number, number] | null = null
       let distance = Infinity
-      for (const [sx, sy, span] of candidates) {
-        if (sx < 0 || sy < 0 || sx >= width || sy >= height || span >= distance) continue
-        distance = span
-        source = [sx, sy]
+      let source = -1
+      if (hasLeft) {
+        const span = x - x0 + 1
+        if (span < distance) { distance = span; source = rowBase + x0 - 1 }
       }
-      if (!source) continue
-      const from = (source[1] * width + source[0]) * 4
-      const to = (y * width + x) * 4
+      if (hasRight) {
+        const span = x1 - x
+        if (span < distance) { distance = span; source = rowBase + x1 }
+      }
+      if (hasTop) {
+        const span = y - y0 + 1
+        if (span < distance) { distance = span; source = (y0 - 1) * width + x }
+      }
+      if (hasBottom) {
+        const span = y1 - y
+        if (span < distance) { distance = span; source = y1 * width + x }
+      }
+      if (source < 0) continue
+      const from = source * 4, to = (rowBase + x) * 4
       pixels[to] = pixels[from]
       pixels[to + 1] = pixels[from + 1]
       pixels[to + 2] = pixels[from + 2]
