@@ -71,6 +71,25 @@ fn native_frame_worker_limit() -> usize {
     }
 }
 
+/// Inline only the measured two-strip pan case. When both edge tiles
+/// are clipped on both axes their unfinished regions can grow together
+/// on each step, and the two workers still help even at low pixel counts.
+fn small_pan_pair(requests: &[TileRequest]) -> bool {
+    const HALF_TILE: u64 = TILE_SIZE as u64 * TILE_SIZE as u64 / 2;
+    let [first, second] = requests else {
+        return false;
+    };
+    let spans_tile = |request: &TileRequest| {
+        request.clip.is_some_and(|(_, _, w, h)| {
+            w == TILE_SIZE as u32 || h == TILE_SIZE as u32
+        })
+    };
+    first.band
+        && second.band
+        && first.pixel_count + second.pixel_count < HALF_TILE
+        && (spans_tile(first) || spans_tile(second))
+}
+
 /// One tile the renderer wants rasterised: level index, world-anchored
 /// address, the world rectangle it covers, and a ready-to-use per-tile
 /// `RenderOptions` whose camera isolates the tile
@@ -1260,9 +1279,9 @@ impl TiledRenderer {
     }
 
     /// `_doParallelRasterisationOfScene:inRects:…` — sequential or bounded
-    /// worker-pool rasterisation of the queued tiles, chosen by the feature
-    /// flags. Resident bytes do not depend on completion order. A parallel
-    /// batch commits each tile when it finishes and queues the center first.
+    /// worker-pool rasterisation. A small pan pair can reuse the calling
+    /// engine's geometry. Whole tiles, damage clips and offset batches retain
+    /// their normal dispatch. Parallel batches commit the center tile first.
     fn rasterise_requests(
         &mut self,
         source: &mut dyn TileRasterSource,
@@ -1280,7 +1299,8 @@ impl TiledRenderer {
         }
         let parallel = self.flags.rasterize_concurrently
             && !self.flags.single_threaded_content_rendering
-            && count > 1;
+            && count > 1
+            && !small_pan_pair(&requests);
         if !parallel {
             return self.rasterise_sequential(source, level_index, revision, requests);
         }
