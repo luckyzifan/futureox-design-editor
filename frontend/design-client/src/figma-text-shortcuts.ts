@@ -1,5 +1,6 @@
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignNode, type TextListStyle, type TextParagraph, type TextRun, type TextStyle } from './model'
+import { graphemeEndAt, isGraphemeBoundaryAt } from './intl-text'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import type { ShortcutAction } from './shortcut-profiles'
 import { interfacePreference, type UiMode } from './interface-preference'
@@ -105,21 +106,8 @@ function paragraphBase(node: DesignNode, existing?: TextParagraph): TextParagrap
     indent: existing?.indent ?? node.textStyle?.paragraphIndent ?? 0,
   }
 }
-function graphemeEnd(text: string, index: number) {
-  if (index < 0 || index >= text.length) return undefined
-  for (const part of new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text)) {
-    if (part.index === index) return part.index + part.segment.length
-    if (part.index > index) return undefined
-  }
-  return undefined
-}
-function onGrapheme(text: string, index: number) {
-  if (index === 0 || index === text.length) return true
-  for (const part of new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text)) {
-    if (part.index === index) return true
-  }
-  return false
-}
+const graphemeEnd = graphemeEndAt
+const onGrapheme = isGraphemeBoundaryAt
 function writeParagraph(node: DesignNode, paragraph: { start: number; end: number }, value: TextParagraph) {
   if (paragraph.start >= paragraph.end) return false
   const end = graphemeEnd(node.text, paragraph.start)
