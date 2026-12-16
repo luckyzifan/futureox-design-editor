@@ -301,13 +301,18 @@ fn guide_hypot(dx: f64, dy: f64) -> f64 {
 
 #[inline]
 fn distance(a: Point, b: Point) -> f64 {
+    vector_length(b - a)
+}
+
+#[inline]
+fn vector_length(v: Point) -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
-        guide_hypot(b.x - a.x, b.y - a.y)
+        guide_hypot(v.x, v.y)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        (b.x - a.x).hypot(b.y - a.y)
+        v.length()
     }
 }
 

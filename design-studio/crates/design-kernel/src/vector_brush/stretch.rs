@@ -170,7 +170,7 @@ impl Iv2 {
         Self::new(self.x.mul(k), self.y.mul(k))
     }
     fn hypot_upper(self) -> f64 {
-        self.x.abs_max().hypot(self.y.abs_max())
+        super::vector_length(Point::new(self.x.abs_max(), self.y.abs_max()))
     }
 }
 
@@ -241,8 +241,12 @@ fn poly_range_depth(c: &[f64], a: f64, b: f64, depth: u32) -> Iv {
     if c.len() == 1 {
         return Iv::pt(c[0]);
     }
-    let pa = poly_eval(c, a);
-    let pb = poly_eval(c, b);
+    poly_range_with_endpoints(c, a, b, poly_eval(c, a), poly_eval(c, b), depth)
+}
+
+// Both halves evaluate the same polynomial. Carry the original endpoint bits
+// through subdivision and evaluate their shared midpoint only once.
+fn poly_range_with_endpoints(c: &[f64], a: f64, b: f64, pa: f64, pb: f64, depth: u32) -> Iv {
     if !pa.is_finite() || !pb.is_finite() {
         return Iv::unbounded();
     }
@@ -276,12 +280,12 @@ fn poly_range_depth(c: &[f64], a: f64, b: f64, depth: u32) -> Iv {
     // bound still claims interior extrema beyond the endpoints.
     if depth < 8 && bound.width() > ends + 1e-9 * (1. + bound.abs_max()) && span > 1e-8 {
         let mid = (a + b) * 0.5;
-        return poly_range_depth(c, a, mid, depth + 1).union(poly_range_depth(
-            c,
-            mid,
-            b,
-            depth + 1,
-        ));
+        if !mid.is_finite() {
+            return Iv::unbounded();
+        }
+        let pm = poly_eval(c, mid);
+        return poly_range_with_endpoints(c, a, mid, pa, pm, depth + 1)
+            .union(poly_range_with_endpoints(c, mid, b, pm, pb, depth + 1));
     }
     bound
 }
@@ -465,21 +469,23 @@ fn line_at(a: Point, b: Point, t: f64) -> (Point, Point, Point, Point) {
 }
 
 fn frame_from_derivatives(point: Point, d1: Point, d2: Point, d3: Point) -> Frame {
+    let speed = super::vector_length(d1);
     let mut tangent_vector = d1;
-    if tangent_vector.length() < 1e-12 {
+    let mut sigma = speed;
+    if sigma < 1e-12 {
         tangent_vector = d2;
+        sigma = super::vector_length(d2);
     }
-    if tangent_vector.length() < 1e-12 {
+    if sigma < 1e-12 {
         tangent_vector = d3;
+        sigma = super::vector_length(d3);
     }
-    let sigma = tangent_vector.length();
     let tangent = if sigma > 0. {
         tangent_vector * (1. / sigma)
     } else {
         Point::new(1., 0.)
     };
     let normal = Point::new(-tangent.y, tangent.x);
-    let speed = d1.length();
     if speed < 1e-12 {
         return Frame {
             point,
@@ -1128,11 +1134,10 @@ impl Mapper {
         origin + tangent * (self.s_of(x) - s_origin) + normal * self.h_at(x, y, false)
     }
 
-    fn modulated_hx(&self, kind: Src, u0: f64, u1: f64, sx: &[Iv; 5], hx: [Iv; 5]) -> [Iv; 5] {
+    fn modulated_hx(&self, x0: f64, x1: f64, sx: &[Iv; 5], hx: [Iv; 5]) -> [Iv; 5] {
         if self.profile.is_empty() {
             return hx;
         }
-        let (x0, x1) = kind.x_range(u0, u1);
         let xm = (x0 + x1) * 0.5;
         let tm = self.t_of(xm);
         let (l0, r0, ls, rs) = self.profile_segment(tm, false);
@@ -1159,8 +1164,7 @@ impl Mapper {
         std::array::from_fn(|k| c_jet[k].add(prod[k]))
     }
 
-    fn fourth_bound(&self, kind: Src, u0: f64, u1: f64) -> f64 {
-        let (x0, x1) = kind.x_range(u0, u1);
+    fn fourth_bound(&self, kind: Src, u0: f64, u1: f64, x0: f64, x1: f64) -> f64 {
         let (x_lo, x_hi) = (x0.min(x1), x0.max(x1));
         let s0 = self.s_of(x_lo);
         let s1 = self.s_of(x_hi);
@@ -1178,7 +1182,7 @@ impl Mapper {
         // The source interval and pressure profile are invariant over every
         // intersecting guide piece. Only the guide derivatives differ.
         let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
-        let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
+        let hx = self.modulated_hx(x0, x1, &sx, hx_raw);
         let mut bound = 0_f64;
         let span4 = (u1 - u0).powi(4);
         for seg in self.overlapping(s0, s1) {
@@ -1278,17 +1282,20 @@ impl Src {
                 let sub = sub_bezier(p, u0, u1);
                 let xs = [sub[0].x, sub[1].x, sub[2].x, sub[3].x];
                 let power = bernstein_to_power(xs);
-                let mut values = vec![xs[0], xs[3]];
+                let mut lo = f64::INFINITY.min(xs[0]).min(xs[3]);
+                let mut hi = f64::NEG_INFINITY.max(xs[0]).max(xs[3]);
                 let derivative = [power[1], 2. * power[2], 3. * power[3]];
-                for t in quadratic_roots(derivative[2], derivative[1], derivative[0]) {
+                for t in quadratic_roots(derivative[2], derivative[1], derivative[0])
+                    .into_iter()
+                    .flatten()
+                {
                     if (0. ..=1.).contains(&t) {
-                        values.push(poly_eval(&power, t));
+                        let v = poly_eval(&power, t);
+                        lo = lo.min(v);
+                        hi = hi.max(v);
                     }
                 }
-                (
-                    values.iter().copied().fold(f64::INFINITY, f64::min),
-                    values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                )
+                (lo, hi)
             }
         }
     }
@@ -1362,32 +1369,32 @@ fn bernstein_to_power(c: [f64; 4]) -> [f64; 4] {
         -c[0] + 3. * c[1] - 3. * c[2] + c[3],
     ]
 }
-fn quadratic_roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+fn quadratic_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
     if !a.is_finite() || !b.is_finite() || !c.is_finite() {
-        return Vec::new();
+        return [None, None];
     }
     if a.abs() < 1e-18 {
         return if b.abs() < 1e-18 {
-            Vec::new()
+            [None, None]
         } else {
-            vec![-c / b]
+            [Some(-c / b), None]
         };
     }
     let d = b * b - 4. * a * c;
     if d < 0. {
-        return Vec::new();
+        return [None, None];
     }
     let q = -0.5 * (b + d.sqrt().copysign(b));
     if q == 0. {
-        vec![-b / (2. * a)]
+        [Some(-b / (2. * a)), None]
     } else {
-        vec![q / a, c / q]
+        [Some(q / a), Some(c / q)]
     }
 }
 fn cubic_roots_unit(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
     let f = |t: f64| ((a * t + b) * t + c) * t + d;
     let mut knots = vec![0., 1.];
-    for t in quadratic_roots(3. * a, 2. * b, c) {
+    for t in quadratic_roots(3. * a, 2. * b, c).into_iter().flatten() {
         if (0. ..=1.).contains(&t) {
             knots.push(t);
         }
@@ -1513,7 +1520,7 @@ impl Mapper {
         if let Some((origin, tangent, s_origin)) = self.straight_affine(s0, s1) {
             return self.emit_exact_affine(kind, u0, u1, origin, tangent, s_origin, out);
         }
-        let fourth = self.fourth_bound(kind, u0, u1);
+        let fourth = self.fourth_bound(kind, u0, u1, x0, x1);
         let hermite_error = fourth * du.powi(4) / 384.;
         if fourth.is_finite() && hermite_error <= FIT_ERROR {
             let start_incoming = self.corner_side_is_incoming(kind, u0, u1);
@@ -1544,7 +1551,7 @@ impl Mapper {
                     let (p, _) = kind.at(u);
                     let mapped = self.map_point(p.x, p.y, false, work)?;
                     let on_cubic = cubic_at([g0, c1, c2, g1], t).0;
-                    if (mapped - on_cubic).length() > FIT_ERROR {
+                    if super::distance(mapped, on_cubic) > FIT_ERROR {
                         samples_ok = false;
                         break;
                     }
@@ -1588,8 +1595,8 @@ impl Mapper {
 
     fn speed_bound(&self, kind: Src, u0: f64, u1: f64) -> f64 {
         let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
-        let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
         let (x0, x1) = kind.x_range(u0, u1);
+        let hx = self.modulated_hx(x0, x1, &sx, hx_raw);
         let s0 = self.s_of(x0.min(x1));
         let s1 = self.s_of(x0.max(x1));
         let mut kappa = 0_f64;
@@ -1773,6 +1780,34 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subdivision_keeps_both_extrema_and_shared_endpoints() {
+        // The two extrema are at +/- 1, away from the first split.
+        let c = [0., -3., 0., 1.];
+        for (a, b) in [(-2., 2.), (-1.57, 1.86), (-1e-7, 2e-7), (1., 1.)] {
+            let r = poly_range(&c, a, b);
+            assert!(r.is_bounded());
+            for x in [a, b, (a + b) * 0.5, -1., 1.] {
+                if (a..=b).contains(&x) {
+                    let y = poly_eval(&c, x);
+                    assert!(r.lo <= y && y <= r.hi);
+                }
+            }
+        }
+        assert!(!poly_range(&c, 2., 1.).is_bounded());
+        assert!(!poly_range(&c, 0., f64::INFINITY).is_bounded());
+    }
+
+    #[test]
+    fn derivative_roots_keep_degenerate_cases_and_stable_order() {
+        assert_eq!(quadratic_roots(0., 0., 1.), [None, None]);
+        assert_eq!(quadratic_roots(0., 2., -3.), [Some(1.5), None]);
+        assert_eq!(quadratic_roots(1., 0., 0.), [Some(0.), None]);
+        assert_eq!(quadratic_roots(1., 0., 1.), [None, None]);
+        assert_eq!(quadratic_roots(1., -3., 2.), [Some(2.), Some(1.)]);
+        assert_eq!(quadratic_roots(f64::NAN, 1., 2.), [None, None]);
+    }
 
     #[test]
     fn signed_product_extrema_match_all_four_corners() {
