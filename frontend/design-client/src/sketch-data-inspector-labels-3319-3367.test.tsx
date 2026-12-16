@@ -128,12 +128,19 @@ test('#3362 zh-CN mask type shows 透明度 for alpha in both layouts', async ()
   await act(async () => { root!.render(<Inspector editor={editor!} />) })
   for (const uiMode of ['figma', 'sketch'] as const) {
     await act(async () => { interfacePreference.set({ uiMode }) })
-    const select = element.querySelector<HTMLSelectElement>('select[aria-label="蒙版类型"]')!
-    expect(select).not.toBeNull()
-    expect(select.value).toBe('alpha')
-    expect(select.options[select.selectedIndex].textContent).toBe('透明度')
-    expect([...select.options].find(option => option.value === 'alpha')!.textContent).toBe('透明度')
-    expect(select.textContent).not.toContain('Alpha')
+    expect(element.querySelector('select[aria-label="蒙版类型"]')).toBeNull()
+    const trigger = element.querySelector<HTMLButtonElement>('button[aria-label="蒙版类型"]')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.getAttribute('role')).toBe('combobox')
+    expect(trigger.querySelector('.app-select-label')?.textContent).toBe('透明度')
+    expect(trigger.textContent).not.toContain('Alpha')
+    await act(async () => trigger.click())
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="蒙版类型"]')!
+    const alphaOption = menu.querySelector<HTMLButtonElement>('[role="option"][data-value="alpha"]')!
+    expect(alphaOption.getAttribute('aria-selected')).toBe('true')
+    expect(alphaOption.textContent).toBe('透明度')
+    expect(menu.textContent).not.toContain('Alpha')
+    await act(async () => trigger.click())
   }
 })
 
@@ -149,10 +156,11 @@ test('#3362 English mask type still reads Alpha', async () => {
   editor.select([mask.id])
   const element = mount()
   await act(async () => { root!.render(<Inspector editor={editor!} />) })
-  const select = element.querySelector<HTMLSelectElement>('select[aria-label="Mask type"]')!
-  expect(select).not.toBeNull()
-  expect(select.value).toBe('alpha')
-  expect(select.options[select.selectedIndex].textContent).toBe('Alpha')
+  expect(element.querySelector('select[aria-label="Mask type"]')).toBeNull()
+  const trigger = element.querySelector<HTMLButtonElement>('button[aria-label="Mask type"]')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('role')).toBe('combobox')
+  expect(trigger.querySelector('.app-select-label')?.textContent).toBe('Alpha')
 })
 
 test('#3363/#3364/#3365 zh-CN Sketch data dialog title and dataset names stay Chinese', async () => {

@@ -2,6 +2,7 @@ import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -1253,20 +1254,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </section>
         )}
         {n.mask && (
-          <label>{tr("蒙版类型")}<select
-              aria-label={tr("蒙版类型")}
+          <label className="mask-type-field">{tr("蒙版类型")}<AppSelect<NonNullable<DesignNode['maskType']>>
+              ariaLabel={tr("蒙版类型")}
               value={n.maskType || 'alpha'}
-              onChange={e => {
-                const mode = e.currentTarget.value as NonNullable<DesignNode['maskType']>
+              minMenuWidth={120}
+              options={[
+                { value: 'alpha', label: tr("透明度") },
+                { value: uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline'), label: tr("轮廓") },
+                ...((uiMode !== 'sketch' || n.maskType === 'luminance') ? [{ value: 'luminance' as const, label: tr("亮度") }] : []),
+              ]}
+              onChange={mode => {
                 update((target, doc) => setMaskMode(doc, target, mode, uiMode === 'sketch'))
               }}
-            >
-              <option value="alpha">{tr("透明度")}</option>
-              <option value={uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline')}>{tr("轮廓")}</option>
-              {(uiMode !== 'sketch' || n.maskType === 'luminance') && (
-                <option value="luminance">{tr("亮度")}</option>
-              )}
-            </select>
+            />
           </label>
         )}
         {n.booleanOperation && (

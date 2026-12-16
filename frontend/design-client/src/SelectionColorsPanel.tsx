@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -36,7 +37,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [settingsAnchor, setSettingsAnchor] = useState<{ top: number; right: number } | null>(null)
-  const [sort, setSort] = useState('frequency')
+  const [sort, setSort] = useState<'frequency' | 'hue' | 'path'>('frequency')
   const settingsRef = useRef<HTMLDetailsElement>(null)
   const sliderDragRef = useRef<{ rowKey: string; startSlider: number; baseline: Map<string, number> } | null>(null)
   const clearHover = () => {
@@ -102,14 +103,20 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
   return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
       <span className="sketch-color-options">
-        <label className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
+        <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />
-          <select value={sort} aria-label={en ? 'Sort colors' : '颜色排序'} onChange={event => { clearHover(); setSort(event.target.value) }}>
-            <option value="frequency">{en ? 'Frequency' : '使用频率'}</option>
-            <option value="hue">{en ? 'Hue' : '色相'}</option>
-            <option value="path">{en ? 'Variable path' : '变量路径'}</option>
-          </select>
-        </label>
+          <AppSelect<'frequency' | 'hue' | 'path'>
+            ariaLabel={en ? 'Sort colors' : '颜色排序'}
+            value={sort}
+            minMenuWidth={132}
+            options={[
+              { value: 'frequency', label: en ? 'Frequency' : '使用频率' },
+              { value: 'hue', label: en ? 'Hue' : '色相' },
+              { value: 'path', label: en ? 'Variable path' : '变量路径' },
+            ]}
+            onChange={value => { clearHover(); setSort(value) }}
+          />
+        </span>
         <details ref={settingsRef} className="sketch-selection-color-settings" onToggle={event => {
           const open = event.currentTarget.open
           if (!open) { setSettingsAnchor(null); return }
