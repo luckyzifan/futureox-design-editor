@@ -787,23 +787,23 @@ export function PaintEditor({
           )}
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           {editor && <ImageAiQuickActions editor={editor} />}
-          <select
-            aria-label={tr("图片适应方式")}
+          <AppSelect<'cover' | 'contain' | 'stretch'>
+            ariaLabel={tr("图片适应方式")}
             value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
             disabled={!!p.transform || (!!p.tile && p.tile.mode !== 'none')}
-            onChange={(e) => {
-              const fit = e.target.value as Paint['fit']
+            options={[
+              { value: 'cover', label: tr("填充") },
+              { value: 'contain', label: tr("适应") },
+              { value: 'stretch', label: tr("拉伸") },
+            ]}
+            onChange={(fit) => {
               if (editor) releaseImageCropSession(editor)
               if (fit === 'stretch') {
                 const { tile: _tile, transform: _transform, ...rest } = p
                 onChange({ ...rest, fit: 'stretch' })
               } else onChange(applyImageFillMode(p, fit === 'contain' ? 'fit' : 'fill'))
             }}
-          >
-            <option value="cover">{tr("填充")}</option>
-            <option value="contain">{tr("适应")}</option>
-            <option value="stretch">{tr("拉伸")}</option>
-          </select>
+          />
           {!!p.tile && p.tile.mode !== 'none' && <section className="pattern-tile" data-testid="pattern-tile-controls">
             <div className="image-adjust-heading">{tr("图案平铺")}</div>
             <div className="field-grid">

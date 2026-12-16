@@ -1270,6 +1270,16 @@
   font-size: 11px;
 }
 
+/* The image-fit listbox (#3628 #3630) matches the 25px Sketch field row. */
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .paint-editor > .app-select > .app-select-trigger {
+  height: var(--sketch-row, 25px);
+  min-height: var(--sketch-row, 25px);
+  padding: 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
 /* The prototype and paint option controls use an in-app rounded listbox
    (#3411). Match the 25px Sketch field row the native select used. */
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .menu-select-trigger {

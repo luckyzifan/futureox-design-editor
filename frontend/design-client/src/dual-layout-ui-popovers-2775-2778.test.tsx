@@ -537,7 +537,10 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
         <NodeExportPanel editor={editor} node={editor.state.doc.nodes[lockedNode.id]} figmaMode />
       </PendingEditContext.Provider>,
     )
-    expect(mount.querySelector('select[aria-label="Affix mode 1"]')).not.toBeNull()
+    expect(mount.querySelector('select[aria-label="Affix mode 1"]')).toBeNull()
+    const affixTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="Affix mode 1"]')
+    expect(affixTrigger).not.toBeNull()
+    expect(affixTrigger!.getAttribute('role')).toBe('combobox')
     expect(mount.querySelector<HTMLFieldSetElement>('.node-export-setting')?.disabled).toBe(true)
 
     await renderNode(

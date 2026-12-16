@@ -140,15 +140,18 @@ test('#3218 Sketch hides its duplicate suffix placeholder and keeps the row on t
   await render(<NodeExportPanel editor={editor!} node={editor!.state.doc.nodes[shape.id]} figmaMode={false} />)
 
   const setting = inspector.querySelector<HTMLElement>('.node-export-setting')!
-  const affix = setting.querySelector<HTMLSelectElement>('select[aria-label="前后缀模式 1"]')!
+  expect(setting.querySelector('select[aria-label="前后缀模式 1"]')).toBeNull()
+  const affix = setting.querySelector<HTMLButtonElement>('button[aria-label="前后缀模式 1"]')!
   const suffix = setting.querySelector<HTMLInputElement>('input[aria-label="导出后缀 1"]')!
-  expect(affix.classList.contains('node-export-affix-mode')).toBe(true)
+  expect(affix.getAttribute('role')).toBe('combobox')
+  expect(affix.closest('.node-export-affix-mode')).not.toBeNull()
   expect(suffix.classList.contains('node-export-affix-input')).toBe(true)
-  expect(affix.value).toBe('suffix')
+  const affixLabel = affix.querySelector('.app-select-label')?.textContent ?? ''
+  expect(affixLabel).toBe('后缀')
   // The mode select already labels the field "后缀"; the empty input uses a
   // distinct placeholder instead of repeating the same word on the next row.
   expect(suffix.placeholder).toBe('后缀内容')
-  expect(suffix.placeholder).not.toBe(affix.options[affix.selectedIndex].text)
+  expect(suffix.placeholder).not.toBe(affixLabel)
 
   const styles = sheet('./styles.css')
   expect(declarations(styles, '.editor-shell[data-ui-mode="sketch"] .node-export-setting'))
@@ -158,7 +161,9 @@ test('#3218 Sketch hides its duplicate suffix placeholder and keeps the row on t
   expect(declarations(styles, '.editor-shell[data-ui-mode="sketch"] .node-export-setting > .number-field input'))
     .toMatchObject({ 'min-width': '34px', flex: '1 1 34px' })
   expect(declarations(styles, '.editor-shell[data-ui-mode="sketch"] .node-export-setting > .node-export-affix-mode'))
-    .toMatchObject({ flex: '0 0 auto', padding: '0 18px 0 6px' })
+    .toMatchObject({ flex: '0 0 auto' })
+  expect(declarations(styles, '.editor-shell[data-ui-mode="sketch"] .node-export-setting > .node-export-affix-mode > .app-select-trigger'))
+    .toMatchObject({ height: 'var(--sketch-row, 25px)', 'min-height': 'var(--sketch-row, 25px)', padding: '0 7px' })
   expect(declarations(styles, '.editor-shell[data-ui-mode="sketch"] .node-export-setting > .node-export-affix-input'))
     .toMatchObject({ flex: '1 1 44px' })
   // Figma keeps its full-width suffix row and is not affected by the Sketch fix.
