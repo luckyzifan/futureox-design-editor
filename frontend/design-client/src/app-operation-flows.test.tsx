@@ -3013,17 +3013,25 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(arrow()?.getAttribute('data-used')).toBe('true')
 
   await act(async () => tab('布局').click())
-  const select = dock()!.querySelector<HTMLSelectElement>('.shortcut-reference-content select')!
-  const options = [...select.querySelectorAll<HTMLOptionElement>('option')]
+  expect(dock()!.querySelector('.shortcut-reference-content select')).toBeNull()
+  const layoutTrigger = dock()!.querySelector<HTMLButtonElement>('.shortcut-reference-content button[role="combobox"]')!
+  expect(layoutTrigger).not.toBeNull()
+  expect(layoutTrigger.querySelector('.app-select-label')!.textContent).toBe('US QWERTY / Generic')
+  await act(async () => layoutTrigger.click())
+  const layoutMenu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="键盘布局"]')!
+  expect(layoutMenu).not.toBeNull()
+  const options = [...layoutMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
   expect(options).toHaveLength(15)
-  expect(options.filter(option => !option.disabled).map(option => option.value))
+  expect(options.filter(option => !option.disabled).map(option => option.dataset.value))
     .toEqual(['de-qwertz', 'uk-qwerty', 'us-qwerty'])
-  expect(options.find(option => option.value === 'fr-azerty')?.textContent).toContain('暂不支持')
+  expect(options.find(option => option.dataset.value === 'fr-azerty')?.textContent).toContain('暂不支持')
+  expect(options.find(option => option.dataset.value === 'fr-azerty')?.disabled).toBe(true)
   expect(dock()!.querySelector('.shortcut-reference-layout-note')?.textContent).toContain('尚未映射')
-  await act(async () => { select.value = 'fr-azerty'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => options.find(option => option.dataset.value === 'fr-azerty')!.click())
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
-  await act(async () => { select.value = 'de-qwertz'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => options.find(option => option.dataset.value === 'de-qwertz')!.click())
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
+  expect(document.body.querySelector('[role="listbox"][aria-label="键盘布局"]')).toBeNull()
   await act(async () => tab('编辑与选区').click())
   const parent = () => dock()!.querySelector('[data-shortcut-command="select-parent"] kbd')
   expect(parent()?.textContent).toBe('#')
