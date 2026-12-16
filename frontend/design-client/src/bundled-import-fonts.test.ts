@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
-import { blank, defaultTextStyle, node } from './model'
+import { strToU8, zipSync } from 'fflate'
+import { import_sketch_json } from './generated/design-kernel/design_kernel'
+import { blank, defaultTextStyle, node, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { abeezeeLineBreakDiagnostic, bundledTypefaceOptions, fontDigestDiagnostic, loadBundledTypeface, matchBundledImportFonts, retainedFontWarnings, selectBundledImportFace } from './bundled-import-fonts'
 import { applyMatchedFonts } from './font-matching'
@@ -271,6 +273,119 @@ test('26 additional bundled OFL families match natively (including Sketch/FIG Po
       expect(matched.families).toContain(item.expectedFamily)
     }
   }
+})
+
+test('Sketch source font names restore named variable-font weights and keep static or explicit weights unchanged', async () => {
+  const doc = blank('Roboto named weights')
+  const thin = node('text', 0, 0, 180, 24)
+  thin.text = 'Thin'
+  thin.textStyle = defaultTextStyle()
+  const regular = node('text', 0, 28, 180, 24)
+  regular.text = 'Regular'
+  regular.textStyle = defaultTextStyle()
+  const mixed = node('text', 0, 56, 180, 24)
+  mixed.text = 'ABCD'
+  mixed.textStyle = defaultTextStyle()
+  mixed.textRuns = [
+    { start: 0, end: 1, fontId: 'default' },
+    { start: 1, end: 2, fontId: 'default', weight: 500 },
+    { start: 2, end: 3, fontId: 'chosen' },
+    { start: 3, end: 4, fontId: 'default' },
+  ]
+  const explicitWeight = node('text', 0, 84, 180, 24)
+  explicitWeight.text = 'Heavy'
+  explicitWeight.textStyle = { ...defaultTextStyle(), weight: 700 }
+  const explicitLayer = node('text', 0, 112, 180, 24)
+  explicitLayer.text = 'Pinned'
+  explicitLayer.textStyle = defaultTextStyle()
+  const chosen = node('text', 0, 140, 180, 24)
+  chosen.text = 'Chosen'
+  chosen.textStyle = { ...defaultTextStyle(), fontId: 'chosen-font', weight: 700 }
+  const barlow = node('text', 0, 168, 180, 24)
+  barlow.text = 'Static'
+  barlow.textStyle = defaultTextStyle()
+  doc.nodes = {
+    [thin.id]: thin, [regular.id]: regular, [mixed.id]: mixed,
+    [explicitWeight.id]: explicitWeight, [explicitLayer.id]: explicitLayer,
+    [chosen.id]: chosen, [barlow.id]: barlow,
+  }
+  doc.designSystem = {
+    ...emptySystem(),
+    sketchContainers: {
+      nodeMetadata: {
+        [thin.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Roboto-Thin' }) } },
+        [regular.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Roboto-Regular' }) } },
+        [mixed.id]: { bindings: { sketchSourceFonts: JSON.stringify({
+          style: 'Roboto-Light', runs: { 0: 'Roboto-Light', 1: 'Roboto-Bold', 2: 'Roboto-Black', 3: 'Roboto-Regular' },
+        }) } },
+        [explicitWeight.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Roboto-Thin' }) } },
+        [explicitLayer.id]: { bindings: {
+          sketchSourceFonts: JSON.stringify({ style: 'Roboto-Thin' }),
+          sourceWeightAxes: JSON.stringify({ slots: { layer: 0, ranges: [] }, face: [], spans: [] }),
+        } },
+        [chosen.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Roboto-Thin' }) } },
+        [barlow.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Barlow-Medium' }) } },
+      },
+    },
+  }
+  const matched = await matchBundledImportFonts(doc)
+  expect(matched.missing).toEqual([])
+  expect(matched.substitutions).toEqual([])
+  expect(matched.families).toEqual(expect.arrayContaining(['Roboto', 'Barlow']))
+  const robotoId = thin.textStyle!.fontId!
+  expect(robotoId).toMatch(/^[0-9a-f]{64}-0$/)
+  expect(doc.fonts?.[robotoId]?.postscript).toBe('Roboto-Regular')
+  expect(thin.textStyle?.weight).toBe(100)
+  expect(regular.textStyle?.weight).toBe(400)
+  expect(mixed.textStyle?.fontId).toBe(robotoId)
+  expect(mixed.textStyle?.weight).toBe(300)
+  expect(mixed.textRuns?.[0]).toMatchObject({ fontId: robotoId, weight: 300 })
+  expect(mixed.textRuns?.[1]).toMatchObject({ fontId: robotoId, weight: 500 })
+  expect(mixed.textRuns?.[2]).toMatchObject({ fontId: 'chosen' })
+  expect(mixed.textRuns?.[2].weight).toBeUndefined()
+  expect(mixed.textRuns?.[3]).toMatchObject({ fontId: robotoId, weight: 400 })
+  expect(explicitWeight.textStyle?.fontId).toBe(robotoId)
+  expect(explicitWeight.textStyle?.weight).toBe(700)
+  expect(explicitLayer.textStyle?.fontId).toBe(robotoId)
+  expect(explicitLayer.textStyle?.weight).toBe(400)
+  expect(chosen.textStyle).toEqual({ ...defaultTextStyle(), fontId: 'chosen-font', weight: 700 })
+  expect(barlow.textStyle?.fontId).toMatch(/^[0-9a-f]{64}-0$/)
+  expect(doc.fonts?.[barlow.textStyle!.fontId!]?.postscript).toBe('Barlow-Medium')
+  expect(barlow.textStyle?.weight).toBe(400)
+})
+
+test('an imported Sketch archive maps Roboto named faces to the loaded variable font weights', async () => {
+  const page = '40000000-0000-4000-8000-000000000001'
+  const thinId = '40000000-0000-4000-8000-000000000002'
+  const boldId = '40000000-0000-4000-8000-000000000003'
+  const font = (name: string) => ({ _class: 'fontDescriptor', attributes: { name, size: 24 } })
+  const layer = (id: string, text: string, name: string) => ({
+    _class: 'text', do_objectID: id, name: text,
+    frame: { _class: 'rect', x: 0, y: 0, width: 220, height: 32 },
+    style: { _class: 'style', textStyle: { encodedAttributes: { MSAttributedStringFontAttribute: font(name) } } },
+    attributedString: { _class: 'attributedString', string: text, attributes: [
+      { _class: 'stringAttribute', location: 0, length: text.length,
+        attributes: { MSAttributedStringFontAttribute: font(name) } },
+    ] },
+  })
+  const bytes = zipSync({
+    'meta.json': strToU8(JSON.stringify({ version: 144, appVersion: '93' })),
+    'document.json': strToU8(JSON.stringify({ _class: 'document', pages: [{ _ref: `pages/${page}` }] })),
+    [`pages/${page}.json`]: strToU8(JSON.stringify({ _class: 'page', do_objectID: page, name: 'Page',
+      layers: [layer(thinId, 'Thin', 'Roboto-Thin'), layer(boldId, 'Bold', 'Roboto-Bold')] })),
+  })
+  const document = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+  expect(document.nodes[thinId].textStyle?.weight).toBe(400)
+  expect(document.nodes[boldId].textStyle?.weight).toBe(400)
+  await matchBundledImportFonts(document)
+  const robotoId = document.nodes[thinId].textStyle?.fontId
+  expect(robotoId).toMatch(/^[0-9a-f]{64}-0$/)
+  expect(document.fonts?.[robotoId!]?.postscript).toBe('Roboto-Regular')
+  expect(document.nodes[thinId].textStyle?.weight).toBe(100)
+  expect(document.nodes[boldId].textStyle?.fontId).toBe(robotoId)
+  expect(document.nodes[boldId].textStyle?.weight).toBe(700)
+  expect(document.nodes[thinId].textRuns?.[0].weight).toBe(100)
+  expect(document.nodes[boldId].textRuns?.[0].weight).toBe(700)
 })
 
 test('Sketch metadata sketchSourceFonts attaches bundled fonts while preserving unbundled host fonts', async () => {

@@ -1,3 +1,4 @@
+import { parseEmbeddedFontVariations } from './font-fvar'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 
 export type FontResource = NonNullable<DesignDocument['fonts']>[string]
@@ -113,6 +114,64 @@ export function matchFont<T extends FontIdentity>(name: string, fonts: T[]): T |
     (/^(regular|normal|roman)$/i.test(f.style) && normalize(f.family) === key))
   return full.length === 1 ? full[0] : undefined
 }
+/** Resolve a source face name against the named instances declared by the
+ * loaded variable font itself. Static/procedural faces and ambiguous or
+ * unknown instance names return undefined so the existing weight stays put. */
+export function namedInstanceWeight(resource: FontResource | undefined, sourceName: string | undefined): number | undefined {
+  if (!resource || !sourceName) return
+  const source = normalize(sourceName)
+  if (!source) return
+  const variations = parseEmbeddedFontVariations(resource)
+  if (!variations.instances.length) return
+  const wght = variations.axes.find(axis => axis.tag === 'wght')
+  if (!wght || !Number.isFinite(wght.min) || !Number.isFinite(wght.max)) return
+  let best: { length: number; weight: number; conflicting: boolean } | undefined
+  for (const instance of variations.instances) {
+    const name = normalize(instance.name)
+    if (!name || (source !== name && !source.endsWith(name))) continue
+    const weight = instance.coordinates.wght
+    if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 1 || weight > 1000) continue
+    if (weight < wght.min - 1e-6 || weight > wght.max + 1e-6) continue
+    if (!best || name.length > best.length) best = { length: name.length, weight, conflicting: false }
+    else if (name.length === best.length && weight !== best.weight) best.conflicting = true
+  }
+  return best && !best.conflicting ? best.weight : undefined
+}
+
+export type ExplicitWeightSlots = { layer: boolean; ranges: readonly (readonly [number, number])[] }
+
+/** Authored variable-weight slots from a FIG or Sketch receipt. Their presence
+ * means the current weight is explicit even when it is the default 400. */
+export function explicitWeightSlots(document: DesignDocument, node: DesignNode): ExplicitWeightSlots {
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const raw = node.bindings?.sourceWeightAxes ?? metadata?.[node.id]?.bindings?.sourceWeightAxes
+  const empty: ExplicitWeightSlots = { layer: false, ranges: [] }
+  if (typeof raw !== 'string' || raw.length > 160 * 1024) return empty
+  try {
+    const parsed = JSON.parse(raw) as { slots?: { layer?: unknown; ranges?: unknown } } | null
+    const slots = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.slots : undefined
+    if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return empty
+    const layer = typeof slots.layer === 'number' && Number.isInteger(slots.layer) && slots.layer >= 0 && slots.layer <= 16
+    const ranges: [number, number][] = []
+    if (Array.isArray(slots.ranges)) {
+      for (const item of slots.ranges.slice(0, 4096)) {
+        if (!Array.isArray(item) || item.length !== 3) continue
+        const [start, end, slot] = item as unknown[]
+        if (typeof start !== 'number' || typeof end !== 'number' || typeof slot !== 'number' ||
+            !Number.isInteger(start) || !Number.isInteger(end) || !Number.isInteger(slot) ||
+            start < 0 || end <= start || end > 100_000 || slot < 0 || slot > 16) continue
+        ranges.push([start, end])
+      }
+    }
+    return { layer, ranges }
+  } catch { return empty }
+}
+
+export function hasExplicitRunWeight(slots: ExplicitWeightSlots, run: { start: number; end: number }): boolean {
+  return slots.ranges.some(([start, end]) => start <= run.start && run.end <= end)
+}
+
 /** Install only real bytes, then replace still-unmatched references, preserving
  * per-run weight, size, colour and the user's explicitly assigned fonts. */
 export function applyMatchedFonts(document: DesignDocument, matches: Map<string, { id: string; resource: FontResource }>) {
@@ -120,20 +179,33 @@ export function applyMatchedFonts(document: DesignDocument, matches: Map<string,
   for (const node of Object.values(document.nodes)) {
     if (node.kind !== 'text') continue
     const source = sourceFonts(document, node), original = node.textStyle?.fontId ?? 'default'
+    const explicit = explicitWeightSlots(document, node)
     // Assign runs first: changing the layer font must not hide their fallback state.
     for (const [index, name] of Object.entries(source.runs || {})) {
       const run = node.textRuns?.[Number(index)]
       const match = lookupMatchedFont(matches, name, source.runDigests?.[index])
       if (run && match && (run.fontId ?? original) === 'default') {
         document.fonts = { ...document.fonts, [match.id]: match.resource }
-        run.fontId = match.id; changed++
+        run.fontId = match.id
+        if (run.weight === undefined && !hasExplicitRunWeight(explicit, run)) {
+          const weight = namedInstanceWeight(match.resource, name)
+          if (weight !== undefined) run.weight = weight
+        }
+        changed++
       }
     }
-    const match = source.style && lookupMatchedFont(matches, source.style, source.digest)
+    const styleName = source.style
+    const match = styleName ? lookupMatchedFont(matches, styleName, source.digest) : undefined
     if (match && original === 'default') {
       preserveUnmatchedSourceRuns(node, source)
       document.fonts = { ...document.fonts, [match.id]: match.resource }
-      node.textStyle = { ...defaultTextStyle(), ...node.textStyle, fontId: match.id }; changed++
+      const style = { ...defaultTextStyle(), ...node.textStyle, fontId: match.id }
+      const currentWeight = node.textStyle?.weight ?? 400
+      if (!explicit.layer && currentWeight === 400) {
+        const weight = namedInstanceWeight(match.resource, styleName)
+        if (weight !== undefined) style.weight = weight
+      }
+      node.textStyle = style; changed++
     }
   }
   return changed

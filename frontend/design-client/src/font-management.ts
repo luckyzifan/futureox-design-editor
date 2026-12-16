@@ -3,7 +3,7 @@ import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-font
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { fontMatchKey, lookupMatchedFont, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
+import { explicitWeightSlots, fontMatchKey, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -295,11 +295,19 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
   }
   for (const target of targets.targets) {
     const n = doc.nodes[target.id], source = sourceFonts(doc, n), original = n.textStyle?.fontId ?? 'default'
+    const explicit = explicitWeightSlots(doc, n)
     if (target.runs) for (const [index, name] of Object.entries(source.runs || {})) {
       const run = n.textRuns?.[Number(index)], match = lookupMatchedFont(matches, name, source.runDigests?.[index])
-      if (run && match && (run.fontId ?? original) === 'default') { install(match); run.fontId = match.id }
+      if (run && match && (run.fontId ?? original) === 'default') {
+        install(match); run.fontId = match.id
+        if (run.weight === undefined && !hasExplicitRunWeight(explicit, run)) {
+          const weight = namedInstanceWeight(match.resource, name)
+          if (weight !== undefined) run.weight = weight
+        }
+      }
     }
-    const match = source.style && lookupMatchedFont(matches, source.style, source.digest)
+    const styleName = source.style
+    const match = styleName ? lookupMatchedFont(matches, styleName, source.digest) : undefined
     if (target.style && match && original === 'default') {
       // A style-only instance override cannot author inherited run fields. If
       // changing its base would retarget another source face, leave the base
@@ -311,8 +319,12 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
       // Inherited run fields remain owned by their component master.
       if (target.runs) preserveUnmatchedSourceRuns(n, source)
       install(match)
-      if (n.textStyle) n.textStyle.fontId = match.id
-      else n.textStyle = { ...defaultTextStyle(), fontId: match.id }
+      const currentWeight = n.textStyle?.weight ?? 400
+      const weight = !explicit.layer && currentWeight === 400 ? namedInstanceWeight(match.resource, styleName) : undefined
+      if (n.textStyle) {
+        n.textStyle.fontId = match.id
+        if (weight !== undefined) n.textStyle.weight = weight
+      } else n.textStyle = { ...defaultTextStyle(), fontId: match.id, ...(weight !== undefined ? { weight } : {}) }
     }
   }
   return { ...targets, changed, deferredInherited }
