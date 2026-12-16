@@ -47,6 +47,9 @@ mod sketch_fonts_uswds_icons_1263_82_891;
 #[path = "sketch_format_contract.rs"]
 mod sketch_format_contract;
 
+#[path = "sketch_image_adjust_3646.rs"]
+mod sketch_image_adjust_3646;
+
 #[path = "sketch_frame_background_figma.rs"]
 mod sketch_frame_background_figma;
 

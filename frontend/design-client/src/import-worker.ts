@@ -12,6 +12,7 @@ import { uid, validateDocument, type DesignDocument } from './model'
 import { nodeFromKernel } from './document-patch'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
+  | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string }
   | { document: DesignDocument; format: 'fd-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
@@ -70,6 +71,15 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const { export_sketch_json } = await import('./generated/design-kernel/design_kernel')
       const bytes = new Uint8Array(export_sketch_json(JSON.stringify(event.data.document))).buffer
       self.postMessage({ bytes }, { transfer: [bytes] })
+      return
+    }
+    if (event.data.format === 'sketch-export-image-appearance') {
+      await initializeKernelModule()
+      const { export_sketch_image_appearance_json } = await import('./generated/design-kernel/design_kernel')
+      const [archive, diagnostics] = export_sketch_image_appearance_json(JSON.stringify(event.data.document))
+      const bytes = new Uint8Array(archive).buffer
+      const affectedLayers = JSON.parse(diagnostics)
+      self.postMessage({ bytes, affectedLayers }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'fd-export') {
