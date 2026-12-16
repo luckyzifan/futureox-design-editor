@@ -73,7 +73,6 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
-import { AppSelect } from './AppSelect'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
   if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
@@ -1556,14 +1555,14 @@ export function PrototypePlayer({
         {presentMode && (
           <label className="prototype-option-field">
             <span>{locale === 'en' ? 'Background' : '背景'}</span>
-            <select
-              aria-label={locale === 'en' ? 'Stage background' : '演示背景'}
-              data-testid="prototype-stage-background"
+            <AppSelect
+              ariaLabel={locale === 'en' ? 'Stage background' : '演示背景'}
+              triggerTestId="prototype-stage-background"
+              menuTestId="prototype-stage-background-menu"
               value={stageBackdrop}
-              onChange={event => setStageBackdrop(event.currentTarget.value as PresentationBackdropId)}
-            >
-              {PRESENTATION_BACKDROPS.map(item => <option key={item.id} value={item.id}>{locale === 'en' ? item.en : item.zh}</option>)}
-            </select>
+              options={PRESENTATION_BACKDROPS.map(item => ({ value: item.id, label: locale === 'en' ? item.en : item.zh }))}
+              onChange={setStageBackdrop}
+            />
           </label>
         )}
         {inline && pageFlows.length > 1 && (
