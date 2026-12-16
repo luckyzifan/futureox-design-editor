@@ -18,6 +18,32 @@ test('mixed native FIG styles preserve UTF-16 ranges, casing, alpha and font ide
   expect(warnings.size).toBe(0)
 })
 
+test('printable ASCII FIG style runs keep the same grapheme boundaries as segmented text', () => {
+  const n = node('text')
+  n.text = 'Hello, ASCII 123!'
+  const record = {
+    textData: {
+      characterStyleIDs: Array.from({ length: n.text.length }, (_, i) => i < 5 ? 1 : i < 12 ? 0 : 2),
+      styleOverrideTable: [
+        { styleID: 1, fontSize: 18, fillPaints: [{ type: 'SOLID', color: { r: 1, g: 0, b: 0, a: 1 } }] },
+        { styleID: 2, fontSize: 14, fillPaints: [{ type: 'SOLID', color: { r: 0, g: 0, b: 1, a: 1 } }] },
+      ],
+    },
+  }
+  const styles = new Map(record.textData.styleOverrideTable.map(s => [s.styleID, s]))
+  const expected: { start: number; end: number }[] = []
+  let previous = 0
+  for (let i = 0; i < n.text.length; i++) {
+    const id = record.textData.characterStyleIDs[i]
+    if (!styles.has(id)) { previous = 0; continue }
+    if (id === previous && expected.at(-1)?.end === i) expected.at(-1)!.end = i + 1
+    else expected.push({ start: i, end: i + 1 })
+    previous = id
+  }
+  importFigTextRuns(n, record, new Set<string>())
+  expect(n.textRuns?.map(run => ({ start: run.start, end: run.end }))).toEqual(expected)
+})
+
 test('Figma Desktop sizes use code points and legacy files use UTF-16 units', () => {
   const runs = (ids: number[]) => {
     const n = node('text')

@@ -164,6 +164,19 @@ test('adjacent grapheme steps match the neighbouring boundaries for surrogate pa
     }
   }
 })
+test('printable ASCII grapheme steps clamp malformed offsets exactly like the segmenter', () => {
+  const text = 'abc'
+  expect(adjacentGraphemeBoundary('', 0, 1)).toBe(0)
+  expect(adjacentGraphemeBoundary('', 0, -1)).toBe(0)
+  expect(adjacentGraphemeBoundary(text, 0, 1)).toBe(1)
+  expect(adjacentGraphemeBoundary(text, 0, -1)).toBe(0)
+  expect(adjacentGraphemeBoundary(text, 3, 1)).toBe(3)
+  expect(adjacentGraphemeBoundary(text, 3, -1)).toBe(2)
+  for (const index of [-1, 0.5, 1.5, 4, NaN, Infinity]) {
+    expect(adjacentGraphemeBoundary(text, index, 1), `forward ${index}`).toBe(0)
+    expect(adjacentGraphemeBoundary(text, index, -1), `backward ${index}`).toBe(0)
+  }
+})
 test('double-click words follow the platform word segmenter and stay inside graphemes', () => {
   expect(wordRangeAt('Hello text', 1)).toEqual([0, 5])
   expect(wordRangeAt('Hello text', 5)).toEqual([5, 6])

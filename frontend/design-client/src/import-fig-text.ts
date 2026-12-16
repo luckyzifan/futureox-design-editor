@@ -1,5 +1,6 @@
 import { parseFontStyle } from './font-catalog'
 import type { ImportWarningSink } from './import-warnings'
+import { getGraphemeSegmenter, isPrintableAscii } from './intl-text'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
 import { validRangeAxes } from './model'
 
@@ -127,7 +128,6 @@ export function figTextCase(value: unknown): TextRun['textCase'] {
 }
 
 const HEX_TABLE = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
-const graphemeSegmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
 
 function digestHex(bytes: unknown): string | undefined {
   if (!(bytes instanceof Uint8Array) || bytes.length !== 20) return
@@ -203,10 +203,10 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   if (slots && layer?.slot !== undefined) slots.layer = layer.slot
   let previous: unknown
   if (ids.length && styles.size && node.text) {
-    for (const segment of graphemeSegmenter.segment(node.text)) {
-      const start=segment.index, end=start+segment.segment.length, id=ids[start], style=styles.get(id)
-      if (id === 0 || !style) { previous=undefined; continue }
-      if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
+    const applyStyleRange = (start: number, end: number) => {
+      const id=ids[start], style=styles.get(id)
+      if (id === 0 || !style) { previous=undefined; return }
+      if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; return }
       const run: TextRun = {start,end}
       if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
       if (style.fontName) {
@@ -257,6 +257,13 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       }
       if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
       runs.push(run); previous=id
+    }
+    if (isPrintableAscii(node.text)) {
+      for (let start = 0; start < node.text.length; start++) applyStyleRange(start, start + 1)
+    } else {
+      for (const segment of getGraphemeSegmenter().segment(node.text)) {
+        applyStyleRange(segment.index, segment.index + segment.segment.length)
+      }
     }
   }
   // Do not promote a partial surrogate pair or combining sequence to a
