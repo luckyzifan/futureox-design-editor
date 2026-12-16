@@ -976,6 +976,20 @@ main {
   max-width: 156px;
   width: auto;
 }
+/* AppSelect triggers match the native select they replace inside inspector
+   rows (#3551 #3553 #3556 #3557). */
+.labeled-select > .app-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 156px;
+}
+.labeled-select > .app-select > .app-select-trigger {
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 10px;
+}
 .property-card .labeled-select { flex-wrap: nowrap; min-width: 0; }
 .property-card .labeled-select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .property-card .labeled-select select { width: auto; min-width: 0; flex: 1 1 96px; max-width: 100%; }
@@ -1269,6 +1283,18 @@ main {
   font-size: 10px;
   max-width: 115px;
   padding: 4px;
+}
+.inspector h3 .app-select {
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 115px;
+  margin-left: 6px;
+}
+.inspector h3 .app-select > .app-select-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 10px;
 }
 .muted {
   font-size: 11px;
@@ -2053,6 +2079,13 @@ footer button {
 .properties-content .mixed-field input::placeholder { color: var(--workspace-muted); }
 .selection-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .selection-actions button { background: var(--workspace-hover); border: 1px solid var(--workspace-border); font-size: 10px; }
+.selection-actions .app-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.selection-actions .app-select > .app-select-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 10px;
+}
 .embedded-design-tools { width: 100%; min-height: 0; overflow: auto; }
 .embedded-design-tools .design-tools { width: 100%; max-width: none; max-height: none; box-shadow: none; border-radius: 0; padding: 12px; overflow: visible; }
 .embedded-design-tools .design-tools section { padding: 0; border: 0; }

@@ -1280,6 +1280,26 @@
   background: var(--workspace-field);
   font-size: 11px;
 }
+/* AppSelect triggers match the 25px Sketch field row (#3551 #3553 #3556 #3557). */
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .app-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 156px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .app-select > .app-select-trigger,
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector h3 .app-select > .app-select-trigger,
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .selection-actions .app-select > .app-select-trigger {
+  height: var(--sketch-row, 25px);
+  min-height: var(--sketch-row, 25px);
+  padding: 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content .inspector .labeled-select .app-select > .app-select-trigger {
+  width: 100%;
+}
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector .paint-options .labeled-select .menu-select-trigger {
   width: auto;
   flex: 1;

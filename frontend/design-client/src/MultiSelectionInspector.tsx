@@ -8,6 +8,7 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner, importStep } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
@@ -548,10 +549,20 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
         <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
           onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
-        <label className="labeled-select">{tr("文字对齐")}<select aria-label={tr("文字对齐")} value={commonValue(textNodes.map(n => n.textStyle?.align ?? 'start')) ?? ''}
-          onChange={e => update('批量修改文字对齐', n => applyWholeTextStyle(n, { align: e.target.value as TextStyle['align'] }), textIds)}>
-          <option value="" disabled>{tr("混合")}</option><option value="start">{tr("起始")}</option><option value="center">{tr("居中")}</option><option value="end">{tr("末尾")}</option><option value="justify">{locale === 'en' ? 'Justify' : tr("两端对齐")}</option>
-        </select></label>
+        <label className="labeled-select">{tr("文字对齐")}<AppSelect
+          ariaLabel={tr("文字对齐")}
+          value={commonValue(textNodes.map(n => n.textStyle?.align ?? 'start')) ?? ''}
+          triggerTestId="multi-text-align"
+          menuTestId="multi-text-align-menu"
+          options={[
+            { value: '', label: tr("混合"), disabled: true },
+            { value: 'start', label: tr("起始") },
+            { value: 'center', label: tr("居中") },
+            { value: 'end', label: tr("末尾") },
+            { value: 'justify', label: locale === 'en' ? 'Justify' : tr("两端对齐") },
+          ]}
+          onChange={next => update('批量修改文字对齐', n => applyWholeTextStyle(n, { align: next as TextStyle['align'] }), textIds)}
+        /></label>
       </section>}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
@@ -566,11 +577,18 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <section aria-label={tr('图层导出设置')} data-property-section="export">
         <h3>{tr('导出')}</h3>
         <div className="selection-actions">
-          {sketch && <select
-            aria-label={en ? 'Export presets for selection' : '所选图层导出预设'}
+          {sketch && <AppSelect
+            ariaLabel={en ? 'Export presets for selection' : '所选图层导出预设'}
             value=""
-            onChange={event => {
-              const presetId = event.currentTarget.value
+            minMenuWidth={200}
+            triggerTestId="multi-export-presets"
+            menuTestId="multi-export-presets-menu"
+            options={[
+              { value: '', label: en ? 'Presets…' : '预设…' },
+              ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
+            ]}
+            onChange={next => {
+              const presetId = next
               if (!presetId || !commitPendingEdits(editor)) return
               const chosen = exportPresets.find(item => item.id === presetId)
               if (chosen) {
@@ -579,17 +597,22 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
               }
             }}
-          >
-            <option value="">{en ? 'Presets…' : '预设…'}</option>
-            {exportPresets.map(preset => (
-              <option key={preset.id} value={preset.id}>{preset.name}</option>
-            ))}
-          </select>}
-          <select
-            aria-label={en ? 'Export scale for selection' : '所选图层导出倍率'}
+          />}
+          <AppSelect
+            ariaLabel={en ? 'Export scale for selection' : '所选图层导出倍率'}
             value=""
-            onChange={event => {
-              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
+            minMenuWidth={120}
+            triggerTestId="multi-export-scale"
+            menuTestId="multi-export-scale-menu"
+            options={[
+              { value: '', label: en ? 'Scale…' : '倍率…' },
+              ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+                const id = exportScalePresetId(preset)
+                return { value: id, label: id }
+              }),
+            ]}
+            onChange={next => {
+              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === next)
               if (!preset || !commitPendingEdits(editor)) return
               editor.updateProperties(ids, (node, doc) => {
                 node.exportSettings ??= []
@@ -601,13 +624,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
               }, '修改图层导出设置')
             }}
-          >
-            <option value="">{en ? 'Scale…' : '倍率…'}</option>
-            {FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-              const id = exportScalePresetId(preset)
-              return <option key={id} value={id}>{id}</option>
-            })}
-          </select>
+          />
           <button
             type="button"
             aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
