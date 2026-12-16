@@ -419,3 +419,449 @@ describe('#1507 computeLocalizedDocumentDamage exactness sweep against pre-optim
       report['deep-fill-edit'].exact && report['deep-child-move'].exact).toBe(true)
   })
 })
+
+describe('#1507 page topology cache invalidation and witness inheritance', () => {
+  function buildGroupedScene() {
+    const doc = blank('Topology Cache Chain')
+    const pageId = doc.pages[0].id
+    const artboard = makeNode('frame', 0, 0, 1200, 900)
+    artboard.blend = 'normal'
+    artboard.clip = true
+    const group = makeNode('group', 20, 20, 400, 300)
+    group.blend = 'pass-through'
+    const a = makeNode('rectangle', 10, 10, 60, 40)
+    const b = makeNode('rectangle', 120, 30, 50, 50)
+    const c = makeNode('ellipse', 240, 180, 70, 30)
+    group.children = [a.id, b.id, c.id]
+    const distant = makeNode('rectangle', 900, 700, 80, 60)
+    const shadowGroup = makeNode('group', 100, 100, 200, 200)
+    shadowGroup.blend = 'normal'
+    const shadow = makeEffect('shadow')
+    shadow.radius = 8
+    shadow.x = 2
+    shadow.y = 3
+    shadowGroup.effects = [shadow]
+    const d = makeNode('rectangle', 10, 10, 40, 40)
+    shadowGroup.children = [d.id]
+    artboard.children = [group.id, distant.id, shadowGroup.id]
+    doc.nodes = {
+      [artboard.id]: artboard,
+      [group.id]: group,
+      [a.id]: a,
+      [b.id]: b,
+      [c.id]: c,
+      [distant.id]: distant,
+      [shadowGroup.id]: shadowGroup,
+      [d.id]: d,
+    }
+    doc.pages[0].children = [artboard.id]
+    freezeOwnedDocument(doc)
+    return {
+      doc,
+      pageId,
+      ids: { artboard: artboard.id, group: group.id, a: a.id, b: b.id, c: c.id, distant: distant.id, shadowGroup: shadowGroup.id, d: d.id },
+    }
+  }
+
+  function witnessEdit(prev: DesignDocument, updates: Record<string, DesignNode | undefined>): DesignDocument {
+    return nextRevision(prev, patchNodes(prev, updates), 'witness')
+  }
+
+  test('inherits witness-scanned topology along an edit chain and refreshes when backdrop readers appear or disappear', () => {
+    const { doc, pageId, ids } = buildGroupedScene()
+    const chain: DesignDocument[] = [doc]
+    const step = (next: DesignDocument, label: string, localized: boolean | null) => {
+      const prev = chain[chain.length - 1]
+      assertSameDamage(prev, next, pageId, label)
+      const damage = computeLocalizedDocumentDamage(prev, next, pageId)
+      if (localized === true) expect(damage, label).not.toBeNull()
+      else if (localized === false) expect(damage, label).toBeNull()
+      chain.push(next)
+    }
+    let prev = chain[0]
+    step(witnessEdit(prev, { [ids.a]: { ...prev.nodes[ids.a], transform: [1, 0, 0, 1, 34, 28] } }),
+      'step 1 nested leaf move', true)
+    prev = chain[1]
+    const shadow = prev.nodes[ids.shadowGroup].effects[0]
+    step(witnessEdit(prev, { [ids.shadowGroup]: { ...prev.nodes[ids.shadowGroup], effects: [{ ...shadow, radius: 14 }] } }),
+      'step 2 shadow ancestor edit', true)
+    prev = chain[2]
+    // Add a background-blur reader to an unchanged-then-changed leaf: the same
+    // transition is rejected, and the following edit must observe the new reader.
+    const blur = makeEffect('background-blur')
+    blur.radius = 6
+    step(witnessEdit(prev, { [ids.b]: { ...prev.nodes[ids.b], effects: [...prev.nodes[ids.b].effects, blur] } }),
+      'step 3 backdrop reader added', false)
+    prev = chain[3]
+    step(witnessEdit(prev, { [ids.distant]: { ...prev.nodes[ids.distant], transform: [1, 0, 0, 1, 920, 720] } }),
+      'step 4 edit beside unchanged reader', true)
+    prev = chain[4]
+    step(witnessEdit(prev, {
+      [ids.b]: { ...prev.nodes[ids.b], effects: prev.nodes[ids.b].effects.filter(effect => effect.kind !== 'background-blur') },
+    }), 'step 5 backdrop reader removed', false)
+    prev = chain[5]
+    step(witnessEdit(prev, { [ids.c]: { ...prev.nodes[ids.c], transform: [1, 0, 0, 1, 252, 194] } }),
+      'step 6 edit after reader removal', true)
+    prev = chain[6]
+    const angle = Math.PI / 9
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    step(witnessEdit(prev, {
+      [ids.artboard]: { ...prev.nodes[ids.artboard], transform: [cos, sin, -sin, cos, 15, 25] },
+    }), 'step 7 root artboard rotate', true)
+    prev = chain[7]
+    // Child permutation inside the artboard exercises topology reuse with displaced roots.
+    const children = prev.nodes[ids.artboard].children
+    step(witnessEdit(prev, {
+      [ids.artboard]: { ...prev.nodes[ids.artboard], children: [children[2], children[0], children[1]] },
+    }), 'step 8 child permutation', null)
+    // Cached transitions stay exact after later revisions populate the cache.
+    assertSameDamage(chain[1], chain[2], pageId, 'replay step 2')
+    assertSameDamage(chain[4], chain[5], pageId, 'replay step 5')
+    assertSameDamage(chain[6], chain[7], pageId, 'replay step 7')
+  })
+
+  test('does not reuse cached topology across cloned, reordered, or unpublished draft documents', () => {
+    const { doc, pageId, ids } = buildGroupedScene()
+    const moved = witnessEdit(doc, { [ids.a]: { ...doc.nodes[ids.a], transform: [1, 0, 0, 1, 38, 32] } })
+    const first = computeLocalizedDocumentDamage(doc, moved, pageId)
+    expect(first).not.toBeNull()
+    assertSameDamage(doc, moved, pageId, 'initial cached pair')
+
+    // Structured-cloned immutable snapshots carry no transition witness.
+    const clonedBase = structuredClone(doc) as DesignDocument
+    freezeOwnedDocument(clonedBase)
+    const clonedNext = patchNodes(clonedBase, {
+      [ids.c]: { ...clonedBase.nodes[ids.c], transform: [1, 0, 0, 1, 262, 192] },
+    })
+    freezeOwnedDocument(clonedNext)
+    assertSameDamage(clonedBase, clonedNext, pageId, 'structured clone pair')
+    expect(computeLocalizedDocumentDamage(clonedBase, clonedNext, pageId)).not.toBeNull()
+
+    // Reordered page roots on a new immutable object must build a fresh scan.
+    const reorderedBase: DesignDocument = {
+      ...doc,
+      pages: [{ ...doc.pages[0], children: [...doc.pages[0].children].reverse() }],
+    }
+    freezeOwnedDocument(reorderedBase)
+    const reorderedNext = witnessEdit(reorderedBase, {
+      [ids.distant]: { ...reorderedBase.nodes[ids.distant], transform: [1, 0, 0, 1, 905, 705] },
+    })
+    assertSameDamage(reorderedBase, reorderedNext, pageId, 'reordered roots pair')
+    const reorderedDamage = computeLocalizedDocumentDamage(reorderedBase, reorderedNext, pageId)
+    expect(reorderedDamage).not.toBeNull()
+    expect(reorderedDamage!.x).toBeGreaterThan(800)
+
+    // Unpublished draft (not frozen) takes the uncached path.
+    const draftBase: DesignDocument = { ...doc, nodes: { ...doc.nodes } }
+    const draftNext: DesignDocument = {
+      ...draftBase,
+      nodes: { ...draftBase.nodes, [ids.c]: { ...draftBase.nodes[ids.c], width: 95 } },
+    }
+    assertSameDamage(draftBase, draftNext, pageId, 'unpublished draft pair')
+
+    // Published immutable copy of the same draft (no witness).
+    const publishedBase = structuredClone(doc) as DesignDocument
+    freezeOwnedDocument(publishedBase)
+    const publishedNext = patchNodes(publishedBase, { [ids.c]: { ...publishedBase.nodes[ids.c], width: 95 } })
+    freezeOwnedDocument(publishedNext)
+    assertSameDamage(publishedBase, publishedNext, pageId, 'published clone pair')
+
+    // The originally cached pair remains stable after all replacements.
+    expectExact(computeLocalizedDocumentDamage(doc, moved, pageId), first, 'original cached pair stable')
+  })
+
+  test('recomputes other-page connector targets when connector wiring changes', () => {
+    const doc = blank('Topology Connector Cache')
+    const page0 = doc.pages[0]
+    const page1 = { id: `${page0.id}-p1`, name: 'Page 2', children: [] as string[], background: '#ffffff' }
+    const page2 = { id: `${page0.id}-p2`, name: 'Page 3', children: [] as string[], background: '#ffffff' }
+    const targetA = makeNode('rectangle', 20, 20, 40, 30)
+    const targetB = makeNode('rectangle', 120, 20, 40, 30)
+    const targetC = makeNode('rectangle', 220, 20, 40, 30)
+    const plain = makeNode('rectangle', 520, 420, 40, 30)
+    const page2Node = makeNode('rectangle', 10, 10, 20, 20)
+    const connectorGroup = makeNode('group', 0, 0, 300, 200)
+    connectorGroup.blend = 'normal'
+    const connector1 = makeNode('line', 10, 10, 20, 20)
+    connector1.connector = {
+      from: { point: { x: 0, y: 0 }, nodeId: targetA.id },
+      to: { point: { x: 1, y: 1 }, nodeId: targetB.id },
+      style: 'straight',
+    }
+    connectorGroup.children = [connector1.id]
+    const connector2 = makeNode('line', 30, 30, 20, 20)
+    connector2.connector = {
+      from: { point: { x: 0, y: 0 }, nodeId: targetB.id },
+      to: { point: { x: 1, y: 1 }, nodeId: page2Node.id },
+      style: 'straight',
+    }
+    page0.children = [targetA.id, targetB.id, targetC.id, plain.id]
+    page1.children = [connectorGroup.id]
+    page2.children = [page2Node.id, connector2.id]
+    doc.nodes = {
+      [targetA.id]: targetA,
+      [targetB.id]: targetB,
+      [targetC.id]: targetC,
+      [plain.id]: plain,
+      [page2Node.id]: page2Node,
+      [connectorGroup.id]: connectorGroup,
+      [connector1.id]: connector1,
+      [connector2.id]: connector2,
+    }
+    doc.pages = [page0, page1, page2]
+    freezeOwnedDocument(doc)
+    const pageId = page0.id
+    const move = (prev: DesignDocument, id: string, x: number, y: number) => witnessEdit(prev, {
+      [id]: { ...prev.nodes[id], transform: [1, 0, 0, 1, x, y] },
+    })
+
+    const plainEdit = move(doc, plain.id, 530, 430)
+    assertSameDamage(doc, plainEdit, pageId, 'non-target move')
+    expect(computeLocalizedDocumentDamage(doc, plainEdit, pageId)).not.toBeNull()
+    for (const [label, id] of [['targetA', targetA.id], ['targetB', targetB.id]] as const) {
+      const next = move(doc, id, 44, 44)
+      assertSameDamage(doc, next, pageId, `other-page connector target ${label}`)
+      expect(computeLocalizedDocumentDamage(doc, next, pageId), label).toBeNull()
+    }
+    const targetCEdit = move(doc, targetC.id, 224, 24)
+    assertSameDamage(doc, targetCEdit, pageId, 'targetC before rewire is not an endpoint')
+    expect(computeLocalizedDocumentDamage(doc, targetCEdit, pageId)).not.toBeNull()
+
+    // Rewire the connector nested on page 1 from (targetA,targetB) to (plain,targetC).
+    const rewired = witnessEdit(doc, {
+      [connector1.id]: {
+        ...doc.nodes[connector1.id],
+        connector: {
+          from: { point: { x: 0, y: 0 }, nodeId: plain.id },
+          to: { point: { x: 1, y: 1 }, nodeId: targetC.id },
+          style: 'elbow',
+        },
+      },
+    })
+    assertSameDamage(doc, rewired, pageId, 'rewire other-page connector')
+    expect(computeLocalizedDocumentDamage(doc, rewired, pageId)).toBeNull()
+
+    // The new topology must stop rejecting targetA and start rejecting plain/targetC.
+    const rewiredA = move(rewired, targetA.id, 48, 46)
+    assertSameDamage(rewired, rewiredA, pageId, 'old target now editable')
+    expect(computeLocalizedDocumentDamage(rewired, rewiredA, pageId)).not.toBeNull()
+    const rewiredPlain = move(rewired, plain.id, 522, 422)
+    assertSameDamage(rewired, rewiredPlain, pageId, 'new connector source endpoint')
+    expect(computeLocalizedDocumentDamage(rewired, rewiredPlain, pageId)).toBeNull()
+    const rewiredC = move(rewired, targetC.id, 226, 26)
+    assertSameDamage(rewired, rewiredC, pageId, 'new connector target endpoint')
+    expect(computeLocalizedDocumentDamage(rewired, rewiredC, pageId)).toBeNull()
+    const rewiredB = move(rewired, targetB.id, 126, 26)
+    assertSameDamage(rewired, rewiredB, pageId, 'still referenced by page 3 connector')
+    expect(computeLocalizedDocumentDamage(rewired, rewiredB, pageId)).toBeNull()
+
+    // Remove the page 3 connector: targetB becomes editable afterwards.
+    const stripped: DesignNode = { ...rewired.nodes[connector2.id] }
+    delete stripped.connector
+    const unlinked = witnessEdit(rewired, { [connector2.id]: stripped })
+    assertSameDamage(rewired, unlinked, pageId, 'page 3 connector removed')
+    expect(computeLocalizedDocumentDamage(rewired, unlinked, pageId)).toBeNull()
+    const unlinkedB = move(unlinked, targetB.id, 130, 30)
+    assertSameDamage(unlinked, unlinkedB, pageId, 'targetB editable after removal')
+    expect(computeLocalizedDocumentDamage(unlinked, unlinkedB, pageId)).not.toBeNull()
+    const unlinkedC = move(unlinked, targetC.id, 230, 30)
+    assertSameDamage(unlinked, unlinkedC, pageId, 'targetC still connected on page 2')
+    expect(computeLocalizedDocumentDamage(unlinked, unlinkedC, pageId)).toBeNull()
+  })
+
+  test('updates cached topology when instance masters or root mask semantics change across witnesses', () => {
+    const doc = blank('Topology Master Chain')
+    const page0 = doc.pages[0]
+    const page1 = { id: `${page0.id}-master`, name: 'Master', children: [] as string[], background: '#ffffff' }
+    const target = makeNode('rectangle', 30, 30, 50, 40)
+    const other = makeNode('rectangle', 500, 500, 40, 30)
+    const master = makeNode('frame', 0, 0, 200, 160)
+    master.blend = 'normal'
+    master.component = { variants: {}, properties: {} }
+    const masterLeaf = makeNode('rectangle', 10, 10, 60, 40)
+    master.children = [masterLeaf.id]
+    const instance = makeNode('frame', 300, 300, 200, 160)
+    instance.blend = 'normal'
+    instance.instance = { componentId: master.id, overrides: {}, propertyValues: {} }
+    page0.children = [target.id, other.id, instance.id]
+    page1.children = [master.id]
+    doc.nodes = {
+      [target.id]: target,
+      [other.id]: other,
+      [master.id]: master,
+      [masterLeaf.id]: masterLeaf,
+      [instance.id]: instance,
+    }
+    doc.pages = [page0, page1]
+    freezeOwnedDocument(doc)
+    const pageId = page0.id
+    const moveOther = (prev: DesignDocument, x: number) => witnessEdit(prev, {
+      [other.id]: { ...prev.nodes[other.id], transform: [1, 0, 0, 1, x, 505] },
+    })
+
+    const movedTarget = witnessEdit(doc, { [target.id]: { ...doc.nodes[target.id], transform: [1, 0, 0, 1, 34, 33] } })
+    assertSameDamage(doc, movedTarget, pageId, 'master scene baseline edit')
+    expect(computeLocalizedDocumentDamage(doc, movedTarget, pageId)).not.toBeNull()
+
+    // A descendant of the component master on another page gains a backdrop effect:
+    // scanning the instance page must reject until the effect is removed again.
+    const masterBlur = makeEffect('background-blur')
+    masterBlur.radius = 5
+    const blurredMaster = witnessEdit(doc, {
+      [masterLeaf.id]: { ...doc.nodes[masterLeaf.id], effects: [masterBlur] },
+    })
+    assertSameDamage(doc, blurredMaster, pageId, 'master backdrop added transition')
+    expect(computeLocalizedDocumentDamage(doc, blurredMaster, pageId)).toBeNull()
+    const afterMasterBlur = moveOther(blurredMaster, 520)
+    assertSameDamage(blurredMaster, afterMasterBlur, pageId, 'instance page rejected while master reads backdrop')
+    expect(computeLocalizedDocumentDamage(blurredMaster, afterMasterBlur, pageId)).toBeNull()
+    const clearedMaster = witnessEdit(blurredMaster, {
+      [masterLeaf.id]: { ...blurredMaster.nodes[masterLeaf.id], effects: [] },
+    })
+    assertSameDamage(blurredMaster, clearedMaster, pageId, 'master backdrop removed transition')
+    expect(computeLocalizedDocumentDamage(blurredMaster, clearedMaster, pageId)).toBeNull()
+    const afterClear = moveOther(clearedMaster, 540)
+    assertSameDamage(clearedMaster, afterClear, pageId, 'instance page localizes after master clears')
+    expect(computeLocalizedDocumentDamage(clearedMaster, afterClear, pageId)).not.toBeNull()
+
+    // Master node itself gaining a backdrop effect on another page.
+    const blurredMasterNode = witnessEdit(doc, {
+      [master.id]: { ...doc.nodes[master.id], effects: [masterBlur] },
+    })
+    assertSameDamage(doc, blurredMasterNode, pageId, 'master node backdrop added')
+    assertSameDamage(blurredMasterNode, moveOther(blurredMasterNode, 560), pageId, 'instance page rejected after master node blur')
+
+    // Root sketchFade toggles root-mask rejection without changing witness flags.
+    const fadeDoc = blank('Topology Root Mask Chain')
+    const fadePageId = fadeDoc.pages[0].id
+    const r1 = makeNode('rectangle', 10, 10, 60, 40)
+    const r2 = makeNode('rectangle', 200, 10, 60, 40)
+    const r3 = makeNode('rectangle', 400, 10, 60, 40)
+    fadeDoc.nodes = { [r1.id]: r1, [r2.id]: r2, [r3.id]: r3 }
+    fadeDoc.pages[0].children = [r1.id, r2.id, r3.id]
+    freezeOwnedDocument(fadeDoc)
+    const fade = {
+      enabled: true,
+      radial: false,
+      from: [0, 0] as [number, number],
+      to: [100, 100] as [number, number],
+      ellipse: 0.6,
+      stops: [{ position: 0, alpha: 1 }],
+    }
+    const faded = witnessEdit(fadeDoc, { [r1.id]: { ...fadeDoc.nodes[r1.id], sketchFade: fade } })
+    assertSameDamage(fadeDoc, faded, fadePageId, 'root sketchFade added transition')
+    expect(computeLocalizedDocumentDamage(fadeDoc, faded, fadePageId)).toBeNull()
+    const whileFaded = witnessEdit(faded, { [r2.id]: { ...faded.nodes[r2.id], transform: [1, 0, 0, 1, 205, 16] } })
+    assertSameDamage(faded, whileFaded, fadePageId, 'page rejected while root has sketchFade')
+    expect(computeLocalizedDocumentDamage(faded, whileFaded, fadePageId)).toBeNull()
+    const unfadedNode: DesignNode = { ...faded.nodes[r1.id] }
+    delete unfadedNode.sketchFade
+    const unfaded = witnessEdit(faded, { [r1.id]: unfadedNode })
+    assertSameDamage(faded, unfaded, fadePageId, 'root sketchFade removed transition')
+    expect(computeLocalizedDocumentDamage(faded, unfaded, fadePageId)).toBeNull()
+    const afterUnfade = witnessEdit(unfaded, { [r2.id]: { ...unfaded.nodes[r2.id], transform: [1, 0, 0, 1, 208, 18] } })
+    assertSameDamage(unfaded, afterUnfade, fadePageId, 'page localizes after root sketchFade removal')
+    expect(computeLocalizedDocumentDamage(unfaded, afterUnfade, fadePageId)).not.toBeNull()
+  })
+
+  test('matches the reference across randomized multi-revision chains with mixed revision kinds', () => {
+    let witnessReused = 0
+    let localized = 0
+    const modes: ('witness' | 'spread' | 'clone')[] = ['witness', 'witness', 'clone', 'spread']
+    for (let seed = 1; seed <= 50; seed++) {
+      const rng = mulberry32(seed * 104729)
+      const built = buildRandomDocument(seed)
+      const { pageId, allIds } = built
+      let doc = built.doc
+      const revisions: DesignDocument[] = [doc]
+      for (let step = 0; step < 5; step++) {
+        const id = allIds[Math.floor(rng() * allIds.length)]
+        const old = doc.nodes[id]
+        if (!old) continue
+        const roll = rng()
+        const updated: DesignNode = { ...old }
+        if (roll < 0.3) {
+          updated.transform = randomTransform(rng, rng() * 500 - 100, rng() * 500 - 100)
+        } else if (roll < 0.5) {
+          updated.width = old.width + (rng() - 0.5) * 90
+          updated.height = old.height + (rng() - 0.5) * 70
+        } else if (roll < 0.62) {
+          updated.effects = [...old.effects, randomEffect(rng)]
+        } else if (roll < 0.74) {
+          updated.strokes = [...old.strokes, randomStroke(rng)]
+        } else if (roll < 0.82) {
+          updated.visible = !old.visible
+        } else if (roll < 0.9) {
+          updated.opacity = rng()
+        } else if (roll < 0.96) {
+          updated.effects = old.effects.map(effect => ({ ...effect, radius: (effect.radius || 0) + 2 }))
+        } else {
+          updated.blend = old.blend === 'pass-through' ? 'normal' : 'pass-through'
+        }
+        const updates: Record<string, DesignNode> = { [id]: updated }
+        if (rng() < 0.2) {
+          const parentId = allIds.find(candidate => doc.nodes[candidate]?.children.length >= 2)
+          if (parentId) {
+            const parent = doc.nodes[parentId]
+            const children = [...parent.children]
+            const a = Math.floor(rng() * children.length)
+            const b = Math.floor(rng() * children.length)
+            if (a !== b) {
+              const [moved] = children.splice(a, 1)
+              children.splice(b, 0, moved)
+              updates[parentId] = { ...(updates[parentId] ?? parent), children }
+            }
+          }
+        }
+        const candidate = patchNodes(doc, updates)
+        const mode = modes[(seed + step) % modes.length]
+        const next = nextRevision(doc, candidate, mode)
+        if (sameTopologyTransition(doc, next)) witnessReused++
+        if (computeLocalizedDocumentDamageReference(doc, next, pageId) !== null) localized++
+        assertSameDamage(doc, next, pageId, `chain seed=${seed} step=${step} mode=${mode}`)
+        revisions.push(next)
+        doc = next
+        if (step === 2) assertSameDamage(revisions[0], revisions[1], pageId, `chain seed=${seed} replay`)
+      }
+    }
+    expect(witnessReused).toBeGreaterThan(20)
+    expect(localized).toBeGreaterThan(15)
+  })
+
+  test('keeps sparse edits and root reorders in a larger flat document exact across cached revisions', () => {
+    const doc = blank('Flat Cache Chain')
+    const pageId = doc.pages[0].id
+    const ids: string[] = []
+    for (let i = 0; i < 600; i++) {
+      const n = makeNode(i % 5 === 4 ? 'ellipse' : 'rectangle', (i % 30) * 25, Math.floor(i / 30) * 25, 12, 10)
+      doc.nodes[n.id] = n
+      ids.push(n.id)
+    }
+    doc.pages[0].children = ids
+    freezeOwnedDocument(doc)
+    const e1 = witnessEdit(doc, { [ids[10]]: { ...doc.nodes[ids[10]], transform: [1, 0, 0, 1, 33, 44] } })
+    const e2 = witnessEdit(e1, { [ids[300]]: { ...e1.nodes[ids[300]], transform: [1, 0, 0, 1, 77, 88] } })
+    const e3 = witnessEdit(e2, { [ids[599]]: { ...e2.nodes[ids[599]], transform: [1, 0, 0, 1, 12, 34] } })
+    for (const [prev, next, label] of [
+      [doc, e1, 'flat step 1'],
+      [e1, e2, 'flat step 2'],
+      [e2, e3, 'flat step 3'],
+    ] as const) {
+      assertSameDamage(prev, next, pageId, label)
+      expect(computeLocalizedDocumentDamage(prev, next, pageId), label).not.toBeNull()
+    }
+    const swappedChildren = [...e3.pages[0].children]
+    const first = swappedChildren[0]
+    swappedChildren[0] = swappedChildren[swappedChildren.length - 1]
+    swappedChildren[swappedChildren.length - 1] = first
+    const reorderedCandidate: DesignDocument = {
+      ...e3,
+      pages: [{ ...e3.pages[0], children: swappedChildren }],
+    }
+    const reorderedNext = nextRevision(e3, reorderedCandidate, 'witness')
+    assertSameDamage(e3, reorderedNext, pageId, 'root reorder on cached revision')
+    expect(computeLocalizedDocumentDamage(e3, reorderedNext, pageId)).not.toBeNull()
+    assertSameDamage(doc, e1, pageId, 'flat step 1 replay')
+  })
+})
