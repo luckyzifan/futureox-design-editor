@@ -204,7 +204,10 @@ impl FlatPlan {
 }
 
 enum PacketPlan {
-    Built { plan: Arc<ScenePlan>, flat: bool },
+    // A newly classified flat plan is owned: move its vectors into the
+    // witness. Only general plans share storage with the scene cache.
+    Flat(ScenePlan),
+    Shared(Arc<ScenePlan>),
     Reused(Box<FlatPlan>),
 }
 
@@ -217,21 +220,16 @@ impl PacketPlan {
                 if same_order && let Some(plan) = previous {
                     return Self::Reused(plan);
                 }
-                return Self::Built {
-                    plan: Arc::new(scene.plan()),
-                    flat: true,
-                };
+                return Self::Flat(scene.plan());
             }
         }
-        Self::Built {
-            plan: scene.cached_scene_plan(),
-            flat: false,
-        }
+        Self::Shared(scene.cached_scene_plan())
     }
 
     fn source_order(&self) -> Result<&[String], String> {
         match self {
-            Self::Built { plan, .. } => plan.source_order.as_deref().map_err(Clone::clone),
+            Self::Flat(plan) => plan.source_order.as_deref().map_err(Clone::clone),
+            Self::Shared(plan) => plan.source_order.as_deref().map_err(Clone::clone),
             Self::Reused(plan) => Ok(&plan.order),
         }
     }
@@ -1833,7 +1831,8 @@ impl FrameSceneContext {
         // Keep the transfer ID and acknowledgement semantics of the general
         // path even when the topology proof lets us reuse the encoded bytes.
         let encoded_plan = match &plan {
-            PacketPlan::Built { plan, .. } => wire.encode_slice(plan.as_ref())?,
+            PacketPlan::Flat(plan) => wire.encode_slice(plan)?,
+            PacketPlan::Shared(plan) => wire.encode_slice(plan.as_ref())?,
             PacketPlan::Reused(plan) => plan.bytes.as_ref(),
         };
         let (plan_id, plan_bytes) = self.intern_slice(3, encoded_plan)?;
@@ -1942,19 +1941,12 @@ impl FrameSceneContext {
                         plan.bytes = plan_bytes;
                         Some(plan)
                     }
-                    PacketPlan::Built { plan, flat: true } => {
-                        let order = plan
-                            .source_order
-                            .as_ref()
-                            .map_err(|error| String::clone(error))?
-                            .clone();
-                        Some(Box::new(FlatPlan::new(
-                            plan.roots.clone(),
-                            order,
-                            plan_bytes,
-                        )))
-                    }
-                    PacketPlan::Built { flat: false, .. } => None,
+                    PacketPlan::Flat(plan) => Some(Box::new(FlatPlan::new(
+                        plan.roots,
+                        plan.source_order?,
+                        plan_bytes,
+                    ))),
+                    PacketPlan::Shared(_) => None,
                 }
                 .filter(|plan| plan.charge <= room);
                 let charge = charge + flat_plan.as_ref().map_or(0, |plan| plan.charge);
@@ -2307,7 +2299,7 @@ mod tests {
         );
         assert!(matches!(
             PacketPlan::prepare(&scene, true, Some(Box::new(witness))),
-            PacketPlan::Built { flat: true, .. },
+            PacketPlan::Flat(_),
         ));
 
         let node = scene.nodes.get_mut("z").unwrap();

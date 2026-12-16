@@ -11647,7 +11647,7 @@ impl Painter<'_> {
     }
     // The regional Gaussian proof is analytic and unmanaged. Unsupported
     // effects and mask subtrees keep their original full-domain evaluation.
-    fn leaf_regional_class(&self, n: &Node) -> RegionalClass {
+    fn local_regional_class(&self, n: &Node) -> RegionalClass {
         if !n.visible || n.opacity <= 0. {
             return RegionalClass {
                 bounded: true,
@@ -11674,48 +11674,30 @@ impl Painter<'_> {
         let n = &self.doc.nodes[id];
         let children = n.render_children();
         if children.is_empty() {
-            return self.leaf_regional_class(n);
+            return self.local_regional_class(n);
         }
         let key = n as *const Node as usize;
         let cached = self.regional_classes.borrow().get(&key).copied();
         if let Some(class) = cached {
             return class;
         }
-        let class = if !n.visible || n.opacity <= 0. {
-            RegionalClass {
-                bounded: true,
-                within: true,
-            }
-        } else {
-            let backdrop = n.backdrop_effect();
-            let bounded = !self.coverage_compatible
-                && self.doc.color_management.is_none()
-                && !n.mask
-                && self.doc.mask_child(n).is_none()
-                && n.effects.iter().filter(|e| e.visible).all(|e| {
-                    backdrop.is_some_and(|b| std::ptr::eq(e, b))
-                        && !e.sketch_backdrop
-                        && (e.kind != "glass"
-                            || (e.glass.is_some()
-                                && crate::optics::GlassShape::from_node(n).is_some()))
-                })
-                && children
-                    .iter()
-                    .all(|child| self.regional_class(child).bounded);
-            if !bounded {
-                RegionalClass {
-                    bounded: false,
-                    within: false,
+        let mut class = self.local_regional_class(n);
+        if class.bounded && n.visible && n.opacity > 0. {
+            let passes = n.passes_backdrop();
+            for child in children {
+                let child = self.regional_class(child);
+                if !child.bounded {
+                    class = RegionalClass {
+                        bounded: false,
+                        within: false,
+                    };
+                    break;
                 }
-            } else {
-                let within = backdrop.is_none()
-                    && (!n.passes_backdrop()
-                        || children
-                            .iter()
-                            .all(|child| self.regional_class(child).within));
-                RegionalClass { bounded, within }
+                if passes {
+                    class.within &= child.within;
+                }
             }
-        };
+        }
         self.regional_classes.borrow_mut().insert(key, class);
         class
     }
