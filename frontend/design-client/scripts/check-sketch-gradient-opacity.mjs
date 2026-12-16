@@ -135,8 +135,13 @@ try {
   const beforeEdits = await measure()
   await opacity.fill('37')
   await opacity.press('Enter')
-  await page.getByLabel('填充混合模式', { exact: true }).selectOption('multiply')
-  await page.getByLabel('渐变插值', { exact: true }).selectOption('oklab')
+  for (const [label, value] of [['填充混合模式', 'multiply'], ['渐变插值', 'oklab']]) {
+    const trigger = page.getByRole('combobox', { name: label, exact: true })
+    await trigger.click()
+    const menu = page.getByRole('listbox', { name: label, exact: true })
+    await menu.locator(`[role="option"][data-value="${value}"]`).click()
+    await menu.waitFor({ state: 'hidden' })
+  }
   const angle = page.getByRole('spinbutton', { name: '渐变角度', exact: true })
   await angle.fill('135')
   await angle.press('Enter')
