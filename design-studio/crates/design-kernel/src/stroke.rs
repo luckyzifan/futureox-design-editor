@@ -77,16 +77,34 @@ pub(super) fn pattern(pattern: &str) -> Result<Vec<f64>, String> {
 pub fn dash(cs: &[Contour], values: &str) -> Result<Vec<Contour>, String> {
     dash_with_offset(cs, values, 0.)
 }
+/// A legal zero-length on-dash segment. Caps decide whether it paints a dot;
+/// the tangent keeps square caps aligned with the path direction.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DashDot {
+    pub at: Point,
+    pub tangent: Point,
+}
+
 /// SVG dash offset consumes distance into the repeated, even-length pattern.
 /// Callers pass a validated nonempty pattern containing a positive length.
+/// Exact phase boundaries keep the phase that starts there, including
+/// zero-length phases, so `offset = 0` does not skip a leading `0` dash.
 pub(super) fn dash_start(pattern: &[f64], offset: f64) -> (usize, f64) {
     let mut distance = offset.rem_euclid(pattern.iter().sum());
     let mut phase = 0;
-    while distance >= pattern[phase] {
-        distance -= pattern[phase];
+    while distance > 0. {
+        let len = pattern[phase];
+        if distance < len {
+            return (phase, len - distance);
+        }
+        if distance == len {
+            phase = (phase + 1) % pattern.len();
+            return (phase, pattern[phase]);
+        }
+        distance -= len;
         phase = (phase + 1) % pattern.len();
     }
-    (phase, pattern[phase] - distance)
+    (phase, pattern[phase])
 }
 pub fn dash_with_offset(cs: &[Contour], values: &str, offset: f64) -> Result<Vec<Contour>, String> {
     if !offset.is_finite() || offset.abs() > 1e7 {
@@ -102,35 +120,64 @@ pub(super) fn dash_geometry(
     offset: f64,
     count: &mut usize,
 ) -> Result<Vec<Contour>, String> {
+    let mut dots = Vec::new();
+    dash_geometry_with_dots(cs, pattern, offset, count, &mut dots)
+}
+// Lengths are already validated in document units by the public entry point.
+pub(super) fn dash_geometry_with_dots(
+    cs: &[Contour],
+    pattern: &[f64],
+    offset: f64,
+    count: &mut usize,
+    dots: &mut Vec<DashDot>,
+) -> Result<Vec<Contour>, String> {
     if pattern.is_empty() {
         return Ok(cs.to_vec());
     }
     let mut out = Vec::new();
     for c in cs {
         let mut points = c.points.clone();
-        if c.closed && !points.is_empty() {
+        if points.is_empty() {
+            continue;
+        }
+        if c.closed {
             points.push(points[0]);
         }
         let (mut phase, mut remaining) = dash_start(pattern, offset);
         let mut active = Vec::new();
         let mut parts = Vec::new();
+        let mut last_tangent = Point::new(0., 0.);
         for pair in points.windows(2) {
+            let seg_end = pair[1];
+            let seg_length = (seg_end - pair[0]).length();
+            if seg_length <= 1e-10 {
+                continue;
+            }
+            let tangent = (seg_end - pair[0]) * (1. / seg_length);
+            last_tangent = tangent;
             let mut a = pair[0];
-            let b = pair[1];
-            let mut length = (b - a).length();
+            let mut length = seg_length;
             while length > 1e-10 {
                 while remaining <= 1e-10 {
-                    if phase % 2 == 0 && active.len() > 1 {
-                        parts.push(Contour {
-                            points: std::mem::take(&mut active),
-                            closed: false,
-                        });
+                    if pattern[phase] > 1e-10 {
+                        if phase % 2 == 0 && active.len() > 1 {
+                            parts.push(Contour {
+                                points: std::mem::take(&mut active),
+                                closed: false,
+                            });
+                        }
+                    } else if phase % 2 == 0 {
+                        dots.push(DashDot { at: a, tangent });
+                        *count += 1;
+                        if *count > 20000 {
+                            return Err("Dash subdivision budget exceeded".into());
+                        }
                     }
                     phase = (phase + 1) % pattern.len();
                     remaining = pattern[phase];
                 }
                 let take = remaining.min(length);
-                let end = a.lerp(b, take / length);
+                let end = a.lerp(seg_end, take / length);
                 if phase % 2 == 0 {
                     if active.is_empty() {
                         active.push(a);
@@ -145,6 +192,28 @@ pub(super) fn dash_geometry(
                 length -= take;
                 remaining -= take;
             }
+        }
+        let end_point = points.last().copied().unwrap_or(Point::new(0., 0.));
+        while remaining <= 1e-10 {
+            if pattern[phase] > 1e-10 {
+                if phase % 2 == 0 && active.len() > 1 {
+                    parts.push(Contour {
+                        points: std::mem::take(&mut active),
+                        closed: false,
+                    });
+                }
+            } else if phase % 2 == 0 {
+                dots.push(DashDot {
+                    at: end_point,
+                    tangent: last_tangent,
+                });
+                *count += 1;
+                if *count > 20000 {
+                    return Err("Dash subdivision budget exceeded".into());
+                }
+            }
+            phase = (phase + 1) % pattern.len();
+            remaining = pattern[phase];
         }
         if active.len() > 1 {
             parts.push(Contour {
@@ -164,6 +233,47 @@ pub(super) fn dash_geometry(
         out.extend(parts);
     }
     Ok(out)
+}
+
+/// Materialize zero-length on-dashes as their round or square end caps.
+/// Butt caps stay invisible; radius already includes normalization and dilation.
+pub(super) fn expand_dash_dots(
+    dots: &[DashDot],
+    radius: f64,
+    cap: &str,
+    tolerance: f64,
+    out: &mut Vec<Contour>,
+    output_points: &mut usize,
+) -> Result<(), String> {
+    if radius <= 0. || (cap != "round" && cap != "square") {
+        return Ok(());
+    }
+    for dot in dots {
+        let shape = if cap == "round" {
+            disk(dot.at, radius, tolerance)?
+        } else {
+            let tangent_length = dot.tangent.length();
+            let tangent = if tangent_length > 1e-10 {
+                dot.tangent * (1. / tangent_length)
+            } else {
+                Point::new(1., 0.)
+            };
+            let along = tangent * radius;
+            let normal = tangent.normal() * radius;
+            polygon(vec![
+                dot.at + along + normal,
+                dot.at - along + normal,
+                dot.at - along - normal,
+                dot.at + along - normal,
+            ])
+        };
+        *output_points += shape.points.len();
+        if *output_points > 2_000_000 {
+            return Err("Stroke output budget exceeded".into());
+        }
+        out.push(shape);
+    }
+    Ok(())
 }
 
 /// Turns at least this sharp are corners for Sketch "center on corners".
@@ -412,9 +522,10 @@ pub(super) fn dash_centered(
     pattern: &[f64],
     offset: f64,
     count: &mut usize,
+    dots: &mut Vec<DashDot>,
 ) -> Result<Vec<Contour>, String> {
     if pattern.is_empty() || pattern[0] <= 0. {
-        return dash_geometry(cs, pattern, offset, count);
+        return dash_geometry_with_dots(cs, pattern, offset, count, dots);
     }
     let mut out = Vec::new();
     for contour in cs {
@@ -425,7 +536,13 @@ pub(super) fn dash_centered(
             ring.pop();
         }
         let Some(spans) = corner_index_spans(&ring, contour.closed) else {
-            out.extend(dash_geometry(std::slice::from_ref(contour), pattern, offset, count)?);
+            out.extend(dash_geometry_with_dots(
+                std::slice::from_ref(contour),
+                pattern,
+                offset,
+                count,
+                dots,
+            )?);
             continue;
         };
         let mut parts = Vec::new();
@@ -448,7 +565,7 @@ pub(super) fn dash_centered(
                     if fitted.iter().all(|value| *value <= 1e-12) {
                         vec![piece]
                     } else {
-                        dash_geometry(&[piece], &fitted, phase, count)?
+                        dash_geometry_with_dots(&[piece], &fitted, phase, count, dots)?
                     }
                 }
             };

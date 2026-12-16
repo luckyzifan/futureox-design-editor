@@ -1,6 +1,6 @@
 use futureox_design_kernel::{
     math::{Point, Rect},
-    path::Contour,
+    path::{Contour, winding},
     raster::rasterize,
     scene::Stroke,
     stroke::{dash_with_offset, expand},
@@ -11,6 +11,26 @@ fn line() -> Vec<Contour> {
         points: vec![Point::new(0., 0.), Point::new(40., 0.)],
         closed: false,
     }]
+}
+fn svg_line() -> Vec<Contour> {
+    vec![Contour {
+        points: vec![Point::new(24., 46.), Point::new(119., 46.)],
+        closed: false,
+    }]
+}
+fn dot_stroke(cap: &str, dash: &str, offset: f64) -> Stroke {
+    serde_json::from_value(json!({
+        "paint": {"kind": "solid", "color": "#4e2ad9"},
+        "width": 8,
+        "cap": cap,
+        "join": "miter",
+        "dash": dash,
+        "dashOffset": offset
+    }))
+    .unwrap()
+}
+fn covered(cs: &[Contour], x: f64, y: f64) -> bool {
+    winding(Point::new(x, y), cs) != 0
 }
 #[test]
 fn positive_negative_periodic_and_zero_length_dash_phases() {
@@ -47,4 +67,94 @@ fn uniform_and_variable_width_traversals_share_dash_phase() {
             "offset {offset}"
         );
     }
+}
+
+#[test]
+fn zero_length_dashes_keep_round_and_square_caps_and_drop_butt() {
+    // 95px line from x=24: zero dashes at 0,12,…,84 => eight dots of width 8.
+    let round = expand(&svg_line(), &dot_stroke("round", "0 12", 0.), 0.01, 0.).unwrap();
+    for x in [24., 36., 48., 60., 72., 84., 96., 108.] {
+        assert!(covered(&round, x, 46.), "round dot at x={x}");
+    }
+    for x in [18., 30., 42., 119.] {
+        assert!(!covered(&round, x, 46.), "round gap at x={x}");
+    }
+    assert!(!covered(&round, 20.5, 42.5), "round cap is not a square corner");
+
+    let square = expand(&svg_line(), &dot_stroke("square", "0 12", 0.), 0.01, 0.).unwrap();
+    assert!(covered(&square, 20.5, 42.5), "square cap fills its corner");
+    assert!(covered(&square, 24., 46.));
+    assert!(!covered(&square, 30., 46.));
+
+    let butt = expand(&svg_line(), &dot_stroke("butt", "0 12", 0.), 0.01, 0.).unwrap();
+    assert!(butt.is_empty(), "butt caps stay invisible for zero-length dashes");
+
+    // Offset 3 skips 9px of the 12px gap: dots move to x=33,…,117.
+    let shifted = expand(&svg_line(), &dot_stroke("round", "0 12", 3.), 0.01, 0.).unwrap();
+    assert!(!covered(&shifted, 24., 46.));
+    assert!(covered(&shifted, 33., 46.));
+    assert!(covered(&shifted, 117., 46.));
+    assert!(!covered(&shifted, 39., 46.));
+
+    // Square caps rotate with a diagonal path instead of staying axis-aligned.
+    let diagonal = vec![Contour {
+        points: vec![Point::new(30., 30.), Point::new(90., 90.)],
+        closed: false,
+    }];
+    let rotated = expand(&diagonal, &dot_stroke("square", "0 200", 0.), 0.01, 0.).unwrap();
+    assert!(covered(&rotated, 30., 25.2), "rotated square covers the diagonal tip");
+    assert!(
+        !covered(&rotated, 26.5, 26.5),
+        "rotated square leaves the axis-aligned corner empty"
+    );
+}
+
+#[test]
+fn zero_length_dashes_match_profiled_traversal_and_keep_all_zero_solid() {
+    let clip = Rect {
+        x: 0,
+        y: 0,
+        w: 148,
+        h: 108,
+    };
+    for cap in ["round", "square", "butt"] {
+        for offset in [-3., 0., 3., 12.] {
+            let mut uniform = dot_stroke(cap, "0 12", offset);
+            let a = expand(&svg_line(), &uniform, 0.01, 0.).unwrap();
+            uniform.width_profile =
+                serde_json::from_value(json!([{"position":0,"left":1,"right":1}])).unwrap();
+            let b = expand(&svg_line(), &uniform, 0.01, 0.).unwrap();
+            assert_eq!(
+                rasterize(&a, clip, false).data,
+                rasterize(&b, clip, false).data,
+                "cap {cap} offset {offset}"
+            );
+        }
+    }
+    // A finite zero dash at the exact endpoint still paints with round/square.
+    let endpoint_line = vec![Contour {
+        points: vec![Point::new(24., 46.), Point::new(120., 46.)],
+        closed: false,
+    }];
+    for cap in ["round", "square"] {
+        let out = expand(
+            &endpoint_line,
+            &dot_stroke(cap, "0 12", 0.),
+            0.01,
+            0.,
+        )
+        .unwrap();
+        assert!(covered(&out, 120., 46.), "endpoint dot for {cap}");
+    }
+    // All-zero patterns remain SVG "none" (solid), and invalid patterns fail closed.
+    let solid = expand(
+        &svg_line(),
+        &dot_stroke("round", "0 0", 0.),
+        0.01,
+        0.,
+    )
+    .unwrap();
+    assert!(covered(&solid, 71.5, 46.));
+    assert!(expand(&svg_line(), &dot_stroke("round", "-1 12", 0.), 0.01, 0.).is_err());
+    assert!(expand(&svg_line(), &dot_stroke("round", "0 0.0000001", 0.), 0.01, 0.).is_err());
 }
