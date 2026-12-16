@@ -546,8 +546,10 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     // Switch to iOS preset and toggle row 2 affix mode to Prefix.
     await choosePreset('ios')
     expect(editor.state.doc.nodes[artboard.id].exportSettings).toHaveLength(3)
-    const modeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="前后缀模式 2"]')!
-    await setSelect(modeSelect, 'prefix')
+    expect(document.querySelector('select[aria-label="前后缀模式 2"]')).toBeNull()
+    const modeSelect = document.querySelector<HTMLButtonElement>('button[aria-label="前后缀模式 2"]')!
+    expect(modeSelect.getAttribute('role')).toBe('combobox')
+    await chooseMenu(modeSelect, 'prefix')
     expect(planAllAssets(editor.state.doc, { scope: 'page', pageId: doc.pages[0].id, revision: 2 }).tasks[1].path).toBe('@2xScreen.png')
 
     // Uncheck '导出中包含背景色' -> sets sketchOmitFrameFillInExport='true' and omits red frame fill in WASM PNG export!

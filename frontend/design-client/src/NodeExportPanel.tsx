@@ -4,6 +4,7 @@ import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { MenuSelect } from './MenuSelect'
+import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   applySketchExportPreset,
@@ -681,23 +682,23 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
             return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
           }}/>
-        {(!figmaMode || affixMode === 'prefix') && <select
+        {(!figmaMode || affixMode === 'prefix') && <AppSelect<ExportAffixMode>
           className="node-export-affix-mode"
-          aria-label={indexed('前后缀模式', 'Affix mode', i)}
+          ariaLabel={indexed('前后缀模式', 'Affix mode', i)}
           value={affixMode}
           disabled={busy || exportLocked}
-          onChange={event => {
-            const nextMode = event.currentTarget.value as ExportAffixMode
+          options={[
+            { value: 'suffix', label: en ? 'Suffix' : '后缀' },
+            { value: 'prefix', label: en ? 'Prefix' : '前缀' },
+          ]}
+          onChange={nextMode => {
             if (!commitPendingEdits(editor)) return
             update((settings, target, doc) => {
               const idx = settings.findIndex(item => item.id === setting.id)
               if (idx >= 0) setSketchExportAffixMode(doc, target, idx, nextMode)
             })
           }}
-        >
-          <option value="suffix">{en ? 'Suffix' : '后缀'}</option>
-          <option value="prefix">{en ? 'Prefix' : '前缀'}</option>
-        </select>}
+        />}
         <DraftInput
           className={figmaMode ? 'node-export-span node-export-affix-input' : 'node-export-affix-input'}
           aria-label={affixMode === 'prefix' ? indexed('导出前缀', 'Export prefix', i) : indexed('导出后缀', 'Export suffix', i)}
@@ -844,12 +845,17 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             </label>}
             <label className="node-export-encoding">
               {en ? 'Color profile' : '色彩配置'}
-              <select aria-label={indexed('色彩配置', 'Color profile', i)} value={rowOptions.colorProfile} disabled={busy || exportLocked}
-                onChange={e => patchRow({ colorProfile: e.currentTarget.value as LayerExportColorProfile })}>
-                <option value="DOCUMENT">{en ? 'Same as current (Document)' : '与文档一致'}</option>
-                <option value="SRGB">sRGB</option>
-                <option value="DISPLAY_P3">Display P3</option>
-              </select>
+              <AppSelect<LayerExportColorProfile>
+                ariaLabel={indexed('色彩配置', 'Color profile', i)}
+                value={rowOptions.colorProfile}
+                disabled={busy || exportLocked}
+                options={[
+                  { value: 'DOCUMENT', label: en ? 'Same as current (Document)' : '与文档一致' },
+                  { value: 'SRGB', label: 'sRGB' },
+                  { value: 'DISPLAY_P3', label: 'Display P3' },
+                ]}
+                onChange={colorProfile => patchRow({ colorProfile })}
+              />
             </label>
             {setting.format === 'svg' && <>
               <label className="check-row">
