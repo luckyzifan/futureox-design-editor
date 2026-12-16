@@ -1,6 +1,16 @@
 import { expect, test, vi } from 'vitest'
 import { tilesCoverBounds, type RasterTile } from './tile-cache'
 
+test('retained viewport coverage requires the full core at the requested density', () => {
+  const bounds = { x: -.25, y: -.125, width: 256, height: 128 }
+  const tile = { key: 'a', x: -1, y: -1, width: 514, height: 258, zoom: 2, phaseX: .5, phaseY: .25 }
+  expect(tilesCoverBounds([tile], bounds, 2)).toBe(true)
+  expect(tilesCoverBounds([tile], bounds, 2.01)).toBe(false)
+  expect(tilesCoverBounds([tile], { ...bounds, width: 0 })).toBe(false)
+  expect(tilesCoverBounds([tile], { ...bounds, width: 256.001 })).toBe(false)
+  expect(tilesCoverBounds([tile], { ...bounds, y: -.126 })).toBe(false)
+})
+
 test('rectangular coverage agrees with an independent integer-cell oracle', () => {
   let seed = 17321
   const random = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n }

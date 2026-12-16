@@ -202,27 +202,32 @@ export function tilesCoverBounds(
 ) {
   const right = bounds.x + bounds.width,
     bottom = bounds.y + bounds.height
-  const boxes = tiles
-    .filter((t) => t.zoom >= minZoom)
-    .map((t) => ({
-      x: (t.x + (t.gutter??1) - (t.phaseX || 0)) / t.zoom,
-      y: (t.y + (t.gutter??1) - (t.phaseY || 0)) / t.zoom,
-      right: (t.x + t.width - (t.gutter??1) - (t.phaseX || 0)) / t.zoom,
-      bottom: (t.y + t.height - (t.gutter??1) - (t.phaseY || 0)) / t.zoom,
-    }))
-    // Outside-X boxes add only existing target endpoints to the old sweep.
-    // Keep touching edges so midpoint rounding and the 1e-7 Y rule are unchanged.
-    .filter(b => !(b.right < bounds.x || b.x > right))
+  const boxes = []
+  for (const t of tiles) {
+    if (!(t.zoom >= minZoom)) continue
+    const gutter = t.gutter ?? 1, phaseX = t.phaseX || 0, phaseY = t.phaseY || 0
+    const x = (t.x + gutter - phaseX) / t.zoom
+    const xEnd = (t.x + t.width - gutter - phaseX) / t.zoom
+    // Touching edges still participate in midpoint rounding in the sweep.
+    if (xEnd < bounds.x || x > right) continue
+    const y = (t.y + gutter - phaseY) / t.zoom
+    const yEnd = (t.y + t.height - gutter - phaseY) / t.zoom
+    // A retained viewport can cover the new zoom by itself. Require its core
+    // to contain the entire rectangle before skipping the multi-tile sweep.
+    if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
+        right > bounds.x && bottom > bounds.y &&
+        Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+    boxes.push({ x, y, right: xEnd, bottom: yEnd })
+  }
   // Filtering one sorted list preserves the original per-slab stable Y order.
   // Unknown/nonfinite inputs retain the old comparator path.
-  const ordered = boxes.every(b => Number.isFinite(b.y)) ? [...boxes].sort((a, b) => a.y - b.y) : undefined
-  const xs = [
-    ...new Set([
-      bounds.x,
-      right,
-      ...boxes.flatMap((b) => [Math.max(bounds.x, b.x), Math.min(right, b.right)]),
-    ]),
-  ]
+  const ordered = boxes.every(b => Number.isFinite(b.y)) ? boxes.sort((a, b) => a.y - b.y) : undefined
+  const edges = new Set([bounds.x, right])
+  for (const b of boxes) {
+    edges.add(Math.max(bounds.x, b.x))
+    edges.add(Math.min(right, b.right))
+  }
+  const xs = [...edges]
     .filter((x) => x >= bounds.x && x <= right)
     .sort((a, b) => a - b)
   for (let i = 0; i + 1 < xs.length; i++) {

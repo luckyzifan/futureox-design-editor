@@ -45,26 +45,28 @@ export type PrioritizedTileFill = { onScreen: RasterTile[]; offScreen: RasterTil
  * but gutter pixels alone must never buy the on-screen budget exemption. */
 export function prioritizeTileFill(tiles: RasterTile[], viewport: ViewportRect): PrioritizedTileFill {
   const centerX = viewport.x + viewport.width / 2, centerY = viewport.y + viewport.height / 2
-  const ranked = tiles.map((tile, index) => ({
-    tile,
-    index,
-    onScreen: tile.prefetch !== true && tileOverlapsViewport(tile, viewport),
-    distance: tileViewportDistance(tile, viewport),
-    centerDistance: Math.hypot((tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX,
-      (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY),
-  }))
-  const byDistanceThenRow = (
-    a: (typeof ranked)[number],
-    b: (typeof ranked)[number],
-  ) => {
+  type Ranked = { tile: RasterTile; index: number; distance: number }
+  const visible: Ranked[] = [], prefetch: Ranked[] = []
+  // Each partition uses a different metric. Only compute the one it sorts by.
+  for (let index = 0; index < tiles.length; index++) {
+    const tile = tiles[index]
+    if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
+      const distance = Math.hypot(
+        (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX,
+        (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY,
+      )
+      visible.push({ tile, index, distance })
+    } else {
+      prefetch.push({ tile, index, distance: tileViewportDistance(tile, viewport) })
+    }
+  }
+  visible.sort((a, b) => a.distance - b.distance || a.index - b.index)
+  prefetch.sort((a, b) => {
     const distance = a.distance - b.distance
     if (Math.abs(distance) > 1e-6) return distance
     return a.tile.y - b.tile.y || a.tile.x - b.tile.x || a.index - b.index
-  }
-  const onScreen = ranked.filter((entry) => entry.onScreen).sort((a, b) =>
-    a.centerDistance - b.centerDistance || a.index - b.index)
-  const offScreen = ranked.filter((entry) => !entry.onScreen).sort(byDistanceThenRow)
-  return { onScreen: onScreen.map((entry) => entry.tile), offScreen: offScreen.map((entry) => entry.tile) }
+  })
+  return { onScreen: visible.map(entry => entry.tile), offScreen: prefetch.map(entry => entry.tile) }
 }
 
 export type TileFrameBudgetOptions = {
