@@ -696,3 +696,83 @@ pub(crate) fn bounded_json(
     }
     Ok(writer.bytes)
 }
+
+/// Serialize a framed JSON envelope once, hashing the exact embedded value
+/// bytes and enforcing separate embedded and total byte limits.
+pub(crate) fn bounded_json_framed_with_hash(
+    prefix: &[u8],
+    value: &impl Serialize,
+    suffix: &[u8],
+    embedded_limit: usize,
+    limit: usize,
+    code: &'static str,
+) -> Result<(Vec<u8>, String, usize)> {
+    if prefix.len() > limit {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    struct FramedWriter {
+        bytes: Vec<u8>,
+        limit: usize,
+        exceeded: bool,
+    }
+    impl Write for FramedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.limit.saturating_sub(self.bytes.len()) {
+                self.exceeded = true;
+                return Err(std::io::Error::other("JSON byte limit exceeded"));
+            }
+            if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
+                let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
+                let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
+                self.bytes
+                    .try_reserve(clamped_extra)
+                    .map_err(|_| std::io::Error::other("Document allocation failed"))?;
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = FramedWriter {
+        bytes: Vec::with_capacity(prefix.len().min(limit)),
+        limit,
+        exceeded: false,
+    };
+    writer.bytes.extend_from_slice(prefix);
+    let embedded_start = writer.bytes.len();
+    let ser_res = {
+        let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
+        serde_json::to_writer(&mut buffered, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| buffered.flush())
+    };
+    if let Err(error) = ser_res {
+        return Err(BackendError::new(
+            if writer.exceeded {
+                code
+            } else {
+                "INVALID_DOCUMENT"
+            },
+            error.to_string(),
+        ));
+    }
+    let embedded_end = writer.bytes.len();
+    let embedded_len = embedded_end - embedded_start;
+    if embedded_len > embedded_limit {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    writer.write_all(suffix).map_err(|error| {
+        BackendError::new(
+            if writer.exceeded {
+                code
+            } else {
+                "INVALID_DOCUMENT"
+            },
+            error.to_string(),
+        )
+    })?;
+    let digest = digest_hex(&Sha256::digest(&writer.bytes[embedded_start..embedded_end]));
+    Ok((writer.bytes, digest, embedded_len))
+}
