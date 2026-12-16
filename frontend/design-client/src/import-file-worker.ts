@@ -112,6 +112,32 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
   }, signal, undefined, 120_000)
 }
 
+export type SketchImageAppearanceDiagnostic = Readonly<{
+  layerId: string
+  layerName: string
+  paintId: string
+  size: [number, number]
+}>
+
+/** Explicit rasterizing compatibility export; the source document is never mutated. */
+export function exportSketchImageAppearanceInWorker(document: DesignDocument, signal?: AbortSignal):
+  Promise<{ bytes: Uint8Array; affectedLayers: SketchImageAppearanceDiagnostic[] }> {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return runFileWorker({ format: 'sketch-export-image-appearance', document }, [], 'Sketch 保留外观导出', message => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const affectedLayers = message.affectedLayers
+    if (!Array.isArray(affectedLayers) || affectedLayers.length > 1024 || affectedLayers.some(item =>
+        !item || typeof item.layerId !== 'string' || item.layerId.length > 256 ||
+        typeof item.layerName !== 'string' || item.layerName.length > 1024 ||
+        typeof item.paintId !== 'string' || item.paintId.length > 256 ||
+        !Array.isArray(item.size) || item.size.length !== 2 ||
+        item.size.some((value: unknown) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8192)))
+      throw new Error('Sketch 保留外观导出诊断无效')
+    return { bytes: new Uint8Array(message.bytes), affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
+  }, signal, undefined, 120_000)
+}
+
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */
 export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
   const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)

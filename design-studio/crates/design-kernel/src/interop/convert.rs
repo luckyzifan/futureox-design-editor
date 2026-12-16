@@ -4025,6 +4025,11 @@ pub use sketch_export::{
     validate_sketch_new_layer_in_source_with_presets,
 };
 pub use sketch_export::{export_fig, export_sketch, export_sketch_baked};
+#[path = "sketch_image_appearance.rs"]
+mod sketch_image_appearance;
+pub use sketch_image_appearance::{
+    SketchImageAppearanceDiagnostic, export_sketch_preserve_image_appearance,
+};
 
 // ---------------------------------------------------------------------------
 

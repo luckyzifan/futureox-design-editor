@@ -13,6 +13,7 @@ import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
+import { SketchImageAppearanceDialog, isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
@@ -239,7 +240,7 @@ import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
-import { exportFigInWorker, exportSketchInWorker } from './import-file-worker'
+import { exportFigInWorker, exportSketchImageAppearanceInWorker, exportSketchInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { AppDesignToolbar } from './AppDesignToolbar'
 import {
@@ -612,6 +613,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPendingTiffImports(previous => [...previous, { ...request, id }])
   }, [])
   const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
+  const [sketchImageAppearance, setSketchImageAppearance] = useState<SketchImageAppearancePrompt | null>(null)
+  const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
     void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(() => {})
@@ -683,10 +686,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const request = exports.begin(editor, 'menu:sketch')
     if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
     setMenu(false)
+    const library = libraryWorkspace.library
+    const sketchDocument = library ? {...request.document,id:library.id} : request.document
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const library = libraryWorkspace.library
-      const bytes = await exportSketchInWorker(library ? {...request.document,id:library.id} : request.document, request.signal)
+      const bytes = await exportSketchInWorker(sketchDocument, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
@@ -710,17 +714,61 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (request.isCurrent()) {
         desktopPet.event('error')
-        const message = String(error)
-        const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
-        const layer = slot && request.document.nodes[slot[1]]
-        const localized = sketchExportFailureText(error, locale)
-        editor.notify(localized ?? (!layer ? message : locale === 'en'
-          ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
-          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
+        if (isSketchImageAppearanceRefusal(error)) {
+          setSketchImageAppearance({
+            document: sketchDocument,
+            session: editor.sessionGeneration,
+            version: editor.state.version,
+          })
+        } else {
+          const message = String(error)
+          const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
+          const layer = slot && request.document.nodes[slot[1]]
+          const localized = sketchExportFailureText(error, locale)
+          editor.notify(localized ?? (!layer ? message : locale === 'en'
+            ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
+            : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
+        }
       }
     }
     finally { exports.finish(request) }
     } finally { trace.finish() }
+  }
+  async function generateSketchImageAppearanceExport(prompt: SketchImageAppearancePrompt) {
+    if (prompt.completed || sketchImageAppearanceBusy) return
+    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
+      setSketchImageAppearance(null)
+      editor.notify(locale === 'en'
+        ? 'The document changed after the export refusal. Review the current layers and export again.'
+        : '文档在导出拒绝后已修改，请检查当前图层并重新导出。')
+      return
+    }
+    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
+    let request: ExportRequest | null = null
+    setSketchImageAppearanceBusy(true)
+    try {
+      request = exports.begin(editor, 'menu:sketch-image-appearance')
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+      const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      download(`${prompt.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+      setSketchImageAppearance(current => current === prompt ? {...current, completed: affectedLayers} : current)
+      editor.notify(locale === 'en'
+        ? `Sketch appearance copy generated for ${affectedLayers.length} layer(s); the editable source is unchanged.`
+        : `已为 ${affectedLayers.length} 个图层生成 Sketch 保留外观副本；可编辑源文档保持不变。`)
+      desktopPet.event('export')
+      trace.result(ActionOutcome.observed)
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      if (request?.isCurrent()) {
+        const localized = sketchExportFailureText(error, locale)
+        editor.notify(localized ?? String(error))
+      }
+    } finally {
+      if (request) exports.finish(request)
+      setSketchImageAppearanceBusy(false)
+      trace.finish()
+    }
   }
   async function generateFigExport() {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
@@ -3944,6 +3992,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         available={ready && !showHome && !switching && !source?.nativeCanvas && !source?.openingPreview} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
+      {sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
+        busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
+        onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}
       {uiMode === 'sketch' && !showHome && !sourceBrowsing && !sketchComponentsVisible &&
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}

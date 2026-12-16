@@ -4171,6 +4171,23 @@ mod wasm {
         interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Explicit appearance-preserving export with per-layer rasterization diagnostics.
+    #[wasm_bindgen]
+    pub fn export_sketch_image_appearance_json(json: &str) -> Result<js_sys::Array, JsValue> {
+        crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&document)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let diagnostics = serde_json::to_string(&diagnostics)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        Ok(js_sys::Array::of2(
+            bytes.as_ref(),
+            JsValue::from_str(&diagnostics).as_ref(),
+        ))
+    }
+
     /// Bind the known FIG variable-weight slots to the imported faces and ranges.
     #[wasm_bindgen]
     pub fn fig_weight_slots_json(input: &str) -> Result<String, JsValue> {
