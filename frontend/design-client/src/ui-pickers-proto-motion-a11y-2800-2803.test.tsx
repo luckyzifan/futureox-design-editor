@@ -167,6 +167,7 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
 
     const { doc, rectId } = makeDocWithRect()
     doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
+    doc.nodes[rectId].fills[0].color = 'color(srgb 0.31 0.27 0.9)'
     const editor = makeEditor(doc)
     editor.select([rectId])
     const fill = editor.state.doc.nodes[rectId].fills[0]
@@ -197,11 +198,12 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
     vi.spyOn(popover, 'getBoundingClientRect').mockImplementation(() => new DOMRect(500, Number.parseFloat(popover.style.top || '0'), 252, mockHeight))
     Object.defineProperty(popover, 'scrollHeight', { configurable: true, get: () => mockHeight })
 
-    const spaceSelect = popover.querySelector<HTMLSelectElement>('select[aria-label="色域"]')!
-    await act(async () => {
-      spaceSelect.value = 'display-p3'
-      spaceSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const spaceTrigger = popover.querySelector<HTMLButtonElement>('button[aria-label="色域"]')!
+    await act(async () => { spaceTrigger.click() })
+    const spaceOption = popover.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="色域"] [data-value="display-p3"]')!
+    expect(spaceOption).not.toBeNull()
+    await act(async () => { spaceOption.click() })
+    expect(spaceTrigger.textContent).toContain('Display P3')
     const topAfterP3 = Number.parseFloat(popover.style.top)
     expect(topAfterP3 + mockHeight).toBeLessThanOrEqual(700 - 8)
     expect(Number.parseFloat(popover.style.maxHeight)).toBeLessThanOrEqual(700 - 16)
@@ -331,19 +333,25 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
       </PendingEditContext.Provider>,
     )
     await act(async () => mount!.querySelector<HTMLButtonElement>('.color-swatch-trigger')!.click())
-    let options = [...document.querySelectorAll<HTMLOptionElement>('.property-color-popover select[aria-label="填充混合模式"] option')]
+    const blendTrigger = () => document.querySelector<HTMLButtonElement>('.property-color-popover [data-testid="color-picker-blend"]')!
+    await act(async () => { blendTrigger().click() })
+    let options = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover [data-testid="color-picker-blend-menu"] [role="option"]')]
     expect(options.map(o => o.textContent)).toContain('正常')
     expect(options.map(o => o.textContent)).toContain('线性加深')
     expect(options.map(o => o.textContent)).not.toContain('normal')
     expect(options.map(o => o.textContent)).not.toContain('linear-burn')
+    await act(async () => { blendTrigger().click() })
+    expect(document.querySelector('[data-testid="color-picker-blend-menu"]')).toBeNull()
 
     // Check en blend mode labels
     await act(async () => { interfacePreference.set({ locale: 'en' }) })
-    options = [...document.querySelectorAll<HTMLOptionElement>('.property-color-popover select[aria-label="Fill blend mode"] option')]
+    await act(async () => { blendTrigger().click() })
+    options = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover [data-testid="color-picker-blend-menu"] [role="option"]')]
     expect(options.map(o => o.textContent)).toContain('Normal')
     expect(options.map(o => o.textContent)).toContain('Linear burn')
     expect(options.map(o => o.textContent)).not.toContain('linear-burn')
     expect(options.map(o => o.textContent)).not.toContain('color-burn')
+    await act(async () => { blendTrigger().click() })
 
     // Gradient .paint-opacity-trigger opens and closes cleanly on second click (pointerdown + click)
     const gradientPaint: Paint = {

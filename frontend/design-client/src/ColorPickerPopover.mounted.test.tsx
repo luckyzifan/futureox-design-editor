@@ -393,8 +393,10 @@ test('Display P3 keeps the saturation square, flat models, and gamut controls', 
   expect([...dialog()!.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual(['Hex', 'RGB', 'CSS', 'HSL', 'HSB', 'OKLCH'])
   await click(button('CSS'))
   expect(field('CSS 颜色').value).toMatch(/^color\(display-p3 /)
-  expect((dialog()!.querySelector('select[aria-label="色域"]') as HTMLSelectElement).value).toBe('display-p3')
-  expect(dialog()!.querySelector('select[aria-label="色深"]')).toBeTruthy()
+  expect(dialog()!.querySelector('select[aria-label="色域"]')).toBeNull()
+  expect(dialog()!.querySelector('button[aria-label="色域"]')?.textContent).toContain('Display P3')
+  expect(dialog()!.querySelector('select[aria-label="色深"]')).toBeNull()
+  expect(dialog()!.querySelector('button[aria-label="色深"]')?.textContent).toMatch(/(?:8|16)-bit \(0–(?:255|1)\)/)
   expect(dialog()!.querySelector('[data-gamut="display-p3"]')?.textContent).toBe('P3')
 })
 

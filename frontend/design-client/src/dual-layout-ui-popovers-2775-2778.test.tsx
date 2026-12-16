@@ -645,7 +645,10 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     await act(async () => solidSwatch.click())
     const pop = document.querySelector('.property-color-popover')!
     expect(pop).not.toBeNull()
-    expect(pop.querySelector('select[aria-label="Fill blend mode"]')).not.toBeNull()
+    expect(pop.querySelector('select[aria-label="Fill blend mode"]')).toBeNull()
+    const blendTrigger = pop.querySelector<HTMLButtonElement>('button[aria-label="Fill blend mode"]')!
+    expect(blendTrigger).not.toBeNull()
+    expect(blendTrigger.getAttribute('aria-haspopup')).toBe('listbox')
     expect(pop.querySelector('.property-color-contrast')).not.toBeNull()
     const videoTab = [...pop.querySelectorAll('button')].find(b => b.textContent === 'Video')
     expect(videoTab).toBeUndefined()

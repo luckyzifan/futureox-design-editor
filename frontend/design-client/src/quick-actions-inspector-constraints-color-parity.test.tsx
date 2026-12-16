@@ -118,12 +118,13 @@ test('issue #1907 & #1891: Inspector shows open Figma constraint diagram, shadow
     const swatch = mount.querySelector<HTMLButtonElement>('[data-property-section="fill"] .color-swatch-trigger')!
     expect(swatch).not.toBeNull()
     act(() => { swatch.click() })
-    const popoverBlend = document.body.querySelector<HTMLSelectElement>('[data-color-popover-blend] select')!
+    const popoverBlend = document.body.querySelector<HTMLButtonElement>('[data-color-popover-blend] [data-testid="color-picker-blend"]')!
     expect(popoverBlend).not.toBeNull()
-    act(() => {
-      popoverBlend.value = 'screen'
-      popoverBlend.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    expect(document.body.querySelector('[data-color-popover-blend] select')).toBeNull()
+    act(() => { popoverBlend.click() })
+    const screenOption = document.body.querySelector<HTMLButtonElement>('[data-testid="color-picker-blend-menu"] [data-value="screen"]')!
+    expect(screenOption).not.toBeNull()
+    act(() => { screenOption.click() })
     expect(editor.state.doc.nodes[child.id].fills[0].blend).toBe('screen')
   } finally {
     act(() => { root.unmount() })
