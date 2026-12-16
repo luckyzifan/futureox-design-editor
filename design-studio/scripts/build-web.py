@@ -205,6 +205,32 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
+def _kernel_input_paths(root):
+    """Collect input files with scandir; symlinked files stay inputs, symlinked
+    directories are not traversed (matching Path.rglob defaults)."""
+    paths = []
+    for rel in KERNEL_INPUT_FILES:
+        file_path = root / rel
+        if file_path.is_file():
+            paths.append((rel, file_path))
+    for rel_dir in KERNEL_INPUT_DIRS:
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        pending = [base]
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                    elif entry.is_file():
+                        file_path = Path(entry.path)
+                        paths.append((file_path.relative_to(root).as_posix(), file_path))
+    paths.sort(key=lambda item: item[0])
+    return paths
+
+
 def kernel_input_fingerprint(args, root=ROOT):
     """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
     digest = hashlib.sha256()
@@ -217,19 +243,7 @@ def kernel_input_fingerprint(args, root=ROOT):
     }
     digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
     digest.update(b'\0')
-    paths = []
-    for rel in KERNEL_INPUT_FILES:
-        file_path = root / rel
-        if file_path.is_file():
-            paths.append((rel, file_path))
-    for rel_dir in KERNEL_INPUT_DIRS:
-        base = root / rel_dir
-        if not base.is_dir():
-            continue
-        for file_path in sorted(p for p in base.rglob('*') if p.is_file()):
-            rel = file_path.relative_to(root).as_posix()
-            paths.append((rel, file_path))
-    for rel, file_path in sorted(paths, key=lambda item: item[0]):
+    for rel, file_path in _kernel_input_paths(root):
         digest.update(rel.encode('utf-8'))
         digest.update(b'\0')
         digest.update(_sha256_file(file_path).encode('ascii'))
