@@ -35,6 +35,7 @@ export function svgGradientParser(
   color: (value: string) => ParsedSvgColor | string,
   transform: (value: string) => Matrix,
   classStyles: SvgStylesheet | ReadonlyMap<string, SvgStyle>,
+  rootFontSize = 16,
 ) {
   const cache = new Map<Element, Template>()
   const resolve = (element: Element): Template => {
@@ -103,7 +104,7 @@ export function svgGradientParser(
       if (!user) return svgFraction(source, '渐变坐标')
       const reference = axis === 'x' ? viewport.width : axis === 'y' ? viewport.height : Math.hypot(viewport.width, viewport.height) / Math.SQRT2
       if (!source.endsWith('%')) {
-        return /em$/i.test(source) ? svgLength(source, '渐变坐标', { percentBase: reference, emBase: 16, remBase: 16 }) : svgAbsoluteLength(source, '渐变坐标')
+        return /em$/i.test(source) ? svgLength(source, '渐变坐标', { percentBase: reference, emBase: rootFontSize, remBase: rootFontSize }) : svgAbsoluteLength(source, '渐变坐标')
       }
       return svgFraction(source, '渐变坐标') * reference
     }
