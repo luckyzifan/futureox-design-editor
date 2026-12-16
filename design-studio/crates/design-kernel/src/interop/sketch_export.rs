@@ -671,8 +671,13 @@ pub(super) fn export_style_parts(
         if e.kind != "shadow" || e.sketch_shadow_offset {
             return (e.x, e.y);
         }
-        let world_offset = world.shadow_offset(e.x, e.y);
         let [a, b, c, d, _, _] = world.0;
+        // Positive axis-aligned scale already cancels exactly. Preserve the
+        // authored offset bits instead of round-tripping through a determinant.
+        if b == 0. && c == 0. && a > 0. && d > 0. {
+            return (e.x, e.y);
+        }
+        let world_offset = world.shadow_offset(e.x, e.y);
         let determinant = a * d - b * c;
         if !determinant.is_finite() || determinant.abs() < 1e-12 {
             return (e.x, e.y);
@@ -4656,7 +4661,9 @@ pub(super) fn foreign_symbol_export(
             );
         }
         entry.insert("libraryID".into(), json!(library_id));
-        let mut master = export_layer(doc, id, images)?;
+        // Membership in roots was checked above. Avoid rebuilding the entire
+        // parent index once per external symbol.
+        let mut master = export_layer_with_parent(doc, id, Transform::default(), images, true)?;
         if let Value::Object(map) = &mut master {
             map.insert("_class".into(), json!("symbolMaster"));
             let symbol_id = exported_symbol_id(doc, id);
