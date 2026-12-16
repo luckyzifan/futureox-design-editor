@@ -96,6 +96,25 @@ test('#3591 #3593 document color choices use readable unique hex labels and keep
   expect(documentColorLabel('#ABCDEF')).toBe('#abcdef')
 })
 
+test('#3591 #3593 repeated labels skip authored suffixes and preserve every distinct color', () => {
+  const { doc, layer } = makeDoc()
+  const system = doc.designSystem!
+  for (const [id, name] of [['numbered', 'Accent (2)'], ['copy', 'Accent'], ['again', 'Accent']]) {
+    system.variables[id] = { ...system.variables.accent, name }
+  }
+  const colors = Array.from({ length: 512 }, (_, i) => `color(srgb ${(0.2 + i / 1e6).toFixed(6)} 0.2 0.2)`)
+  layer.fills = colors.map(color => paint(color))
+  const choices = documentColorChoices(doc)
+  expect(choices.slice(0, 4).map(choice => choice.label)).toEqual([
+    'Brand / Accent', 'Brand / Accent (2)', 'Brand / Accent (3)', 'Brand / Accent (4)',
+  ])
+  const swatches = choices.slice(4, 4 + colors.length)
+  expect(swatches.map(choice => choice.color)).toEqual(colors)
+  expect(swatches.map(choice => choice.label)).toEqual(
+    colors.map((_, i) => i === 0 ? '#333333' : `#333333 (${i + 1})`),
+  )
+})
+
 test('#3590 #3592 find and replace document color selects use app listboxes with readable labels', async () => {
   const { doc, layer, duplicate } = makeDoc()
   editor = new Editor(doc)

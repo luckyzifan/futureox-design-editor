@@ -35,13 +35,21 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
   const system = doc.designSystem
   const choices: DocumentColorChoice[] = []
   const seen = new Set<string>()
-  const usedLabels = new Set<string>()
+  // Many distinct source colors can round to the same hex label. Remember
+  // the next suffix and reserve generated labels alongside authored names.
+  const nextSuffix = new Map<string, number>()
   const uniqueLabel = (label: string) => {
-    if (!usedLabels.has(label)) { usedLabels.add(label); return label }
-    let index = 2
-    while (usedLabels.has(`${label} (${index})`)) index += 1
-    const next = `${label} (${index})`
-    usedLabels.add(next)
+    let index = nextSuffix.get(label)
+    if (index === undefined) {
+      nextSuffix.set(label, 2)
+      return label
+    }
+    let next: string
+    do {
+      next = `${label} (${index++})`
+    } while (nextSuffix.has(next))
+    nextSuffix.set(label, index)
+    nextSuffix.set(next, 2)
     return next
   }
   if (system) {
