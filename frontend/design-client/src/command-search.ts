@@ -1334,6 +1334,38 @@ function initials(text: string): string {
   return text.split(/\s+/).filter(Boolean).map(word => word[0]).join('')
 }
 
+type FoldedCommandEntry = {
+  label: string
+  aliases: string[]
+  shortcut: string
+  combo: string
+  compactLabel: string
+  compactAliases: string[]
+  fuzzy: { compact: string; initials: string }[]
+}
+const foldedEntryCache = new WeakMap<CommandSearchEntry, FoldedCommandEntry>()
+function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
+  const cached = foldedEntryCache.get(entry)
+  if (cached) return cached
+  const folded: FoldedCommandEntry = {
+    label: fold(entry.label),
+    aliases: entry.aliases.map(fold),
+    shortcut: fold(entry.shortcut ?? '').replace(/ /g, ''),
+    combo: fold(entry.combo ?? '').replace(/ /g, ''),
+    compactLabel: '',
+    compactAliases: [],
+    fuzzy: [],
+  }
+  folded.compactLabel = folded.label.replace(/ /g, '')
+  folded.compactAliases = folded.aliases.map(alias => alias.replace(/ /g, ''))
+  folded.fuzzy = [entry.label, ...entry.aliases].map(candidate => ({
+    compact: fold(candidate).replace(/ /g, ''),
+    initials: fold(initials(candidate)),
+  }))
+  foldedEntryCache.set(entry, folded)
+  return folded
+}
+
 export function filterCommandSearch(entries: readonly CommandSearchEntry[], query: string): CommandSearchEntry[] {
   const normalized = fold(query)
   if (!normalized) {
@@ -1344,24 +1376,19 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
   const compact = normalized.replace(/ /g, '')
   const ranked: { entry: CommandSearchEntry; rank: number }[] = []
   for (const entry of entries) {
-    const label = fold(entry.label)
-    const aliases = entry.aliases.map(fold)
-    const shortcut = fold(entry.shortcut ?? '').replace(/ /g, '')
-    const combo = fold(entry.combo ?? '').replace(/ /g, '')
-    const shortcutHit = !!compact && (compact === shortcut || compact === combo)
+    const folded = foldedEntry(entry)
+    const shortcutHit = !!compact && (compact === folded.shortcut || compact === folded.combo)
     // Unspaced queries match across word boundaries: `autolayout` finds
     // "Add auto layout" without requiring the user to type the space.
-    const compactHit = !!compact && (label.replace(/ /g, '').includes(compact) ||
-      aliases.some(alias => alias.replace(/ /g, '').includes(compact)))
-    const tokenHit = tokens.every(token => label.includes(token) || aliases.some(alias => alias.includes(token)))
-    const fuzzyHit = !!compact && [entry.label, ...entry.aliases].some(candidate => {
-      const folded = fold(candidate)
-      return isSubsequence(compact, folded.replace(/ /g, '')) || isSubsequence(compact, fold(initials(candidate)))
-    })
+    const compactHit = !!compact && (folded.compactLabel.includes(compact) ||
+      folded.compactAliases.some(alias => alias.includes(compact)))
+    const tokenHit = tokens.every(token => folded.label.includes(token) || folded.aliases.some(alias => alias.includes(token)))
+    const fuzzyHit = !!compact && folded.fuzzy.some(candidate =>
+      isSubsequence(compact, candidate.compact) || isSubsequence(compact, candidate.initials))
     if (!shortcutHit && !tokenHit && !compactHit && !fuzzyHit) continue
-    const exactHit = shortcutHit || label === normalized || aliases.includes(normalized)
-    const rank = exactHit ? -1 : label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1
-      : aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
+    const exactHit = shortcutHit || folded.label === normalized || folded.aliases.includes(normalized)
+    const rank = exactHit ? -1 : folded.label.startsWith(normalized) ? 0 : folded.label.includes(normalized) ? 1
+      : folded.aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
     ranked.push({ entry, rank: fuzzyHit && !compactHit && !exactHit ? Math.max(rank, 5) : rank })
   }
   ranked.sort((a, b) => a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)

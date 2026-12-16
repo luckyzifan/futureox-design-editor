@@ -8,8 +8,8 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
-import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
-import { displayedLayerChildren } from './layer-order'
+import { layerExpanded, LayerRowsCache, loweredLayerName, visibleLayerBranch } from './layer-tree'
+import { layerFlowOrder } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
@@ -768,6 +768,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
     const needle = layerQuery.trim().toLocaleLowerCase()
     const roots = s.doc.pages.find(page => page.id === s.page)?.children || []
+    const filters = [...typeFilters]
     const matched: { id: string; depth: number; context: boolean }[] = []
     const seen = new Set<string>()
     const visit = (id: string) => {
@@ -775,12 +776,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       seen.add(id)
       const n = s.doc.nodes[id]
       if (!n) return
-      const matchesType = [...typeFilters].some(filter => matchesSketchLayerFilter(s.doc, n, filter))
-      const matchesText = !needle || n.name.toLocaleLowerCase().includes(needle)
+      const matchesType = filters.some(filter => matchesSketchLayerFilter(s.doc, n, filter))
+      const matchesText = !needle || loweredLayerName(n).includes(needle)
       if (matchesType && matchesText) matched.push({ id, depth: 0, context: false })
-      displayedLayerChildren(n, n.children, visualFlow).forEach(visit)
+      const children = n.children
+      if (layerFlowOrder(n, visualFlow)) {
+        for (let i = 0; i < children.length; i++) visit(children[i])
+      } else {
+        for (let i = children.length - 1; i >= 0; i--) visit(children[i])
+      }
     }
-    displayedLayerChildren(undefined, roots).forEach(visit)
+    for (let i = roots.length - 1; i >= 0; i--) visit(roots[i])
     return matched
   }, [activeTypeFilters, expansion, visualFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {

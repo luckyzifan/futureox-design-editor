@@ -81,10 +81,20 @@ export function pageIdMap(pages) {
   return { localToFigma, figmaToLocal }
 }
 
+const pageMapCache = new WeakMap()
+
 /** Id a Figma client should send back. Pages use the `0:n` map; existing Figma guids pass through. */
 export function spokenNodeId(localId, pages) {
   if (typeof localId !== 'string' || !localId) return localId
-  const pagesOnly = pages && pages.localToFigma instanceof Map ? pages : pageIdMap(pages)
+  let pagesOnly
+  if (pages && pages.localToFigma instanceof Map) pagesOnly = pages
+  else if (Array.isArray(pages)) {
+    pagesOnly = pageMapCache.get(pages)
+    if (!pagesOnly) {
+      pagesOnly = pageIdMap(pages)
+      pageMapCache.set(pages, pagesOnly)
+    }
+  } else pagesOnly = pageIdMap(pages)
   if (pagesOnly.localToFigma.has(localId)) return pagesOnly.localToFigma.get(localId)
   if (isSimpleNodeId(localId)) return normalizeNodeId(localId)
   if (isMetadataNodeId(localId)) return normalizeNodeId(localId)

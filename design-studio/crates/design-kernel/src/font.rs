@@ -2927,6 +2927,10 @@ impl Fonts {
                         && buffer.script() == Some(futureox_design_text::Script::LATIN)
                         && face.borrow_face().is_variable();
                     let shaped = self.shape_run(&face, seg_slice, features, buffer)?;
+                    let mut cluster_bounds: Vec<usize> =
+                        shaped.infos.iter().map(|info| info.cluster as usize).collect();
+                    cluster_bounds.sort_unstable();
+                    cluster_bounds.dedup();
                     for (index, (glyph, p)) in
                         shaped.infos.iter().zip(&shaped.positions).enumerate()
                     {
@@ -2937,14 +2941,9 @@ impl Fonts {
                             .get(index + 1)
                             .is_none_or(|next| next.cluster != glyph.cluster);
                         let hr_start = (glyph.cluster as usize).min(seg_slice.len());
-                        let hr_end = shaped
-                            .infos
-                            .iter()
-                            .filter_map(|info| {
-                                let c = info.cluster as usize;
-                                (c > hr_start).then_some(c)
-                            })
-                            .min()
+                        let hr_end = cluster_bounds
+                            .get(cluster_bounds.partition_point(|c| *c <= hr_start))
+                            .copied()
                             .unwrap_or(seg_slice.len())
                             .min(seg_slice.len());
                         let hr_slice = &seg_slice[hr_start..hr_end];

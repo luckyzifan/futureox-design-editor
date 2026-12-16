@@ -269,6 +269,7 @@ impl WorkingTransform {
         })
     }
     pub fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
+        let to_working = self.settings.prepare_to_working(self.space);
         if let Some(transform) = &self.icc {
             let width = image.width() as usize;
             let stride = width * 4;
@@ -300,7 +301,7 @@ impl WorkingTransform {
             }
             if self.settings.uses_encoded_p3() {
                 for p in image.pixels_mut() {
-                    let rgb = self.settings.linear_srgb_to_working([
+                    let rgb = to_working.apply_linear_srgb([
                         f64::from(p[0]),
                         f64::from(p[1]),
                         f64::from(p[2]),
@@ -310,10 +311,11 @@ impl WorkingTransform {
             }
         } else {
             for p in image.pixels_mut() {
-                let rgb = self.settings.to_working(
-                    [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
-                    self.space,
-                );
+                let rgb = to_working.apply([
+                    f64::from(p[0]),
+                    f64::from(p[1]),
+                    f64::from(p[2]),
+                ]);
                 for i in 0..3 {
                     p[i] = rgb[i] as f32;
                 }
