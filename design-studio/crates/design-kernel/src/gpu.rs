@@ -3570,7 +3570,7 @@ struct Compiler<'a> {
     device_shift: Option<(i32, i32)>,
     keep_program_phase: bool,
     fragments: fragments::FragmentCache,
-    fragment_targets: std::collections::HashSet<String>,
+    fragment_targets: std::collections::HashSet<&'a str>,
     compiled_order: Vec<String>,
     programs: ProgramCache,
     shadow_spread_paths: BTreeMap<String, GpuPath>,
@@ -6453,18 +6453,17 @@ impl Engine {
             .map_err(|e| e.to_string())?;
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
-        let fragment_targets = if retain_fragments {
-            page.children
-                .iter()
-                .flat_map(|id| {
-                    let n = &doc.nodes[id];
-                    if n.render_children().is_empty() {
-                        vec![id.clone()]
-                    } else {
-                        n.render_children().to_vec()
-                    }
-                })
-                .collect()
+        let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {
+            let mut targets = std::collections::HashSet::with_capacity(page.children.len());
+            for id in &page.children {
+                let n = &doc.nodes[id];
+                if n.render_children().is_empty() {
+                    targets.insert(id.as_str());
+                } else {
+                    targets.extend(n.render_children().iter().map(String::as_str));
+                }
+            }
+            targets
         } else {
             Default::default()
         };
@@ -6535,20 +6534,6 @@ impl Engine {
             } else {
                 None
             };
-        let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
-        if pose_leaf_plan.is_none() && (pose_samples || dense_samples) {
-            warm_pose_area_programs(
-                doc,
-                &prepared,
-                &mut programs,
-                extent,
-                emission_guard,
-                options.raster_profile != crate::fidelity::RasterProfile::Analytic,
-                keep_program_phase,
-                device_shift,
-                !pose_samples,
-            )?;
-        }
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
         // inputs and returns an empty rect, which the parent's union treats as

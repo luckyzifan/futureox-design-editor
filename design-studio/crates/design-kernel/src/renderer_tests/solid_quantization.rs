@@ -87,6 +87,7 @@ impl Fixture {
             prefix_allocations: Vec::new(),
             false_half_fixes: Vec::new(),
             inherited_tints: Vec::new(),
+            regional_classes: std::cell::RefCell::new(HashMap::new()),
             prefix_view: PrefixView {
                 viewport: extent,
                 extent,

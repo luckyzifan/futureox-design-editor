@@ -204,7 +204,7 @@ impl FlatPlan {
 }
 
 enum PacketPlan {
-    Built { plan: ScenePlan, flat: bool },
+    Built { plan: Arc<ScenePlan>, flat: bool },
     Reused(Box<FlatPlan>),
 }
 
@@ -218,13 +218,13 @@ impl PacketPlan {
                     return Self::Reused(plan);
                 }
                 return Self::Built {
-                    plan: scene.plan(),
+                    plan: Arc::new(scene.plan()),
                     flat: true,
                 };
             }
         }
         Self::Built {
-            plan: scene.scene_plan(),
+            plan: scene.cached_scene_plan(),
             flat: false,
         }
     }
@@ -1833,7 +1833,7 @@ impl FrameSceneContext {
         // Keep the transfer ID and acknowledgement semantics of the general
         // path even when the topology proof lets us reuse the encoded bytes.
         let encoded_plan = match &plan {
-            PacketPlan::Built { plan, .. } => wire.encode_slice(plan)?,
+            PacketPlan::Built { plan, .. } => wire.encode_slice(plan.as_ref())?,
             PacketPlan::Reused(plan) => plan.bytes.as_ref(),
         };
         let (plan_id, plan_bytes) = self.intern_slice(3, encoded_plan)?;
@@ -1942,11 +1942,18 @@ impl FrameSceneContext {
                         plan.bytes = plan_bytes;
                         Some(plan)
                     }
-                    PacketPlan::Built { plan, flat: true } => Some(Box::new(FlatPlan::new(
-                        plan.roots,
-                        plan.source_order?,
-                        plan_bytes,
-                    ))),
+                    PacketPlan::Built { plan, flat: true } => {
+                        let order = plan
+                            .source_order
+                            .as_ref()
+                            .map_err(|error| String::clone(error))?
+                            .clone();
+                        Some(Box::new(FlatPlan::new(
+                            plan.roots.clone(),
+                            order,
+                            plan_bytes,
+                        )))
+                    }
                     PacketPlan::Built { flat: false, .. } => None,
                 }
                 .filter(|plan| plan.charge <= room);

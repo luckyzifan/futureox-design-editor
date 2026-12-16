@@ -132,6 +132,68 @@ fn integer_step_after_a_fractional_pose_matches_a_fresh_scene() {
 }
 
 #[test]
+fn dense_interaction_packet_matches_an_independent_compile() {
+    let request = clipped_request();
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    for i in 0..150 {
+        let id = format!("dense-{i:03}");
+        children.push(id.clone());
+        let x = (i % 15) as f64 * 20.0 + 4.0;
+        let y = (i / 15) as f64 * 17.0 + 3.0;
+        if i % 3 == 0 {
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id, "kind": "rectangle", "width": 14, "height": 10,
+                    "transform": [1, 0, 0, 1, x, y],
+                    "fills": [{"kind": "solid", "color": "#c4552a"}]
+                }),
+            );
+        } else {
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id, "kind": "ellipse", "width": 16, "height": 11,
+                    "transform": [1, 0, 0, 1, x, y],
+                    "fills": [{"kind": "solid", "color": "#315c8a"}],
+                    "strokes": [{"width": 1.25, "paint": {"kind": "solid", "color": "#102033"}}]
+                }),
+            );
+        }
+    }
+    nodes.insert(
+        "board".into(),
+        json!({
+            "id": "board", "kind": "frame", "width": 1440, "height": 1030,
+            "clip": true, "blend": "pass-through",
+            "transform": [1, 0, 0, 1, 0, 0],
+            "fills": [{"kind": "solid", "color": "#f4f1ea"}],
+            "children": children
+        }),
+    );
+    let document = json!({
+        "schemaVersion": 20, "id": "dense-phase", "name": "dense-phase",
+        "pages": [{"id": "p", "name": "Page", "children": ["board"], "background": "#ffffff"}],
+        "nodes": nodes
+    });
+    let mut warm = Engine::new();
+    warm.load_document(&document.to_string()).unwrap();
+    let first = warm.compile_gpu_packet_request(&request).unwrap();
+    assert!(first.len() > 1000);
+    let moved = futureox_design_kernel::math::Transform([1.0, 0.0, 0.0, 1.0, 0.2, -0.125]);
+    assert!(warm
+        .apply_interaction_transforms(&[("board".into(), moved)].into_iter().collect())
+        .unwrap());
+    let packet = warm.compile_gpu_packet_request(&request).unwrap();
+    let mut updated = document.clone();
+    updated["nodes"]["board"]["transform"] = json!([1.0, 0.0, 0.0, 1.0, 0.2, -0.125]);
+    let mut fresh = Engine::new();
+    fresh.load_document(&updated.to_string()).unwrap();
+    assert_eq!(packet, fresh.compile_gpu_packet_request(&request).unwrap());
+}
+
+#[test]
 fn offscreen_large_effect_does_not_block_high_zoom_tiles() {
     let scene = engine().compile_gpu_request(&options(16.).to_string()).unwrap();
     assert!(scene.nodes.contains_key("near"));
