@@ -1,8 +1,18 @@
 import { documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
-import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
+import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
 import { layerTransition, sameLayerChildren } from './layer-row-transition'
+
+/** Locale lowering allocates per node per keystroke; reuse it per immutable node object. */
+const loweredNameCache = new WeakMap<DesignNode, { name: string; lower: string }>()
+export function loweredLayerName(node: DesignNode): string {
+  const cached = loweredNameCache.get(node)
+  if (cached && cached.name === node.name) return cached.lower
+  const lower = node.name.toLocaleLowerCase()
+  loweredNameCache.set(node, { name: node.name, lower })
+  return lower
+}
 
 export type LayerExpansion = ReadonlySet<string> | {
   rootFramesOpen: boolean
@@ -34,7 +44,7 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
   const scan = (id: string): boolean => {
     const node = doc.nodes[id]
     if (!node) return false
-    let include = node.name.toLocaleLowerCase().includes(query)
+    let include = loweredLayerName(node).includes(query)
     if (include) matches.add(id)
     let matchingChild = false
     for (const child of node.children) {
@@ -50,9 +60,16 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
   const visit = (id: string, depth: number) => {
     const n = doc.nodes[id]; if (!n || (query && !included.has(id))) return
     rows.push({ id, depth, context: !!query && !matches.has(id) })
-    if (query || layerExpanded(n, depth, expansion)) displayedLayerChildren(n, n.children, figmaFlow).forEach(child => visit(child, depth + 1))
+    if (query || layerExpanded(n, depth, expansion)) {
+      const children = n.children
+      if (layerFlowOrder(n, figmaFlow)) {
+        for (let i = 0; i < children.length; i++) visit(children[i], depth + 1)
+      } else {
+        for (let i = children.length - 1; i >= 0; i--) visit(children[i], depth + 1)
+      }
+    }
   }
-  displayedLayerChildren(undefined, roots).forEach(id => visit(id, 0))
+  for (let i = roots.length - 1; i >= 0; i--) visit(roots[i], 0)
   return rows
 }
 
