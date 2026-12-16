@@ -42,11 +42,11 @@ export function previewSchemaVersion(
 }
 
 /** SVG linear-gradient spreadMethod repeat/reflect (schema 42). */
-export function hasSchema42Features(d: DesignDocument): boolean {
+export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const paintRequires42 = (p: unknown) =>
     !!p && typeof p === 'object' && (p as { spreadMethod?: unknown }).spreadMethod != null
   const strokeHas42 = (s: { paint?: unknown } | undefined) => paintRequires42(s?.paint)
-  for (const n of Object.values(d.nodes)) {
+  for (const n of nodes) {
     if (!n) continue
     if (n.fills?.some(paintRequires42) || n.strokes?.some(strokeHas42)) return true
     if (n.instance?.overrides) {
@@ -77,14 +77,15 @@ export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | und
 
 /** Per-vertex corner smoothing in VectorGeometry.cornerSource. The legacy
  * `smoothing` scalar remains the uniform fallback and needs no new schema. */
-export function hasSchema41Features(d: DesignDocument): boolean {
+export function hasSchema41Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const geometryHasSmoothings = (geometry: unknown) =>
     !!geometry && typeof geometry === 'object' &&
     (geometry as { cornerSource?: { smoothings?: unknown } }).cornerSource?.smoothings !== undefined
-  for (const n of Object.values(d.nodes)) {
+  for (const n of nodes) {
     if (!n) continue
     if (geometryHasSmoothings(n.vectorGeometry)) return true
-    for (const override of Object.values(n.instance?.overrides ?? {})) {
+    if (!n.instance?.overrides) continue
+    for (const override of Object.values(n.instance.overrides)) {
       if (override && geometryHasSmoothings((override as { vectorGeometry?: unknown }).vectorGeometry)) return true
     }
   }

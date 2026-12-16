@@ -1331,8 +1331,10 @@ export class Editor {
         if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored))) draft.schemaVersion = 37
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
         if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
-        if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
-        if (draft.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDocOf(authored))) draft.schemaVersion = GRADIENT_SPREAD_SCHEMA
+        // Reuse the same complete feature scope for both gates. Enumerating
+        // the full node table for each version adds work to every stroke.
+        if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
+        if (draft.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = GRADIENT_SPREAD_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))

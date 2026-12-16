@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite
 // @ts-expect-error jsdom is the installed CPU XML test host.
 import { JSDOM } from 'jsdom'
 import { importSvg } from './import-svg'
+import { Editor } from './engine'
 import { validateDocument, type DesignDocument } from './model'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
@@ -179,6 +180,29 @@ describe('#3554: SVG linear-gradient spreadMethod repeat / reflect', () => {
     }
     const pad = imported(svg(gradient('')))
     expect(svgSource(pad.document, pad.document.pages[0].id).source).not.toContain('spreadMethod')
+  })
+
+  test('an edited gradient promotes the schema and survives undo and redo', () => {
+    const { document } = imported(svg(gradient('')))
+    const shape = Object.values(document.nodes).find(n => n.fills.some(fill => fill.kind === 'linear'))!
+    const editor = new Editor(document)
+    try {
+      const before = editor.state.doc.schemaVersion
+      editor.change('Repeat gradient', draft => {
+        draft.nodes[shape.id].fills[0].spreadMethod = 'repeat'
+      }, [shape.id])
+      expect(editor.state.doc.schemaVersion).toBe(42)
+      const oldVersion = { ...editor.state.doc, schemaVersion: 41 }
+      expect(() => validateDocument(oldVersion, { pageId: document.pages[0].id, ids: [shape.id] })).toThrow(/42/)
+      editor.undo()
+      expect(editor.state.doc.schemaVersion).toBe(before)
+      expect(editor.state.doc.nodes[shape.id].fills[0].spreadMethod).toBeUndefined()
+      editor.redo()
+      expect(editor.state.doc.nodes[shape.id].fills[0].spreadMethod).toBe('repeat')
+      expect(editor.state.doc.schemaVersion).toBe(42)
+    } finally {
+      editor.dispose()
+    }
   })
 
   test('negative control: legacy schema and non-linear paints reject spreadMethod and flip axis still differs', () => {

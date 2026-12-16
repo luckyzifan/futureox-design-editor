@@ -1262,7 +1262,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (Object.values(featureDoc.nodes).some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
   }
-  if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc))
+  if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc, nodes))
     throw new Error('SVG 渐变扩展模式需要设计文件版本 42')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
