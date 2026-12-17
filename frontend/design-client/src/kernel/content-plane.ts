@@ -10,3 +10,14 @@ export async function captureContentPlane(canvas:HTMLCanvasElement):Promise<{bit
   const reader=readers.get(canvas)
   return reader?reader.capture():{bitmap:await createImageBitmap(canvas)}
 }
+/** Canvas that currently presents content for idle preview capture. GPU
+ * composition owns `.kernel-compositor`; strict CPU presentation mounts
+ * ReferenceSurface's active `canvas.kernel-surface` instead. Hidden buffers
+ * and inactive fallback slots are never valid startup preview sources. */
+export function previewContentCanvas(root: ParentNode | null | undefined): HTMLCanvasElement | undefined {
+  if (!root) return
+  // The exact CPU reference can be the visible fallback while a GPU compositor
+  // still exists offscreen; prefer the actually visible presented frame first.
+  return root.querySelector<HTMLCanvasElement>('canvas.kernel-surface[data-frame-visible="true"]')
+    ?? root.querySelector<HTMLCanvasElement>('.kernel-compositor') ?? undefined
+}

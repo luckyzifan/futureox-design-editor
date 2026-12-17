@@ -82,7 +82,7 @@ import { worldGuides } from './ruler-guides'
 import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
-import { captureContentPlane } from './kernel/content-plane'
+import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
 import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
@@ -750,7 +750,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     let cancelled = false
     const snapshot = state.doc, version = state.version, pageId = state.page
     const timer = setTimeout(async () => {
-      const canvas = host.current?.querySelector<HTMLCanvasElement>('.kernel-compositor')
+      const canvas = previewContentCanvas(host.current)
       if (!canvas || !canvas.width || !canvas.height || editor.state.doc !== snapshot || editor.interactionActive) return
       let captured:Awaited<ReturnType<typeof captureContentPlane>>
       try{captured=await captureContentPlane(canvas)}catch(error){console.debug('[startup-preview] content capture unavailable',error);return}

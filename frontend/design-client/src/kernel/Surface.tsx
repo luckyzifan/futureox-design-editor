@@ -133,6 +133,10 @@ export type SurfaceProps = {
   /** After the surface has stayed paused, drop retained source copies but keep the client. */
   releaseRetainedSource?: boolean
 }
+type SurfaceStatus = { scope?: string; status: string; detail: string; error: boolean }
+function surfaceStatusScope(documentId: string, pageId: string, epoch: number) {
+  return `${documentId}\u0000${pageId}\u0000${epoch}`
+}
 export function ReferenceSurface(
   props: SurfaceProps & {
     backend: BackendPreference
@@ -202,12 +206,20 @@ export function ReferenceSurface(
   latestCapability.current = displayCapability
   const latestBackend = useRef(backend)
   latestBackend.current = backend
-  const [detail, setDetail] = useState('')
   const displayedRef = useRef<DisplayedFrame | null>(null)
   const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null])
-  const [status, setStatus] = useState('正在初始化自研渲染内核…'),
-    [error, setError] = useState(false),
-    [displayed, setDisplayed] = useState<DisplayedFrame | null>(null)
+  const statusScope = surfaceStatusScope(document.id, pageId, props.presentationEpoch || 0)
+  const [surfaceStatus, setSurfaceStatus] = useState<SurfaceStatus>({
+    status: '正在初始化自研渲染内核…', detail: '', error: false,
+  })
+  // Status, error and detail belong to the document/page/epoch that produced
+  // them. A tab switch must never leave the previous document's CPU time and
+  // layer count on the new document while its first frame is still pending.
+  const currentStatus: SurfaceStatus = surfaceStatus.scope === statusScope
+    ? surfaceStatus
+    : { status: surfaceStatus.scope === undefined ? '正在初始化自研渲染内核…' : '正在绘制画布…', detail: '', error: false }
+  const { status, detail, error } = currentStatus
+  const [displayed, setDisplayed] = useState<DisplayedFrame | null>(null)
   useLayoutEffect(() => {
     const camera = props.requestedView || view
     props.onPresentation?.(displayed ? {
@@ -464,9 +476,9 @@ export function ReferenceSurface(
           displayedRef.current = frame
           setDisplayed(frame)
         })
-        setError(false)
-        setDetail(
-          [
+        setSurfaceStatus({
+          scope: surfaceStatusScope(request.document.id, request.options.pageId, request.epoch),
+          detail: [
             result.reason,
             latest.current.fallbackReason,
             result.description,
@@ -474,13 +486,12 @@ export function ReferenceSurface(
           ]
             .filter(Boolean)
             .join('；'),
-        )
-        setStatus(
+          error: false,
           // `stats.nodes` counts only nodes newly painted by this frame, so a
           // cache hit legitimately reports zero while the page still has
           // layers (#2995). Report the active page's document layer count.
-          `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${documentLayerCount(request.document, request.options.pageId)} 图层${result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
-        )
+          status: `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${documentLayerCount(request.document, request.options.pageId)} 图层${result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
+        })
       } catch (e) {
         if (current()) {
           // A superseded live preview is not a render failure; the next frame
@@ -488,18 +499,20 @@ export function ReferenceSurface(
           // cancellation code as a red error while a file opens.
           if (isPreviewCancelledError(e)) continue
           const message = e instanceof Error ? e.message : String(e)
+          const requestScope = surfaceStatusScope(request.document.id, request.options.pageId, request.epoch)
           if (retainedPressureError(message)) {
             if (!pending.current && (request.budgetAttempts || 0) < 1)
               pending.current = { ...request, budgetAttempts: (request.budgetAttempts || 0) + 1 }
             if (pending.current) continue
             const previous = displayedRef.current
             if (previous?.request.document === request.document && previous.request.options.pageId === request.options.pageId) {
-              setStatus(retainedPreviewStatus(message))
+              setSurfaceStatus(current => current.scope === requestScope
+                ? { ...current, status: retainedPreviewStatus(message) }
+                : current)
               continue
             }
           }
-          setError(true)
-          setStatus(message)
+          setSurfaceStatus({ scope: requestScope, status: message, detail: '', error: true })
           latest.current.onRenderFailure?.()
         }
       } finally {
