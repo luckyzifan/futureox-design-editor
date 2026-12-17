@@ -27,18 +27,28 @@ pub fn backdrop_box(bounds: Option<crate::bounds::Bounds>, limit: crate::math::R
     ]
 }
 
-/// Recognize an exact axis-aligned rectangle, without rounding or an epsilon
-/// that could flatten a deliberately small rotation. Open paths and holes are
-/// excluded. Bounds are edges, not x/y/width/height, to avoid cancellation when
-/// large shapes are clipped into a small viewport.
+/// Recognize an axis-aligned rectangle, allowing transform rounding of a
+/// mathematically axis-aligned edge (a few ulps, scaled by coordinate
+/// magnitude). Larger rotations are rejected so they keep their scanline
+/// coverage. Open paths and holes are excluded. Bounds are edges, not
+/// x/y/width/height, to avoid cancellation when large shapes are clipped into
+/// a small viewport.
 pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
     if cs.len() != 1 || !cs[0].closed {
         return None;
     }
+    let magnitude = cs[0]
+        .points
+        .iter()
+        .flat_map(|p| [p.x.abs(), p.y.abs()])
+        .filter(|v| v.is_finite())
+        .fold(1.0_f64, f64::max);
+    let tolerance = 128. * f64::EPSILON * magnitude;
+    let near = |a: f64, b: f64| (a - b).abs() <= tolerance;
     let mut points = [crate::math::Point::default(); 5];
     let mut count = 0;
     for &p in &cs[0].points {
-        if count > 0 && points[count - 1] == p {
+        if count > 0 && near(points[count - 1].x, p.x) && near(points[count - 1].y, p.y) {
             continue;
         }
         if count == 5 {
@@ -47,7 +57,7 @@ pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
         points[count] = p;
         count += 1;
     }
-    if count == 5 && points[0] == points[4] {
+    if count == 5 && near(points[0].x, points[4].x) && near(points[0].y, points[4].y) {
         count = 4;
     }
     let ps = &points[..count];
@@ -64,13 +74,26 @@ pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
     let mut corners = 0u8;
     for (i, a) in ps.iter().enumerate() {
         let b = ps[(i + 1) % 4];
-        if (a.x != b.x && a.y != b.y) || *a == b {
+        let horizontal = near(a.y, b.y);
+        let vertical = near(a.x, b.x);
+        if horizontal == vertical {
             return None;
         }
-        if (a.x != x0 && a.x != x1) || (a.y != y0 && a.y != y1) {
+        let right = if near(a.x, x0) {
+            false
+        } else if near(a.x, x1) {
+            true
+        } else {
             return None;
-        }
-        corners |= 1 << ((u8::from(a.x == x1)) + 2 * u8::from(a.y == y1));
+        };
+        let bottom = if near(a.y, y0) {
+            false
+        } else if near(a.y, y1) {
+            true
+        } else {
+            return None;
+        };
+        corners |= 1 << (u8::from(right) + 2 * u8::from(bottom));
     }
     (corners == 15).then_some([x0, y0, x1, y1])
 }
