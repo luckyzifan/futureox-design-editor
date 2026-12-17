@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank } from '../../model'
+import { blank, node } from '../../model'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
 import { buildSketchPluginBundle } from './sketch-plugin'
@@ -264,5 +264,69 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
       instanceParent: expect.any(String),
     })
     run.close()
+  })
+})
+
+describe('Sketch layer stacking', () => {
+  it.each(['page', 'group'] as const)('reorders existing siblings in a %s without changing geometry', async scope => {
+    const doc = blank(), group = node('group', 20, 30, 180, 160)
+    const layers = [0, 1, 2].map(i => node('rectangle', i * 8, i + 10, 15, 24))
+    const ids = layers.map(layer => layer.id)
+    for (const layer of layers) doc.nodes[layer.id] = layer
+    if (scope === 'group') {
+      group.children = ids
+      doc.nodes[group.id] = group
+      doc.pages[0].children = [group.id]
+    } else doc.pages[0].children = ids
+    const ed = new Editor(doc)
+    editors.push(ed)
+    const before = ed.authoredDocument
+    const run = await openPlugin(ed, sketchBundle(`
+      const sketch = require('sketch/dom')
+      function onRun() {
+        const doc = sketch.getSelectedDocument()
+        const [a,b,c] = ${JSON.stringify(ids)}.map(id => doc.getLayerWithID(id))
+        const indices = () => [a.index, b.index, c.index]
+        const results = [indices(), a.moveBackward() === a, c.moveForward() === c]
+        b.index = 1
+        try { b.index = 1.5 } catch (e) { results.push(e.name) }
+        results.push(indices(), b.moveToFront() === b, indices(), b.moveBackward() === b, indices())
+        b.index = 2
+        results.push(c.moveToBack() === c, c.moveForward() === c, indices())
+        console.log(JSON.stringify(results))
+      }
+    `))
+    try {
+      expect(JSON.parse(run.logs[0])).toEqual([[0,1,2], true, true, 'TypeError', [0,1,2],
+        true, [0,2,1], true, [0,1,2], true, true, [0,2,1]])
+      const after = ed.authoredDocument
+      expect(scope === 'group' ? after.nodes[group.id].children : after.pages[0].children).toEqual([ids[0], ids[2], ids[1]])
+      for (const id of ids) expect(after.nodes[id]).toEqual(before.nodes[id])
+      expect(ed.undo()?.status).toBe('committed')
+      expect(ed.authoredDocument).toEqual(before)
+      expect(ed.canUndo).toBe(false)
+    } finally { run.close() }
+  })
+
+  it('does not create undo history when moving an only child or assigning the current index', async () => {
+    const doc = blank(), layer = node('rectangle', 5, 10, 20, 30)
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children = [layer.id]
+    const ed = new Editor(doc)
+    editors.push(ed)
+    const before = ed.authoredDocument
+    const run = await openPlugin(ed, sketchBundle(`
+      const sketch = require('sketch/dom')
+      function onRun() {
+        const t = sketch.getSelectedDocument().getLayerWithID(${JSON.stringify(layer.id)})
+        t.index = 0
+        console.log(t.moveToFront().moveBackward().moveToBack().moveForward() === t)
+      }
+    `))
+    try {
+      expect(run.logs).toEqual(['true'])
+      expect(ed.authoredDocument).toEqual(before)
+      expect(ed.canUndo).toBe(false)
+    } finally { run.close() }
   })
 })
