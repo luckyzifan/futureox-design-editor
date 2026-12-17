@@ -67,7 +67,13 @@ pub(super) fn fit(
 ) -> Result<Vec<u8>, String> {
     let requested = super::region_plan(request.bounds, request.scale)?;
     request.scale = 1.;
-    let probe = engine.render_region_png(&request)?;
+    // A default-depth probe can quantize faint 16-bit alpha down to zero
+    // before bounds are measured. Keep the legacy probe for other depths.
+    let probe = if bit_depth == Some(16) {
+        engine.render_region_png_with_depth(&request, bit_depth)?
+    } else {
+        engine.render_region_png(&request)?
+    };
     let [x0, y0, x1, y1] = edges(&probe)?;
     if x1 == 0 && fit.remaining_pixels >= 1 {
         return transparent_edges(probe);
@@ -174,6 +180,48 @@ mod tests {
                 reader.info().coding_independent_code_points,
                 reference.info().coding_independent_code_points
             );
+        }
+    }
+
+    #[test]
+    fn fit_trim_probes_at_requested_sixteen_bit_alpha_precision_3925() {
+        let mut engine = crate::Engine::new();
+        engine.load_document(&serde_json::json!({
+            "schemaVersion":19, "id":"d", "name":"d",
+            "pages":[{"id":"p","name":"Page","background":"#000000","children":["f","o"]}],
+            "nodes":{
+                "f":{"id":"f","kind":"rectangle","width":8,"height":8,"opacity":0.0005,
+                     "transform":[1,0,0,1,4,4],"fills":[{"kind":"solid","color":"#ee3300"}]},
+                "o":{"id":"o","kind":"rectangle","width":8,"height":8,
+                     "transform":[1,0,0,1,44,36],"fills":[{"kind":"solid","color":"#ee3300"}]}
+            }
+        }).to_string()).unwrap();
+        for (axis, side, w, h) in [("width", 48., 128, 107), ("height", 40., 154, 128)] {
+            let mut request = serde_json::json!({
+                "pageId":"p","bounds":{"x":0,"y":0,"width":64,"height":64},"scale":2,
+                "bitDepth":16,"rasterProfile":"analytic","trimTransparentPixels":true,
+                "fitTrimmed":{"axis":axis,"remainingPixels":1000000}
+            });
+            let fitted = engine.render_region_png_json(&request.to_string()).unwrap();
+            let image = decode(&fitted).unwrap();
+            assert_eq!((image.info().width,image.info().height,image.info().bit_depth),
+                       (w,h,png::BitDepth::Sixteen));
+            request["bitDepth"] = 8.into();
+            let legacy = engine.render_region_png_json(&request.to_string()).unwrap();
+            let image = decode(&legacy).unwrap();
+            assert_eq!((image.info().width,image.info().height,image.info().bit_depth),
+                       (128,128,png::BitDepth::Eight));
+            request["bitDepth"] = 16.into();
+            request["fitTrimmed"]["remainingPixels"] = (w*h-1).into();
+            assert!(engine.render_region_png_json(&request.to_string()).unwrap_err()
+                .contains("pixel budget"));
+            let object = request.as_object_mut().unwrap();
+            object.remove("fitTrimmed");
+            object.remove("trimTransparentPixels");
+            request["bounds"] = serde_json::json!({"x":4,"y":4,"width":48,"height":40});
+            request["scale"] = (128. / side).into();
+            let expected = engine.render_region_png_json(&request.to_string()).unwrap();
+            assert_eq!(fitted, expected);
         }
     }
 
