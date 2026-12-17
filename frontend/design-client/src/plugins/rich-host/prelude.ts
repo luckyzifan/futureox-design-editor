@@ -17,7 +17,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
@@ -214,7 +214,7 @@ function wrap(id) {
         for (const key in snap) {
           const entry = snap[key]
           if (Array.isArray(entry)) bound[key] = entry.map(function (item) { return Object.assign({}, item) })
-          else if (typeof entry === 'string' && entry) bound[key] = variableProxy(entry)
+          else if (entry && typeof entry === 'object') bound[key] = Object.assign({}, entry)
         }
         return bound
       }
@@ -392,6 +392,7 @@ function variableProxy(id) {
     get variableCollectionId() { return host('variableRead', { id: id }).collectionId },
     get valuesByMode() { return host('variableRead', { id: id, includeValues: true }).valuesByMode },
     setValueForMode: function (modeId, value) { host('variableSet', { id: id, mode: String(modeId), value: value }) },
+    resolveForConsumer: function (node) { return host('variableResolve', { id: id, nodeId: node && node.id }) },
     remove: function () { host('variableDelete', { id: id }) },
   }
 }

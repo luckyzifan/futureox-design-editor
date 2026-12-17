@@ -1,12 +1,13 @@
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
-import { emptySystem, type DesignSystem } from '../../design-system'
+import { emptySystem, variableValue as resolveVariableValue, type DesignSystem } from '../../design-system'
 import { allParents, apply, bounds, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
 import type { Editor } from '../../engine'
+import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid,
+  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
@@ -38,6 +39,7 @@ import {
   relaunchDataGet, relaunchDataSet,
   gridStyleCreate, gridStyleDelete, gridStyleGet, gridStyleList, gridStyleUpdate, nodeGridStyleGet, nodeGridStyleSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
+  counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
 
@@ -81,6 +83,7 @@ type Working = {
   strokes: Stroke[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
+  counterAxisLinked: boolean
   sizing: Sizing | null
   constraints: Constraints | null
   textStyle: TextStyle | null
@@ -173,7 +176,11 @@ const BLEND_TO_FIGMA: Record<string, string> = {
   'linear-burn': 'LINEAR_BURN', 'linear-dodge': 'LINEAR_DODGE', 'pass-through': 'PASS_THROUGH',
 }
 const FIGMA_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_FIGMA).map(([key, value]) => [value, key]))
-const ALIGN_TO_FIGMA: Record<string, string> = { start: 'MIN', center: 'CENTER', end: 'MAX', stretch: 'STRETCH', scale: 'SCALE' }
+const ALIGN_TO_FIGMA: Record<string, string> = {
+  start: 'MIN', center: 'CENTER', end: 'MAX', stretch: 'STRETCH', scale: 'SCALE',
+  'space-between': 'SPACE_BETWEEN', 'space-around': 'SPACE_AROUND', 'space-evenly': 'SPACE_EVENLY',
+  'unsafe-center': 'CENTER', 'unsafe-end': 'MAX',
+}
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
 const WEIGHTS: Record<string, number> = {
   thin: 100, 'extra light': 200, extralight: 200, light: 300, regular: 400, normal: 400, medium: 500,
@@ -548,8 +555,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const ops = compile(commands, editor.state.page)
     if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
     const preview = api.preview(ops)
-    let resolvedDoc = preview.document
-    try { resolvedDoc = kernelLayout(preview.document) } catch { /* Fall back to staged authored geometry if kernel layout is unavailable. */ }
+    const stagedDocument = preview.document.schemaVersion < 38 && hasSchema38Features(preview.document)
+      ? { ...preview.document, schemaVersion: 38 as const }
+      : preview.document
+    let resolvedDoc = stagedDocument
+    try { resolvedDoc = kernelLayout(stagedDocument) } catch { /* Fall back to staged authored geometry if kernel layout is unavailable. */ }
     cachedStaged = {
       version: commandVersion,
       docVersion: editor.state.version,
@@ -654,6 +664,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokes: structuredClone(w.strokes),
       strokePrefs: { ...w.strokePrefs },
       layout: w.layout ? structuredClone(w.layout) : null,
+      counterAxisLinked: w.counterAxisLinked,
       sizing: w.sizing ? structuredClone(w.sizing) : null,
       constraints: w.constraints ? structuredClone(w.constraints) : null,
       textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
@@ -684,6 +695,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     workingPreview.set(id, candidate)
     ensureRoom()
     bucket(id).assignments.push({ key, value })
+    if (current.counterAxisLinked !== candidate.counterAxisLinked) {
+      loadPluginStore()
+      setCounterAxisSpacingLinked(pluginStore, id, candidate.counterAxisLinked)
+      pluginStoreDirty = true
+    }
     markCommandsDirty()
   }
   function families() {
@@ -935,7 +951,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return {
       kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
-      layout: null, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
+      layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
     }
   }
@@ -955,6 +971,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokes: structuredClone(node.strokes),
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
+      counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
       sizing: node.sizing ? structuredClone(node.sizing) : null,
       constraints: node.constraints ? structuredClone(node.constraints) : null,
       textStyle: node.textStyle ? structuredClone(node.textStyle) : null,
@@ -1128,13 +1145,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
         working.layout.mode = mode
         if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
-      } else if (key === 'itemSpacing') working.layout.gap = finite(value, 'itemSpacing', 0, 1e5)
+      } else if (key === 'itemSpacing') {
+        const gap = finite(value, 'itemSpacing', -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
+        working.layout.gap = gap
+        if (working.counterAxisLinked) working.layout.lineGap = gap
+      }
       else if (key === 'paddingTop') working.layout.padding[0] = finite(value, key, 0, 1e5)
       else if (key === 'paddingRight') working.layout.padding[1] = finite(value, key, 0, 1e5)
       else if (key === 'paddingBottom') working.layout.padding[2] = finite(value, key, 0, 1e5)
       else if (key === 'paddingLeft') working.layout.padding[3] = finite(value, key, 0, 1e5)
       else if (key === 'primaryAxisAlignItems') {
-        const modes: Record<string, AutoLayout['justify']> = { MIN: 'start', CENTER: 'center', MAX: 'end', SPACE_BETWEEN: 'space-between' }
+        const modes: Record<string, AutoLayout['justify']> = {
+          MIN: 'start', CENTER: 'center', MAX: 'end',
+          SPACE_BETWEEN: 'space-between', SPACE_AROUND: 'space-around', SPACE_EVENLY: 'space-evenly',
+        }
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `primaryAxisAlignItems ${String(value)} is not available`)
         working.layout.justify = mode
@@ -1157,12 +1181,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (widthAxis) working.sizing.width = mode
       else working.sizing.height = mode
       patch.sizing = { ...working.sizing }
-    } else if (key === 'layoutWrap' || key === 'counterAxisSpacing') {
-      if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis spacing')
+    } else if (key === 'layoutWrap' || key === 'counterAxisSpacing' || key === 'counterAxisAlignContent') {
+      if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis properties')
       if (key === 'layoutWrap') {
-        if (value !== 'NONE' && value !== 'WRAP') throw new PluginApiError('unsupported_api', `layoutWrap ${String(value)} is not available`)
+        if (value !== 'NO_WRAP' && value !== 'NONE' && value !== 'WRAP') throw new PluginApiError('unsupported_api', `layoutWrap ${String(value)} is not available`)
         working.layout.wrap = value === 'WRAP'
-      } else working.layout.lineGap = finite(value, 'counterAxisSpacing', 0, 1e5)
+        if (!working.layout.wrap) delete working.layout.alignContent
+      } else if (key === 'counterAxisSpacing') {
+        if (value === null) {
+          working.layout.lineGap = working.layout.gap
+          working.counterAxisLinked = true
+        } else {
+          working.layout.lineGap = finite(value, 'counterAxisSpacing', 0, LAYOUT_GAP_LIMIT)
+          working.counterAxisLinked = false
+        }
+      } else {
+        if (!working.layout.wrap) throw new PluginApiError('invalid_value', 'Set layoutWrap to WRAP before counterAxisAlignContent')
+        if (value !== 'AUTO' && value !== 'SPACE_BETWEEN') throw new PluginApiError('unsupported_api', `counterAxisAlignContent ${String(value)} is not available`)
+        if (value === 'AUTO') delete working.layout.alignContent
+        else working.layout.alignContent = 'space-between'
+      }
       patch.layout = { ...working.layout, padding: [...working.layout.padding] as AutoLayout['padding'] }
     } else if (key === 'layoutPositioning') {
       if (value !== 'AUTO' && value !== 'ABSOLUTE') throw new PluginApiError('unsupported_api', `layoutPositioning ${String(value)} is not available`)
@@ -1395,6 +1433,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const parentNode = parentId && parentId !== pageId ? doc.nodes[parentId] : undefined
     const parentVertical = parentNode?.layout?.mode === 'vertical'
     const storedPluginData = pluginStoreDirty ? pluginStore : readPluginData(doc)
+    const counterAxisIsLinked = workingPreview.get(id)?.counterAxisLinked ?? counterAxisSpacingLinked(storedPluginData, id)
     const wholeItalic = Boolean(node.kind === 'text' && node.textRuns?.length && node.textRuns.every(run => run.italic))
     const boundVariables: Record<string, unknown> = {}
     const fillAliases: Array<{ index: number; id: string }> = []
@@ -1421,7 +1460,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (strokeMatch) {
         strokeAliases.push({ index: Number(strokeMatch[1]), id: varId })
       }
-      boundVariables[mapped] = varId
+      boundVariables[mapped] = { type: 'VARIABLE_ALIAS', id: varId }
     }
     if (fillAliases.length) {
       fillAliases.sort((a, b) => a.index - b.index)
@@ -1473,7 +1512,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layoutMode: !layout || layout.mode === 'none' ? 'NONE' : layout.mode === 'horizontal' ? 'HORIZONTAL' : layout.mode === 'vertical' ? 'VERTICAL' : 'GRID',
       itemSpacing: layout && layout.mode !== 'none' ? layout.gap : 0,
       paddingTop: layout?.padding[0] ?? 0, paddingRight: layout?.padding[1] ?? 0, paddingBottom: layout?.padding[2] ?? 0, paddingLeft: layout?.padding[3] ?? 0,
-      primaryAxisAlignItems: layout?.justify === 'space-between' ? 'SPACE_BETWEEN' : align(layout?.justify, 'MIN'),
+      primaryAxisAlignItems: align(layout?.justify, 'MIN'),
       counterAxisAlignItems: layout?.align === 'baseline' ? 'BASELINE' : align(layout?.align, 'MIN'),
       layoutSizingHorizontal: (sizing?.width || 'fixed').toUpperCase(),
       layoutSizingVertical: (sizing?.height || 'fixed').toUpperCase(),
@@ -1482,8 +1521,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layoutPositioning: sizing?.absolute ? 'ABSOLUTE' : 'AUTO',
       primaryAxisSizingMode: axisSizing(layout, sizing, 'primary'),
       counterAxisSizingMode: axisSizing(layout, sizing, 'counter'),
-      layoutWrap: layout?.wrap ? 'WRAP' : 'NONE',
-      counterAxisSpacing: layout?.lineGap ?? 0,
+      layoutWrap: layout?.wrap ? 'WRAP' : 'NO_WRAP',
+      counterAxisSpacing: counterAxisIsLinked ? null : layout?.lineGap ?? 0,
+      counterAxisAlignContent: layout?.alignContent === 'space-between' ? 'SPACE_BETWEEN' : 'AUTO',
       minWidth: sizing && sizing.minWidth !== undefined && sizing.minWidth > 0.01 ? sizing.minWidth : null,
       maxWidth: sizing && sizing.maxWidth !== undefined && sizing.maxWidth < 1e7 ? sizing.maxWidth : null,
       minHeight: sizing && sizing.minHeight !== undefined && sizing.minHeight > 0.01 ? sizing.minHeight : null,
@@ -1748,6 +1788,40 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return [modeName, value]
     }))
     return { ...info, valuesByMode }
+  }
+  function variableForConsumer(id: string, nodeId: string) {
+    const { document: doc } = stagedView()
+    const system = doc.designSystem
+    const variable = system?.variables[id]
+    const consumer = doc.nodes[nodeId]
+    if (!variable || !exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+    if (!consumer) throw new PluginApiError('not_found', 'Consumer node does not exist')
+    const { pageId } = findParentInDoc(doc, nodeId)
+    const page = doc.pages.find(item => item.id === pageId)
+    const modes: Record<string, string> = { ...system?.activeModes, ...page?.variableModes }
+    const parents = allParents(doc)
+    const chain: string[] = []
+    let current: string | undefined = nodeId
+    while (current && doc.nodes[current] && chain.length <= 64 && !chain.includes(current)) {
+      chain.push(current)
+      current = parents.get(current)
+    }
+    chain.reverse()
+    for (const currentId of chain) {
+      const item = doc.nodes[currentId]
+      const root = item.instance?.overrides.$root
+      if (root && Object.hasOwn(root, 'variableModes')) {
+        Object.assign(modes, root.variableModes as Record<string, string>)
+        continue
+      }
+      if (item.instance) {
+        const template = doc.nodes[item.instance.componentId]
+        if (template?.variableModes) Object.assign(modes, template.variableModes)
+      }
+      if (item.variableModes) Object.assign(modes, item.variableModes)
+    }
+    const resolved = resolveVariableValue(system!, id, modes)
+    return variable.kind === 'color' && typeof resolved === 'string' ? hexToFigmaColor(resolved) : resolved
   }
   function documentView() {
     const { document: doc, pageId, selection } = stagedView()
@@ -2836,6 +2910,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const id = body.id
         if (typeof id !== 'string' || id.length > 128) return null
         return variableView(id, body.includeValues === true)
+      }
+      if (op === 'variableResolve') {
+        return variableForConsumer(shortText(body.id, 'id', 128), shortText(body.nodeId, 'nodeId', 80))
       }
       if (op === 'variableCreate') {
         const kind = variableKind(body.resolvedType)
