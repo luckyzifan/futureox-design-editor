@@ -1428,11 +1428,17 @@ impl FrameSceneContext {
     /// transfer-cache LRU and relocatable program addresses. Exact bytes are
     /// retained under the SAME allowance, and a removed/oversized node never
     /// resurrects an identity from a digest alone.
-    fn source_identity_slice(&mut self, name: &str, key: &[u8]) -> Result<u32, String> {
+    /// Also reports the retained entry's transfer ID, so the node loop does not
+    /// have to look the same string key up again for its node resource.
+    fn source_identity_slice(
+        &mut self,
+        name: &str,
+        key: &[u8],
+    ) -> Result<(u32, Option<u32>), String> {
         if let Some(old) = self.semantics.get(name) {
             if old.key.as_slice() == key {
                 self.semantic_hits += 1;
-                return Ok(old.id);
+                return Ok((old.id, Some(old.transfer_id)));
             }
         }
         self.insert_source_identity(name, key.to_vec())
@@ -1445,9 +1451,15 @@ impl FrameSceneContext {
                 return Ok(old.id);
             }
         }
-        self.insert_source_identity(name, key)
+        self.insert_source_identity(name, key).map(|(id, _)| id)
     }
-    fn insert_source_identity(&mut self, name: &str, key: Vec<u8>) -> Result<u32, String> {
+    /// Returns the new identity and, when the entry stays retained, the
+    /// transfer ID it starts from.
+    fn insert_source_identity(
+        &mut self,
+        name: &str,
+        key: Vec<u8>,
+    ) -> Result<(u32, Option<u32>), String> {
         if let Some(old) = self.semantics.remove(name) {
             self.semantic_bytes -= old.charge;
         }
@@ -1481,8 +1493,9 @@ impl FrameSceneContext {
                     transfer_id: 0,
                 },
             );
+            return Ok((id, Some(0)));
         }
-        Ok(id)
+        Ok((id, None))
     }
     fn encode(
         &mut self,
@@ -1625,6 +1638,9 @@ impl FrameSceneContext {
         let mut unretained_images = HashMap::<Arc<str>, (u32, u32)>::new();
         let mut image_addresses = HashMap::<usize, (u32, u32)>::new();
         let mut image_transports = HashMap::<u32, u32>::new();
+        // Every paint that resolves to one source identity carries the same
+        // decimal label. Format it once per frame instead of once per paint.
+        let mut image_labels = HashMap::<u32, Arc<str>>::new();
         // A container's identity includes every compiled child, including
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
@@ -1684,7 +1700,15 @@ impl FrameSceneContext {
                             mismatched_image = true;
                         }
                         transport_images.push(id);
-                        paint.image = Some(source.to_string().into());
+                        let label = match image_labels.get(&source) {
+                            Some(label) => Arc::clone(label),
+                            None => {
+                                let label: Arc<str> = Arc::from(source.to_string());
+                                image_labels.insert(source, Arc::clone(&label));
+                                label
+                            }
+                        };
+                        paint.image = Some(label);
                     }
                     Ok(())
                 };
@@ -1704,8 +1728,12 @@ impl FrameSceneContext {
                 let mut idx = 0usize;
                 let mut transport = |paint: &mut Paint| {
                     if paint.image.is_some() {
-                        paint.image = Some(transport_images[idx].to_string().into());
+                        let id = transport_images[idx];
                         idx += 1;
+                        paint.image = Some(match image_labels.get(&id) {
+                            Some(label) => Arc::clone(label),
+                            None => Arc::from(id.to_string()),
+                        });
                     }
                 };
                 for p in &mut node.fills {
@@ -1772,7 +1800,7 @@ impl FrameSceneContext {
                     &mut source_key,
                 )?;
             }
-            let source_id = self.source_identity_slice(name, &source_key)?;
+            let (source_id, retained_transfer) = self.source_identity_slice(name, &source_key)?;
             source_ids.insert(name.as_str(), source_id);
             // A sparse tile still needs the authored sequence and every gap
             // for masks, solid runs, focus prefixes and offscreen parent lookups.
@@ -1791,7 +1819,7 @@ impl FrameSceneContext {
                 node.children = children;
             }
             let finished = wire.finish_node_resource(source_id)?;
-            let prev_tid = self.semantics.get(name).map_or(0, |s| s.transfer_id);
+            let prev_tid = retained_transfer.unwrap_or(0);
             let (id, data) = if prev_tid != 0
                 && let Some(key) = self
                     .node_transfer_keys
@@ -1803,7 +1831,9 @@ impl FrameSceneContext {
                 entry
             } else {
                 let entry = self.intern_slice(2, finished)?;
-                if let Some(sem) = self.semantics.get_mut(name) {
+                if retained_transfer.is_some()
+                    && let Some(sem) = self.semantics.get_mut(name)
+                {
                     sem.transfer_id = entry.0;
                 }
                 entry
@@ -1826,7 +1856,9 @@ impl FrameSceneContext {
                 false
             }
         });
-        node_resources.sort_by(|a, b| a.0.cmp(&b.0));
+        // Node names are unique, so an unstable sort produces the same order
+        // without allocating the stable sort's scratch buffer.
+        node_resources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let compiled_nodes = node_resources.len();
         // Keep the transfer ID and acknowledgement semantics of the general
         // path even when the topology proof lets us reuse the encoded bytes.

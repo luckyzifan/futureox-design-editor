@@ -324,21 +324,26 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         if parent.children.len() < 8 {
             continue;
         }
-        let children = parent
+        // The shared colour and the resolved leaf count come from one pass, so
+        // no per-parent child vector is materialized.
+        let mut leaves = parent
             .children
             .iter()
-            .filter_map(|id| nodes.get(id.as_str()))
-            .collect::<Vec<_>>();
-        if children.len() < 8 {
+            .filter_map(|id| nodes.get(id.as_str()));
+        let Some(color) = leaves.next().and_then(|leaf| leaf.opaque_solid) else {
             continue;
-        }
-        if let Some(color) = children[0].opaque_solid {
-            if children
-                .iter()
-                .all(|child| child.opaque_solid == Some(color))
-            {
-                opaque_solid_groups.push((id.to_owned(), color.to_owned()));
+        };
+        let mut count = 1;
+        let mut uniform = true;
+        for leaf in leaves {
+            count += 1;
+            if leaf.opaque_solid != Some(color) {
+                uniform = false;
+                break;
             }
+        }
+        if uniform && count >= 8 {
+            opaque_solid_groups.push((id.to_owned(), color.to_owned()));
         }
     }
     let mut opaque_solid_runs = Vec::new();
@@ -357,25 +362,32 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         if parent.children.len() < 8 {
             continue;
         }
-        let colors = parent
-            .children
-            .iter()
-            .map(|id| nodes.get(id.as_str()).and_then(|n| n.opaque_solid))
-            .collect::<Vec<_>>();
-        let mut start = 0;
-        while start < colors.len() {
-            let Some(color) = colors[start] else {
-                start += 1;
-                continue;
-            };
-            let mut end = start + 1;
-            while end < colors.len() && colors[end] == Some(color) {
-                end += 1;
+        // Track one painter-order run at a time; the per-parent colour table is
+        // never materialized.
+        let mut run: Option<(usize, &str)> = None;
+        for (index, child) in parent.children.iter().enumerate() {
+            let color = nodes.get(child.as_str()).and_then(|n| n.opaque_solid);
+            if let Some((start, current)) = run
+                && Some(current) != color
+            {
+                if index - start >= 8 {
+                    opaque_solid_runs.push((id.to_owned(), start, index, current.to_owned()));
+                }
+                run = None;
             }
-            if end - start >= 8 {
-                opaque_solid_runs.push((id.to_owned(), start, end, color.to_owned()));
+            if run.is_none() {
+                run = color.map(|color| (index, color));
             }
-            start = end;
+        }
+        if let Some((start, color)) = run
+            && parent.children.len() - start >= 8
+        {
+            opaque_solid_runs.push((
+                id.to_owned(),
+                start,
+                parent.children.len(),
+                color.to_owned(),
+            ));
         }
     }
     ScenePlan {
