@@ -200,6 +200,16 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:
 .tool-btn{height:28px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;white-space:nowrap}
 .tool-btn:hover{background:var(--subtle)}
 .path-wrap{flex:1;min-width:160px;height:28px;display:flex;align-items:center;border:1px solid var(--border);border-radius:6px;background:var(--bg);padding:0 6px;overflow:hidden}
+.shell,.shell *{scrollbar-width:thin;scrollbar-color:#5d667380 transparent}
+.shell::-webkit-scrollbar,.shell *::-webkit-scrollbar{width:10px;height:10px}
+.shell::-webkit-scrollbar-track,.shell *::-webkit-scrollbar-track,.shell *::-webkit-scrollbar-corner{background:transparent}
+.shell::-webkit-scrollbar-thumb,.shell *::-webkit-scrollbar-thumb{background:#5d667366;border:2px solid transparent;background-clip:padding-box;border-radius:99px}
+.shell::-webkit-scrollbar-thumb:hover,.shell *::-webkit-scrollbar-thumb:hover{background:#3c4658b8}
+/* Chromium on Linux paints native stepper arrows at both ends of a custom
+   scrollbar unless its button pseudo-element is removed explicitly (#3987).
+   Covers the file list, sidebar and filter dropdown while keeping the thin
+   rounded thumb/track above. */
+.shell::-webkit-scrollbar-button,.shell *::-webkit-scrollbar-button{display:none;width:0;height:0}
 .breadcrumbs{display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none;width:100%}
 .breadcrumbs::-webkit-scrollbar{display:none}
 .crumb{border:none;background:transparent;color:var(--text);font-size:12px;padding:2px 6px;border-radius:4px;cursor:pointer;white-space:nowrap}
