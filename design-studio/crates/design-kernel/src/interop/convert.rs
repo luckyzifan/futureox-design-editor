@@ -496,6 +496,7 @@ struct SketchParentFrame {
     size: [f64; 2],
     native: bool,
     symbol: bool,
+    symbol_master: bool,
 }
 
 fn sketch_parametric_corner_radius(points: &[Value]) -> Option<f64> {
@@ -3829,6 +3830,26 @@ impl<'a> Importer<'a> {
                 }
             }
         }
+        // Symbol constraints are authored against the master frame. Native
+        // Sketch needs that reference to scale a resized instance's children;
+        // otherwise reopening a FIG-origin component placement keeps master
+        // child dimensions instead of the exported placement scale.
+        if let Some(frame) = parent_frame.filter(|frame| frame.symbol_master)
+            && let Some(constraints) = &mut node.constraints
+        {
+            if constraints.reference_width.is_none()
+                && frame.size[0].is_finite()
+                && frame.size[0] > 0.
+            {
+                constraints.reference_width = Some(frame.size[0]);
+            }
+            if constraints.reference_height.is_none()
+                && frame.size[1].is_finite()
+                && frame.size[1] > 0.
+            {
+                constraints.reference_height = Some(frame.size[1]);
+            }
+        }
         if layer
             .pointer("/exportOptions/shouldTrim")
             .is_some_and(sketch_flag)
@@ -3931,6 +3952,7 @@ impl<'a> Importer<'a> {
                 && class == "group"
                 && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
             symbol: self.ghent_symbols && class == "symbolMaster",
+            symbol_master: class == "symbolMaster",
         });
         let mut children = Vec::new();
         if let Some(layers) = layer.get("layers").and_then(Value::as_array) {
