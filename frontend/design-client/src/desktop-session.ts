@@ -78,6 +78,9 @@ type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 const WORKSPACE_CACHE_ENTRIES = 8
+// A tab switch may revisit any of several open tabs. Keep the same bounded
+// entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
+const WORKSPACE_PREVIEW_ENTRIES = 8
 
 /** A Blob owns its bytes outside the JS string; decoding is asynchronous
  * and the expanded text belongs only to the active admission. */
@@ -839,7 +842,8 @@ export class DesktopSession {
   private rememberWorkspacePreview(preview: StartupPreview) {
     this.workspacePreviews.delete(preview.documentId)
     this.workspacePreviews.set(preview.documentId, preview)
-    while (this.workspacePreviews.size > 2) this.workspacePreviews.delete(this.workspacePreviews.keys().next().value!)
+    while (this.workspacePreviews.size > WORKSPACE_PREVIEW_ENTRIES)
+      this.workspacePreviews.delete(this.workspacePreviews.keys().next().value!)
   }
   workspaceVisitPreview(document: DesignDocument) {
     return this.visitPreview?.document === document ? this.visitPreview.pixels : undefined

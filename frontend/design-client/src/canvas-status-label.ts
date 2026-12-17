@@ -41,6 +41,7 @@ export function presentKernelStatus(message: string, locale: InterfaceLocale = '
   if (sourceErrorKind(message) === 'window') return 'The selection exceeds the fixed conversion window. Choose a smaller page, asset, or subtree from the source list.'
   return labeled
     .replaceAll('正在初始化自研渲染内核…', 'Starting the rendering kernel…')
+    .replaceAll('正在绘制画布…', 'Drawing the canvas…')
     .replace(/(\d+) 图层/g, (_, count: string) => `${count} ${count === '1' ? 'layer' : 'layers'}`)
     .replaceAll(' · 已降级', ' · degraded')
     .replaceAll(' · 浮点 · ', ' · float · ')
