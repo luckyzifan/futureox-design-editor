@@ -1241,7 +1241,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // transition for the same text.
   useEffect(() => {
     if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
-    if (/失败|错误|无法|不能|请先|请结束|请一次/.test(s.message)) return
+    if (/失败|错误|无法|不能|请先|请结束|请一次|Cannot export |FIG export /.test(s.message)) return
     const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
     return () => window.clearTimeout(timer)
   }, [s.message, s.messageSerial, s.busy, s.messagePresentation])

@@ -82,3 +82,6 @@ mod fig_sketch_archive_fidelity_3129_3149;
 
 #[path = "fig_overlay_destination_3826.rs"]
 mod fig_overlay_destination_3826;
+
+#[path = "fig_export_component_scale_3747.rs"]
+mod fig_export_component_scale_3747;

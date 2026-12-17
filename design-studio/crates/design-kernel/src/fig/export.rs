@@ -1111,6 +1111,37 @@ struct StyleParts {
     text: Option<(u32, u32)>,
 }
 
+type TemplateMember<'a> = (&'a Node, usize);
+
+/// One ordered walk per component template, matching the legacy
+/// `find_template_member` stack order. Only the first hit for a key or node id
+/// is kept, and the visit ordinal preserves the 20k `component_layer_text` cap.
+fn build_template_lookup<'a>(
+    doc: &'a Document,
+    comp_id: &str,
+) -> HashMap<&'a str, TemplateMember<'a>> {
+    let Some(root) = doc.nodes.get(comp_id) else {
+        return HashMap::new();
+    };
+    let mut stack: Vec<&'a str> = root.children.iter().map(String::as_str).collect();
+    let mut out: HashMap<&'a str, TemplateMember<'a>> = HashMap::new();
+    let mut visited = 0usize;
+    while let Some(cid) = stack.pop() {
+        let Some(child) = doc.nodes.get(cid) else {
+            return out;
+        };
+        visited += 1;
+        out.entry(cid).or_insert((child, visited));
+        if let Some(key) = child.component_key.as_deref() {
+            out.entry(key).or_insert((child, visited));
+        }
+        if child.instance.is_none() {
+            stack.extend(child.children.iter().map(String::as_str));
+        }
+    }
+    out
+}
+
 struct FigExporter<'a> {
     doc: &'a Document,
     annotations: Option<Box<FigAnnotationIndex<'a>>>,
@@ -1127,6 +1158,9 @@ struct FigExporter<'a> {
     next_local_by_session: HashMap<u32, u32>,
     font_names: HashMap<String, Option<super::face::Name>>,
     font_has_wght: HashMap<String, bool>,
+    component_properties: HashMap<&'a str, Option<BTreeMap<String, crate::components::Property>>>,
+    component_templates: HashMap<&'a str, HashMap<&'a str, TemplateMember<'a>>>,
+    component_parents: HashMap<&'a str, &'a Node>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
     omitted_preset_formats: BTreeSet<String>,
@@ -1167,6 +1201,9 @@ impl<'a> FigExporter<'a> {
             next_local_by_session: HashMap::new(),
             font_names: HashMap::new(),
             font_has_wght: HashMap::new(),
+            component_properties: HashMap::new(),
+            component_templates: HashMap::new(),
+            component_parents: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
@@ -1264,9 +1301,29 @@ impl<'a> FigExporter<'a> {
                 }
             }
         }
+        let sets = crate::components::component_set_index(doc);
+        for cid in &sorted_ids {
+            if doc.nodes[*cid].component.is_some() {
+                let effective = crate::components::effective_properties_indexed(
+                    doc,
+                    &sets,
+                    cid.as_str(),
+                )
+                .ok();
+                exp.component_properties
+                    .insert(cid.as_str(), effective);
+                exp.component_templates
+                    .insert(cid.as_str(), build_template_lookup(doc, cid.as_str()));
+            }
+        }
+        for parent in doc.nodes.values() {
+            for child in &parent.children {
+                exp.component_parents.entry(child.as_str()).or_insert(parent);
+            }
+        }
         for cid in sorted_ids {
             if let Some(comp) = &doc.nodes[cid].component {
-                let set_id = crate::components::component_set_of(doc, cid).map(|s| s.id.as_str());
+                let set_id = sets.get(cid.as_str()).map(|s| s.id.as_str());
                 for prop_id in comp.properties.keys() {
                     let gid = set_id
                         .and_then(|sid| {
@@ -3445,9 +3502,15 @@ impl<'a> FigExporter<'a> {
         {
             let target_key = n.component_key.as_deref().unwrap_or(node_id);
             let mut refs = Vec::new();
-            let effective = crate::components::effective_properties(self.doc, comp_root_id)
-                .unwrap_or_else(|_| comp.properties.clone());
-            for (prop_id, prop) in &effective {
+            let fallback;
+            let effective = match self.component_properties.get(comp_root_id) {
+                Some(Some(properties)) => properties,
+                _ => {
+                    fallback = comp.properties.clone();
+                    &fallback
+                }
+            };
+            for (prop_id, prop) in effective {
                 let matches_target = !prop.unbound
                     && (prop.target_key == target_key
                         || prop.target_key == node_id
@@ -3503,13 +3566,20 @@ impl<'a> FigExporter<'a> {
             // stays on componentPropAssignments and comes back as the master
             // string. Explicit child text still wins.
             let mut export_overrides = inst.overrides.clone();
-            for (path, fields) in crate::components::property_text_export_overrides(
-                self.doc,
-                &inst.component_id,
-                &inst.property_values,
-                &inst.overrides,
-            ) {
-                export_overrides.entry(path).or_default().extend(fields);
+            if !inst.property_values.is_empty()
+                && let Some(Some(properties)) =
+                    self.component_properties.get(inst.component_id.as_str())
+            {
+                for (path, fields) in
+                    crate::components::property_text_export_overrides_with(
+                        properties,
+                        &inst.property_values,
+                        &inst.overrides,
+                        |key| self.template_layer_text(&inst.component_id, key),
+                    )
+                {
+                    export_overrides.entry(path).or_default().extend(fields);
+                }
             }
             let overrides =
                 self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node)?;
@@ -3524,9 +3594,14 @@ impl<'a> FigExporter<'a> {
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
-                let effective =
-                    crate::components::effective_properties(self.doc, &inst.component_id)
-                        .unwrap_or_else(|_| comp.properties.clone());
+                let fallback;
+                let effective = match self.component_properties.get(inst.component_id.as_str()) {
+                    Some(Some(properties)) => properties,
+                    _ => {
+                        fallback = comp.properties.clone();
+                        &fallback
+                    }
+                };
                 let mut assigns = Vec::new();
                 for (prop_id, val) in &inst.property_values {
                     if let (Some(prop), Some(&p_gid)) = (
@@ -4467,18 +4542,18 @@ impl<'a> FigExporter<'a> {
     }
 
     fn find_template_member(&self, comp_id: &str, key: &str) -> Option<&'a Node> {
-        let root = self.doc.nodes.get(comp_id)?;
-        let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
-        while let Some(cid) = stack.pop() {
-            let child = self.doc.nodes.get(cid)?;
-            if child.component_key.as_deref() == Some(key) || child.id == key {
-                return Some(child);
-            }
-            if child.instance.is_none() {
-                stack.extend(child.children.iter().map(String::as_str));
-            }
+        self.component_templates
+            .get(comp_id)?
+            .get(key)
+            .map(|(node, _)| *node)
+    }
+
+    fn template_layer_text(&self, comp_id: &str, key: &str) -> Option<String> {
+        let (node, order) = *self.component_templates.get(comp_id)?.get(key)?;
+        if order > 20000 {
+            return None;
         }
-        None
+        (node.kind == "text").then(|| node.text.clone())
     }
 
     /// Build a complete node from the template plus the override's executable
@@ -4878,10 +4953,7 @@ impl<'a> FigExporter<'a> {
                 let parent = if path == "$root" {
                     instance_parent
                 } else {
-                    self.doc
-                        .nodes
-                        .values()
-                        .find(|node| node.children.iter().any(|child| child == &target.id))
+                    self.component_parents.get(target.id.as_str()).copied()
                 };
                 self.encode_layout_and_sizing(&target.id, &scratch, parent, &mut ov);
                 if fields.contains_key("layout") && scratch.layout.is_none() {

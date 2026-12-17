@@ -393,8 +393,8 @@ pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Optio
 /// sets are visited in the same node order and the first owner wins. Whole-
 /// document validation looks up one set per instance and component; one
 /// pass replaces a full node scan per lookup.
-type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
-fn component_set_index(d: &Document) -> ComponentSets<'_> {
+pub(crate) type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
+pub(crate) fn component_set_index(d: &Document) -> ComponentSets<'_> {
     let mut sets = ComponentSets::new();
     for n in d.nodes.values().filter(|n| n.component_set) {
         if let Ok(members) = variant_members(d, n) {
@@ -418,7 +418,7 @@ pub(crate) fn effective_properties(
     effective_properties_in(d, component_id, || component_set_of(d, component_id))
 }
 
-fn effective_properties_indexed(
+pub(crate) fn effective_properties_indexed(
     d: &Document,
     sets: &ComponentSets<'_>,
     component_id: &str,
@@ -1045,11 +1045,32 @@ pub(crate) fn property_text_export_overrides(
     values: &BTreeMap<String, Value>,
     existing: &Overrides,
 ) -> Overrides {
+    if values.is_empty() {
+        return Overrides::new();
+    }
     let Ok(properties) = effective_properties(doc, component_id) else {
         return Overrides::new();
     };
+    property_text_export_overrides_with(&properties, values, existing, |target| {
+        component_layer_text(doc, component_id, target)
+    })
+}
+
+/// Same executable records as [`property_text_export_overrides`] using the
+/// exporter's precomputed effective properties and template lookup. Avoiding
+/// the per-instance component-set/node scans keeps large imported libraries
+/// linear in their component and override count.
+pub(crate) fn property_text_export_overrides_with(
+    properties: &BTreeMap<String, Property>,
+    values: &BTreeMap<String, Value>,
+    existing: &Overrides,
+    layer_text: impl Fn(&str) -> Option<String>,
+) -> Overrides {
+    if values.is_empty() {
+        return Overrides::new();
+    }
     let mut chosen: BTreeMap<String, String> = BTreeMap::new();
-    for (id, property) in &properties {
+    for (id, property) in properties {
         if property.kind != PropertyKind::Text || property.unbound {
             continue;
         }
@@ -1070,7 +1091,7 @@ pub(crate) fn property_text_export_overrides(
         {
             continue;
         }
-        let Some(master) = component_layer_text(doc, component_id, &target) else {
+        let Some(master) = layer_text(&target) else {
             continue;
         };
         if master == text {
