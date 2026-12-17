@@ -800,21 +800,27 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<V
     if let Ok(faces) = net.faces()
         && !faces.is_empty()
     {
-        for (face_key, _) in faces {
-            // `faces()` derives every bounded region. When the Paint Bucket
-            // cleared a face, only the authored `filled_faces` set may be
-            // written back; otherwise export resurrects the cleared region.
-            if let Some(selected) = net.filled_faces.as_ref() {
-                let mut key = face_key.clone();
-                key.sort();
-                key.dedup();
-                let included = selected.iter().any(|face| {
+        // `faces()` derives every bounded region. When the Paint Bucket
+        // cleared a face, only the authored `filled_faces` set may be
+        // written back; otherwise export resurrects the cleared region.
+        // Normalize the authored set once instead of once per derived face.
+        let selected: Option<HashSet<Vec<String>>> = net.filled_faces.as_ref().map(|authored| {
+            authored
+                .iter()
+                .map(|face| {
                     let mut face = face.clone();
                     face.sort();
                     face.dedup();
-                    face == key
-                });
-                if !included {
+                    face
+                })
+                .collect()
+        });
+        for (face_key, _) in faces {
+            if let Some(selected) = selected.as_ref() {
+                let mut key = face_key.clone();
+                key.sort();
+                key.dedup();
+                if !selected.contains(&key) {
                     continue;
                 }
             }
@@ -1985,20 +1991,14 @@ impl<'a> FigExporter<'a> {
     }
 
     fn prepare_styles(&mut self) -> Result<(), Error> {
-        let styles: Vec<(String, crate::design_system::SharedStyle)> = self
-            .doc
-            .design_system
-            .as_ref()
-            .map(|system| {
-                system
-                    .styles
-                    .iter()
-                    .map(|(id, style)| (id.clone(), style.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (id, style) in styles {
-            self.plan_style(&id, &style)?;
+        // Copy the document reference out of `self` so the style map can be
+        // walked in place while the exporter stays mutably borrowed.
+        let doc = self.doc;
+        let Some(system) = doc.design_system.as_ref() else {
+            return Ok(());
+        };
+        for (id, style) in &system.styles {
+            self.plan_style(id, style)?;
         }
         Ok(())
     }
@@ -2092,18 +2092,12 @@ impl<'a> FigExporter<'a> {
         carrier: (u32, u32),
         next_child: &mut usize,
     ) -> Result<(), Error> {
-        let styles: Vec<(String, crate::design_system::SharedStyle)> = self
-            .doc
-            .design_system
-            .as_ref()
-            .map(|system| {
-                system
-                    .styles
-                    .iter()
-                    .map(|(id, style)| (id.clone(), style.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Copy the document reference out of `self` so the style map can be
+        // walked in place while the exporter stays mutably borrowed.
+        let doc = self.doc;
+        let Some(system) = doc.design_system.as_ref() else {
+            return Ok(());
+        };
         let mut style_sort = 0usize;
         let mut rect_blob_idx: Option<usize> = None;
         let mut ensure_rect_blob = |blobs: &mut Vec<Vec<u8>>| -> usize {
@@ -2125,8 +2119,8 @@ impl<'a> FigExporter<'a> {
             rect_blob_idx = Some(idx);
             idx
         };
-        for (id, style) in styles {
-            let parts = self.style_parts.get(&id).cloned().unwrap_or_default();
+        for (id, style) in &system.styles {
+            let parts = self.style_parts.get(id).cloned().unwrap_or_default();
             if let Some(gid) = parts.fill {
                 let fills: Vec<Paint> =
                     serde_json::from_value(style.value.clone()).map_err(|_| {
@@ -3575,14 +3569,15 @@ impl<'a> FigExporter<'a> {
 
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
         if n.instance.is_none() {
-            let mut kids = n.children.clone();
-            if n.layout
+            // Walk the authored child ids in place; a reversed flow only changes
+            // the emission order, not the child index the encoder receives.
+            let reversed = n
+                .layout
                 .as_ref()
-                .is_some_and(|l| l.mode != Flow::None && l.reverses_flow())
-            {
-                kids.reverse();
-            }
-            for (ci, child_id) in kids.iter().enumerate() {
+                .is_some_and(|l| l.mode != Flow::None && l.reverses_flow());
+            let count = n.children.len();
+            for ci in 0..count {
+                let child_id = &n.children[if reversed { count - 1 - ci } else { ci }];
                 self.encode_node_tree(child_id, gid, ci, Some(n), active_comp, out)?;
             }
         }

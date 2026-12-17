@@ -304,7 +304,10 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         if total > max_total_bytes() {
             return Err(Error::Limit("total bytes"));
         }
-        let mut data = Vec::new();
+        // `size` already passed the entry, ratio and total gates above, so
+        // reserving it stays inside the admitted budget and avoids regrowing
+        // the buffer repeatedly while inflating.
+        let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
         file.by_ref()
             .take(limit + 1)
             .read_to_end(&mut data)

@@ -794,6 +794,9 @@ struct TypeEncodePlan<'a> {
     ordered: Vec<&'a FieldDef>,
     strict_names: Option<HashSet<&'a str>>,
     enum_ordinals: HashMap<&'a str, u64>,
+    /// Message field name → index into `ordered`. Only built when every name
+    /// in the type is unique, so a duplicate-name schema keeps the linear scan.
+    message_index: Option<HashMap<&'a str, usize>>,
 }
 
 impl<'a> TypeEncodePlan<'a> {
@@ -815,10 +818,20 @@ impl<'a> TypeEncodePlan<'a> {
         } else {
             HashMap::new()
         };
+        let message_index = (ty.kind != 0 && ty.kind != 1).then(|| {
+            let mut index = HashMap::with_capacity(ordered.len());
+            for (position, f) in ordered.iter().enumerate() {
+                if index.insert(f.name.as_str(), position).is_some() {
+                    return None;
+                }
+            }
+            Some(index)
+        });
         Self {
             ordered,
             strict_names,
             enum_ordinals,
+            message_index: message_index.flatten(),
         }
     }
 }
@@ -920,10 +933,27 @@ fn encode_value(
             }
         }
         _ => {
-            for f in &type_plan.ordered {
-                if let Some(value) = v.get(&f.name) {
+            // A message writes the fields its value actually carries, in schema
+            // order. Indexing by the value's own keys avoids one lookup per
+            // schema field for every node in the tree.
+            if let (Some(index), Some(fields)) = (type_plan.message_index.as_ref(), v.as_object()) {
+                let mut present: Vec<(usize, &Value)> = fields
+                    .iter()
+                    .filter_map(|(key, value)| index.get(key.as_str()).map(|&at| (at, value)))
+                    .collect();
+                // Distinct schema positions, so this reproduces the ordered walk.
+                present.sort_unstable_by_key(|&(at, _)| at);
+                for (at, value) in present {
+                    let f = type_plan.ordered[at];
                     w.uint(f.ordinal);
                     encode_value(w, plan, f.type_id, f.array, value)?;
+                }
+            } else {
+                for f in &type_plan.ordered {
+                    if let Some(value) = v.get(&f.name) {
+                        w.uint(f.ordinal);
+                        encode_value(w, plan, f.type_id, f.array, value)?;
+                    }
                 }
             }
             w.uint(0);
@@ -981,12 +1011,12 @@ pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
         Ok(raw)
     };
     let mut p = 12usize;
-    let schema_raw = segment(&mut p)?.to_vec();
+    let schema_raw = segment(&mut p)?;
     let _message_raw = segment(&mut p)?;
-    let schema_data = if is_zstd_stream(&schema_raw) {
-        zstd_decompress(&schema_raw)?
+    let schema_data = if is_zstd_stream(schema_raw) {
+        zstd_decompress(schema_raw)?
     } else {
-        zlib_inflate(&schema_raw)?
+        zlib_inflate(schema_raw)?
     };
     let types = parse_schema(&schema_data)?;
     if types.is_empty() {
@@ -997,7 +1027,7 @@ pub fn rewrite_canvas(original: &[u8], tree: &Value) -> Result<Vec<u8>, Error> {
     out.extend_from_slice(header);
     out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&(schema_raw.len() as u32).to_le_bytes());
-    out.extend_from_slice(&schema_raw);
+    out.extend_from_slice(schema_raw);
     let deflated = miniz_oxide::deflate::compress_to_vec(&message, 6);
     out.extend_from_slice(&(deflated.len() as u32).to_le_bytes());
     out.extend_from_slice(&deflated);
