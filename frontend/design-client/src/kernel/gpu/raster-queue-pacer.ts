@@ -6,6 +6,26 @@ export class RasterQueuePacer {
   private failure?: { error: unknown }
   private check() { if (this.failure) throw this.failure.error }
 
+  /** Drop retired observations in place. The queue stays in submission order,
+   * so the oldest recorded prefix is still observations[0]. */
+  private retireThrough(completed: number) {
+    let kept = 0
+    for (let i = 0; i < this.observations.length; i++) {
+      const item = this.observations[i]
+      if (item.sequence > completed) this.observations[kept++] = item
+    }
+    this.observations.length = kept
+  }
+
+  private retireRecord(record: { sequence: number; done: Promise<void> }) {
+    let kept = 0
+    for (let i = 0; i < this.observations.length; i++) {
+      const item = this.observations[i]
+      if (item !== record) this.observations[kept++] = item
+    }
+    this.observations.length = kept
+  }
+
   coveringCompletion(sequence: number): Promise<void> | undefined {
     this.check()
     return this.observations.find(item => item.sequence >= sequence)?.done.then(() => this.check())
@@ -14,7 +34,7 @@ export class RasterQueuePacer {
   async yield(sequence: number, completed: number, observe: () => Promise<void>,
     measureBlock?: (wait: () => Promise<void>) => Promise<void>) {
     this.check()
-    this.observations = this.observations.filter(item => item.sequence > completed)
+    this.retireThrough(completed)
     if (sequence <= completed) return
     if (this.observations.at(-1)?.sequence !== sequence) {
       const record = { sequence, done: Promise.resolve() }
@@ -23,7 +43,7 @@ export class RasterQueuePacer {
       let pending: Promise<void>
       try { pending = observe() } catch (error) { pending = Promise.reject(error) }
       record.done = pending.then(() => {
-        this.observations = this.observations.filter(item => item !== record)
+        this.retireRecord(record)
       }, error => { this.failure = { error } })
       this.observations.push(record)
     }

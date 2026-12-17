@@ -6,6 +6,14 @@ import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileIntersectsV
 /** World rectangle of a tile's owned core that actually intersects the viewport.
  *  Gutters are not content. Undefined when the core misses the view. */
 export function tileVisibleWorld(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number }) {
+  const out = { x: 0, y: 0, width: 0, height: 0 }
+  return tileVisibleWorldInto(tile, view, size, out) ? out : undefined
+}
+
+/** Same geometry without the per-call rectangle, for sweeps that probe one
+ *  tile many times. The single source of truth for the visible-core maths. */
+function tileVisibleWorldInto(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
+  out: { x: number; y: number; width: number; height: number }) {
   const g = tile.gutter ?? 1
   const x0 = (tile.x + g - (tile.phaseX ?? 0)) / tile.zoom
   const y0 = (tile.y + g - (tile.phaseY ?? 0)) / tile.zoom
@@ -15,17 +23,21 @@ export function tileVisibleWorld(tile: RasterTile, view: CanvasCamera, size: { w
   const top = Math.max(y0, -view.y / view.zoom)
   const right = Math.min(x1, (size.width - view.x) / view.zoom)
   const bottom = Math.min(y1, (size.height - view.y) / view.zoom)
-  if (!(right > left) || !(bottom > top)) return
-  return { x: left, y: top, width: right - left, height: bottom - top }
+  if (!(right > left) || !(bottom > top)) return false
+  out.x = left
+  out.y = top
+  out.width = right - left
+  out.height = bottom - top
+  return true
 }
 
 /** True when this tile would paint a viewport pixel that `resident` does not
  *  already paint at any density. Scale ratio is not a reason to ignore it. */
 export function coversUnpaintedViewport(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
-  resident: Iterable<RasterTile>) {
+  resident: readonly RasterTile[]) {
   const rect = tileVisibleWorld(tile, view, size)
   if (!rect) return false
-  return !tilesCoverBounds([...resident], rect)
+  return !tilesCoverBounds(resident, rect)
 }
 
 /** Finer than every resident that already paints this rect. Same predicate as
@@ -35,11 +47,15 @@ function bringsSamplingDetail(tile: RasterTile, view: CanvasCamera, size: { widt
   resident: readonly RasterTile[]) {
   const rect = tileVisibleWorld(tile, view, size)
   if (!rect) return false
-  return !tilesCoverBounds([...resident], rect, tile.zoom)
+  return !tilesCoverBounds(resident, rect, tile.zoom)
 }
 
+/** Coarsest first, then address order. Tiles of one density never reorder. */
+const byCoverageOrder = <T extends RasterTile>(a: T, b: T) => a.zoom - b.zoom || a.x - b.x || a.y - b.y
+const byCoverageDetail = <T extends RasterTile>(a: T, b: T) => b.zoom - a.zoom || a.x - b.x || a.y - b.y
+
 /** Coarsest residents that still paint a hole in `shown`. Drawn underneath the
- *  sharper set. A bitmap more than 2× away is not a certified frame, but a
+ * sharper set. A bitmap more than 2× away is not a certified frame, but a
  *  finer one is still the picture when nothing closer paints that viewport.
  *  A coarse thumbnail is not stretched up to fill a zoom-in. One wide overview
  *  beats a stack of fragments that cover less. The previous picture stays up
@@ -48,29 +64,41 @@ export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonl
   size: { width: number; height: number }, shown: readonly RasterTile[], limit = 24, coarseHoles = false): T[] {
   if (!Number.isSafeInteger(limit) || limit < 1) return []
   const shownSet = new Set(shown)
-  const order = (a: T, b: T) => a.zoom - b.zoom || a.x - b.x || a.y - b.y
-  const visible = candidates.filter(tile => !shownSet.has(tile) && tileIntersectsView(tile, view, size))
-  // Near tiles claim their pixels first. A finer bitmap then fills only the
-  // hole they left, which is the low-zoom fit with no retained predecessor.
-  const near = visible.filter(tile => previewCameraScaleWithinLimit(tile.zoom, view.zoom)).sort(order)
-  const finer = visible.filter(tile => tile.zoom > view.zoom * MAX_PREVIEW_SCALE_RATIO).sort(order)
-  const pool = [...near, ...finer].slice(0, 64)
+  // One pass classifies every candidate: visible, near-enough and finer.
+  const visible: T[] = [], near: T[] = [], finer: T[] = []
+  const finerBound = view.zoom * MAX_PREVIEW_SCALE_RATIO
+  for (let i = 0; i < candidates.length; i++) {
+    const tile = candidates[i]
+    if (shownSet.has(tile) || !tileIntersectsView(tile, view, size)) continue
+    visible.push(tile)
+    if (previewCameraScaleWithinLimit(tile.zoom, view.zoom)) near.push(tile)
+    if (tile.zoom > finerBound) finer.push(tile)
+  }
+  near.sort(byCoverageOrder)
+  finer.sort(byCoverageOrder)
+  const pool: T[] = []
+  for (let i = 0; i < near.length && pool.length < 64; i++) pool.push(near[i])
+  for (let i = 0; i < finer.length && pool.length < 64; i++) pool.push(finer[i])
   const chosen: T[] = []
+  // Every acceptance test runs against the same growing resident list, so the
+  // residents are built once instead of rebuilt per candidate.
+  const residents = shown.slice()
   for (const tile of pool) {
     if (chosen.length >= limit) break
-    if (!coversUnpaintedViewport(tile, view, size, [...shown, ...chosen])) continue
+    if (!coversUnpaintedViewport(tile, view, size, residents)) continue
     chosen.push(tile)
+    residents.push(tile)
   }
   // A zoom-out crop leaves world the 2× near set does not own. The closest
   // coarser resident may fill only that hole. It is not a certified frame and
   // is never the picture for a zoom-in that has no finer resident.
-  if (coarseHoles && !tilesCoverBounds([...shown, ...chosen], backingWorld(view, size))) {
-    const coarse = visible.filter(tile => tile.zoom * MAX_PREVIEW_SCALE_RATIO < view.zoom)
-      .sort((a, b) => b.zoom - a.zoom || a.x - b.x || a.y - b.y)
+  if (coarseHoles && !tilesCoverBounds(residents, backingWorld(view, size))) {
+    const coarse = visible.filter(tile => tile.zoom * MAX_PREVIEW_SCALE_RATIO < view.zoom).sort(byCoverageDetail)
     for (const tile of coarse) {
       if (chosen.length >= limit) break
-      if (!coversUnpaintedViewport(tile, view, size, [...shown, ...chosen])) continue
+      if (!coversUnpaintedViewport(tile, view, size, residents)) continue
       chosen.push(tile)
+      residents.push(tile)
     }
   }
   return chosen
@@ -83,15 +111,21 @@ export function selectCoverageStack<T extends RasterTile>(candidates: readonly T
   size: { width: number; height: number }, limit = 48, coarseHoles = false): T[] | undefined {
   if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
   const under = selectCoverageUnderlay(candidates, view, size, [], limit, coarseHoles)
-  const detail: T[] = []
-  const rest = candidates.filter(tile => !under.includes(tile) && tileIntersectsView(tile, view, size))
-    .sort((a, b) => b.zoom - a.zoom || a.x - b.x || a.y - b.y)
-  for (const tile of rest) {
-    if (under.length + detail.length >= limit) break
-    if (!bringsSamplingDetail(tile, view, size, [...under, ...detail])) continue
-    detail.push(tile)
+  const underSet = new Set(under)
+  const rest: T[] = []
+  for (let i = 0; i < candidates.length; i++) {
+    const tile = candidates[i]
+    if (!underSet.has(tile) && tileIntersectsView(tile, view, size)) rest.push(tile)
   }
-  const stack = [...under, ...detail]
+  rest.sort(byCoverageDetail)
+  // `stack` grows as the detail set does; it is the resident list every
+  // acceptance test reads and the exact array the caller receives.
+  const stack = under.slice()
+  for (const tile of rest) {
+    if (stack.length >= limit) break
+    if (!bringsSamplingDetail(tile, view, size, stack)) continue
+    stack.push(tile)
+  }
   const world = { x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom }
   return tilesCoverBounds(stack, world) ? stack : undefined
 }
@@ -132,14 +166,20 @@ export function selectSharperCoverage<T extends RasterTile>(candidates: readonly
   const dpr = size.dpr ?? 0
   const screenDensity = Number.isFinite(dpr) && dpr > 0 ? view.zoom * dpr : Infinity
   const shownSet = new Set(shown)
-  const pool = candidates.filter(tile => !shownSet.has(tile) && tile.zoom > 0 && tileIntersectsView(tile, view, size))
-    .sort((a, b) => b.zoom - a.zoom || a.x - b.x || a.y - b.y)
+  const pool: T[] = []
+  for (let i = 0; i < candidates.length; i++) {
+    const tile = candidates[i]
+    if (!shownSet.has(tile) && tile.zoom > 0 && tileIntersectsView(tile, view, size)) pool.push(tile)
+  }
+  pool.sort(byCoverageDetail)
   const chosen: T[] = []
+  // The shown set plus the accepted tiles is rebuilt for every candidate
+  // otherwise; keep one list and let it grow with the selection.
+  const residents = shown.slice()
   for (const tile of pool) {
     if (chosen.length >= limit) break
     const rect = tileVisibleWorld(tile, view, size)
     if (!rect) continue
-    const residents = [...shown, ...chosen]
     const requiredDensity = tile.zoom >= screenDensity ? tile.zoom : tile.zoom / MAX_PREVIEW_SCALE_RATIO * (1 + 1e-9)
     if (tilesCoverBounds(residents, rect, requiredDensity)) {
       // A tile may finish one wheel step late. A backing already at least
@@ -150,6 +190,7 @@ export function selectSharperCoverage<T extends RasterTile>(candidates: readonly
       if (acceptableBacking <= requiredDensity || tilesCoverBounds(residents, rect, acceptableBacking)) continue
     }
     chosen.push(tile)
+    residents.push(tile)
   }
   return chosen
 }
@@ -176,33 +217,50 @@ export function sharperCoverageFrame<T extends RasterTile>(cached: Iterable<T>, 
   if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
   const byKey = new Map<string, T>()
   for (const tile of cached) byKey.set(tile.key, tile)
-  const base = backing.flatMap(tile => {
-    const live = byKey.get(tile.key)
-    return live && tileIntersectsView(live, view, size) ? [live] : []
-  })
-  const extra = selectSharperCoverage([...byKey.values()], view, size, base)
+  const base: T[] = []
+  for (let i = 0; i < backing.length; i++) {
+    const live = byKey.get(backing[i].key)
+    if (live && tileIntersectsView(live, view, size)) base.push(live)
+  }
+  const extra = selectSharperCoverage(Array.from(byKey.values()), view, size, base)
   if (!extra.length) return
-  const seen = new Set(base.map(tile => tile.key))
-  const stack = [...base, ...extra.filter(tile => !seen.has(tile.key))]
+  const seen = new Set<string>()
+  for (let i = 0; i < base.length; i++) seen.add(base[i].key)
+  const stack = base.slice()
+  for (let i = 0; i < extra.length; i++) {
+    if (!seen.has(extra[i].key)) stack.push(extra[i])
+  }
   return tilesCoverBounds(stack, backingWorld(view, size)) ? stack : undefined
 }
+
+/** Five interior probes as flat [x, y] pairs; a probe with no tile is a hole. */
+const DOMINANT_UPSCALE_PROBES = [.5, .5, .2, .2, .8, .2, .2, .8, .8, .8]
+const dominantUpscaleBest = new Float64Array(DOMINANT_UPSCALE_PROBES.length / 2)
+const dominantUpscaleRect = { x: 0, y: 0, width: 0, height: 0 }
 
 /** Largest view/sample ratio among five interior probes. A probe with no tile
  * does not count: missing coverage is a hole, not an upscale. */
 export function dominantUpscale(tiles: readonly RasterTile[], view: CanvasCamera, size: { width: number; height: number }) {
   if (!(view.zoom > 0)) return Number.POSITIVE_INFINITY
-  const samples = [[.5, .5], [.2, .2], [.8, .2], [.2, .8], [.8, .8]]
+  const probes = DOMINANT_UPSCALE_PROBES.length / 2
+  dominantUpscaleBest.fill(0)
+  // Each tile's visible core is probed against all five samples, so it is
+  // measured once per tile instead of once per probe.
+  for (let i = 0; i < tiles.length; i++) {
+    const tile = tiles[i]
+    if (!tileVisibleWorldInto(tile, view, size, dominantUpscaleRect)) continue
+    const rect = dominantUpscaleRect
+    for (let probe = 0; probe < probes; probe++) {
+      const x = -view.x / view.zoom + size.width / view.zoom * DOMINANT_UPSCALE_PROBES[probe * 2]
+      const y = -view.y / view.zoom + size.height / view.zoom * DOMINANT_UPSCALE_PROBES[probe * 2 + 1]
+      if (x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) continue
+      if (tile.zoom > dominantUpscaleBest[probe]) dominantUpscaleBest[probe] = tile.zoom
+    }
+  }
   let worst = 0
   let seen = 0
-  for (const [sx, sy] of samples) {
-    const x = -view.x / view.zoom + size.width / view.zoom * sx
-    const y = -view.y / view.zoom + size.height / view.zoom * sy
-    let best = 0
-    for (const tile of tiles) {
-      const rect = tileVisibleWorld(tile, view, size)
-      if (!rect || x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) continue
-      best = Math.max(best, tile.zoom)
-    }
+  for (let probe = 0; probe < probes; probe++) {
+    const best = dominantUpscaleBest[probe]
     if (!(best > 0)) continue
     seen++
     worst = Math.max(worst, view.zoom / best)

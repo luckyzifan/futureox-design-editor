@@ -36,6 +36,33 @@ export function tileOverlapsViewport(tile: RasterTile, viewport: ViewportRect): 
 
 export type PrioritizedTileFill = { onScreen: RasterTile[]; offScreen: RasterTile[] }
 
+/** Ranking scratch for one fill set. The partition runs once per plan, so the
+ * distance keys and the index order are kept in reusable buffers instead of
+ * one wrapper object per tile plus two projection passes. Both key buffers are
+ * indexed by the tile's input index, which is what the comparators receive. */
+let fillCapacity = 0
+let visibleDistance = new Float64Array(0)
+let prefetchDistance = new Float64Array(0)
+const visibleOrder: number[] = []
+const prefetchOrder: number[] = []
+const NO_TILES: RasterTile[] = []
+let fillTiles: readonly RasterTile[] = NO_TILES
+
+function reserveFillScratch(required: number) {
+  const capacity = Math.max(required, fillCapacity * 2, 64)
+  visibleDistance = new Float64Array(capacity)
+  prefetchDistance = new Float64Array(capacity)
+  fillCapacity = capacity
+}
+
+const byVisibleDistance = (a: number, b: number) => visibleDistance[a] - visibleDistance[b] || a - b
+const byPrefetchOrder = (a: number, b: number) => {
+  const distance = prefetchDistance[a] - prefetchDistance[b]
+  if (Math.abs(distance) > 1e-6) return distance
+  const left = fillTiles[a], right = fillTiles[b]
+  return left.y - right.y || left.x - right.x || a - b
+}
+
 /** Partition a fill set into on-screen (viewport-intersecting) and off-screen
  * tiles. Visible tiles sort center-out, with input order breaking equal
  * center distances. Off-screen tiles retain viewport-distance / row order.
@@ -45,28 +72,33 @@ export type PrioritizedTileFill = { onScreen: RasterTile[]; offScreen: RasterTil
  * but gutter pixels alone must never buy the on-screen budget exemption. */
 export function prioritizeTileFill(tiles: RasterTile[], viewport: ViewportRect): PrioritizedTileFill {
   const centerX = viewport.x + viewport.width / 2, centerY = viewport.y + viewport.height / 2
-  type Ranked = { tile: RasterTile; index: number; distance: number }
-  const visible: Ranked[] = [], prefetch: Ranked[] = []
+  const count = tiles.length
+  if (count > fillCapacity) reserveFillScratch(count)
+  let visibleCount = 0, prefetchCount = 0
   // Each partition uses a different metric. Only compute the one it sorts by.
-  for (let index = 0; index < tiles.length; index++) {
+  for (let index = 0; index < count; index++) {
     const tile = tiles[index]
     if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
-      const distance = Math.hypot(
+      visibleDistance[index] = Math.hypot(
         (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX,
         (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY,
       )
-      visible.push({ tile, index, distance })
+      visibleOrder[visibleCount++] = index
     } else {
-      prefetch.push({ tile, index, distance: tileViewportDistance(tile, viewport) })
+      prefetchDistance[index] = tileViewportDistance(tile, viewport)
+      prefetchOrder[prefetchCount++] = index
     }
   }
-  visible.sort((a, b) => a.distance - b.distance || a.index - b.index)
-  prefetch.sort((a, b) => {
-    const distance = a.distance - b.distance
-    if (Math.abs(distance) > 1e-6) return distance
-    return a.tile.y - b.tile.y || a.tile.x - b.tile.x || a.index - b.index
-  })
-  return { onScreen: visible.map(entry => entry.tile), offScreen: prefetch.map(entry => entry.tile) }
+  visibleOrder.length = visibleCount
+  prefetchOrder.length = prefetchCount
+  if (visibleCount > 1 || prefetchCount > 1) fillTiles = tiles
+  if (visibleCount > 1) visibleOrder.sort(byVisibleDistance)
+  if (prefetchCount > 1) prefetchOrder.sort(byPrefetchOrder)
+  fillTiles = NO_TILES
+  const onScreen: RasterTile[] = [], offScreen: RasterTile[] = []
+  for (let i = 0; i < visibleCount; i++) onScreen.push(tiles[visibleOrder[i]])
+  for (let i = 0; i < prefetchCount; i++) offScreen.push(tiles[prefetchOrder[i]])
+  return { onScreen, offScreen }
 }
 
 export type TileFrameBudgetOptions = {

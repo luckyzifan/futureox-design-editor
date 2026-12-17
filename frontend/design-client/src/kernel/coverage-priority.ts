@@ -1,6 +1,24 @@
 import type { Bounds } from '../model'
 import { tilesCoverBounds, type RasterTile, type TileFillPriority } from './tile-cache'
 
+/** Resident world boxes for one repair pass. Every candidate tile walks the
+ * whole resident history, so the boxes live in reusable numeric buffers rather
+ * than one wrapper object per resident per pass. */
+let residentCapacity = 0
+let residentX = new Float64Array(0)
+let residentY = new Float64Array(0)
+let residentRight = new Float64Array(0)
+let residentBottom = new Float64Array(0)
+
+function reserveResidentBounds(required: number) {
+  const capacity = Math.max(required, residentCapacity * 2, 64)
+  residentX = new Float64Array(capacity)
+  residentY = new Float64Array(capacity)
+  residentRight = new Float64Array(capacity)
+  residentBottom = new Float64Array(capacity)
+  residentCapacity = capacity
+}
+
 /** Repair holes first, then visibly undersampled regions, then already-sharp
  * regions needing a new exact key. A whole-page overview supplies continuity,
  * not sharpness. Preserve distance order within each tier and retain every
@@ -11,17 +29,20 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     if (priorities) for (const tile of tiles) priorities.set(tile, 0)
     return tiles
   }
-  const residentBounds: { tile: RasterTile; x: number; y: number; right: number; bottom: number }[] = []
-  for (let i = 0; i < residents.length; i++) {
+  const residentCount = residents.length
+  if (residentCount > residentCapacity) reserveResidentBounds(residentCount)
+  for (let i = 0; i < residentCount; i++) {
     const tile = residents[i]
     const g = tile.gutter ?? 1, phaseX = tile.phaseX || 0, phaseY = tile.phaseY || 0
-    residentBounds.push({ tile, x: (tile.x + g - phaseX) / tile.zoom, y: (tile.y + g - phaseY) / tile.zoom,
-      right: (tile.x + tile.width - g - phaseX) / tile.zoom,
-      bottom: (tile.y + tile.height - g - phaseY) / tile.zoom })
+    residentX[i] = (tile.x + g - phaseX) / tile.zoom
+    residentY[i] = (tile.y + g - phaseY) / tile.zoom
+    residentRight[i] = (tile.x + tile.width - g - phaseX) / tile.zoom
+    residentBottom[i] = (tile.y + tile.height - g - phaseY) / tile.zoom
   }
   const uncovered: RasterTile[] = [], coarse: RasterTile[] = [], sharp: RasterTile[] = []
   const local: RasterTile[] = []
-  for (const tile of tiles) {
+  for (let index = 0; index < tiles.length; index++) {
+    const tile = tiles[index]
     const gutter = tile.gutter ?? 1
     const x = Math.max(viewport.x, (tile.x + gutter - (tile.phaseX || 0)) / tile.zoom)
     const y = Math.max(viewport.y, (tile.y + gutter - (tile.phaseY || 0)) / tile.zoom)
@@ -33,9 +54,10 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     // can contain many tiles elsewhere on a large page; they cannot help this
     // candidate and must not multiply its coverage-sweep cost.
     local.length = 0
-    for (let i = 0; i < residentBounds.length; i++) {
-      const r = residentBounds[i]
-      if (r.x < right && r.right > x && r.y < bottom && r.bottom > y) local.push(r.tile)
+    for (let i = 0; i < residentCount; i++) {
+      if (residentX[i] < right && residentRight[i] > x && residentY[i] < bottom && residentBottom[i] > y) {
+        local.push(residents[i])
+      }
     }
     // For normal-sized visible bounds an empty resident set cannot cover any
     // slab; tiny degenerate bounds retain the exact sweep semantics.
