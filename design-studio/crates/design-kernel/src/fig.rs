@@ -16,7 +16,7 @@ mod singular;
 mod spatial;
 mod text_indices;
 pub(crate) mod weight;
-pub use export::{export_fig, export_fig_page};
+pub use export::{export_fig, export_fig_page, export_fig_report};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::{export_fig_owned, export_fig_relaxed_owned};
 

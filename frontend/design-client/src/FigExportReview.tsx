@@ -14,7 +14,18 @@ const warnings = {
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
   'text-paragraph-list-not-expressible-in-fig': ['段落的列表格式无法保留。', 'Paragraph list formatting cannot be preserved.'],
+  'sketch-preserve-space-when-hidden-not-expressible-in-fig': [
+    'Sketch 图层的「隐藏时保留空间」设置无法写入 FIG：重新打开后隐藏图层不再占位，布局可能收缩或移动。',
+    'Sketch “preserve space when hidden” cannot be stored in FIG: hidden layers will no longer reserve space after reopening and the layout may shrink or shift.',
+  ],
 } as const
+
+/** Localized FIG export review message; unknown notes keep the generic warning. */
+export function figExportReviewMessage(note: string, en: boolean): string {
+  return Object.hasOwn(warnings, note)
+    ? warnings[note as keyof typeof warnings][en ? 1 : 0]
+    : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。'
+}
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }
 
@@ -49,9 +60,7 @@ export function useFigExportReview(locale: string) {
     for (const note of notes) {
       // Equal values stored in run styles need no loss-of-fidelity warning.
       if (note === 'text-paragraph-line-height-reexpressed-as-segment-line-height') continue
-      messages.add(Object.hasOwn(warnings, note)
-        ? warnings[note as keyof typeof warnings][en ? 1 : 0]
-        : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。')
+      messages.add(figExportReviewMessage(note, en))
     }
     if (!messages.size) return true
     return new Promise<boolean>(resolve => {

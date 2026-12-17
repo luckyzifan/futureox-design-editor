@@ -1,4 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
+import { blendModeLabel } from './property-interface-messages'
 
 type BilingualMessage = readonly [zh: string, en: string]
 
@@ -443,7 +444,9 @@ const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Ob
   ],
 })
 
+const MAX_NOTICE_GROUP_NAME_CHARS = 64
 const UNKNOWN_LAYER_CLASS = /^sketch-unknown-layer-class:(.+)$/
+const GROUP_PASS_THROUGH_ISOLATED = /^group-pass-through-isolated-in-sketch:blends=([^:]+):group=([\s\S]*)$/
 const OVERRIDE_IMAGE_UNRESOLVED = /^override-(.+)-image-ref-unresolved$/
 const FLOW_UNMAPPED_FIELD = /^flow-(actionType|animationType|interactionTrigger|animationTiming)=(.+)$/
 const FIG_FALLBACK_CONVERSION = /^FIG used fig2sketch compatibility conversion; native import failed: ([\s\S]+)$/
@@ -491,6 +494,25 @@ export function translateSketchKernelDiagnostic(message: string, locale: Interfa
 
   if (Object.prototype.hasOwnProperty.call(SKETCH_DIAGNOSTIC_CATALOG, body)) {
     return pick(SKETCH_DIAGNOSTIC_CATALOG[body], locale)
+  }
+
+  const isolatedGroup = GROUP_PASS_THROUGH_ISOLATED.exec(body)
+  if (isolatedGroup) {
+    const parts = isolatedGroup[1].split(',').filter(Boolean)
+    const labels = parts
+      .filter(mode => !/^\+\d+$/.test(mode))
+      .map(mode => blendModeLabel(mode, locale))
+    const extra = Number(parts.find(mode => /^\+\d+$/.test(mode))?.slice(1) ?? 0)
+    const modes = locale === 'en'
+      ? `${labels.join(', ')}${extra > 0 ? ` and ${extra} more` : ''}`
+      : `${labels.join('、')}${extra > 0 ? `等 ${extra} 种` : ''}`
+    const rawGroup = isolatedGroup[2].replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
+    const group = rawGroup
+      ? [...rawGroup].slice(0, MAX_NOTICE_GROUP_NAME_CHARS).join('')
+      : locale === 'en' ? 'Unnamed group' : '未命名组'
+    return locale === 'en'
+      ? `Group “${group}” uses pass-through blending, which Sketch cannot represent: it was written as a normal group, so children using ${modes} blending no longer blend with the content behind the group and colors will change on reopen. Keep the original file and review the appearance.`
+      : `组「${group}」是穿透混合组，Sketch 无法保留穿透：已写成普通组，组内使用${modes}混合模式的子图层不再与组外底层内容混合，重开后颜色会与原稿不同。请保留原始文件并核对外观。`
   }
 
   const unknownClass = UNKNOWN_LAYER_CLASS.exec(body)

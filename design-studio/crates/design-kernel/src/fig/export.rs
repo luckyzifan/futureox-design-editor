@@ -4047,6 +4047,13 @@ impl<'a> FigExporter<'a> {
         m: &mut Map<String, Value>,
     ) {
         let s = n.sizing_value();
+        // Sketch's per-item "preserve space when hidden" cannot be stored in
+        // FIG. A hidden layer drops out of layout after reopening and can
+        // shrink or shift its stack. Record the loss rather than requiring a
+        // perfectly matching stack shape here (a missed warning is silent).
+        if crate::interop::sketch_reserves_space(self.doc, n) {
+            self.note_fidelity("sketch-preserve-space-when-hidden-not-expressible-in-fig");
+        }
         if let Some(l) = &n.layout
             && l.mode != Flow::None
         {
@@ -5858,6 +5865,21 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     archive_fig(encode_canvas(doc)?, None)
+}
+
+/// Encode `.fig` together with its omitted preset formats and content-free
+/// fidelity notes. Mirrors the WASM report entry without preview rendering.
+pub fn export_fig_report(
+    doc: &Document,
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
+    let mut data = encode_canvas(doc)?;
+    let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
+    let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
+    Ok((
+        archive_fig(data, None)?,
+        omitted_preset_formats,
+        fidelity_notes,
+    ))
 }
 
 pub(crate) fn export_fig_owned(

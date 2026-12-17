@@ -172,6 +172,132 @@ fn sketch_export_refuses_a_dangling_prototype_variable_reference() {
     );
 }
 
+fn sketch_reserve_space_document(preserve: bool, visible: bool) -> Document {
+    let layout = serde_json::to_string(&json!({
+        "flexItem": {
+            "_class": "MSImmutableFlexItem",
+            "alignSelf": 5,
+            "ignoreLayout": false,
+            "preserveSpaceWhenHidden": preserve
+        }
+    }))
+    .unwrap();
+    serde_json::from_value(json!({
+        "schemaVersion": 16,
+        "id": "sketch-reserve-space",
+        "name": "Sketch reserve space",
+        "pages": [{"id":"page","name":"Page","background":"#ffffff","children":["stack"]}],
+        "nodes": {
+            "stack": {"id":"stack","name":"Stack","kind":"frame","width":55,"height":36,
+                "layout":{"mode":"horizontal","gap":7,"padding":[6,6,6,6]},
+                "children":["first","second"]},
+            "first": {"id":"first","name":"First","kind":"rectangle","width":20,"height":20,
+                "visible":visible,"bindings":{"sketchModernLayout":layout}},
+            "second": {"id":"second","name":"Second","kind":"rectangle","width":16,"height":20}
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn fig_export_report_warns_when_sketch_layer_reserves_space_when_hidden() {
+    // #3764: the Sketch flex-item flag has no FIG representation. The report
+    // must name it before export even though export still succeeds and the
+    // source document stays untouched.
+    for visible in [false, true] {
+        let doc = sketch_reserve_space_document(true, visible);
+        doc.validate().expect("fixture document must validate");
+        let before = serde_json::to_string(&doc).unwrap();
+        let (bytes, _, notes) = fig::export_fig_report(&doc)
+            .unwrap_or_else(|error| panic!("FIG export must still encode: {error}"));
+        assert!(
+            notes.contains("sketch-preserve-space-when-hidden-not-expressible-in-fig"),
+            "missing reserve-space fidelity note: {notes:?}"
+        );
+        let reopened = interop::import_fig(&bytes).expect("exported FIG must reopen");
+        let first = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "First")
+            .expect("hidden layer must survive in the archive");
+        assert_eq!(first.visible, visible);
+        assert_eq!(serde_json::to_string(&doc).unwrap(), before);
+    }
+
+    let ordinary = sketch_reserve_space_document(false, true);
+    ordinary.validate().expect("ordinary fixture must validate");
+    let (_, _, notes) = fig::export_fig_report(&ordinary).expect("ordinary export");
+    assert!(
+        !notes.contains("sketch-preserve-space-when-hidden-not-expressible-in-fig"),
+        "ordinary layers must not report the reserve-space loss: {notes:?}"
+    );
+}
+
+fn pass_through_group_document() -> Document {
+    serde_json::from_value(json!({
+        "schemaVersion": 16,
+        "id": "pass-through-blend",
+        "name": "Pass-through blend",
+        "pages": [{"id":"page","name":"Page","background":"#ffffff","children":["base","group"]}],
+        "nodes": {
+            "base": {"id":"base","name":"Base","kind":"rectangle","width":96,"height":80,
+                "fills":[{"id":"f","kind":"solid","color":"#4e94de","opacity":1,"visible":true}]},
+            "group": {"id":"group","name":"Passing group","kind":"group","width":96,"height":80,
+                "blend":"pass-through","children":["nested"]},
+            "nested": {"id":"nested","name":"Nested pass-through","kind":"group","width":96,"height":80,
+                "blend":"pass-through","children":["child","difference"]},
+            "child": {"id":"child","name":"Child","kind":"rectangle","width":52,"height":33,
+                "transform":[1,0,0,1,18,20],"blend":"screen",
+                "fills":[{"id":"f2","kind":"solid","color":"#d55222","opacity":1,"visible":true}]},
+            "difference": {"id":"difference","name":"Difference","kind":"rectangle","width":10,"height":10,
+                "blend":"difference"}
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn sketch_export_report_names_pass_through_group_and_blend_modes() {
+    // #3754: a pass-through group becomes an isolating Sketch group. The
+    // report must identify the group and the affected descendant blend modes.
+    let doc = pass_through_group_document();
+    doc.validate().expect("fixture document must validate");
+    let (_, notes) = interop::export_sketch_report(&doc).expect("Sketch export report");
+    let group_note = notes
+        .iter()
+        .find(|note| {
+            note.starts_with("Sketch: group-pass-through-isolated-in-sketch:blends=")
+                && note.contains("Passing group")
+        })
+        .unwrap_or_else(|| panic!("missing named pass-through note: {notes:?}"));
+    assert!(
+        group_note.ends_with(":group=Passing group"),
+        "note must name the affected group: {group_note}"
+    );
+    assert!(
+        group_note.contains("screen") && group_note.contains("difference"),
+        "note must name affected blend modes: {group_note}"
+    );
+    assert!(
+        group_note.chars().count() <= 8 + 160,
+        "notice must stay bounded: {} chars",
+        group_note.chars().count()
+    );
+
+    let mut plain = doc.clone();
+    plain.nodes.get_mut("nested").unwrap().blend = "pass-through".into();
+    for id in ["child", "difference"] {
+        plain.nodes.get_mut(id).unwrap().blend = "normal".into();
+    }
+    let (_, plain_notes) = interop::export_sketch_report(&plain).expect("plain pass-through report");
+    assert!(
+        plain_notes
+            .iter()
+            .any(|note| note == "Sketch: group-pass-through-isolated-in-sketch"),
+        "plain pass-through groups keep the generic token: {plain_notes:?}"
+    );
+}
+
 #[test]
 fn page_level_mask_break_is_not_inert() {
     let mut doc = mask_chain_document("above");

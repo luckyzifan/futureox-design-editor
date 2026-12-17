@@ -596,10 +596,14 @@ fn sketch_export_names_the_pass_through_group_it_cannot_express() {
         .and_then(Value::as_array)
         .expect("the affected group carries its own diagnostic");
     assert!(
-        lossy
-            .iter()
-            .any(|note| note.as_str() == Some("group-pass-through-isolated-in-sketch")),
-        "specific per-group note: {lossy:?}"
+        lossy.iter().any(|note| {
+            note.as_str()
+                .is_some_and(|note| {
+                    note.starts_with("group-pass-through-isolated-in-sketch:blends=screen")
+                        && note.ends_with(":group=Passing")
+                })
+        }),
+        "specific per-group note names the group and blend mode: {lossy:?}"
     );
     // An isolating group must not gain the note.
     let mut isolating = source.clone();
