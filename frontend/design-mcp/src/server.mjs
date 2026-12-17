@@ -40,12 +40,13 @@ function validTool(tool) {
  * All design validation, transactions and actual mutations belong to that backend.
  */
 export class DesignMcpServer {
-  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount }) {
+  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount, designPrompts = true }) {
     if (!backend || typeof backend.listTools !== 'function' || typeof backend.callTool !== 'function') {
       throw new TypeError('A real design operation backend is required')
     }
     this.backend = backend
     this.instructions = typeof instructions === 'string' ? instructions : undefined
+    this.designPrompts = designPrompts
     this.input = input
     this.output = output
     this.diagnostics = diagnostics
@@ -284,8 +285,9 @@ export class DesignMcpServer {
         return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify({ protocolVersion: context.modern ? MODERN_PROTOCOL_VERSION : PROTOCOL_VERSION, limits: this.limits, collaboration: LOCAL_COLLABORATION_SCOPE, tools }) }] }
       })
     }
-    if (method === 'prompts/list') { this.noCursor(params); return { prompts: DESIGN_PROMPTS } }
+    if (method === 'prompts/list') { this.noCursor(params); return { prompts: this.designPrompts ? DESIGN_PROMPTS : [] } }
     if (method === 'prompts/get') {
+      if (!this.designPrompts) throw invalid('No prompts are available in this catalog')
       try { return getDesignPrompt(params.name, params.arguments) }
       catch (error) { throw invalid(error.message) }
     }
