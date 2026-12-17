@@ -147,6 +147,15 @@ describe('batch rename pure plan and real Editor transaction', () => {
     expect(() => planBatchRename(doc, page, [a.id], { find: '(a+)+b', replace: 'x', useRegex: true })).toThrow('安全复杂度')
     expect(() => planBatchRename(doc, page, [a.id], { find: '(a)\\1', replace: 'x', useRegex: true })).toThrow('安全复杂度')
   })
+  it('case-insensitive literal replace keeps original boundaries after U+0130 (issue #3759)', () => {
+    const { editor, a } = fixture(), page = editor.state.page
+    editor.update([a.id], { name: 'İ-X' })
+    expect(planBatchRename(editor.state.doc, page, [a.id], { find: 'X', replace: '■', matchCase: false }).entries[0].to).toBe('İ-■')
+    editor.update([a.id], { name: 'aXİXz' })
+    expect(planBatchRename(editor.state.doc, page, [a.id], { find: 'X', replace: '■', matchCase: false }).entries[0].to).toBe('a■İ■z')
+    // Case-sensitive control: a lowercase find must not fold onto uppercase X.
+    expect(planBatchRename(editor.state.doc, page, [a.id], { find: 'x', replace: '■', matchCase: true }).entries[0].to).toBe('aXİXz')
+  })
   it('replays the last committed format atomically through Rename with Last Format', async () => {
     const { editor, a, b } = fixture()
     expect(lastBatchRenameFormat(editor)).toBeUndefined()

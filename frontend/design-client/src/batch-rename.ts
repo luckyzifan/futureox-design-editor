@@ -115,16 +115,31 @@ function safeRegex(pattern: string) {
   }
   return groups.length === 0
 }
+/** Escape a literal string for verbatim matching inside a RegExp. */
+function escapeRegExpLiteral(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
 function replaceLiteral(source: string, find: string, replaceTemplate: string, matchCase: boolean, values: TokenValues) {
-  const lowered = matchCase ? source : source.toLowerCase()
-  const target = matchCase ? find : find.toLowerCase()
+  // Case-insensitive matching must not index into a lowercased copy: folding
+  // can expand a code point (notably U+0130 İ -> i + U+0307), shifting every
+  // later UTF-16 index. A Unicode-aware literal regex reports match.index and
+  // match[0] in the ORIGINAL string, so slices and $& tokens stay aligned.
+  if (!matchCase) {
+    const re = new RegExp(escapeRegExpLiteral(find), 'giu')
+    let result = '', cursor = 0, match: RegExpExecArray | null
+    while ((match = re.exec(source))) {
+      result += source.slice(cursor, match.index) + expandTokens(replaceTemplate, values, match[0])
+      cursor = match.index + match[0].length
+    }
+    return result + source.slice(cursor)
+  }
   let result = '', at = 0
   for (;;) {
-    const index = lowered.indexOf(target, at)
+    const index = source.indexOf(find, at)
     if (index < 0) return result + source.slice(at)
-    const matched = source.slice(index, index + target.length)
+    const matched = source.slice(index, index + find.length)
     result += source.slice(at, index) + expandTokens(replaceTemplate, values, matched)
-    at = index + target.length
+    at = index + find.length
   }
 }
 function replaceRegex(source: string, pattern: RegExp, replaceTemplate: string, values: TokenValues) {
