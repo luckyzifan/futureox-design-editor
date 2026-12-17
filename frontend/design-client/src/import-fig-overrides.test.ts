@@ -384,3 +384,31 @@ test('missing image resource inside symbolOverrides warns and preserves master f
   expect(ov.fills).toBeUndefined()
   expect([...warnings].some((m) => m.includes('实例覆盖图片资源缺失'))).toBe(true)
 })
+
+test('explicit FIG root fill overrides preserve clear and replace without reviving missing child paths', () => {
+  const doc = blank('FIG root fill override')
+  const master = node('frame', 0, 0, 40, 40)
+  master.fills = [paint('#ff0000')]
+  const cleared = node('frame', 50, 0, 40, 40)
+  const replaced = node('frame', 100, 0, 40, 40)
+  doc.nodes = { [master.id]: master, [cleared.id]: cleared, [replaced.id]: replaced }
+  doc.pages[0].children.push(master.id, cleared.id, replaced.id)
+  const records = new Map<string, any>([
+    ['master', { type: 'SYMBOL' }],
+    ['cleared', { type: 'INSTANCE', symbolData: { symbolID: 'master', symbolOverrides: [
+      { guidPath: { guids: [] }, fillPaints: [] },
+    ] } }],
+    ['replaced', { type: 'INSTANCE', symbolData: { symbolID: 'master', symbolOverrides: [
+      { guidPath: { guids: [] }, fillPaints: [{ type: 'SOLID' }] },
+      { guidPath: { guids: ['missing-child'] }, fillPaints: [{ type: 'SOLID' }] },
+    ] } }],
+  ])
+  const ids = new Map([['master', master.id], ['cleared', cleared.id], ['replaced', replaced.id]])
+  const warnings = new Set<string>()
+  importFigComponents(doc, records, ids, () => paint('#00ff00'), () => [], warnings)
+  expect(doc.nodes[cleared.id].instance!.overrides.$root.fills).toEqual([])
+  const overrides = doc.nodes[replaced.id].instance!.overrides
+  expect(overrides.$root.fills).toEqual([expect.objectContaining({ color: '#00ff00' })])
+  expect(overrides['missing-child']?.fills).toBeUndefined()
+  expect([...warnings]).toEqual(['FIG 实例覆盖目标已不存在，已跳过其填充覆盖'])
+})
