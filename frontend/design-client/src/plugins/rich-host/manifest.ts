@@ -42,6 +42,8 @@ export type PluginManifest = {
 }
 
 export type PluginBundle = {
+  /** Set only by the host Sketch bundle builder. */
+  sketchAdapter?: true
   manifest: PluginManifest
   main: string
   ui: string | null
