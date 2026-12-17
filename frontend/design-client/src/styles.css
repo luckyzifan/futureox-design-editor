@@ -1836,6 +1836,19 @@ footer button {
   display: grid;
   gap: 6px;
 }
+/* Keep the panel's implicit track bounded by the inspector: a long selected
+   source label or unbroken token must shrink/ellipsize, never widen the grid
+   and clip the help paragraph (#3610 #3611). */
+.vector-brush-panel {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.vector-brush-panel > * {
+  min-width: 0;
+}
+.vector-brush-panel > p {
+  overflow-wrap: anywhere;
+}
 .vector-brush-panel > summary {
   cursor: pointer;
 }

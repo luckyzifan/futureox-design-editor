@@ -93,11 +93,7 @@ export function kernelSpatialSelectionCorners(doc: DesignDocument, id: string): 
   kernelSpatialDocument(doc)
   return spatialSelections.get(doc)?.get(id)
 }
-export function requiresSpatialRaster(doc: DesignDocument, selected: readonly string[] = []) {
-  kernelSpatialDocument(doc)
-  const roots = composedSpatialRoots.get(doc)
-  if (!roots?.size) return false
-  if (!selected.length) return true
+function spatialRootsMeet(doc: DesignDocument, selected: readonly string[], roots: ReadonlySet<string>) {
   const meets = (ids: Iterable<string>, targets: ReadonlySet<string>) => {
     const pending = [...ids]
     const seen = new Set<string>()
@@ -111,6 +107,19 @@ export function requiresSpatialRaster(doc: DesignDocument, selected: readonly st
     return false
   }
   return meets(selected, roots) || meets(roots, new Set(selected))
+}
+export function requiresSpatialRaster(doc: DesignDocument, selected: readonly string[] = []) {
+  kernelSpatialDocument(doc)
+  const roots = composedSpatialRoots.get(doc)
+  if (!roots?.size) return false
+  if (!selected.length) return true
+  return spatialRootsMeet(doc, selected, roots)
+}
+/** Export-target scope: an empty target contains no nodes, never the whole document.
+ * Callers with only a page or slice bound pass the exact nodes in that target. */
+export function targetRequiresSpatialRaster(doc: DesignDocument, selected: readonly string[]) {
+  if (!selected.length) return false
+  return requiresSpatialRaster(doc, selected)
 }
 export function kernelSpatialRasterDocument(doc: DesignDocument, selected: readonly string[], refineInsetStroke: boolean) {
   const engine = layoutEngine as unknown as SpatialExportEngine | undefined
