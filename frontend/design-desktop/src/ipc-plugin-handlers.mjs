@@ -34,6 +34,7 @@ export function createDesktopPluginHost({
   getWindow,
   getProfileRoot = () => app.getPath('userData'),
   getInterfaceLocale,
+  getInterfaceMode = () => 'figma',
   isRendererReady,
   isClosingOrQuitting,
   isQuitRequested,
@@ -124,19 +125,27 @@ export function createDesktopPluginHost({
     return pluginUi
   }
 
+  function pluginDialogText() {
+    const locale = getInterfaceLocale() === 'en' ? 'en' : 'zh-CN'
+    const text = desktopText[locale]
+    const sketch = typeof getInterfaceMode === 'function' && getInterfaceMode() === 'sketch'
+    return { text, sketch }
+  }
   register('plugins-pick', async () => {
+    const { text, sketch } = pluginDialogText()
     const selected = await dialog.showOpenDialog({
-      title: desktopText[getInterfaceLocale()].openPlugin,
+      title: text[sketch ? 'openPluginFolderSketch' : 'openPluginFolderFigma'],
       properties: ['openDirectory'],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
     return { status: 'ok', ...await pluginDirectoryHost().take(selected.filePaths[0]) }
   }, false)
   register('plugins-pick-archive', async () => {
+    const { text, sketch } = pluginDialogText()
     const selected = await dialog.showOpenDialog({
-      title: desktopText[getInterfaceLocale()].openPlugin,
+      title: text[sketch ? 'openPluginArchiveSketch' : 'openPluginArchiveFigma'],
       properties: ['openFile'],
-      filters: [{ name: 'Plugins', extensions: ['zip', 'figma', 'sketchplugin'] }],
+      filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
     return { status: 'ok', ...await pluginDirectoryHost().takeArchive(selected.filePaths[0]) }

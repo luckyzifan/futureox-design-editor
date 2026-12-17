@@ -1268,6 +1268,7 @@ const pluginHost = createDesktopPluginHost({
   getWindow: () => window,
   getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
+  getInterfaceMode: () => interfaceMode,
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
   isQuitRequested: () => quitRequested,

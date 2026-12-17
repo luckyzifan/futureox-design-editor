@@ -156,10 +156,16 @@ const DIALOG_HTML = `<!doctype html>
           <span id="filename-label"></span>
           <input type="text" class="text-input" id="filename-input" spellcheck="false" autocomplete="off" />
         </label>
-        <label class="field hidden" id="filter-field">
+        <div class="field hidden" id="filter-field">
           <span id="filter-label"></span>
-          <select class="select-input" id="filter-select"></select>
-        </label>
+          <div class="dropdown" id="filter-dropdown">
+            <button type="button" class="dropdown-trigger" id="filter-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-menu" aria-labelledby="filter-label filter-value">
+              <span class="dropdown-value" id="filter-value"></span>
+              <span class="dropdown-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="dropdown-menu hidden" id="filter-menu" role="listbox" aria-labelledby="filter-label"></div>
+          </div>
+        </div>
       </div>
       <div class="overwrite-bar hidden" id="overwrite-bar" role="alertdialog">
         <span id="overwrite-text"></span>
@@ -199,10 +205,24 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:
 .crumb{border:none;background:transparent;color:var(--text);font-size:12px;padding:2px 6px;border-radius:4px;cursor:pointer;white-space:nowrap}
 .crumb:hover{background:var(--subtle)}
 .crumb-sep{color:var(--muted);font-size:11px}
-.path-input,.search-input,.text-input,.select-input{height:28px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;padding:0 8px;outline:none}
+.path-input,.search-input,.text-input,.dropdown-trigger{height:28px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;padding:0 8px;outline:none}
 .path-input{width:100%;border:none;background:transparent;padding:0 2px}
 .search-input{width:150px}
-.text-input:focus,.select-input:focus,.search-input:focus{border-color:var(--accent)}
+.text-input:focus,.dropdown-trigger:focus,.dropdown.open .dropdown-trigger,.search-input:focus{border-color:var(--accent)}
+.dropdown{position:relative;display:flex;align-items:center}
+.dropdown-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:180px;max-width:420px;cursor:pointer;text-align:left;white-space:nowrap}
+.dropdown-value{overflow:hidden;text-overflow:ellipsis}
+.dropdown-caret{color:var(--muted);font-size:10px;flex-shrink:0}
+.dropdown-menu{position:absolute;left:0;bottom:calc(100% + 4px);z-index:20;min-width:100%;width:max-content;max-width:min(520px,calc(100vw - 24px));max-height:220px;overflow-y:auto;padding:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.dropdown-menu.align-right{left:auto;right:0}
+.dropdown-menu::-webkit-scrollbar{width:8px}
+.dropdown-menu::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+.dropdown-option{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap}
+.dropdown-option:hover,.dropdown-option.active{background:var(--subtle)}
+.dropdown-option.selected{background:var(--accent-soft);color:var(--text)}
+.dropdown-check{display:inline-flex;align-items:center;justify-content:center;width:14px;flex-shrink:0;font-size:11px;color:var(--accent);visibility:hidden}
+.dropdown-option.selected .dropdown-check{visibility:visible}
+.dropdown-option-label{overflow:hidden;text-overflow:ellipsis}
 .hidden-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
 .new-folder-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--subtle);border-bottom:1px solid var(--border);flex-shrink:0}
 .new-folder-bar .text-input{flex:1}
@@ -251,6 +271,10 @@ const DIALOG_JS = `(() => {
   let selectedPaths = new Set()
   let activeIndex = -1
   let pendingOverwrite = null
+  let filterIndex = 0
+  let filterOpen = false
+  let filterActiveIndex = 0
+  let filterOptionEls = []
 
   function formatSize(bytes) {
     if (bytes == null || bytes < 0) return '—'
@@ -266,10 +290,86 @@ const DIALOG_JS = `(() => {
       return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
     } catch { return '—' }
   }
+  function filterOptionText(filter) {
+    const exts = filter.extensions.includes('*') ? '*' : filter.extensions.map(e => '.' + e).join(', ')
+    return filter.name + ' (' + exts + ')'
+  }
   function activeFilter() {
     if (!config || !config.filters.length) return null
-    const idx = Number(el('filter-select').value) || 0
-    return config.filters[idx] || config.filters[0]
+    return config.filters[filterIndex] || config.filters[0]
+  }
+  function renderFilterOptions() {
+    const trigger = el('filter-trigger')
+    const filters = config?.filters || []
+    const current = filters[filterIndex] || filters[0]
+    el('filter-value').textContent = current ? filterOptionText(current) : ''
+    filterOptionEls.forEach((option, index) => {
+      const selected = index === filterIndex
+      option.classList.toggle('selected', selected)
+      option.classList.toggle('active', filterOpen && index === filterActiveIndex)
+      option.setAttribute('aria-selected', selected ? 'true' : 'false')
+    })
+    trigger.setAttribute('aria-expanded', filterOpen ? 'true' : 'false')
+    if (filterOpen && filterOptionEls[filterActiveIndex]) {
+      trigger.setAttribute('aria-activedescendant', filterOptionEls[filterActiveIndex].id)
+    } else if (typeof trigger.removeAttribute === 'function') {
+      trigger.removeAttribute('aria-activedescendant')
+    }
+  }
+  function alignFilterMenu() {
+    const menu = el('filter-menu')
+    const trigger = el('filter-trigger')
+    menu.classList.remove('align-right')
+    if (typeof trigger.getBoundingClientRect !== 'function' || typeof menu.getBoundingClientRect !== 'function') return
+    const triggerRect = trigger.getBoundingClientRect()
+    const menuRect = menu.getBoundingClientRect()
+    const viewportWidth = typeof window.innerWidth === 'number' && window.innerWidth > 0
+      ? window.innerWidth
+      : document.documentElement.clientWidth
+    if (viewportWidth && triggerRect.left + menuRect.width > viewportWidth - 12 &&
+        menuRect.width <= triggerRect.right - 12) {
+      menu.classList.add('align-right')
+    }
+  }
+  function openFilterMenu(startIndex = filterIndex) {
+    if (!config?.filters?.length) return
+    filterOpen = true
+    filterActiveIndex = Math.max(0, Math.min(config.filters.length - 1, startIndex))
+    el('filter-menu').classList.remove('hidden')
+    el('filter-dropdown').classList.add('open')
+    renderFilterOptions()
+    alignFilterMenu()
+    const active = filterOptionEls[filterActiveIndex]
+    if (active && typeof active.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' })
+  }
+  function closeFilterMenu(restoreFocus = false) {
+    if (filterOpen) {
+      filterOpen = false
+      el('filter-menu').classList.add('hidden')
+      el('filter-dropdown').classList.remove('open')
+      renderFilterOptions()
+    }
+    if (restoreFocus) el('filter-trigger').focus()
+  }
+  function selectFilter(index) {
+    const filters = config?.filters || []
+    if (index < 0 || index >= filters.length) return
+    const changed = index !== filterIndex
+    filterIndex = index
+    closeFilterMenu()
+    renderFilterOptions()
+    if (changed) {
+      hideOverwrite()
+      renderListing()
+    }
+  }
+  function moveFilterActive(delta) {
+    const count = config?.filters?.length || 0
+    if (!count) return
+    filterActiveIndex = (filterActiveIndex + delta + count) % count
+    renderFilterOptions()
+    const active = filterOptionEls[filterActiveIndex]
+    if (active && typeof active.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' })
   }
   function matchesFilter(entry) {
     if (entry.isDirectory) return true
@@ -517,15 +617,82 @@ const DIALOG_JS = `(() => {
     }
     if (config.filters.length) {
       el('filter-field').classList.remove('hidden')
-      const select = el('filter-select')
+      filterIndex = 0
+      filterOpen = false
+      filterActiveIndex = 0
+      const menu = el('filter-menu')
+      menu.textContent = ''
+      menu.classList.add('hidden')
+      filterOptionEls = []
       config.filters.forEach((filter, index) => {
-        const option = document.createElement('option')
-        option.value = String(index)
-        const exts = filter.extensions.includes('*') ? '*' : filter.extensions.map(e => '.' + e).join(', ')
-        option.textContent = filter.name + ' (' + exts + ')'
-        select.append(option)
+        const option = document.createElement('div')
+        option.className = 'dropdown-option'
+        option.id = 'filter-option-' + index
+        option.setAttribute('role', 'option')
+        option.setAttribute('aria-selected', index === 0 ? 'true' : 'false')
+        const check = document.createElement('span')
+        check.className = 'dropdown-check'
+        check.setAttribute('aria-hidden', 'true')
+        check.textContent = '✓'
+        const label = document.createElement('span')
+        label.className = 'dropdown-option-label'
+        label.textContent = filterOptionText(filter)
+        option.append(check, label)
+        option.addEventListener('click', event => {
+          event.stopPropagation()
+          selectFilter(index)
+          el('filter-trigger').focus()
+        })
+        filterOptionEls.push(option)
+        menu.append(option)
       })
-      select.addEventListener('change', () => { hideOverwrite(); renderListing() })
+      const trigger = el('filter-trigger')
+      trigger.addEventListener('click', () => {
+        if (filterOpen) closeFilterMenu()
+        else {
+          openFilterMenu()
+          trigger.focus()
+        }
+      })
+      trigger.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!filterOpen) openFilterMenu()
+          else moveFilterActive(event.key === 'ArrowDown' ? 1 : -1)
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!filterOpen) openFilterMenu()
+          else {
+            selectFilter(filterActiveIndex)
+            trigger.focus()
+          }
+        } else if (event.key === 'Escape') {
+          if (filterOpen) {
+            event.preventDefault()
+            event.stopPropagation()
+            closeFilterMenu(true)
+          }
+        } else if (event.key === 'Home' || event.key === 'End') {
+          if (filterOpen) {
+            event.preventDefault()
+            event.stopPropagation()
+            filterActiveIndex = event.key === 'Home' ? 0 : config.filters.length - 1
+            renderFilterOptions()
+          }
+        } else if (event.key === 'Tab' && filterOpen) {
+          closeFilterMenu()
+        }
+      })
+      renderFilterOptions()
+      document.addEventListener('click', event => {
+        if (!filterOpen) return
+        const dropdown = el('filter-dropdown')
+        const target = event.target
+        if (target === dropdown || (typeof dropdown.contains === 'function' && dropdown.contains(target))) return
+        closeFilterMenu()
+      })
     }
     const placesBox = el('places')
     for (const place of config.places) {
@@ -587,6 +754,14 @@ const DIALOG_JS = `(() => {
     })
 
     document.addEventListener('keydown', event => {
+      if (filterOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeFilterMenu(true)
+        }
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         if (pendingOverwrite) hideOverwrite()
@@ -603,7 +778,7 @@ const DIALOG_JS = `(() => {
         openPathEditor()
         return
       }
-      if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
+      if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
       const rows = visibleEntries()
       if (event.key === 'ArrowDown' && rows.length) {
         event.preventDefault()
