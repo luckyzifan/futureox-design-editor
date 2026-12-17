@@ -1,11 +1,35 @@
 import type { RasterTile } from './tile-cache'
 import type { Rect } from './gpu/types'
 
+/** Scratch union for the batch guard. Bounded batches are submitted every
+ * frame, so the visible/rim/batch sets are measured in place instead of being
+ * concatenated into one throwaway array first. */
+const batchUnion = { x: 0, y: 0, right: 0, bottom: 0 }
+
+function accumulateUnion(tiles: readonly RasterTile[], dx: number, dy: number) {
+  for (let i = 0; i < tiles.length; i++) {
+    const left = tiles[i].x + dx, top = tiles[i].y + dy
+    batchUnion.x = Math.min(batchUnion.x, left)
+    batchUnion.y = Math.min(batchUnion.y, top)
+    batchUnion.right = Math.max(batchUnion.right, left + tiles[i].width)
+    batchUnion.bottom = Math.max(batchUnion.bottom, top + tiles[i].height)
+  }
+}
+
 /** Visible work must not prepare the offscreen rim before the first pixels.
  * Include the actual batch too: callers may mix visible and prefetch tiles. */
 export function tileBatchPrepareViewport(visible: readonly RasterTile[], rim: readonly RasterTile[], batch: readonly RasterTile[], view: { x: number; y: number }) {
   const prefetchOnly = batch.length > 0 && batch.every(tile => tile.prefetch === true)
-  return tilePrepareViewport([...visible, ...(prefetchOnly ? rim : []), ...batch], view)
+  if (!visible.length && !batch.length && !(prefetchOnly && rim.length)) return
+  const dx = Math.floor(view.x), dy = Math.floor(view.y)
+  batchUnion.x = Infinity
+  batchUnion.y = Infinity
+  batchUnion.right = -Infinity
+  batchUnion.bottom = -Infinity
+  accumulateUnion(visible, dx, dy)
+  if (prefetchOnly) accumulateUnion(rim, dx, dy)
+  accumulateUnion(batch, dx, dy)
+  return { x: batchUnion.x, y: batchUnion.y, w: batchUnion.right - batchUnion.x, h: batchUnion.bottom - batchUnion.y }
 }
 
 /** A camera-wide geometry guard shared by bounded raster batches. Every

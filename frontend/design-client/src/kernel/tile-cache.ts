@@ -193,17 +193,56 @@ export class TileCache<T> {
   }
 }
 
+/** Reusable sweep scratch. The sweep runs several times per frame from every
+ * coverage decision, so it keeps its boxes in parallel numeric buffers instead
+ * of allocating an object per tile plus a Set, a spread copy and two sorted
+ * arrays on every call. Nothing here escapes the call. */
+const INITIAL_SWEEP_CAPACITY = 64
+let sweepCapacity = 0
+let sweepX = new Float64Array(0)
+let sweepY = new Float64Array(0)
+let sweepRight = new Float64Array(0)
+let sweepBottom = new Float64Array(0)
+let sweepEdges = new Float64Array(0)
+let sweepSorted = new Float64Array(0)
+const sweepOrder: number[] = []
+const sweepSlab: number[] = []
+const bySweepY = (a: number, b: number) => sweepY[a] - sweepY[b]
+
+function reserveSweep(required: number, used: number) {
+  const capacity = Math.max(required, sweepCapacity * 2, INITIAL_SWEEP_CAPACITY)
+  const x = new Float64Array(capacity)
+  const y = new Float64Array(capacity)
+  const right = new Float64Array(capacity)
+  const bottom = new Float64Array(capacity)
+  // Growth happens mid-collection, so the boxes already swept must move over.
+  x.set(sweepX.subarray(0, used))
+  y.set(sweepY.subarray(0, used))
+  right.set(sweepRight.subarray(0, used))
+  bottom.set(sweepBottom.subarray(0, used))
+  sweepX = x
+  sweepY = y
+  sweepRight = right
+  sweepBottom = bottom
+  sweepEdges = new Float64Array(capacity * 2 + 2)
+  sweepSorted = new Float64Array(capacity * 2 + 2)
+  sweepCapacity = capacity
+}
+
 /** Exact rectangular coverage, used to reuse a previous zoom level while idle
  * refinement fills a sharper one. Gutters are excluded from ownership. */
 export function tilesCoverBounds(
-  tiles: RasterTile[],
+  tiles: readonly RasterTile[],
   bounds: { x: number; y: number; width: number; height: number },
   minZoom = 0,
 ) {
   const right = bounds.x + bounds.width,
     bottom = bounds.y + bounds.height
-  const boxes = []
-  for (const t of tiles) {
+  if (sweepCapacity === 0) reserveSweep(INITIAL_SWEEP_CAPACITY, 0)
+  let count = 0
+  let finiteY = true
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i]
     if (!(t.zoom >= minZoom)) continue
     const gutter = t.gutter ?? 1, phaseX = t.phaseX || 0, phaseY = t.phaseY || 0
     const x = (t.x + gutter - phaseX) / t.zoom
@@ -217,35 +256,67 @@ export function tilesCoverBounds(
     if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
         right > bounds.x && bottom > bounds.y &&
         Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
-    boxes.push({ x, y, right: xEnd, bottom: yEnd })
+    if (count === sweepCapacity) reserveSweep(count + 1, count)
+    sweepX[count] = x
+    sweepY[count] = y
+    sweepRight[count] = xEnd
+    sweepBottom[count] = yEnd
+    if (!Number.isFinite(y)) finiteY = false
+    count++
   }
   // Filtering one sorted list preserves the original per-slab stable Y order.
   // Unknown/nonfinite inputs retain the old comparator path.
-  const ordered = boxes.every(b => Number.isFinite(b.y)) ? boxes.sort((a, b) => a.y - b.y) : undefined
-  const edges = new Set([bounds.x, right])
-  for (const b of boxes) {
-    edges.add(Math.max(bounds.x, b.x))
-    edges.add(Math.min(right, b.right))
+  const ordered = finiteY
+  if (ordered) {
+    sweepOrder.length = count
+    for (let i = 0; i < count; i++) sweepOrder[i] = i
+    if (count > 1) sweepOrder.sort(bySweepY)
   }
-  const xs = [...edges]
-    .filter((x) => x >= bounds.x && x <= right)
-    .sort((a, b) => a - b)
-  for (let i = 0; i + 1 < xs.length; i++) {
+  let edgeCount = 0
+  if (bounds.x >= bounds.x && bounds.x <= right) sweepEdges[edgeCount++] = bounds.x
+  if (right >= bounds.x && right <= right) sweepEdges[edgeCount++] = right
+  for (let i = 0; i < count; i++) {
+    const low = Math.max(bounds.x, sweepX[i])
+    const high = Math.min(right, sweepRight[i])
+    if (low >= bounds.x && low <= right) sweepEdges[edgeCount++] = low
+    if (high >= bounds.x && high <= right) sweepEdges[edgeCount++] = high
+  }
+  const sorted = sweepEdges.subarray(0, edgeCount).sort()
+  let uniqueCount = 0
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i] === sorted[i - 1]) continue
+    sweepSorted[uniqueCount++] = sorted[i]
+  }
+  for (let i = 0; i + 1 < uniqueCount; i++) {
     // Match the Y-axis edge tolerance against IEEE-754 rounding when a tile
     // spans the full viewport at non-power-of-two zoom densities (e.g. zoom=1.5, dpr=2 -> /3).
-    if (xs[i + 1] - xs[i] <= 1e-9 && right - bounds.x > 1e-9) continue
-    const x = (xs[i] + xs[i + 1]) / 2
-    const spans = ordered || boxes.filter((b) => b.x <= x && b.right >= x).sort((a, b) => a.y - b.y)
+    if (sweepSorted[i + 1] - sweepSorted[i] <= 1e-9 && right - bounds.x > 1e-9) continue
+    const x = (sweepSorted[i] + sweepSorted[i + 1]) / 2
     let y = bounds.y
-    for (const b of spans) {
-      if (ordered && !(b.x <= x && b.right >= x)) continue
-      if (b.y > y + 1e-7) break
-      y = Math.max(y, b.bottom)
-      if (y >= bottom - 1e-7) break
+    if (ordered) {
+      for (let k = 0; k < count; k++) {
+        const index = sweepOrder[k]
+        if (!(sweepX[index] <= x && sweepRight[index] >= x)) continue
+        if (sweepY[index] > y + 1e-7) break
+        y = Math.max(y, sweepBottom[index])
+        if (y >= bottom - 1e-7) break
+      }
+    } else {
+      sweepSlab.length = 0
+      for (let index = 0; index < count; index++) {
+        if (sweepX[index] <= x && sweepRight[index] >= x) sweepSlab.push(index)
+      }
+      sweepSlab.sort(bySweepY)
+      for (let k = 0; k < sweepSlab.length; k++) {
+        const index = sweepSlab[k]
+        if (sweepY[index] > y + 1e-7) break
+        y = Math.max(y, sweepBottom[index])
+        if (y >= bottom - 1e-7) break
+      }
     }
     if (y < bottom - 1e-7) return false
   }
-  return xs.length >= 2
+  return uniqueCount >= 2
 }
 
 /** Preserve the exact double remainder. Rounding phase would change edge samples. */

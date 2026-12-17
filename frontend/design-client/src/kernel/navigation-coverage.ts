@@ -20,14 +20,20 @@ function viewportIntersection(
   bounds: Readonly<{ x: number; y: number; width: number; height: number }>,
   view: CanvasCamera, width: number, height: number) {
   if (!Number.isFinite(view.zoom) || view.zoom <= 0 || !(width > 0) || !(height > 0)) return
-  const target = navigationCoverageBounds(view, width, height)
-  if (![bounds.x, bounds.y, bounds.width, bounds.height, target.x, target.y, target.width, target.height].every(Number.isFinite)) return
-  if (bounds.width <= 0 || bounds.height <= 0 || target.width <= 0 || target.height <= 0) return
-  const left = Math.max(target.x, bounds.x), top = Math.max(target.y, bounds.y)
-  const right = Math.min(target.x + target.width, bounds.x + bounds.width)
-  const bottom = Math.min(target.y + target.height, bounds.y + bounds.height)
+  // Same rectangle as navigationCoverageBounds, kept as locals: this runs per
+  // candidate capture on every camera sample.
+  const targetX = -view.x / view.zoom, targetY = -view.y / view.zoom
+  const targetWidth = width / view.zoom, targetHeight = height / view.zoom
+  if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height) ||
+      !Number.isFinite(targetX) || !Number.isFinite(targetY) ||
+      !Number.isFinite(targetWidth) || !Number.isFinite(targetHeight)) return
+  if (bounds.width <= 0 || bounds.height <= 0 || targetWidth <= 0 || targetHeight <= 0) return
+  const left = Math.max(targetX, bounds.x), top = Math.max(targetY, bounds.y)
+  const right = Math.min(targetX + targetWidth, bounds.x + bounds.width)
+  const bottom = Math.min(targetY + targetHeight, bounds.y + bounds.height)
   const area = Math.max(0, right - left) * Math.max(0, bottom - top)
-  return { area, targetArea: target.width * target.height, sourceArea: bounds.width * bounds.height }
+  return { area, targetArea: targetWidth * targetHeight, sourceArea: bounds.width * bounds.height }
 }
 
 /** Share of the live viewport that still lies inside an in-flight capture.
@@ -56,7 +62,10 @@ export function captureMostlyOffscreen(
   bounds: Readonly<{ x: number; y: number; width: number; height: number }>,
   view: CanvasCamera, width: number, height: number, minimumFraction = 0.5) {
   if (!Number.isFinite(minimumFraction) || minimumFraction <= 0 || minimumFraction > 1) return false
-  if (![bounds.x, bounds.y, bounds.width, bounds.height, view.x, view.y, view.zoom, width, height].every(Number.isFinite)) return false
+  if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height) ||
+      !Number.isFinite(view.x) || !Number.isFinite(view.y) || !Number.isFinite(view.zoom) ||
+      !Number.isFinite(width) || !Number.isFinite(height)) return false
   if (bounds.width <= 0 || bounds.height <= 0 || view.zoom <= 0 || width <= 0 || height <= 0) return false
   return captureVisibleFraction(bounds, view, width, height) < minimumFraction
 }
@@ -68,7 +77,9 @@ export function captureMostlyOffscreen(
  *  Zoom-in keeps the sample; closer detail is a separate decision. */
 export function liveNavigationCapture(
   sample: CanvasCamera, requested: CanvasCamera, width: number, height: number, minimumFraction = 0.5): CanvasCamera {
-  if (![sample.x, sample.y, sample.zoom, requested.x, requested.y, requested.zoom, width, height, minimumFraction].every(Number.isFinite)) return sample
+  if (!Number.isFinite(sample.x) || !Number.isFinite(sample.y) || !Number.isFinite(sample.zoom) ||
+      !Number.isFinite(requested.x) || !Number.isFinite(requested.y) || !Number.isFinite(requested.zoom) ||
+      !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(minimumFraction)) return sample
   if (!(sample.zoom > 0) || !(requested.zoom > 0) || !(width > 0) || !(height > 0)) return sample
   if (!(minimumFraction > 0) || minimumFraction > 1) return sample
   const bounds = navigationCoverageBounds(sample, width, height)
@@ -83,9 +94,13 @@ export function liveNavigationCapture(
  * ownership must precede coverage reuse; an intersecting crop is not a backing.
  * The contract revision includes page, session, raster and authored changes. */
 export function navigationCoverageTiles<T extends CoverageTile>(tiles: Iterable<T>, ready: ReadonlySet<string>, owner: CoverageOwner): T[] {
-  return [...tiles].filter(tile => tile.document === owner.document && tile.revision === owner.revision &&
-    ready.has(tile.key) && (!owner.resident || !!owner.device && tile.gpuTile !== undefined &&
-      tile.residentDevice?.client === owner.client && tile.residentDevice.key === owner.device))
+  const covered: T[] = []
+  for (const tile of tiles) {
+    if (tile.document !== owner.document || tile.revision !== owner.revision || !ready.has(tile.key)) continue
+    if (!owner.resident || !!owner.device && tile.gpuTile !== undefined &&
+        tile.residentDevice?.client === owner.client && tile.residentDevice.key === owner.device) covered.push(tile)
+  }
+  return covered
 }
 
 export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasCamera, width: number, height: number, density = 0) {
@@ -98,9 +113,12 @@ export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasC
  * about the dither phase required for final presentation. */
 export function coversOutwardPreview(tiles: readonly RasterTile[],
   view: CanvasCamera, width: number, height: number, density: number, minimum = 0) {
-  return Number.isFinite(density) && density > 0 &&
-    navigationHasCoverage(tiles.filter(tile => !tile.viewportPreview), view, width, height,
-      Math.max(minimum, density / MAX_PREVIEW_SCALE_RATIO))
+  if (!Number.isFinite(density) || density <= 0) return false
+  const plain: RasterTile[] = []
+  for (let i = 0; i < tiles.length; i++) {
+    if (!tiles[i].viewportPreview) plain.push(tiles[i])
+  }
+  return navigationHasCoverage(plain, view, width, height, Math.max(minimum, density / MAX_PREVIEW_SCALE_RATIO))
 }
 
 export const ZOOM_OUT_DETAIL_MIN_ZOOM = 8
@@ -224,7 +242,8 @@ export function navigationCoverageFlight<T>(contract: object, generation: number
       if (!source || !Number.isFinite(view.zoom) || view.zoom <= 0 || !(view.zoom < source.zoom) ||
           !Number.isFinite(minimumRatio) || minimumRatio < 1 || source.zoom < view.zoom * minimumRatio) return false
       const target = navigationCoverageBounds(view, width, height), bounds = source.bounds
-      if (![target.x, target.y, target.width, target.height].every(Number.isFinite) ||
+      if (!Number.isFinite(target.x) || !Number.isFinite(target.y) ||
+          !Number.isFinite(target.width) || !Number.isFinite(target.height) ||
           target.width <= 0 || target.height <= 0) return false
       if (bounds.x <= target.x && bounds.y <= target.y &&
           bounds.x + bounds.width >= target.x + target.width &&
