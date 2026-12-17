@@ -49,12 +49,24 @@ mod tests {
         assert!(cache.inner.stats()["bytes"].as_u64().unwrap() <= Cache::LIMIT as u64);
     }
 }
+/// Materialized bitmap glyph for a derived image-fill span. Bounds are in font
+/// design units (`y` up) relative to the glyph origin.
+#[derive(Clone)]
+pub(crate) struct RasterGlyph {
+    pub image: Arc<str>,
+    pub x_min: f32,
+    pub y_min: f32,
+    pub x_max: f32,
+    pub y_max: f32,
+}
 #[derive(Default)]
 pub(crate) struct Outline {
     pub commands: Vec<Command>,
     /// Optional bottom-to-top `COLRv0` colored vector layers: `(css_color, commands)`,
     /// where `css_color == None` means `0xFFFF` foreground text color.
     pub colr_layers: Vec<(Option<String>, Vec<Command>)>,
+    /// Optional bitmap glyph payload plus font-unit placement bounds.
+    pub raster: Option<RasterGlyph>,
     pub units_per_em: i32,
     pub local_advance: Option<f64>,
     pub weight_axis: bool,
@@ -141,8 +153,13 @@ impl Cache {
                     + cmds.capacity() * std::mem::size_of::<Command>()
             })
             .sum();
+        let raster_bytes = outline
+            .raster
+            .as_ref()
+            .map_or(0, |raster| raster.image.len() + 64);
         let bytes = outline.commands.capacity() * std::mem::size_of::<Command>()
             + colr_bytes
+            + raster_bytes
             + 2 * key.axes.capacity() * std::mem::size_of::<([u8; 4], u32)>()
             + 256;
         self.inner.insert(key, outline, bytes)

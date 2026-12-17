@@ -131,8 +131,17 @@ struct FontData {
     is_variable: bool,
     /// True when the face's PostScript name starts with `"PingFangSC-"`.
     is_pingfang_sc: bool,
-    /// True when the face exposes both OpenType `COLR` and `CPAL` tables.
-    has_colr: bool,
+    /// True when the face exposes color outlines (`COLR`) or supported bitmap
+    /// tables (`sbix`, `CBDT`, `EBDT`) that require resolved text expansion.
+    has_color: bool,
+}
+fn face_has_color_tables(face: &ttf_parser::Face<'_>) -> bool {
+    let raw = face.raw_face();
+    [
+        *b"COLR", *b"sbix", *b"CBDT", *b"CBLC", *b"EBDT", *b"EBLC",
+    ]
+    .into_iter()
+    .any(|tag| raw.table(ttf_parser::Tag::from_bytes(&tag)).is_some())
 }
 impl FontData {
     fn new(
@@ -141,13 +150,13 @@ impl FontData {
         index: u32,
         source_b64: Option<Arc<str>>,
     ) -> Self {
-        let (is_variable, is_pingfang_sc, has_colr) = ttf_parser::Face::parse(&bytes, index)
+        let (is_variable, is_pingfang_sc, has_color) = ttf_parser::Face::parse(&bytes, index)
             .ok()
             .map_or((false, false, false), |face| {
                 (
                     face.is_variable(),
                     is_pingfang_sc(&face),
-                    face.tables().colr.is_some(),
+                    face_has_color_tables(&face),
                 )
             });
         Self {
@@ -157,7 +166,7 @@ impl FontData {
             source_b64,
             is_variable,
             is_pingfang_sc,
-            has_colr,
+            has_color,
         }
     }
 }
@@ -925,10 +934,16 @@ impl Default for ShapePlanCache {
         }
     }
 }
+#[derive(Clone)]
+struct CachedTextSpan {
+    color: Option<String>,
+    path: Arc<Path>,
+    raster: Option<RasterSpan>,
+}
 /// Cached rich-text span outlines for `expand_rich_text`, sharing `Arc<Path>`
 /// across repeated document reloads when text and font inputs are unchanged.
 struct RichTextSpanCache {
-    inner: crate::read_cache::ReadCache<Vec<u8>, Vec<(Option<String>, Arc<Path>)>>,
+    inner: crate::read_cache::ReadCache<Vec<u8>, Vec<CachedTextSpan>>,
 }
 impl Default for RichTextSpanCache {
     fn default() -> Self {
@@ -958,7 +973,7 @@ pub struct Fonts {
     default_is_variable: bool,
     default_is_noto_sans_sc: bool,
     default_is_pingfang_sc: bool,
-    default_has_colr: bool,
+    default_has_color: bool,
     outlines: Arc<RwLock<crate::font_glyph_cache::Cache>>,
     text_paths: Arc<RwLock<crate::text_path_cache::Cache>>,
     rich_text_spans: Arc<RwLock<RichTextSpanCache>>,
@@ -997,7 +1012,7 @@ impl Default for Fonts {
             default_is_variable: false,
             default_is_noto_sans_sc: false,
             default_is_pingfang_sc: false,
-            default_has_colr: false,
+            default_has_color: false,
             outlines: Default::default(),
             text_paths: Default::default(),
             rich_text_spans: Default::default(),
@@ -1269,6 +1284,13 @@ fn synthetic_small_caps(
     }
     None
 }
+#[derive(Clone)]
+pub(crate) struct RasterSpan {
+    pub image: Arc<str>,
+    pub width: f64,
+    pub height: f64,
+    pub transform: crate::math::Transform,
+}
 #[derive(Clone, Serialize)]
 pub struct TextSpan {
     pub path: String,
@@ -1276,6 +1298,8 @@ pub struct TextSpan {
     pub link: Option<String>,
     #[serde(skip)]
     pub outline: Path,
+    #[serde(skip)]
+    pub(crate) raster: Option<RasterSpan>,
     #[serde(skip)]
     motion_cluster: Option<usize>,
 }
@@ -1296,7 +1320,7 @@ pub struct Caret {
 /// Materialize styled outlines only in the renderer's derived document. The
 /// authored text, ranges and UTF-16 identities remain in source_doc/history.
 pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Result<(), String> {
-    let any_colr = fonts.has_any_colr_face();
+    let any_color = fonts.has_any_color_face();
     let ids: Vec<(String, bool)> = doc
         .nodes
         .values()
@@ -1314,7 +1338,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             if explicit_rich {
                 return Some((n.id.clone(), true));
             }
-            if any_colr && !n.text.is_ascii() {
+            if any_color && !n.text.is_ascii() {
                 return Some((n.id.clone(), false));
             }
             None
@@ -1331,55 +1355,157 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                 OutlineOutput::MotionSpans,
             )?;
             let placements = sample.group_placements(&original.text, &layout.lines);
-            let mut groups: Vec<(Option<String>, Path, [f64; 3])> = Vec::new();
+            let mut groups: Vec<(Option<String>, Path, Option<RasterSpan>, [f64; 3])> =
+                Vec::new();
             for span in layout.spans {
                 let placement =
                     crate::animation_text::placement(&placements, span.motion_cluster.unwrap_or(0));
-                if span.outline.commands.is_empty() || placement[0] == 0. {
+                if (span.raster.is_none() && span.outline.commands.is_empty())
+                    || placement[0] == 0.
+                {
                     continue;
                 }
-                if let Some(last) = groups
-                    .last_mut()
-                    .filter(|last| last.0 == span.color && last.2 == placement)
-                {
+                if let Some(raster) = span.raster {
+                    groups.push((span.color, Path::default(), Some(raster), placement));
+                } else if let Some(last) = groups.last_mut().filter(|last| {
+                    last.2.is_none() && last.0 == span.color && last.3 == placement
+                }) {
                     last.1.commands.extend(span.outline.commands);
                 } else {
-                    groups.push((span.color, span.outline, placement));
+                    groups.push((span.color, span.outline, None, placement));
                 }
             }
             materialize_text_spans(
                 doc,
                 &original,
-                groups
-                    .into_iter()
-                    .map(|(color, path, placement)| (color, Arc::new(path), placement)),
+                groups.into_iter().map(|(color, path, raster, placement)| {
+                    (color, Arc::new(path), raster, placement)
+                }),
             )?;
         } else {
             let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
-            if !explicit_rich && !cached_spans.iter().any(|(color, _)| color.is_some()) {
+            if !explicit_rich
+                && !cached_spans
+                    .iter()
+                    .any(|span| span.color.is_some() || span.raster.is_some())
+            {
                 continue;
             }
             materialize_text_spans(
                 doc,
                 &original,
-                cached_spans
-                    .iter()
-                    .map(|(color, outline)| (color.clone(), Arc::clone(outline), [1., 0., 0.])),
+                cached_spans.iter().map(|span| {
+                    (
+                        span.color.clone(),
+                        Arc::clone(&span.path),
+                        span.raster.clone(),
+                        [1., 0., 0.],
+                    )
+                }),
             )?;
         }
     }
     Ok(())
 }
 
+fn materialize_raster_glyph(
+    raster: futureox_design_text::RasterGlyph,
+) -> Option<crate::font_glyph_cache::RasterGlyph> {
+    if !(raster.x_max > raster.x_min)
+        || !(raster.y_max > raster.y_min)
+        || ![raster.x_min, raster.y_min, raster.x_max, raster.y_max]
+            .into_iter()
+            .all(f32::is_finite)
+    {
+        return None;
+    }
+    let png = match raster.data {
+        futureox_design_text::RasterGlyphData::Png(bytes) => bytes,
+        futureox_design_text::RasterGlyphData::Bgra(bytes) => {
+            encode_bgra_png(raster.width, raster.height, &bytes)?
+        }
+    };
+    let uri = crate::interop::try_image_data_uri(&png)?;
+    if uri.len() > crate::scene::embedded_image_uri_limit(&uri) {
+        return None;
+    }
+    Some(crate::font_glyph_cache::RasterGlyph {
+        image: Arc::from(uri),
+        x_min: raster.x_min,
+        y_min: raster.y_min,
+        x_max: raster.x_max,
+        y_max: raster.y_max,
+    })
+}
+
+fn encode_bgra_png(width: u32, height: u32, bytes: &[u8]) -> Option<Vec<u8>> {
+    let count = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    let expected = count.checked_mul(4)?;
+    if width == 0 || height == 0 || bytes.len() < expected {
+        return None;
+    }
+    let unpremultiply = |channel: u8, alpha: u8| -> u8 {
+        if alpha == 0 {
+            0
+        } else {
+            ((u32::from(channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255) as u8
+        }
+    };
+    let mut rgba = Vec::with_capacity(expected);
+    for pixel in bytes[..expected].chunks_exact(4) {
+        let [b, g, r, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+        rgba.extend_from_slice(&[
+            unpremultiply(r, a),
+            unpremultiply(g, a),
+            unpremultiply(b, a),
+            a,
+        ]);
+    }
+    let mut png_bytes = Vec::new();
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgba;
+    info.bit_depth = png::BitDepth::Eight;
+    info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+    let encoder = png::Encoder::with_info(&mut png_bytes, info).ok()?;
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&rgba).ok()?;
+    drop(writer);
+    Some(png_bytes)
+}
+
+fn text_span_image_paint(image: &Arc<str>) -> crate::scene::Paint {
+    crate::scene::Paint {
+        id: String::new(),
+        kind: "image".into(),
+        color: "#000000".into(),
+        opacity: 1.,
+        visible: true,
+        angle: 0.,
+        stops: vec![],
+        image: Some(Arc::clone(image)),
+        video: None,
+        video_settings: None,
+        fit: "stretch".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+        color_interpolation: None,
+        spread_method: None,
+        source_node_id: None,
+        mesh: None,
+        transform: None,
+    }
+}
+
 fn materialize_text_spans(
     doc: &mut crate::scene::Document,
     original: &crate::scene::Node,
-    spans: impl Iterator<Item = (Option<String>, Arc<Path>, [f64; 3])>,
+    spans: impl Iterator<Item = (Option<String>, Arc<Path>, Option<RasterSpan>, [f64; 3])>,
 ) -> Result<(), String> {
     let id = &original.id;
     let mut children = Vec::new();
-    for (i, (color, outline, [opacity, dx, dy])) in spans.enumerate() {
-        if outline.commands.is_empty() {
+    for (i, (color, outline, raster, [opacity, dx, dy])) in spans.enumerate() {
+        if outline.commands.is_empty() && raster.is_none() {
             continue;
         }
         let mut n = original.clone();
@@ -1387,7 +1513,6 @@ fn materialize_text_spans(
         n.kind = "vector".into();
         n.text_path = None;
         n.motion_sample = None;
-        n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
         n.children.clear();
         n.effects.clear();
         n.opacity = opacity;
@@ -1405,7 +1530,48 @@ fn materialize_text_spans(
         n.constraints = None;
         n.text.clear();
         n.text_runs.clear();
-        n.derived_path = Some(outline);
+        if let Some(raster) = raster {
+            n.width = raster.width;
+            n.height = raster.height;
+            n.transform = if dx != 0. || dy != 0. {
+                crate::math::Transform([1., 0., 0., 1., dx, dy]).concat(raster.transform)
+            } else {
+                raster.transform
+            };
+            n.derived_path = Some(Arc::new(Path::rectangle(
+                raster.width,
+                raster.height,
+                [0.; 4],
+                0.,
+            )));
+            n.fills = vec![text_span_image_paint(&raster.image)];
+        } else {
+            n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
+            n.derived_path = Some(outline);
+            if let Some(color) = color {
+                n.fills = vec![crate::scene::Paint {
+                    id: String::new(),
+                    kind: "solid".into(),
+                    color,
+                    opacity: 1.,
+                    visible: true,
+                    angle: 0.,
+                    stops: vec![],
+                    image: None,
+                    video: None,
+                    video_settings: None,
+                    fit: "cover".into(),
+                    blend: "normal".into(),
+                    adjust: None,
+                    tile: None,
+                    color_interpolation: None,
+                    spread_method: None,
+                    source_node_id: None,
+                    mesh: None,
+                    transform: None,
+                }];
+            }
+        }
         n.network = Some(
             (crate::scene::Network {
                 vertices: vec![],
@@ -1416,29 +1582,6 @@ fn materialize_text_spans(
             })
             .into(),
         );
-        if let Some(color) = color {
-            n.fills = vec![crate::scene::Paint {
-                id: String::new(),
-                kind: "solid".into(),
-                color,
-                opacity: 1.,
-                visible: true,
-                angle: 0.,
-                stops: vec![],
-                image: None,
-                video: None,
-                video_settings: None,
-                fit: "cover".into(),
-                blend: "normal".into(),
-                adjust: None,
-                tile: None,
-                color_interpolation: None,
-                spread_method: None,
-                source_node_id: None,
-                mesh: None,
-                transform: None,
-            }];
-        }
         // Derived spans share the session's aggregate resource allowance;
         // a legacy 40k business threshold must not reject an admitted scene.
         // Per-text glyph/outline guards above remain independently bounded.
@@ -1953,10 +2096,10 @@ impl Fonts {
     /// Per-pixel smear for fake bold on static faces (see the outline loop).
     /// Zero when the face already exposes a `wght` axis or the weight does
     /// not ask for bold at all.
-    pub(crate) fn has_any_colr_face(&self) -> bool {
-        self.default_has_colr
-            || self.named.values().any(|f| f.has_colr)
-            || self.local.faces.values().any(|f| f.has_colr)
+    pub(crate) fn has_any_color_face(&self) -> bool {
+        self.default_has_color
+            || self.named.values().any(|f| f.has_color)
+            || self.local.faces.values().any(|f| f.has_color)
     }
     /// Per-pixel smear for fake bold on static faces or clamped-range variable
     /// faces (see the outline loop). Zero when the matched face already meets
@@ -2103,6 +2246,12 @@ impl Fonts {
                 }
             } else {
                 face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
+                if outline.commands.is_empty()
+                    && let Some(raster) =
+                        face.raster_glyph(futureox_design_text::GlyphId16(glyph))
+                {
+                    outline.raster = materialize_raster_glyph(raster);
+                }
             }
         }
         Ok(self
@@ -2162,6 +2311,9 @@ impl Fonts {
         };
         if face.tables().cff2.is_some()
             || (face.tables().colr.is_some() && face.is_color_glyph(ttf_parser::GlyphId(glyph.id)))
+            || face.tables().sbix.is_some()
+            || face.tables().cbdt.is_some()
+            || face.tables().ebdt.is_some()
         {
             return true;
         }
@@ -2403,6 +2555,9 @@ impl Fonts {
                 crate::text_path::transform_outline(&mut result.path, matrix);
                 for span in &mut result.spans {
                     crate::text_path::transform_outline(&mut span.outline, matrix);
+                    if let Some(raster) = &mut span.raster {
+                        raster.transform = matrix.concat(raster.transform);
+                    }
                     if output == OutlineOutput::Svg {
                         span.path = span.outline.svg_data();
                     }
@@ -2497,7 +2652,7 @@ impl Fonts {
     pub(crate) fn node_rich_text_spans_shared(
         &self,
         node: &Node,
-    ) -> Result<Arc<Vec<(Option<String>, Arc<Path>)>>, String> {
+    ) -> Result<Arc<Vec<CachedTextSpan>>, String> {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
         let key = serde_json::to_vec(&(
@@ -2523,18 +2678,26 @@ impl Fonts {
             return Ok(hit);
         }
         let layout = self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Spans)?;
-        let spans: Vec<(Option<String>, Arc<Path>)> = layout
+        let spans: Vec<CachedTextSpan> = layout
             .spans
             .into_iter()
-            .map(|span| (span.color, Arc::new(span.outline)))
+            .map(|span| CachedTextSpan {
+                color: span.color,
+                path: Arc::new(span.outline),
+                raster: span.raster,
+            })
             .collect();
         let charge = 256
             + key.len()
             + spans
                 .iter()
-                .map(|(color, path)| {
-                    64 + color.as_ref().map_or(0, String::len)
-                        + path.commands.capacity() * std::mem::size_of::<Command>()
+                .map(|span| {
+                    64 + span.color.as_ref().map_or(0, String::len)
+                        + span.path.commands.capacity() * std::mem::size_of::<Command>()
+                        + span
+                            .raster
+                            .as_ref()
+                            .map_or(0, |raster| raster.image.len() + 64)
                 })
                 .sum::<usize>();
         let mut cache = self
@@ -2552,11 +2715,13 @@ impl Fonts {
     /// Cluster admission for one shaping face. Control and default-ignorable
     /// code points never require a painted glyph. OpenType `COLRv0` layered
     /// color glyphs are admitted when at least one visible layer carries vector
-    /// contours; `COLRv1`-only PaintGraph glyphs, bitmap-only emoji
-    /// (`sbix`/`CBDT`/`EBDT`/`bdat`), SVG-only glyphs, and 0-contour placeholder
-    /// `glyf` entries in `COLR` faces are rejected so the cluster falls through
-    /// to a monochrome sibling family and finally to `.notdef` instead of
-    /// painting a silent blank box.
+    /// contours; supported bitmap-only emoji glyphs (`sbix`, `CBDT`/`CBLC`,
+    /// `EBDT`/`EBLC`) are admitted when their raster payload and placement
+    /// validate. `COLRv1`-only PaintGraph glyphs without a raster payload,
+    /// SVG-only glyphs, unsupported masks, and 0-contour placeholder `glyf`
+    /// entries in `COLR` faces are rejected so the cluster falls through to a
+    /// monochrome sibling family and finally to `.notdef` instead of painting a
+    /// silent blank box.
     fn face_covers_char(face: &futureox_design_text::ShapingFace, c: char) -> bool {
         if is_ignorable_or_control(c) {
             return true;
@@ -2568,11 +2733,16 @@ impl Fonts {
             if face.colr_v0_layers(glyph).is_some() {
                 return true;
             }
-            if face.is_color_glyph(glyph) {
+            if face.is_color_glyph(glyph) && !face.has_raster_glyph(glyph) {
                 return false;
             }
         }
         if c.is_whitespace() {
+            return true;
+        }
+        // Bitmap-only emoji faces have no portable vector coverage; admit only
+        // glyphs whose raster payload and placement metrics validate.
+        if face.has_bitmap_or_svg_tables() && face.has_raster_glyph(glyph) {
             return true;
         }
         // Only color/bitmap/SVG-capable faces carry 0-contour placeholder glyf
@@ -4400,6 +4570,7 @@ impl Fonts {
             let link = run.and_then(|r| r.link.clone());
             let mut outline = Path::default();
             let mut colr_layer_paths: Vec<(Option<String>, Path)> = Vec::new();
+            let mut raster: Option<RasterSpan> = None;
             let mut italic_face = false;
             if !glyph.skip_ink {
                 let outline_key =
@@ -4440,6 +4611,27 @@ impl Fonts {
                         if !layer_path.commands.is_empty() {
                             colr_layer_paths
                                 .push((layer_color.clone().or_else(|| color.clone()), layer_path));
+                        }
+                    }
+                } else if let Some(glyph_raster) = glyph_outline.raster.as_ref() {
+                    if output != OutlineOutput::Geometry {
+                        let x = base_x + f64::from(glyph_raster.x_min) * glyph_scale;
+                        let y = base_y - f64::from(glyph_raster.y_max) * glyph_scale;
+                        let width = f64::from(glyph_raster.x_max - glyph_raster.x_min) * glyph_scale;
+                        let height = f64::from(glyph_raster.y_max - glyph_raster.y_min) * glyph_scale;
+                        if width > 0.
+                            && height > 0.
+                            && width.is_finite()
+                            && height.is_finite()
+                            && x.is_finite()
+                            && y.is_finite()
+                        {
+                            raster = Some(RasterSpan {
+                                image: Arc::clone(&glyph_raster.image),
+                                width,
+                                height,
+                                transform: crate::math::Transform([1., 0., 0., 1., x, y]),
+                            });
                         }
                     }
                 } else {
@@ -4494,6 +4686,9 @@ impl Fonts {
                 for (_, layer_path) in &mut colr_layer_paths {
                     crate::text_path::transform_outline(layer_path, scale_matrix);
                 }
+                if let Some(raster) = &mut raster {
+                    raster.transform = scale_matrix.concat(raster.transform);
+                }
             }
             if !glyph.skip_ink && run.map_or(style.italic, |r| r.italic) && !italic_face {
                 // Shear the ink about the shaped baseline. Layout advances
@@ -4504,6 +4699,9 @@ impl Fonts {
                 crate::text_path::transform_outline(&mut outline, shear_matrix);
                 for (_, layer_path) in &mut colr_layer_paths {
                     crate::text_path::transform_outline(layer_path, shear_matrix);
+                }
+                if let Some(raster) = &mut raster {
+                    raster.transform = shear_matrix.concat(raster.transform);
                 }
             }
             for (underline, enabled) in [
@@ -4593,26 +4791,37 @@ impl Fonts {
                 for (_, layer_path) in &mut colr_layer_paths {
                     crate::text_path::transform_outline(layer_path, matrix);
                 }
+                if let Some(raster) = &mut raster {
+                    raster.transform = matrix.concat(raster.transform);
+                }
             } else if let Some(matrix) = glyph.path_transform {
                 crate::text_path::transform_outline(&mut outline, matrix);
                 for (_, layer_path) in &mut colr_layer_paths {
                     crate::text_path::transform_outline(layer_path, matrix);
                 }
+                if let Some(raster) = &mut raster {
+                    raster.transform = matrix.concat(raster.transform);
+                }
             }
             let motion_cluster = (output == OutlineOutput::MotionSpans).then_some(glyph.cluster);
-            let mut push_span = |span_color: Option<String>, span_outline: Path| {
-                if span_outline.commands.is_empty() && !spans.is_empty() {
+            let mut push_span = |span_color: Option<String>,
+                                 span_outline: Path,
+                                 span_raster: Option<RasterSpan>| {
+                if span_outline.commands.is_empty() && span_raster.is_none() && !spans.is_empty() {
                     return;
                 }
                 if output != OutlineOutput::Spans && output != OutlineOutput::MotionSpans {
                     path.commands.extend(span_outline.commands.clone());
                 }
-                if let Some(span) = spans.last_mut().filter(|s| {
-                    s.color == span_color
-                        && s.link == link
-                        && (output != OutlineOutput::MotionSpans
-                            || s.motion_cluster == motion_cluster)
-                }) {
+                if span_raster.is_none()
+                    && let Some(span) = spans.last_mut().filter(|s| {
+                        s.raster.is_none()
+                            && s.color == span_color
+                            && s.link == link
+                            && (output != OutlineOutput::MotionSpans
+                                || s.motion_cluster == motion_cluster)
+                    })
+                {
                     span.outline.commands.extend(span_outline.commands);
                 } else {
                     spans.push(TextSpan {
@@ -4620,6 +4829,7 @@ impl Fonts {
                         color: span_color,
                         link: link.clone(),
                         outline: span_outline,
+                        raster: span_raster,
                         motion_cluster,
                     });
                 }
@@ -4630,15 +4840,20 @@ impl Fonts {
                 .saturating_add(colr_cmds);
             if output == OutlineOutput::Geometry {
                 path.commands.extend(outline.commands);
+            } else if let Some(span_raster) = raster {
+                push_span(color.clone(), Path::default(), Some(span_raster));
+                if !outline.commands.is_empty() {
+                    push_span(color, outline, None);
+                }
             } else if !colr_layer_paths.is_empty() {
                 for (layer_color, layer_path) in colr_layer_paths {
-                    push_span(layer_color, layer_path);
+                    push_span(layer_color, layer_path, None);
                 }
                 if !outline.commands.is_empty() {
-                    push_span(color, outline);
+                    push_span(color, outline, None);
                 }
             } else {
-                push_span(color, outline);
+                push_span(color, outline, None);
             }
             if total_commands > 2_000_000 {
                 return Err("Text outline work budget exceeded".into());
