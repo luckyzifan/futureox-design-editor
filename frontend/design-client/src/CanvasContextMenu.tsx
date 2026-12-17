@@ -441,8 +441,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       </button>
     })}
   </>
+  // The AI block used to emit its own leading separator. Nothing is rendered
+  // before it except the text-edit row, which already ends with a separator, so
+  // the leading line only added an empty separator above the menu's first item
+  // "AI 设计助手…" (#3634) and a second stacked line behind the text-edit row.
+  // The trailing separator still groups the AI block from the rows below it.
   const aiMenu = figma && aiSection && <>
-    <div role="separator" />
     {aiSection}
     <div role="separator" />
   </>

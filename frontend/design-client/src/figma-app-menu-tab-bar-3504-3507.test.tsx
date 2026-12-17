@@ -130,7 +130,12 @@ for (const [id, label, firstItems] of FIGMA_MENUS) {
     expect(buttons.slice(0, firstItems.length)).toEqual([...firstItems])
 
     const index = FIGMA_MENUS.findIndex(menu => menu[0] === id)
-    expect(dropdown.classList.contains('app-menu-dropdown--end')).toBe(index >= FIGMA_MENUS.length - 2)
+    expect(index).toBeGreaterThanOrEqual(0)
+    // #3636: no dropdown is statically right-aligned any more. AppMenuBar only
+    // adds `app-menu-dropdown--end` after measuring a left-aligned dropdown that
+    // would overflow the viewport; jsdom has no layout, so the class stays off
+    // for every menu here, including the last two.
+    expect(dropdown.classList.contains('app-menu-dropdown--end')).toBe(false)
   })
 }
 

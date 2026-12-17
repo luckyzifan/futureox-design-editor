@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// #3634: the Figma layer context menu opened with an empty separator above its
+// first row ("AI 设计助手…"). The AI block always emitted a leading
+// `role="separator"` even though nothing is rendered before it except the
+// text-edit row, which already ends with its own separator. The leading line is
+// gone; the trailing separator that groups the AI block from the rows below it
+// stays, and a text layer keeps exactly one separator before the AI block.
+// jsdom only: no Linux Electron window or pixels were verified here.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import CanvasContextMenu from './CanvasContextMenu'
+import { Editor } from './engine'
+import { blank, node } from './model'
+import { interfacePreference } from './interface-preference'
+import { resetAgentDockForTests } from './design-ai/design-agent-dock'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root | undefined
+let host: HTMLDivElement | undefined
+let editor: Editor | undefined
+
+function fixture(mode: 'figma' | 'sketch', textLayer = false) {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: mode })
+  const doc = blank('Leading separator')
+  const frame = node('frame', 0, 0, 320, 200)
+  frame.name = '背景'
+  const child = textLayer ? node('text', 12, 12, 160, 24) : node('rectangle', 12, 12, 160, 120)
+  child.name = textLayer ? '标题' : 'Image'
+  if (textLayer) child.text = 'Hello'
+  frame.children = [child.id]
+  doc.nodes = { [frame.id]: frame, [child.id]: child }
+  doc.pages[0].children = [frame.id]
+  editor = new Editor(doc)
+  editor.select([child.id])
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  return editor
+}
+
+async function openMenu(props: Record<string, unknown> = {}) {
+  await act(async () => {
+    root!.render(<CanvasContextMenu
+      editor={editor!} x={40} y={40} worldPoint={{ x: 0, y: 0 }} origin="layers" onClose={() => {}} {...props} />)
+  })
+  return document.querySelector<HTMLElement>('[role="menu"].canvas-context-menu:not(.canvas-context-submenu)')!
+}
+
+const rowElements = (menu: HTMLElement) => [...menu.children] as HTMLElement[]
+const isSeparator = (row: HTMLElement) => row.getAttribute('role') === 'separator'
+/** A row is the AI opener itself or wraps it, depending on the branch. */
+const isAiRow = (row: HTMLElement) =>
+  row.dataset.menuCommand === 'ai-open-assistant' ||
+  !!row.querySelector('[data-menu-command="ai-open-assistant"]')
+const aiIndex = (rows: HTMLElement[]) => rows.findIndex(isAiRow)
+
+beforeEach(() => {
+  Element.prototype.scrollTo = () => {}
+  resetAgentDockForTests()
+})
+
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = undefined
+  host?.remove()
+  host = undefined
+  editor?.dispose()
+  editor = undefined
+  resetAgentDockForTests()
+  interfacePreference.reset()
+  vi.restoreAllMocks()
+})
+
+test('#3634 the Figma layer menu starts on its first row, not on an empty separator', async () => {
+  fixture('figma')
+  const menu = await openMenu()
+  const rows = rowElements(menu)
+  expect(rows.length).toBeGreaterThan(0)
+  expect(isSeparator(rows[0])).toBe(false)
+  expect(aiIndex(rows)).toBe(0)
+  // The AI block still groups itself from the rows below it.
+  const firstSeparator = rows.findIndex(isSeparator)
+  expect(firstSeparator).toBeGreaterThan(0)
+  expect(rows.slice(0, firstSeparator).every(row => !isSeparator(row) && row.getAttribute('role') === 'menuitem')).toBe(true)
+  expect(rows.slice(0, firstSeparator).some(row => row.dataset.menuCommand?.startsWith('ai-'))).toBe(true)
+})
+
+test('#3634 a text layer keeps exactly one separator between the edit-text row and the AI block', async () => {
+  fixture('figma', true)
+  const menu = await openMenu({ onEditText: () => {} })
+  const rows = rowElements(menu)
+  expect(rows[0].getAttribute('role')).toBe('menuitem')
+  expect(rows[0].textContent).toContain('编辑文字')
+  expect(aiIndex(rows)).toBe(2)
+  expect(isSeparator(rows[1])).toBe(true)
+  // One separator, not the two stacked lines the leading separator produced.
+  expect(rows.slice(0, aiIndex(rows)).filter(isSeparator)).toHaveLength(1)
+})
+
+test('#3634 the Sketch layer menu still opens on its first row', async () => {
+  fixture('sketch')
+  const menu = await openMenu()
+  expect(isSeparator(rowElements(menu)[0])).toBe(false)
+})
