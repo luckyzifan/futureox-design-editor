@@ -380,8 +380,8 @@ function Filter({ id, effects, width, height, matrix }: { id: string; effects: E
     </filter>
   )
 }
-export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, rectBorder }: {
-  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; rectBorder?: Stroke
+export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, nativeCircle, rectBorder }: {
+  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; nativeCircle?: boolean; rectBorder?: Stroke
 }) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n)
@@ -409,6 +409,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
   const shape = (props: React.SVGAttributes<SVGElement>, key: string) =>
     rectBorder ? <rect key={key} width={n.width} height={n.height}
       data-futureox-center-dashes={rectBorder.centerDashes ? 'true' : undefined} {...props} /> :
+    nativeCircle ? <circle key={key} cx={n.width / 2} cy={n.height / 2} r={n.width / 2} {...props} /> :
     radius > 0 && props.fill !== 'none' ? (
       <rect key={key} width={n.width} height={n.height} rx={radius} ry={radius}
         fill={props.fill} fillOpacity={props.fillOpacity} fillRule={props.fillRule} style={props.style} />
@@ -606,6 +607,18 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             n.kind === 'rectangle' && (matrix[1] !== 0 || matrix[2] !== 0) &&
             !n.cornerStyle && !n.cornerStyles && !n.smoothing && !n.network && !n.vectorGeometry &&
             !n.booleanOperation && !n.strokes.length && !n.vectorBrush && !n.pathOffset && n.radii.every(r => r === n.radii[0])
+          // Keep plain, translated circles as primitives. Reimporting two
+          // SVG arc segments creates a cubic freeform contour instead of a
+          // native circle and changes software edge coverage.
+          const nativeCircle = exporting && n.kind === 'ellipse' && n.width === n.height &&
+            Number.isFinite(n.width) && n.width > 0 && matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 &&
+            !n.arc && !n.network && !n.vectorGeometry && !n.vectorBrush && !n.dynamicStroke && !n.booleanOperation && !n.pathOffset &&
+            !n.mask && !n.spatial && !n.sketchFade?.enabled && !n.effects.some(e => e.visible) &&
+            !ancestors.some(parent => { const owner = doc.nodes[parent]; return owner && (owner.mask || maskChild(doc, owner)) }) &&
+            n.fills.every(p => !p.visible || p.kind === 'solid') &&
+            n.strokes.every(s => !s.visible || (s.align === 'center' && s.paint.kind === 'solid' &&
+              !s.dash?.length && !s.widthProfile?.length && !individualStrokeWeights(n, s) && !s.centerDashes &&
+              (!s.startMarker || s.startMarker === 'none') && (!s.endMarker || s.endMarker === 'none')))
           const background = n.effects.find(
             (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
           )
@@ -621,7 +634,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // the entire clipped layer outside that rectangle.
           const maskBox = mask && !expanded.nodes[id] && exportViewport
             ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
-          if (!background && !fadeBox && !maskBox && !nativeRect && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          if (!background && !fadeBox && !maskBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -714,7 +727,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} rectBorder={rectBorder} />
+                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} />
               </g>
               <g
                 id={`visual-${id}`}
@@ -754,7 +767,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               </g>
             </React.Fragment>
           )
-          definitions.current.set(id, {node:n,children,mask,fonts:doc.fonts,textMode,element})
+          if (nativeCircle) definitions.current.delete(id)
+          else definitions.current.set(id, {node:n,children,mask,fonts:doc.fonts,textMode,element})
           return element
         })}
       </defs>
