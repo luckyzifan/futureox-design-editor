@@ -642,7 +642,17 @@ mod tests {
         paint.kind = "image".into();
         // A container header alone exercises file-format admission. The editor
         // only writes a media source after its browser decoder supplies a frame.
-        paint.video = Some("data:video/webm;base64,GkXfowAAAAAA".into());
+        // Admission requires the EBML magic followed by a `webm` DocType.
+        use base64::Engine;
+        let ebml_header = [
+            0x1a, 0x45, 0xdf, 0xa3, 0x8f, 0x42, 0x82, 0x84, b'w', b'e', b'b', b'm', 0x42, 0x87,
+            0x81, 0x02, 0x42, 0x85, 0x81, 0x02,
+        ];
+        paint.video = Some(format!(
+            "data:video/webm;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(ebml_header)
+        )
+        .into());
         paint.image = Some("data:image/png;base64,iVBORw0KGgo=".into());
         assert!(doc.validate().unwrap_err().contains("schema 34"));
         doc.schema_version = 34;
@@ -969,8 +979,30 @@ mod tests {
         //    the legacy owned-String + table_writer reference implementation.
         let mut doc = document();
         doc.nodes.remove("p1");
-        let large_image_a = format!("data:image/png;base64,{}", "QUJD".repeat(1_048_576)); // 4 MiB Base64
-        let large_image_b = format!("data:image/png;base64,{}", "WFla".repeat(1_048_576)); // 4 MiB Base64
+        // Image admission decodes the payload, so the fixture must be a real
+        // PNG. Stored (uncompressed, unfiltered) RGBA keeps both payloads at
+        // exactly the same ~4 MiB Base64 length with different contents.
+        fn stored_png_uri(seed: u8) -> String {
+            use base64::Engine;
+            use image::ImageEncoder;
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+            let (width, height) = (1024u32, 768u32);
+            let pixels: Vec<u8> = (0..width as usize * height as usize * 4)
+                .map(|i| seed.wrapping_add((i % 251) as u8))
+                .collect();
+            let mut png = Vec::new();
+            PngEncoder::new_with_quality(&mut png, CompressionType::Uncompressed, FilterType::NoFilter)
+                .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            )
+        }
+        let large_image_a = stored_png_uri(0x41);
+        let large_image_b = stored_png_uri(0x58);
+        assert_eq!(large_image_a.len(), large_image_b.len());
+        assert_ne!(large_image_a, large_image_b);
         doc.nodes.get_mut("n1").unwrap().fills[0].kind = "image".into();
         doc.nodes.get_mut("n1").unwrap().fills[0].image = Some(large_image_a.into());
         let mut second = sample_node("n2", "frame");
