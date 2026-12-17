@@ -29,6 +29,11 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: () => 'Cannot export this page alone as native .fig: instances on it reference main components that live on another page. Export the whole document instead, or move the main components onto this page.',
   },
   {
+    match: /FIG cannot locate component override/,
+    zh: () => '无法导出原生 .fig：某个组件实例的覆盖指向主组件中不存在的图层。请保留 .fd 原生文件，或选择「丢弃后继续导出」把无法定位的覆盖从副本中去掉。',
+    en: () => 'Cannot export native .fig: a component instance has an override that points to a layer missing from its main component. Keep the native .fd file, or choose “Discard and continue exporting” to drop the unresolvable override from the copy.',
+  },
+  {
     match: /FIG schema cannot encode ([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)/,
     zh: m => `无法导出原生 .fig：编码器无法写入 ${m[1]} 的 ${m[2]} 字段。请保留 .fd 原生文件。`,
     en: m => `Cannot export native .fig: the encoder cannot write field ${m[2]} of ${m[1]}. Keep the native .fd file.`,
@@ -41,6 +46,7 @@ const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
   /FIG export cannot preserve set-visibility prototype action/,
   /FIG export cannot preserve a painted or hidden Sketch outline mask/,
+  /FIG cannot locate component override/,
 ]
 
 /** True when the caller may offer “discard and continue exporting” for this

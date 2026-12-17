@@ -4422,48 +4422,13 @@ impl<'a> FigExporter<'a> {
         key_path: &str,
         swaps: &BTreeMap<String, String>,
     ) -> Option<(Vec<Value>, &'a Node)> {
-        if key_path == "$root" {
-            return Some((Vec::new(), self.doc.nodes.get(root_comp_id)?));
-        }
-        let segments: Vec<&str> = key_path.split('/').collect();
-        let mut cur_comp = swaps
-            .get("$root")
-            .map(String::as_str)
-            .unwrap_or(root_comp_id);
-        self.doc.nodes.get(cur_comp)?;
-        let mut out = Vec::with_capacity(segments.len());
-        let mut target = self.doc.nodes.get(cur_comp)?;
-        for (idx, seg) in segments.iter().enumerate() {
-            target = self.find_template_member(cur_comp, seg)?;
-            let gid = *self.node_guids.get(&target.id)?;
+        let (path, target) = resolve_override_template(self.doc, root_comp_id, key_path, swaps)?;
+        let mut out = Vec::with_capacity(path.len());
+        for node in path {
+            let gid = *self.node_guids.get(&node.id)?;
             out.push(guid_json(gid));
-            if idx + 1 < segments.len() {
-                // A nested `swapComponent` override changes which component
-                // owns the next path segment; the template instance's old
-                // default component must not be searched.
-                let prefix = segments[..=idx].join("/");
-                cur_comp = match swaps.get(&prefix) {
-                    Some(swapped) => swapped.as_str(),
-                    None => target.instance.as_ref()?.component_id.as_str(),
-                };
-            }
         }
         Some((out, target))
-    }
-
-    fn find_template_member(&self, comp_id: &str, key: &str) -> Option<&'a Node> {
-        let root = self.doc.nodes.get(comp_id)?;
-        let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
-        while let Some(cid) = stack.pop() {
-            let child = self.doc.nodes.get(cid)?;
-            if child.component_key.as_deref() == Some(key) || child.id == key {
-                return Some(child);
-            }
-            if child.instance.is_none() {
-                stack.extend(child.children.iter().map(String::as_str));
-            }
-        }
-        None
     }
 
     /// Build a complete node from the template plus the override's executable
@@ -4540,15 +4505,7 @@ impl<'a> FigExporter<'a> {
         overrides: &crate::components::Overrides,
         instance_parent: Option<&Node>,
     ) -> Result<Vec<Value>, Error> {
-        let swaps: BTreeMap<String, String> = overrides
-            .iter()
-            .filter_map(|(path, fields)| {
-                fields
-                    .get("swapComponent")
-                    .and_then(Value::as_str)
-                    .map(|id| (path.clone(), id.to_string()))
-            })
-            .collect();
+        let swaps = instance_override_swaps(overrides);
         let mut out = Vec::new();
         for (path, fields) in overrides {
             let (guids, target) = self
@@ -5890,6 +5847,109 @@ fn finish_fig_owned(
     ))
 }
 
+fn instance_override_swaps(overrides: &crate::components::Overrides) -> BTreeMap<String, String> {
+    overrides
+        .iter()
+        .filter_map(|(path, fields)| {
+            fields
+                .get("swapComponent")
+                .and_then(Value::as_str)
+                .map(|id| (path.clone(), id.to_string()))
+        })
+        .collect()
+}
+
+fn find_template_member<'a>(doc: &'a Document, comp_id: &str, key: &str) -> Option<&'a Node> {
+    let root = doc.nodes.get(comp_id)?;
+    let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+    while let Some(cid) = stack.pop() {
+        let child = doc.nodes.get(cid)?;
+        if child.component_key.as_deref() == Some(key) || child.id == key {
+            return Some(child);
+        }
+        if child.instance.is_none() {
+            stack.extend(child.children.iter().map(String::as_str));
+        }
+    }
+    None
+}
+
+fn resolve_override_template<'a>(
+    doc: &'a Document,
+    root_comp_id: &str,
+    key_path: &str,
+    swaps: &BTreeMap<String, String>,
+) -> Option<(Vec<&'a Node>, &'a Node)> {
+    if key_path == "$root" {
+        let root = doc.nodes.get(root_comp_id)?;
+        return Some((Vec::new(), root));
+    }
+    let segments: Vec<&str> = key_path.split('/').collect();
+    let mut cur_comp = swaps
+        .get("$root")
+        .map(String::as_str)
+        .unwrap_or(root_comp_id);
+    doc.nodes.get(cur_comp)?;
+    let mut path = Vec::with_capacity(segments.len());
+    let mut target = doc.nodes.get(cur_comp)?;
+    for (idx, seg) in segments.iter().enumerate() {
+        target = find_template_member(doc, cur_comp, seg)?;
+        path.push(target);
+        if idx + 1 < segments.len() {
+            // A nested `swapComponent` override changes which component
+            // owns the next path segment; the template instance's old
+            // default component must not be searched.
+            let prefix = segments[..=idx].join("/");
+            cur_comp = match swaps.get(&prefix) {
+                Some(swapped) => swapped.as_str(),
+                None => target.instance.as_ref()?.component_id.as_str(),
+            };
+        }
+    }
+    Some((path, target))
+}
+
+fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
+    let ids: Vec<String> = doc.nodes.keys().cloned().collect();
+    let mut discarded = false;
+    for id in ids {
+        let unresolved: Vec<String> = {
+            let Some(node) = doc.nodes.get(&id) else {
+                continue;
+            };
+            let Some(instance) = node.instance.as_ref() else {
+                continue;
+            };
+            if !doc.nodes.contains_key(&instance.component_id) {
+                continue;
+            }
+            let swaps = instance_override_swaps(&instance.overrides);
+            instance
+                .overrides
+                .keys()
+                .filter(|path| {
+                    resolve_override_template(doc, &instance.component_id, path, &swaps).is_none()
+                })
+                .cloned()
+                .collect()
+        };
+        if unresolved.is_empty() {
+            continue;
+        }
+        if let Some(instance) = doc
+            .nodes
+            .get_mut(&id)
+            .and_then(|node| node.instance.as_mut())
+        {
+            for path in unresolved {
+                instance.overrides.remove(&path);
+            }
+            discarded = true;
+        }
+    }
+    discarded
+}
+
 fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
     actions.retain_mut(|action| {
         if action.kind == "set-visibility" {
@@ -5908,10 +5968,14 @@ fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
 
 /// Explicit compatibility copy: discard only the authored features a caller
 /// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
-/// #3760 set-visibility prototype actions). Every other unsupported feature
-/// still fails closed in `encode_canvas`, and the source is never mutated.
+/// #3760 set-visibility prototype actions, #3912 stale component overrides
+/// whose target layer is missing). Every other unsupported feature still
+/// fails closed in `encode_canvas`, and the source is never mutated.
 fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     let mut discarded = BTreeSet::new();
+    if discard_unresolved_instance_overrides(doc) {
+        discarded.insert("discarded-unresolved-component-override".to_owned());
+    }
     for node in doc.nodes.values_mut() {
         let had_motion = node
             .effects

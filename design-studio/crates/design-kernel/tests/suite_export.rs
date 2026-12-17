@@ -16,3 +16,6 @@ mod wave_1217_export_err;
 
 #[path = "wave_1218_export_refusal.rs"]
 mod wave_1218_export_refusal;
+
+#[path = "fig_missing_override_export.rs"]
+mod fig_missing_override_export;
