@@ -7,6 +7,7 @@ const warnings = {
   'discarded-zoom-blur-effect': ['兼容副本将移除缩放模糊效果。', 'The copy will omit zoom blur.'],
   'discarded-set-visibility-action': ['兼容副本将移除设置图层可见性的原型动作。', 'The copy will omit prototype actions that change layer visibility.'],
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
+  'discarded-unresolved-component-override': ['兼容副本将移除指向不存在图层的组件覆盖。', 'Component overrides whose target layer is missing will be removed from the copy.'],
   'text-fixed-width-without-wrap-not-expressible-in-fig': ['固定宽度的不换行文字在 FIG 中可能换行。', 'Text set to a fixed width without wrapping may wrap in FIG.'],
   'stack-line-group-alignment-not-expressible-in-fig': ['换行布局无法保留独立的行组对齐方式，行的位置可能变化。', 'Wrapped rows may shift because FIG cannot keep separate row group alignment.'],
   'sketch-stack-preserve-space-when-hidden-not-expressible-in-fig': ['Sketch「隐藏时保留空间」无法在 FIG 中保留；隐藏项将不再占位，布局可能变化。', 'Sketch “preserve space when hidden” cannot be kept in FIG; hidden stack items will stop reserving space and the layout may change.'],
