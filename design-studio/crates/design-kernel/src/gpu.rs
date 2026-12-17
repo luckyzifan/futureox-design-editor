@@ -4033,15 +4033,21 @@ impl Compiler<'_> {
         {
             return Ok(Rect::default());
         }
-        if !self.paths.contains_key(id) {
-            let paths = if n.kind == "text" {
-                crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
-            } else {
-                n.local_paths()?
-            };
-            self.paths.insert(id.to_owned(), Arc::new(paths));
-        }
-        let cached = Arc::clone(&self.paths[id]);
+        // One lookup on the common hit path: `contains_key` plus an index would
+        // hash this node's string key twice for every compiled node.
+        let cached = match self.paths.get(id) {
+            Some(paths) => Arc::clone(paths),
+            None => {
+                let paths = if n.kind == "text" {
+                    crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
+                } else {
+                    n.local_paths()?
+                };
+                let paths = Arc::new(paths);
+                self.paths.insert(id.to_owned(), Arc::clone(&paths));
+                paths
+            }
+        };
         let (fill_path, stroke_path) = cached.pair();
         let needs_own = prepared.is_none()
             || n.clip
