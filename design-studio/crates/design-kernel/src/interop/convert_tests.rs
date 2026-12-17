@@ -43,6 +43,82 @@ fn sketch_backdrop_flag_uses_the_gpu_wire_name_and_reads_older_documents() {
 }
 
 #[test]
+fn reopened_materials_fixture_keeps_authored_backdrop_blur_model_and_pixels() {
+    use crate::export::{ExportBounds, RegionRequest};
+    use crate::fidelity::RasterProfile;
+    use crate::Engine;
+
+    let bytes = include_bytes!(
+        "../../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig"
+    );
+    let source = crate::fig::import_fig_native(bytes).unwrap();
+    let exported = export_sketch(&source).unwrap();
+    let reopened = import_sketch_report(&exported).unwrap().document;
+    let lens = |document: &crate::scene::Document| {
+        let frame = document
+            .nodes
+            .values()
+            .find(|node| node.name == "KernelQA-backdrop-blur")
+            .unwrap();
+        document.nodes[&frame.children[4]].clone()
+    };
+    let before = lens(&source);
+    let after = lens(&reopened);
+    // #3785/#3882: the lens carries a Figma tent backdrop blur, not a native
+    // Sketch backdrop blur whose wider Gaussian smears the striped backdrop.
+    assert_eq!(before.name, "lens");
+    assert_eq!(before.effects.len(), 1);
+    assert_eq!(before.effects[0].kind, "background-blur");
+    assert_eq!(before.effects[0].radius, 4.);
+    assert!(!before.effects[0].sketch_backdrop);
+    assert_eq!(after.effects, before.effects);
+    assert!(!after.effects[0].sketch_backdrop);
+
+    let page = source
+        .pages
+        .iter()
+        .find(|page| page.name == "Kernel comparison 2026-10-07")
+        .unwrap();
+    let reopened_page = reopened
+        .pages
+        .iter()
+        .find(|page| page.name == "Kernel comparison 2026-10-07")
+        .unwrap();
+    let frame_id = source
+        .nodes
+        .values()
+        .find(|node| node.name == "KernelQA-backdrop-blur")
+        .unwrap()
+        .id
+        .clone();
+    let render = |document: &crate::scene::Document, page_id: &str| {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        engine
+            .render_region_png(&RegionRequest {
+                page_id: page_id.to_string(),
+                bounds: ExportBounds {
+                    x: 1856.,
+                    y: 96.,
+                    width: 128.,
+                    height: 128.,
+                },
+                scale: 2.,
+                node_ids: Some(vec![frame_id.clone()]),
+                raster_profile: Some(RasterProfile::Analytic),
+                color_output: None,
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        render(&source, &page.id),
+        render(&reopened, &reopened_page.id)
+    );
+}
+
+#[test]
 fn sketch_two_stop_background_blur_keeps_the_progressive_kernel() {
     for strengths in [[0., 1.], [0.5, 0.5]] {
         let blur = json!({
