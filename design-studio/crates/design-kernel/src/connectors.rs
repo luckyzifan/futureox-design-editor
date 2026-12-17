@@ -270,15 +270,32 @@ pub fn resolve_labels(
     doc: &mut Document,
     fonts: Option<&crate::font::Fonts>,
 ) -> Result<(), String> {
-    if !has_connector_labels(doc) {
-        return Ok(());
-    }
+    resolve_labels_inner(doc, fonts, None)
+}
+
+pub(crate) fn resolve_labels_selected(
+    doc: &mut Document,
+    fonts: Option<&crate::font::Fonts>,
+    selected: &BTreeSet<String>,
+) -> Result<(), String> {
+    resolve_labels_inner(doc, fonts, Some(selected))
+}
+
+fn resolve_labels_inner(
+    doc: &mut Document,
+    fonts: Option<&crate::font::Fonts>,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     let ids: Vec<String> = doc
         .nodes
         .values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
         .filter(|n| connector_label_text(n).is_some())
         .map(|n| n.id.clone())
         .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
     for id in ids {
         let Some(source) = doc.nodes.get(&id).cloned() else {
             continue;

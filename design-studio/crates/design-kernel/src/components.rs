@@ -394,9 +394,22 @@ pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Optio
 /// document validation looks up one set per instance and component; one
 /// pass replaces a full node scan per lookup.
 type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
+#[cfg(test)]
 fn component_set_index(d: &Document) -> ComponentSets<'_> {
+    component_set_index_in(d, None)
+}
+
+fn component_set_index_in<'a>(
+    d: &'a Document,
+    selected: Option<&BTreeSet<String>>,
+) -> ComponentSets<'a> {
     let mut sets = ComponentSets::new();
-    for n in d.nodes.values().filter(|n| n.component_set) {
+    for n in d
+        .nodes
+        .values()
+        .filter(|n| n.component_set)
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
+    {
         if let Ok(members) = variant_members(d, n) {
             for member in members {
                 sets.entry(member.id.as_str()).or_insert(n);
@@ -560,7 +573,30 @@ fn validate_instance(d: &Document, sets: &ComponentSets<'_>, i: &Instance) -> Re
 }
 /// Slot content remains an authored, uniquely owned part of the visible layer tree.
 fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
-    let parents: BTreeMap<_, _> = d.nodes.values().flat_map(|n| n.children.iter().map(move |id| (id.as_str(), n.id.as_str()))).collect();
+    slot_owned_nodes_in(d, None)
+}
+
+fn slot_owned_nodes_selected(
+    d: &Document,
+    selected: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    slot_owned_nodes_in(d, Some(selected))
+}
+
+fn slot_owned_nodes_in(
+    d: &Document,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<BTreeSet<String>, String> {
+    let parents: BTreeMap<_, _> = d
+        .nodes
+        .values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
+        .flat_map(|n| {
+            n.children
+                .iter()
+                .map(move |id| (id.as_str(), n.id.as_str()))
+        })
+        .collect();
     let mut owned = BTreeSet::new();
     fn walk(d: &Document, id: &str, owned: &mut BTreeSet<String>, depth: usize) -> Result<(), String> {
         if depth > 64 || !owned.insert(id.into()) { return Err("Cyclic, overlapping, or oversized slot content".into()); }
@@ -569,7 +605,10 @@ fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
         for child in &n.children { walk(d, child, owned, depth + 1)?; }
         Ok(())
     }
-    for n in d.nodes.values().filter(|n| n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())) {
+    for n in d.nodes.values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
+        .filter(|n| n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty()))
+    {
         let spec = n.instance.as_ref().unwrap();
         if n.instance_origin.is_some() || spec.slot_contents.len() > 128 { return Err("Invalid slot content owner".into()); }
         let mut ancestor = parents.get(n.id.as_str()).copied();
@@ -599,22 +638,59 @@ pub fn validate(d: &Document) -> Result<(), String> {
 }
 
 fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
+    validated_templates_in(d, None)
+}
+
+fn validated_templates_selected<'a>(
+    d: &'a Document,
+    selected: &BTreeSet<String>,
+) -> Result<Templates<'a>, String> {
+    validated_templates_in(d, Some(selected))
+}
+
+fn validated_templates_in<'a>(
+    d: &'a Document,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Templates<'a>, String> {
     let mut templates = Templates::new();
-    if !has_components(d) {
+    let has_selected = match selected {
+        Some(ids) => ids.iter().any(|id| {
+            d.nodes.get(id).is_some_and(|n| {
+                n.component.is_some()
+                    || n.component_set
+                    || n.instance.is_some()
+                    || n.instance_origin.is_some()
+            })
+        }),
+        None => has_components(d),
+    };
+    if !has_selected {
         return Ok(templates);
     }
-    let _owned = slot_owned_nodes(d)?;
-    let sets = component_set_index(d);
+    match selected {
+        Some(ids) => {
+            slot_owned_nodes_selected(d, ids)?;
+        }
+        None => {
+            slot_owned_nodes(d)?;
+        }
+    }
+    let sets = component_set_index_in(d, selected);
     let parents: BTreeMap<_, _> = d
         .nodes
         .values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
         .flat_map(|n| {
             n.children
                 .iter()
                 .map(move |id| (id.as_str(), n.id.as_str()))
         })
         .collect();
-    for n in d.nodes.values() {
+    for n in d
+        .nodes
+        .values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
+    {
         if n.component.is_some() || n.component_set {
             if !matches!(n.kind.as_str(), "frame" | "group" | "section")
                 || n.instance.is_some()
@@ -829,7 +905,12 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         Ok(())
     }
     let mut done = BTreeSet::new();
-    for n in d.nodes.values().filter(|n| n.component.is_some()) {
+    for n in d
+        .nodes
+        .values()
+        .filter(|n| n.component.is_some())
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
+    {
         visit(d, &sets, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
     }
     Ok(templates)
@@ -1495,10 +1576,29 @@ pub(crate) fn resolve_roots(doc:&mut Document, selected:Option<&BTreeSet<String>
 /// ledger, immediately after patch admission. It is never an imported hint.
 /// Definition defaults may change the source; that case revokes the shortcut.
 pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSet<String>>,source_bytes:Option<usize>)->Result<(),String>{
+    resolve_roots_impl(doc, selected, source_bytes, None)
+}
+pub(crate) fn resolve_roots_scoped(
+    doc: &mut Document,
+    selected: &BTreeSet<String>,
+    context_roots: &BTreeSet<String>,
+    source_bytes: Option<usize>,
+) -> Result<(), String> {
+    resolve_roots_impl(doc, Some(selected), source_bytes, Some(context_roots))
+}
+fn resolve_roots_impl(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<String>>,
+    source_bytes: Option<usize>,
+    context_roots: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     if !has_components(doc) {
         return Ok(());
     }
-    let templates = validated_templates(doc)?;
+    let templates = match selected {
+        Some(ids) => validated_templates_selected(doc, ids)?,
+        None => validated_templates(doc)?,
+    };
     let mut source = Cow::Borrowed(&*doc);
     // Definition defaults modify authored targets. Nested properties stay on their
     // nested component; a containing definition exposes a swap on the nested root.
@@ -1506,6 +1606,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         .nodes
         .values()
         .filter(|n| n.component.as_ref().is_some_and(|c| !c.properties.is_empty()))
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
         .map(|n| n.id.clone())
         .collect();
     for id in definitions {
@@ -1535,8 +1636,18 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         }
     }
     drop(templates);
-    if matches!(source, Cow::Owned(_)) { validate(&source)?; }
-    let owned = slot_owned_nodes(&source)?;
+    if matches!(source, Cow::Owned(_)) {
+        match selected {
+            Some(ids) => {
+                validated_templates_selected(&source, ids)?;
+            }
+            None => validate(&source)?,
+        }
+    }
+    let owned = match selected {
+        Some(ids) => slot_owned_nodes_selected(&source, ids)?,
+        None => slot_owned_nodes(&source)?,
+    };
     let roots: Vec<_> = source
         .nodes
         .values()
@@ -1544,9 +1655,154 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         .filter(|n|selected.is_none_or(|ids|ids.contains(&n.id)))
         .map(|n| n.id.clone())
         .collect();
-    let inherited_modes = crate::design_system::node_mode_contexts(&source)?;
+    let inherited_modes = match context_roots {
+        Some(roots) => crate::design_system::node_mode_contexts_selected(&source, roots)?,
+        None => crate::design_system::node_mode_contexts(&source)?,
+    };
     let byte_limit=(!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
     let known_bytes=source_bytes.filter(|_|selected.is_some()&&matches!(source,Cow::Borrowed(_)));
+    if selected.is_some() && (byte_limit.is_none() || known_bytes.is_some()) {
+        // Only selected instance subtrees change. Publish them directly and
+        // account exact byte deltas instead of cloning the whole node map or
+        // serializing every unrelated page.
+        let mut removed: BTreeSet<String> = BTreeSet::new();
+        let mut replacements: BTreeMap<String, Node> = BTreeMap::new();
+        let mut new_generated = 0usize;
+        let mut bytes = known_bytes.unwrap_or(0);
+        if byte_limit.is_some() {
+            crate::capacity::check_document_bytes(bytes)?;
+        }
+        fn collect_descendants(doc: &Document, id: &str, out: &mut Vec<String>) {
+            let Some(node) = doc.nodes.get(id) else {
+                return;
+            };
+            for child in &node.children {
+                collect_descendants(doc, child, out);
+                out.push(child.clone());
+            }
+        }
+        for id in roots {
+            let mut descendants = Vec::new();
+            collect_descendants(&source, &id, &mut descendants);
+            for child in descendants {
+                if removed.insert(child.clone())
+                    && let Some(limit) = byte_limit
+                {
+                    bytes = bytes.saturating_sub(
+                        encoded_len(&source.nodes[&child], limit)? + child.len() + 4,
+                    );
+                }
+            }
+            let placement = &source.nodes[&id];
+            if let Some(limit) = byte_limit {
+                bytes =
+                    bytes.saturating_sub(encoded_len(placement, limit)? + id.len() + 4);
+            }
+            let replaced_removed = removed
+                .iter()
+                .filter(|removed_id| replacements.contains_key(*removed_id))
+                .count();
+            let result_len = source
+                .nodes
+                .len()
+                .saturating_sub(removed.len() - replaced_removed)
+                .saturating_add(new_generated);
+            let mut builder = Builder {
+                source: &source,
+                output: Default::default(),
+                owner: id.clone(),
+                stack: Vec::new(),
+                budget: crate::capacity::node_limit()
+                    .saturating_add(1)
+                    .saturating_sub(result_len),
+                remaining_bytes: byte_limit.map(|limit| limit.saturating_sub(bytes)),
+                slots: BTreeMap::new(),
+            };
+            builder.instance(
+                placement,
+                placement.instance.as_ref().unwrap(),
+                "",
+                &Overrides::new(),
+                (id.clone(), None),
+                LayerContext {
+                    depth: 0,
+                    modes: &inherited_modes[&id].inherited,
+                },
+            )?;
+            if let (Some(limit), Some(remaining)) = (byte_limit, builder.remaining_bytes) {
+                bytes = limit - remaining;
+            }
+            for (key, node) in builder.output {
+                if key != id
+                    && source.nodes.contains_key(&key)
+                    && !removed.contains(&key)
+                {
+                    return Err("Generated instance layer collides with an authored layer".into());
+                }
+                if replacements.contains_key(&key) {
+                    return Err("Generated instance layer collides with an authored layer".into());
+                }
+                if !source.nodes.contains_key(&key) {
+                    new_generated += 1;
+                }
+                replacements.insert(key, node);
+            }
+        }
+        if removed.is_empty() && replacements.is_empty() {
+            if let Cow::Owned(owned) = source {
+                *doc = owned;
+            }
+            return Ok(());
+        }
+        if let Some(limit) = byte_limit {
+            let before = known_bytes.unwrap();
+            let entry = |id: &String, node: &Node| -> Result<usize, String> {
+                let key = encoded_len(id, limit)?;
+                let value = encoded_len(node, limit)?;
+                key.checked_add(1)
+                    .and_then(|n| n.checked_add(value))
+                    .ok_or_else(|| "component byte budget".into())
+            };
+            let mut exact = before
+                .checked_sub(source.nodes.len().saturating_sub(1))
+                .ok_or("component byte budget")?;
+            for (id, node) in &source.nodes {
+                let replaced = replacements.contains_key(id);
+                let absent = removed.contains(id) && !replaced;
+                if replaced || absent {
+                    exact = exact
+                        .checked_sub(entry(id, node)?)
+                        .ok_or("component byte budget")?;
+                }
+            }
+            for (id, node) in &replacements {
+                exact = exact
+                    .checked_add(entry(id, node)?)
+                    .ok_or("component byte budget")?;
+            }
+            let removed_absent = removed
+                .iter()
+                .filter(|id| !replacements.contains_key(*id))
+                .count();
+            let final_len = source
+                .nodes
+                .len()
+                .saturating_sub(removed_absent)
+                .saturating_add(new_generated);
+            exact = exact
+                .checked_add(final_len.saturating_sub(1))
+                .ok_or("component byte budget")?;
+            crate::capacity::check_document_bytes(exact)?;
+        }
+        if let Cow::Owned(owned) = source {
+            *doc = owned;
+        }
+        doc.nodes.replace_entries(
+            removed.into_iter().collect::<Vec<_>>(),
+            replacements.into_iter().collect::<Vec<_>>(),
+        );
+        return Ok(());
+    }
     let mut bytes=if let Some(limit)=byte_limit {if let Some(bytes)=known_bytes {crate::capacity::check_document_bytes(bytes)?;bytes}else{encoded_len(source.as_ref(),limit)?}}else{0};
     // Builders always read the immutable source. The result owns only rebuilt
     // nodes, so unrelated images, paths, text and metadata are never deep-cloned.
@@ -1621,8 +1877,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
     // their original allocation. All remaining operations are infallible map
     // publication, after the source/result read borrows have ended.
     if let Cow::Owned(source) = source { *doc = source; }
-    for id in removed { doc.nodes.remove(&id); }
-    doc.nodes.extend(replacements);
+    doc.nodes.replace_entries(removed, replacements);
     Ok(())
 }
 #[derive(Serialize)]

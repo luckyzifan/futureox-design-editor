@@ -46,7 +46,7 @@ impl crate::Engine {
     ) -> Result<RenderOptions, String> {
         let mut source = source(options, 0, 0, width, height)?;
         if source.raster_profile.is_software() && self.source_compile_context.is_none() {
-            self.resolve_layout()?;
+            self.resolve_layout_for_page(&options.page_id)?;
             // Glass, frost, refraction and backdrop documents are preserved
             // against Chrome Figma PNGs in the measured Figma arithmetic.
             // Their byte software path is one code off on the material

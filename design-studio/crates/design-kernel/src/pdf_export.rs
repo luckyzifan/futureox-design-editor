@@ -425,7 +425,7 @@ impl Engine {
         pdf_media_height: Option<f64>,
     ) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         let doc = self
             .doc
             .as_ref()

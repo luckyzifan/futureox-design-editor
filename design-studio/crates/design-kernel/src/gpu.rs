@@ -5303,7 +5303,7 @@ impl Engine {
                     .is_none_or(|c| c.document_space == crate::color::ColorSpace::Srgb)
             });
         crate::render_cancellation::checkpoint()?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if self.source_compile_context.as_ref().is_some_and(|c| {
             c.page != options.page_id
                 || c.camera != (options.view.x, options.view.y, options.view.zoom)

@@ -1338,6 +1338,10 @@ pub struct Engine {
     animation_base: Option<SharedDocument>,
     animation_sample: Option<crate::animation::Sample>,
     layout_dirty: bool,
+    /// Pages independently prepared in `doc` while `layout_dirty` is false.
+    /// `None` means either nothing is resolved (when dirty) or the complete
+    /// document is resolved; `Some` keeps other pages authored until demanded.
+    layout_resolved_pages: Option<std::collections::BTreeSet<String>>,
     layout_noop_verified: bool,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
@@ -1459,6 +1463,7 @@ impl Engine {
             animation_base: None,
             animation_sample: None,
             layout_dirty: true,
+            layout_resolved_pages: None,
             layout_noop_verified: false,
             doc: None,
             fonts,
@@ -1514,6 +1519,7 @@ impl Engine {
             self.doc = self.source_doc.clone();
         }
         self.layout_dirty = true;
+        self.layout_resolved_pages = None;
         self.layout_noop_verified = false;
         self.pending_camera = None;
         self.pending_layout = None;
@@ -1539,6 +1545,7 @@ impl Engine {
         }
         self.text_base = None;
         self.layout_dirty = true;
+        self.layout_resolved_pages = None;
         self.layout_noop_verified = false;
         self.pending_camera = None;
         self.pending_layout = None;
@@ -1726,6 +1733,7 @@ impl Engine {
         self.animation_sample = None;
         self.pending_layout = None;
         self.layout_dirty = true;
+        self.layout_resolved_pages = None;
         self.layout_noop_verified = false;
         self.render_index = None;
         self.interaction_transform_revision = None;
@@ -1822,6 +1830,7 @@ impl Engine {
         self.animation_base = None;
         self.animation_sample = None;
         self.layout_dirty = true;
+        self.layout_resolved_pages = None;
         self.layout_noop_verified = false;
         self.pending_camera = None;
         self.pending_layout = None;
@@ -1995,6 +2004,9 @@ impl Engine {
         patch: &crate::editing::DocumentPatch,
         display_damage: Option<(f64, &mut Option<crate::dirty_region::AnalyticDisplayDamage>)>,
     ) -> Result<crate::dirty_region::PatchDamage, String> {
+        if self.layout_resolved_pages.is_some() {
+            self.resolve_layout()?;
+        }
         if self.inert_boolean_pose(patch) {
             let transforms: std::collections::BTreeMap<_, _> = patch
                 .nodes
@@ -3923,6 +3935,7 @@ impl Engine {
         self.geo_revision += 1;
         if pose.is_some() {
             self.layout_dirty = false;
+            self.layout_resolved_pages = None;
             self.layout_noop_verified = false;
             self.interaction_transform_revision = Some((
                 previous_revision,
@@ -3931,6 +3944,7 @@ impl Engine {
             ));
         } else {
             self.layout_dirty = true;
+            self.layout_resolved_pages = None;
             self.layout_noop_verified = true;
             self.interaction_transform_revision = None;
         }
@@ -4064,11 +4078,13 @@ impl Engine {
         if local_nodes.is_none() && self.doc.as_ref().is_some_and(|old| old.id != doc.id) {
             self.release_document_scene_state();
         }
+        let previous_partial = self.layout_resolved_pages.is_some();
         let previous = self
             .doc
             .as_ref()
             .filter(|old| {
                 !self.layout_dirty
+                    && !previous_partial
                     && self.animation_sample.is_none()
                     && old.id == doc.id
                     && old.pages == doc.pages
@@ -4203,6 +4219,7 @@ impl Engine {
         self.animation_base = None;
         self.animation_sample = None;
         self.layout_dirty = true;
+        self.layout_resolved_pages = None;
         self.layout_noop_verified = false;
         self.geo_revision += 1;
         self.camera_prepare = None;
@@ -4397,6 +4414,7 @@ impl Engine {
             // sample_validated and restored tracked poses. Do not solve layout
             // again: that would overwrite interpolated position tracks.
             self.layout_dirty = false;
+            self.layout_resolved_pages = None;
             self.layout_noop_verified = false;
             self.animation_sample = Some(request.clone());
         } else if let Some(mut base) = self.animation_base.take() {
@@ -4418,6 +4436,7 @@ impl Engine {
             self.doc = Some(base);
             self.animation_sample = None;
             self.layout_dirty = false;
+            self.layout_resolved_pages = None;
             self.layout_noop_verified = false;
         }
         // Sampling and restoring the authored page replace the resolved
@@ -4565,13 +4584,259 @@ impl Engine {
             .as_ref()
             .is_some_and(|index| !index.sketch_mask_owners.is_empty())
     }
+    /// Complete preparation for every page. Operations outside a page-scoped
+    /// render (edits, exports, geometry queries) keep this full contract.
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
+        if self.layout_resolved_pages.is_some() {
+            self.discard_partial_layout();
+        }
+        self.resolve_layout_full()
+    }
+    /// Prepare only the requested page and the nodes it transitively reads.
+    /// First paint on a multi-page document must not resolve unrelated pages.
+    pub(crate) fn resolve_layout_for_page(&mut self, page_id: &str) -> Result<(), String> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Ok(());
+        };
+        if !doc.pages.iter().any(|page| page.id == page_id) {
+            return Ok(());
+        }
+        if !self.layout_dirty {
+            if self.layout_resolved_pages.is_none() {
+                return Ok(());
+            }
+            if self
+                .layout_resolved_pages
+                .as_ref()
+                .is_some_and(|pages| pages.contains(page_id))
+            {
+                return Ok(());
+            }
+            return self.resolve_layout_page(page_id, true);
+        }
+        // Edited snapshots keep their existing pending-plan resolution path.
+        if self.pending_layout.is_some()
+            || self.pending_camera.is_some()
+            || self.pending_cpu_geometry.is_some()
+            || self.layout_noop_verified
+            || self.doc.as_ref().is_none_or(|doc| doc.pages.len() <= 1)
+        {
+            return self.resolve_layout_full();
+        }
+        self.resolve_layout_page(page_id, false)
+    }
+    fn discard_partial_layout(&mut self) {
+        self.layout_resolved_pages = None;
+        if let Some(source) = self.source_doc.clone() {
+            self.doc = Some(source);
+        }
+        self.text_base = None;
+        self.pending_layout = None;
+        self.pending_camera = None;
+        self.pending_cpu_geometry = None;
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.paths.clear();
+        self.local_strokes = Default::default();
+        self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.line_basis.clear();
+        self.world_support = None;
+        self.page_support = None;
+        self.camera_residency.clear();
+        self.pose_prefix = None;
+        self.display_budget_cache = None;
+        self.scene_features = None;
+        self.plain_root_cache = None;
+        self.analytic_backdrop_page = None;
+        self.exact_viewports.clear();
+        self.pan_tiles.clear();
+        self.settled_off_bucket_exact = None;
+        self.clear_settled_cuts();
+    }
+    fn resolve_layout_page(&mut self, page_id: &str, incremental: bool) -> Result<(), String> {
+        let Some(scope) = self
+            .doc
+            .as_ref()
+            .and_then(|doc| crate::page_scope::collect(doc, page_id))
+        else {
+            return Ok(());
+        };
+        if scope.needs_full {
+            if incremental {
+                self.discard_partial_layout();
+            }
+            return self.resolve_layout_full();
+        }
+        let before = self.doc.as_ref().unwrap().clone();
+        let previous_text_base = self.text_base.clone();
+        let prepared = self.prepare_page_scope(&scope);
+        match prepared {
+            Ok(true) => {}
+            Ok(false) => {
+                self.doc = Some(before);
+                self.text_base = previous_text_base;
+                if incremental {
+                    self.discard_partial_layout();
+                }
+                return self.resolve_layout_full();
+            }
+            Err(error) => {
+                self.doc = Some(before);
+                self.text_base = previous_text_base;
+                return Err(error);
+            }
+        }
+        if incremental {
+            if let Some(pages) = &mut self.layout_resolved_pages {
+                pages.insert(page_id.to_owned());
+            } else {
+                self.layout_resolved_pages =
+                    Some(std::collections::BTreeSet::from([page_id.to_owned()]));
+            }
+        } else {
+            self.layout_dirty = false;
+            self.layout_resolved_pages =
+                Some(std::collections::BTreeSet::from([page_id.to_owned()]));
+            self.pending_layout = None;
+        }
+        self.layout_noop_verified = false;
+        self.scene_features = None;
+        self.plain_root_cache = None;
+        self.analytic_backdrop_page = None;
+        self.display_budget_cache = None;
+        Ok(())
+    }
+    fn prepare_page_scope(
+        &mut self,
+        scope: &crate::page_scope::PageScope,
+    ) -> Result<bool, String> {
+        let exact_source_bytes = self.source_doc_bytes.filter(|_| {
+            self.layout_dirty
+                && self.layout_resolved_pages.is_none()
+                && self.source_doc.as_ref().zip(self.doc.as_ref()).is_some_and(
+                    |(source, doc)| Arc::ptr_eq(&source.0, &doc.0),
+                )
+        });
+        let Self {
+            doc,
+            fonts,
+            text_base,
+            ..
+        } = self;
+        let Some(doc) = doc.as_mut() else {
+            return Ok(false);
+        };
+        let selected_bytes = |doc: &Document,
+                              ids: &std::collections::BTreeSet<String>|
+         -> Option<usize> {
+            let mut total = 0usize;
+            for id in ids {
+                let node = doc.nodes.get(id)?;
+                let size = crate::editing::serialized_size(node).ok()?;
+                total = total.checked_add(size)?;
+            }
+            Some(total)
+        };
+        let before_selected = exact_source_bytes.and_then(|_| selected_bytes(doc, &scope.nodes));
+        crate::design_system::resolve_authored_selected(doc, &scope.nodes, &scope.roots)?;
+        if scope.nodes.iter().any(|id| {
+            doc.nodes.get(id).is_some_and(|node| {
+                node.component.is_some()
+                    || node.component_set
+                    || node.instance.is_some()
+                    || node.instance_origin.is_some()
+            })
+        }) {
+            let known_bytes = match (exact_source_bytes, before_selected) {
+                (Some(base), Some(before)) => {
+                    selected_bytes(doc, &scope.nodes).and_then(|after| {
+                        let total = i128::from(base as u64)
+                            + i128::from(after as u64)
+                            - i128::from(before as u64);
+                        usize::try_from(total).ok()
+                    })
+                }
+                _ => None,
+            };
+            crate::components::resolve_roots_scoped(
+                doc,
+                &scope.nodes,
+                &scope.roots,
+                known_bytes,
+            )?;
+        }
+        let active = crate::page_scope::reachable_nodes(doc, &scope.roots);
+        if active.iter().any(|id| {
+            doc.nodes
+                .get(id)
+                .is_some_and(|node| node.repeat.is_some() || node.spatial.is_some())
+        }) {
+            return Ok(false);
+        }
+        crate::code_blocks::resolve_selected(doc, &active)?;
+        crate::layout::resolve_roots(doc, fonts, Some(&scope.roots))?;
+        if active
+            .iter()
+            .any(|id| doc.nodes.get(id).is_some_and(|node| node.connector.is_some()))
+        {
+            crate::connectors::resolve(doc)?;
+        }
+        crate::curve_boolean::resolve_roots(doc, Some(&scope.roots))?;
+        doc.validate_nodes(
+            active
+                .iter()
+                .filter_map(|id| doc.nodes.get(id).map(|node| (id, node))),
+        )?;
+        crate::vector_brush::resolve_layers_selected(doc, &active)?;
+        let active = crate::page_scope::reachable_nodes(doc, &scope.roots);
+        crate::connectors::resolve_labels_selected(doc, Some(&*fonts), &active)?;
+        if active
+            .iter()
+            .any(|id| doc.nodes.get(id).is_some_and(|node| node.mask || node.sketch_fade.is_some()))
+        {
+            crate::sketch_masks::resolve_selected(
+                doc,
+                fonts,
+                &active,
+                &scope.roots,
+                &scope.page_id,
+            )?;
+        }
+        let active = crate::page_scope::reachable_nodes(doc, &scope.roots);
+        let pre_rich = (fonts.has_any_colr_face()
+            || active.iter().any(|id| {
+                doc.nodes.get(id).is_some_and(|node| {
+                    node.kind == "text"
+                        && node
+                            .text_runs
+                            .iter()
+                            .any(|run| run.color.is_some() || run.underline || run.strikethrough)
+                })
+            }))
+        .then(|| doc.clone());
+        crate::font::expand_rich_text_selected(doc, fonts, &active)?;
+        *text_base = if active.iter().any(|id| {
+            doc.nodes
+                .get(id)
+                .is_some_and(|node| node.derived_text_paint)
+        }) {
+            pre_rich
+        } else {
+            None
+        };
+        Ok(!active
+            .iter()
+            .any(|id| doc.nodes.get(id).is_some_and(|node| node.spatial.is_some())))
+    }
+    fn resolve_layout_full(&mut self) -> Result<(), String> {
         if !self.layout_dirty {
             return Ok(());
         }
         if self.layout_noop_verified {
             self.layout_noop_verified = false;
             self.layout_dirty = false;
+            self.layout_resolved_pages = None;
             return Ok(());
         }
         let scope = match (&self.pending_layout, &self.doc) {
@@ -4612,6 +4877,7 @@ impl Engine {
                     }
                 }
                 self.layout_dirty = false;
+                self.layout_resolved_pages = None;
                 self.pending_layout = None;
                 self.restore_resolved_camera();
                 return Ok(());
@@ -4708,6 +4974,7 @@ impl Engine {
             });
         }
         self.layout_dirty = false;
+        self.layout_resolved_pages = None;
         self.pending_layout = None;
         self.restore_resolved_camera();
         Ok(())
@@ -5221,7 +5488,7 @@ impl Engine {
             return Ok(false);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         self.page_has_backdrop_effects(&options.page_id)
     }
     fn remember_exact_viewport(
@@ -5723,7 +5990,7 @@ impl Engine {
                 .collect());
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             let plan = crate::preview::plan(options)?;
             let source = self.render_unretained(&plan.source)?;
@@ -5917,7 +6184,7 @@ impl Engine {
                 .doc
                 .as_ref()
                 .is_none_or(|d| d.color_management.is_none());
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.width == 0
             || options.height == 0
             || options.width > 8192
@@ -6557,7 +6824,7 @@ impl Engine {
             return self.render_linear(options);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if self.color_settings().is_none() {
             return Err("Float rendering requires document color management".into());
         }
@@ -6858,7 +7125,7 @@ impl Engine {
         h: u32,
     ) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             return Err("Pixel preview presents a resampled frame".into());
         }
@@ -7733,6 +8000,7 @@ impl Engine {
             animation_base: self.animation_base.clone(),
             animation_sample: self.animation_sample.clone(),
             layout_dirty: self.layout_dirty,
+            layout_resolved_pages: self.layout_resolved_pages.clone(),
             layout_noop_verified: self.layout_noop_verified,
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
@@ -8479,7 +8747,7 @@ impl crate::tiled_renderer::TileRasterSource for Engine {
 
     fn prepare(&mut self, options: &RenderOptions) -> Result<(), String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         Ok(())
     }
 
@@ -13640,5 +13908,181 @@ mod document_load_release_tests {
         let mut direct = Engine::new();
         direct.load_document(&a).unwrap();
         assert_eq!(frame_a, render(&mut direct, "p", "analytic"));
+    }
+}
+
+#[cfg(test)]
+mod page_layout_scope_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sixty_page_document() -> serde_json::Value {
+        let mut nodes = serde_json::Map::new();
+        nodes.insert(
+            "master".into(),
+            json!({"id":"master","kind":"frame","width":90,"height":24,"component":{},
+                "layout":{"mode":"horizontal","gap":4,"padding":[2,2,2,2]},
+                "children":["master-mark","master-label"]}),
+        );
+        nodes.insert(
+            "master-mark".into(),
+            json!({"id":"master-mark","kind":"rectangle","width":12,"height":12,
+                "fills":[{"kind":"solid","color":"#000000"}],
+                "bindings":{"fills.0.color":"brand","width":"brandWidth"}}),
+        );
+        nodes.insert(
+            "master-label".into(),
+            json!({"id":"master-label","kind":"text","text":"Dependency master","fontSize":12,
+                "width":80,"height":16}),
+        );
+        let mut pages = vec![
+            json!({"id":"deps","name":"Dependencies","children":["master"],"background":"#ffffff"}),
+            json!({"id":"p0","name":"Active","children":["active-root"],"background":"#ffffff"}),
+        ];
+        nodes.insert(
+            "active-root".into(),
+            json!({"id":"active-root","kind":"frame","width":200,"height":140,"children":["active-frame","active-instance"]}),
+        );
+        nodes.insert(
+            "active-frame".into(),
+            json!({"id":"active-frame","kind":"frame","width":120,"height":60,"transform":[1,0,0,1,8,8],
+                "layout":{"mode":"vertical","gap":3,"padding":[3,3,3,3]},"children":["active-box","active-text"]}),
+        );
+        nodes.insert(
+            "active-box".into(),
+            json!({"id":"active-box","kind":"rectangle","width":30,"height":18,"transform":[1,0,0,1,77,77],
+                "fills":[{"kind":"solid","color":"#000000"}],
+                "bindings":{"fills.0.color":"brand","width":"activeWidth"}}),
+        );
+        nodes.insert(
+            "active-text".into(),
+            json!({"id":"active-text","kind":"text","text":"Active page label","fontSize":14,
+                "width":90,"height":18,"sizing":{"width":"hug","height":"hug"},
+                "textStyle":{"wrap":false,"align":"start","verticalAlign":"top"}}),
+        );
+        nodes.insert(
+            "active-instance".into(),
+            json!({"id":"active-instance","kind":"frame","width":90,"height":24,"transform":[1,0,0,1,8,90],
+                "instance":{"componentId":"master"}}),
+        );
+        for p in 1..60 {
+            let root = format!("p{p}-root");
+            let instance = format!("p{p}-instance");
+            let frame = format!("p{p}-frame");
+            let child = format!("p{p}-child");
+            let mut root_children = vec![instance.clone(), frame.clone()];
+            for j in 0..270 {
+                let bulk = format!("p{p}-bulk-{j}");
+                nodes.insert(
+                    bulk.clone(),
+                    json!({"id":bulk.clone(),"kind":"rectangle","width":10,"height":10,
+                        "transform":[1,0,0,1,999,999],
+                        "fills":[{"kind":"solid","color":"#aa3344"}]}),
+                );
+                root_children.push(bulk);
+            }
+            nodes.insert(
+                root.clone(),
+                json!({"id":root.clone(),"kind":"frame","width":160,"height":120,
+                    "children":root_children}),
+            );
+            nodes.insert(
+                instance.clone(),
+                json!({"id":instance.clone(),"kind":"frame","width":90,"height":24,
+                    "transform":[1,0,0,1,4,4],"instance":{"componentId":"master"}}),
+            );
+            nodes.insert(
+                frame.clone(),
+                json!({"id":frame.clone(),"kind":"frame","width":120,"height":60,
+                    "transform":[1,0,0,1,4,40],"children":[child.clone()],
+                    "layout":{"mode":"vertical","gap":2,"padding":[2,2,2,2]}}),
+            );
+            nodes.insert(
+                child.clone(),
+                json!({"id":child.clone(),"kind":"rectangle","width":20,"height":10,
+                    "transform":[1,0,0,1,999,999],
+                    "fills":[{"kind":"solid","color":"#aa3344"}]}),
+            );
+            pages.push(json!({"id":format!("p{p}"),"name":format!("Page {p}"),
+                "children":[root],"background":"#ffffff"}));
+        }
+        json!({"schemaVersion":16,"id":"sixty-page-scope","name":"Sixty page scope",
+            "designSystem":{
+                "collections":{"theme":{"name":"Theme","modes":["light","dark"],"defaultMode":"light"}},
+                "variables":{
+                    "brand":{"name":"Brand","collection":"theme","kind":"color",
+                        "values":{"light":"#336699","dark":"#996633"}},
+                    "brandWidth":{"name":"Brand width","collection":"theme","kind":"number",
+                        "values":{"light":14,"dark":20}},
+                    "activeWidth":{"name":"Active width","collection":"theme","kind":"number",
+                        "values":{"light":30,"dark":38}}
+                },
+                "styles":{}
+            },
+            "pages":pages,"nodes":serde_json::Value::Object(nodes)})
+    }
+
+    fn options(page: &str) -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId": page, "width": 128, "height": 96,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+            "transparent": false, "grid": false, "rasterProfile": "analytic"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn first_paint_prepares_active_page_and_dependencies_without_resolving_unrelated_pages() {
+        let document = sixty_page_document();
+        let json = document.to_string();
+
+        let font = include_bytes!("../tests/PublicSans-Regular.otf");
+        let mut full = Engine::new();
+        full.load_font(font).unwrap();
+        full.load_document(&json).unwrap();
+        let full_prepare = std::time::Instant::now();
+        full.resolve_layout().unwrap();
+        let full_prepare_ms = full_prepare.elapsed().as_secs_f64() * 1000.;
+        let full_nodes = full.doc.as_ref().unwrap().nodes.len();
+
+        let mut scoped = Engine::new();
+        scoped.load_font(font).unwrap();
+        scoped.load_document(&json).unwrap();
+        let first = std::time::Instant::now();
+        let actual = scoped.render(&options("p0")).unwrap();
+        let scoped_ms = first.elapsed().as_secs_f64() * 1000.;
+        println!(
+            "PAGE_SCOPE_BENCH full_prepare_ms={full_prepare_ms:.2} scoped_first_ms={scoped_ms:.2}"
+        );
+        assert_eq!(actual, full.render(&options("p0")).unwrap());
+
+        let doc = scoped.doc.as_ref().unwrap();
+        assert_eq!(doc.pages.len(), 61, "all pages stay present");
+        assert_eq!(
+            doc.nodes["p1-child"].transform.0[4], 999.,
+            "an unrelated page stayed authored instead of running layout"
+        );
+        assert!(
+            doc.nodes["p1-instance"].children.is_empty(),
+            "an unrelated page instance was not expanded"
+        );
+        assert!(
+            doc.nodes.len() < full_nodes,
+            "first paint must not materialize every page's instances"
+        );
+        assert!(
+            scoped.source_doc.as_ref().is_some_and(|source| {
+                source.nodes["p1-child"].transform.0[4] == 999.
+            }),
+            "authored document stays intact"
+        );
+
+        // Demanding a second page still resolves only that page and matches
+        // the complete preparation byte-for-byte.
+        let second = scoped.render(&options("p1")).unwrap();
+        assert_eq!(second, full.render(&options("p1")).unwrap());
+        let doc = scoped.doc.as_ref().unwrap();
+        assert_eq!(doc.nodes["p2-child"].transform.0[4], 999.);
+        assert!(!doc.nodes["p1-instance"].children.is_empty());
     }
 }

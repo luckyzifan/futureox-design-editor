@@ -617,6 +617,37 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         .len()
         .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
     resolve_intervals(d, Some(fonts), &mut |_| {})?;
+    apply_fades(d, fonts, ids, limit)
+}
+
+pub(crate) fn resolve_selected(
+    d: &mut Document,
+    fonts: &crate::font::Fonts,
+    selected: &std::collections::BTreeSet<String>,
+    roots: &std::collections::BTreeSet<String>,
+    page_id: &str,
+) -> Result<(), String> {
+    let ids: Vec<_> = d
+        .nodes
+        .values()
+        .filter(|n| selected.contains(&n.id))
+        .filter(|n| sketch_fade::active(n) && !(n.mask && n.mask_type.as_deref() == Some("shape")))
+        .map(|n| n.id.clone())
+        .collect();
+    let limit = d
+        .nodes
+        .len()
+        .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
+    resolve_intervals_selected(d, Some(fonts), roots, page_id, &mut |_| {})?;
+    apply_fades(d, fonts, ids, limit)
+}
+
+fn apply_fades(
+    d: &mut Document,
+    fonts: &crate::font::Fonts,
+    ids: Vec<String>,
+    limit: usize,
+) -> Result<(), String> {
     for id in ids {
         let mut content = d.nodes[&id].clone();
         let fade = content.sketch_fade.take().unwrap();
@@ -674,46 +705,51 @@ pub(crate) fn resolve_with(
     resolve_intervals(d, None, emit)
 }
 
+// Post-order matters when the silhouette itself is a group with a mask.
+fn visit_intervals(
+    d: &mut Document,
+    ids: &[String],
+    parent: Transform,
+    limit: usize,
+    fonts: Option<&Fonts>,
+    emit: &mut impl FnMut(DrawChange),
+) -> Result<(), String> {
+    for id in ids {
+        let Some(n) = d.nodes.get(id) else {
+            continue;
+        };
+        if n.render_children().is_empty() || n.boolean_operation.is_some() {
+            continue;
+        }
+        let placement = parent.concat(n.transform);
+        let children = n.children.clone();
+        visit_intervals(d, &children, placement, limit, fonts, emit)?;
+        if needs_intervals(d, &children, false) {
+            let resolved = siblings(d, &children, placement, limit, fonts, emit)?;
+            emit(DrawChange::Children {
+                id,
+                children: &resolved,
+            });
+            if let Some(node) = d.nodes.get_mut(id) {
+                node.children = resolved;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolve_intervals(
     d: &mut Document,
     fonts: Option<&Fonts>,
     emit: &mut impl FnMut(DrawChange),
 ) -> Result<(), String> {
-    // Post-order matters when the silhouette itself is a group with a mask.
-    fn visit(
-        d: &mut Document,
-        ids: &[String],
-        parent: Transform,
-        limit: usize,
-        fonts: Option<&Fonts>,
-        emit: &mut impl FnMut(DrawChange),
-    ) -> Result<(), String> {
-        for id in ids {
-            let n = &d.nodes[id];
-            if n.render_children().is_empty() || n.boolean_operation.is_some() {
-                continue;
-            }
-            let placement = parent.concat(n.transform);
-            let children = n.children.clone();
-            visit(d, &children, placement, limit, fonts, emit)?;
-            if needs_intervals(d, &children, false) {
-                let resolved = siblings(d, &children, placement, limit, fonts, emit)?;
-                emit(DrawChange::Children {
-                    id,
-                    children: &resolved,
-                });
-                d.nodes.get_mut(id).unwrap().children = resolved;
-            }
-        }
-        Ok(())
-    }
     let limit = d
         .nodes
         .len()
         .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
     for i in 0..d.pages.len() {
         let roots = d.pages[i].children.clone();
-        visit(d, &roots, Transform::default(), limit, fonts, emit)?;
+        visit_intervals(d, &roots, Transform::default(), limit, fonts, emit)?;
         if needs_intervals(d, &roots, true) {
             d.pages[i].children = siblings(d, &roots, Transform::default(), limit, fonts, emit)?;
             emit(DrawChange::Page {
@@ -721,6 +757,39 @@ fn resolve_intervals(
                 children: &d.pages[i].children,
             });
         }
+    }
+    Ok(())
+}
+
+fn resolve_intervals_selected(
+    d: &mut Document,
+    fonts: Option<&Fonts>,
+    roots: &std::collections::BTreeSet<String>,
+    page_id: &str,
+    emit: &mut impl FnMut(DrawChange),
+) -> Result<(), String> {
+    let Some(page_index) = d.pages.iter().position(|page| page.id == page_id) else {
+        return Ok(());
+    };
+    let page_roots = d.pages[page_index].children.clone();
+    let mut root_list: Vec<String> = roots.iter().cloned().collect();
+    for id in &page_roots {
+        if !root_list.contains(id) {
+            root_list.push(id.clone());
+        }
+    }
+    let limit = d
+        .nodes
+        .len()
+        .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
+    visit_intervals(d, &root_list, Transform::default(), limit, fonts, emit)?;
+    if needs_intervals(d, &page_roots, true) {
+        d.pages[page_index].children =
+            siblings(d, &page_roots, Transform::default(), limit, fonts, emit)?;
+        emit(DrawChange::Page {
+            index: page_index,
+            children: &d.pages[page_index].children,
+        });
     }
     Ok(())
 }

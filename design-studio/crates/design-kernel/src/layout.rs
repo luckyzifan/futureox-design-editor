@@ -2637,12 +2637,23 @@ pub(crate) fn resolve_auto_corners(
             (radius.is_finite() && radius <= crate::interop::MAX_SKETCH_RADIUS).then_some(radius)
         }
     }
-    let mut stack: Vec<(String, Option<Container>)> = doc
+    let mut root_ids: Vec<String> = doc
         .pages
         .iter()
         .flat_map(|p| &p.children)
         .filter(|id| roots.is_none_or(|r| r.contains(*id)))
-        .map(|id| (id.clone(), None))
+        .cloned()
+        .collect();
+    if let Some(roots) = roots {
+        for id in roots {
+            if !root_ids.contains(id) {
+                root_ids.push(id.clone());
+            }
+        }
+    }
+    let mut stack: Vec<(String, Option<Container>)> = root_ids
+        .into_iter()
+        .map(|id| (id, None))
         .collect();
     let mut seen = std::collections::HashSet::new();
     while let Some((id, mut parent)) = stack.pop() {
@@ -2721,19 +2732,38 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             Ok(())
         };
     }
-    fn order(doc: &Document, id: &str, out: &mut Vec<String>) {
-        for c in &doc.nodes[id].children {
-            order(doc, c, out)
+    fn order(
+        doc: &Document,
+        id: &str,
+        out: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        if !seen.insert(id.to_owned()) {
+            return;
+        }
+        let Some(node) = doc.nodes.get(id) else {
+            return;
+        };
+        for c in &node.children {
+            order(doc, c, out, seen)
         }
         out.push(id.to_owned());
     }
     let mut ordered = Vec::new();
+    let mut ordered_seen = std::collections::HashSet::new();
     for p in &doc.pages {
         for id in &p.children {
             if roots.is_some_and(|roots| !roots.contains(id)) {
                 continue;
             }
-            order(doc, id, &mut ordered)
+            order(doc, id, &mut ordered, &mut ordered_seen)
+        }
+    }
+    if let Some(roots) = roots {
+        for id in roots {
+            if !ordered_seen.contains(id) {
+                order(doc, id, &mut ordered, &mut ordered_seen)
+            }
         }
     }
     // Text, fonts, runs and text sizing limits are immutable during this solve.

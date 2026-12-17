@@ -107,6 +107,7 @@ pub mod gpu;
 pub mod gradient_blur;
 pub mod graph_api;
 mod margin_index;
+mod page_scope;
 mod render_index;
 mod resident_strokes;
 #[cfg(test)]
@@ -711,7 +712,7 @@ pub fn build_page_two_level_lbvh(
         TwoLevelLbvh, node_hot_flags,
     };
 
-    engine.resolve_layout()?;
+    engine.resolve_layout_for_page(page_id)?;
     let doc = engine
         .doc
         .as_deref()

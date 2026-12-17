@@ -1481,9 +1481,20 @@ pub fn has_layered_brushes(doc: &crate::scene::Document) -> bool {
 /// Expand multi-color compound vector brushes into disposable render-snapshot
 /// `group` + per-layer `vector` children, preserving hit-test origin (`repeat_origin`).
 pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
-    if !has_layered_brushes(doc) {
-        return Ok(());
-    }
+    resolve_layers_inner(doc, None)
+}
+
+pub(crate) fn resolve_layers_selected(
+    doc: &mut crate::scene::Document,
+    selected: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    resolve_layers_inner(doc, Some(selected))
+}
+
+fn resolve_layers_inner(
+    doc: &mut crate::scene::Document,
+    selected: Option<&std::collections::BTreeSet<String>>,
+) -> Result<(), String> {
     let target_ids: Vec<String> = doc
         .nodes
         .iter()
@@ -1492,8 +1503,12 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
                 .as_ref()
                 .is_some_and(|b| !b.layers.is_empty())
         })
+        .filter(|(id, _)| selected.is_none_or(|ids| ids.contains(*id)))
         .map(|(id, _)| id.clone())
         .collect();
+    if target_ids.is_empty() {
+        return Ok(());
+    }
 
     for id in target_ids {
         let node = doc

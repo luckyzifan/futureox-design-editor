@@ -1296,12 +1296,28 @@ pub struct Caret {
 /// Materialize styled outlines only in the renderer's derived document. The
 /// authored text, ranges and UTF-16 identities remain in source_doc/history.
 pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Result<(), String> {
+    expand_rich_text_inner(doc, fonts, None)
+}
+
+pub(crate) fn expand_rich_text_selected(
+    doc: &mut crate::scene::Document,
+    fonts: &Fonts,
+    selected: &BTreeSet<String>,
+) -> Result<(), String> {
+    expand_rich_text_inner(doc, fonts, Some(selected))
+}
+
+fn expand_rich_text_inner(
+    doc: &mut crate::scene::Document,
+    fonts: &Fonts,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     let any_colr = fonts.has_any_colr_face();
     let ids: Vec<(String, bool)> = doc
         .nodes
         .values()
         .filter_map(|n| {
-            if n.kind != "text" {
+            if n.kind != "text" || selected.is_some_and(|ids| !ids.contains(&n.id)) {
                 return None;
             }
             let explicit_rich = matches!(
@@ -1378,6 +1394,7 @@ fn materialize_text_spans(
 ) -> Result<(), String> {
     let id = &original.id;
     let mut children = Vec::new();
+    let mut derived = Vec::new();
     for (i, (color, outline, [opacity, dx, dy])) in spans.enumerate() {
         if outline.commands.is_empty() {
             continue;
@@ -1445,12 +1462,15 @@ fn materialize_text_spans(
         crate::capacity::check_document_counts(
             doc.nodes
                 .len()
-                .saturating_add(usize::from(!doc.nodes.contains_key(&n.id))),
+                .saturating_add(usize::from(!doc.nodes.contains_key(&n.id)))
+                .saturating_add(derived.len()),
             doc.pages.len(),
         )?;
         children.push(n.id.clone());
-        doc.nodes.insert(n.id.clone(), n);
+        derived.push((n.id.clone(), n));
     }
+    doc.nodes
+        .replace_entries(std::iter::empty::<String>(), derived);
     let n = doc.nodes.get_mut(id).unwrap();
     n.kind = "group".into();
     n.derived_text_paint = true;

@@ -244,6 +244,48 @@ impl DocumentNodes {
         }
         self.structural().insert(id, node)
     }
+    /// Remove and replace committed entries. A frozen snapshot rebuilds only
+    /// its shared index and keeps untouched node payloads shared with its
+    /// authored owner instead of deep-cloning every unrelated page.
+    pub(crate) fn replace_entries(
+        &mut self,
+        removed: impl IntoIterator<Item = String>,
+        replacements: impl IntoIterator<Item = (String, Node)>,
+    ) {
+        if let Storage::Shared { index, slots } = &self.0 {
+            let mut map: BTreeMap<String, Arc<Node>> = index
+                .keys()
+                .zip(slots.iter())
+                .map(|(key, node)| (key.clone(), Arc::clone(node)))
+                .collect();
+            for id in removed {
+                map.remove(&id);
+            }
+            for (id, node) in replacements {
+                map.insert(id, Arc::new(node));
+            }
+            let mut next_slots = Vector::new();
+            let next_index: BTreeMap<String, usize> = map
+                .into_iter()
+                .map(|(key, node)| {
+                    let slot = next_slots.len();
+                    next_slots.push_back(node);
+                    (key, slot)
+                })
+                .collect();
+            self.0 = Storage::Shared {
+                index: Arc::new(next_index),
+                slots: next_slots,
+            };
+            return;
+        }
+        for id in removed {
+            self.remove(&id);
+        }
+        for (id, node) in replacements {
+            self.insert(id, node);
+        }
+    }
     /// A patch already owns the prior snapshot. Never unwrap or clone the
     /// replaced payload just to return it to a caller that will discard it.
     pub(crate) fn set(&mut self, id: &str, node: Node) {

@@ -1502,6 +1502,29 @@ pub(crate) struct NodeModeContext {
 pub(crate) fn node_mode_contexts(
     doc: &Document,
 ) -> Result<BTreeMap<String, NodeModeContext>, String> {
+    node_mode_contexts_inner(doc, None)
+}
+
+/// Mode contexts for the subtree roots a page-scoped render requested. Falls
+/// back to the complete walk when a root is not a direct page child, so mode
+/// inheritance from unselected ancestors stays exact.
+pub(crate) fn node_mode_contexts_selected(
+    doc: &Document,
+    roots: &BTreeSet<String>,
+) -> Result<BTreeMap<String, NodeModeContext>, String> {
+    if !roots
+        .iter()
+        .all(|root| doc.pages.iter().any(|page| page.children.contains(root)))
+    {
+        return node_mode_contexts(doc);
+    }
+    node_mode_contexts_inner(doc, Some(roots))
+}
+
+fn node_mode_contexts_inner(
+    doc: &Document,
+    roots: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, NodeModeContext>, String> {
     use std::sync::Arc;
     let selections: BTreeMap<_, _> = doc
         .nodes
@@ -1565,6 +1588,9 @@ pub(crate) fn node_mode_contexts(
     for page in &doc.pages {
         let page_modes = modes.with(&page.variable_modes);
         for id in &page.children {
+            if roots.is_some_and(|roots| !roots.contains(id)) {
+                continue;
+            }
             walk(doc, id, &page_modes, &selections, &mut result, 0)?;
         }
     }
@@ -1581,18 +1607,36 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
 /// override (e.g. fills: []); resolving those stale paths before expansion would
 /// reject a valid document on its next edit or reload.
 pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
+    resolve_authored_in(doc, None, None)
+}
+
+/// Resolve only authored nodes in `selected`, leaving unrelated pages for the
+/// render that requests them. Design-system definitions stay document-wide.
+pub(crate) fn resolve_authored_selected(
+    doc: &mut Document,
+    selected: &BTreeSet<String>,
+    roots: &BTreeSet<String>,
+) -> Result<(), String> {
+    resolve_authored_in(doc, Some(selected), Some(roots))
+}
+
+fn resolve_authored_in(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<String>>,
+    roots: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     validate(doc)?;
-    let contexts = node_mode_contexts(doc)?;
-    let sketch_metadata = doc
-        .design_system
-        .as_ref()
+    let contexts = match roots {
+        Some(roots) => node_mode_contexts_selected(doc, roots)?,
+        None => node_mode_contexts(doc)?,
+    };
+    let design_system = doc.design_system.as_ref();
+    let sketch_metadata = design_system
         .and_then(|system| system.sketch_containers.get("nodeMetadata"));
-    let mut boolean_resizes = Vec::new();
-    for n in doc
-        .nodes
-        .values_mut()
-        .filter(|n| n.instance_origin.is_none())
-    {
+    let mut boolean_resizes: Vec<(Vec<String>, f64, f64)> = Vec::new();
+    let nodes = &mut doc.nodes;
+    let resolve_one =
+        |n: &mut Node, boolean_resizes: &mut Vec<(Vec<String>, f64, f64)>| -> Result<(), String> {
         crate::interop::restore_legacy_sketch_line_box(n, sketch_metadata);
         let old_size = (n.width, n.height);
         let modes = &contexts[&n.id].effective;
@@ -1600,7 +1644,7 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
         // Builder takes geometry/paint/text from the main component, not its
         // placement's cached values. Of the placement fields Builder preserves,
         // visible is the only property that can have a variable binding.
-        resolve_node(doc.design_system.as_ref(), n, modes, |field| {
+        resolve_node(design_system, n, modes, |field| {
             placement && field != "visible"
         })?;
         if n.boolean_operation.is_some() {
@@ -1610,9 +1654,28 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
                 n.height / old_size.1,
             ));
         }
+        Ok(())
+    };
+    if let Some(selected) = selected {
+        for id in selected {
+            let Some(n) = nodes.get_mut(id) else {
+                continue;
+            };
+            if n.instance_origin.is_some() {
+                continue;
+            }
+            resolve_one(n, &mut boolean_resizes)?;
+        }
+    } else {
+        for n in nodes
+            .values_mut()
+            .filter(|n| n.instance_origin.is_none())
+        {
+            resolve_one(n, &mut boolean_resizes)?;
+        }
     }
     for (children, sx, sy) in boolean_resizes {
-        crate::mutation::resize_boolean_children(&mut doc.nodes, &children, sx, sy);
+        crate::mutation::resize_boolean_children(nodes, &children, sx, sy);
     }
     Ok(())
 }

@@ -433,14 +433,22 @@ pub(crate) fn resolve_roots(
     doc: &mut Document,
     roots: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<(), String> {
-    let roots: Vec<_> = doc
+    let mut selected_roots: Vec<_> = doc
         .pages
         .iter()
         .flat_map(|page| page.children.iter())
         .filter(|id| roots.is_none_or(|roots| roots.contains(*id)))
         .cloned()
         .collect();
-    resolve_subtrees(doc, roots)
+    if let Some(selected) = roots {
+        let selected: Vec<_> = selected.iter().cloned().collect();
+        for id in selected {
+            if !selected_roots.contains(&id) && doc.nodes.contains_key(&id) {
+                selected_roots.push(id);
+            }
+        }
+    }
+    resolve_subtrees(doc, selected_roots)
 }
 
 pub(crate) fn resolve_subtrees(doc: &mut Document, roots: Vec<String>) -> Result<(), String> {

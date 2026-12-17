@@ -2,11 +2,24 @@
 pub use futureox_design_model::code_highlight::highlight;
 
 use crate::scene::Document;
+use std::collections::BTreeSet;
 
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
+    resolve_inner(doc, None)
+}
+
+pub(crate) fn resolve_selected(
+    doc: &mut Document,
+    selected: &BTreeSet<String>,
+) -> Result<(), String> {
+    resolve_inner(doc, Some(selected))
+}
+
+fn resolve_inner(doc: &mut Document, selected: Option<&BTreeSet<String>>) -> Result<(), String> {
     let blocks: Vec<_> = doc
         .nodes
         .values()
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
         .filter_map(|n| {
             n.board
                 .as_ref()
