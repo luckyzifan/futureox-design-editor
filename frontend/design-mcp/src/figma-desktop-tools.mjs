@@ -149,6 +149,8 @@ const SPEC_BY_NAME = new Map(FIGMA_DESKTOP_TOOL_SPECS.map(spec => [spec.name, sp
 const IGNORED = new Set(['clientFrameworks', 'clientLanguages', 'skillNames', 'dir'])
 const FIGMA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)*|T\d+[:-]\d+(?:;\d+[:-]\d+)*|\d+[:-]\d+)$/
 const MOTION_CLIP_LIMIT = 8
+// Native summaries do not include track node IDs. Bound detail reads independently of returned clips.
+const MOTION_CLIP_SCAN_LIMIT = 16
 const MOTION_TRACK_LIMIT = 24
 const MOTION_KEYFRAME_LIMIT = 48
 const MOTION_KEYFRAME_TOTAL = 600
@@ -749,19 +751,25 @@ async function motionContext(facade, args, context) {
   const resolved = await resolveToolNodeId(facade, args.nodeId, context, fences, 'get_motion_context')
   if (!resolved.ok) return resolved.response
   const targetLocalId = resolved.localId
+  let pageId
   if (facade.methodNames.has('node.get')) {
     const node = await facade.call('node.get', { id: targetLocalId }, context, fences)
     if (!node.ok) return remap(node, 'get_motion_context')
+    if (typeof node.result?.pageId === 'string' && node.result.pageId) pageId = node.result.pageId
   }
   const ids = new Set([targetLocalId])
-  let subtreeTruncated = false
-  if (args.recursive && facade.methodNames.has('node.find')) {
+  const canReadSubtree = facade.methodNames.has('node.find')
+  let subtreeTruncated = args.recursive === true && !canReadSubtree
+  if (args.recursive && canReadSubtree) {
     let cursor
     for (let page = 0; page < MOTION_PAGE_LIMIT; page++) {
       const found = await facade.call('node.find', { rootId: targetLocalId, limit: 100, ...(cursor ? { cursor } : {}) }, context, fences)
-      if (!found.ok) break
-      for (const entry of Array.isArray(found.result?.nodes) ? found.result.nodes : []) {
-        if (typeof entry?.id === 'string' && ids.size < MOTION_NODE_LIMIT) ids.add(entry.id)
+      if (!found.ok) return remap(found, 'get_motion_context')
+      if (!Array.isArray(found.result?.nodes)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain a node list.', fences)
+      for (const entry of found.result.nodes) {
+        if (typeof entry?.id !== 'string' || ids.has(entry.id)) continue
+        if (ids.size < MOTION_NODE_LIMIT) ids.add(entry.id)
+        else subtreeTruncated = true
       }
       cursor = found.result?.nextCursor
       if (!cursor) break
@@ -773,20 +781,28 @@ async function motionContext(facade, args, context) {
   const css = []
   let trackCount = 0
   let keyframeCount = 0
+  let animationTruncated = false
   if (canAnimate) {
-    const listed = await facade.call('animation.list', {}, context, fences)
+    // A clip and its tracks belong to one page; descendants of the target stay on that page.
+    const listed = await facade.call('animation.list', pageId ? { pageId } : {}, context, fences)
     if (!listed.ok) return remap(listed, 'get_motion_context')
-    const summaries = Array.isArray(listed.result?.clips) ? listed.result.clips : []
-    for (const summary of summaries.slice(0, MOTION_CLIP_LIMIT)) {
-      if (trackCount >= MOTION_TRACK_LIMIT || keyframeCount >= MOTION_KEYFRAME_TOTAL) break
+    if (!Array.isArray(listed.result?.clips)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain an animation list.', fences)
+    const summaries = listed.result.clips
+    animationTruncated = summaries.length > MOTION_CLIP_SCAN_LIMIT
+    for (const summary of summaries.slice(0, MOTION_CLIP_SCAN_LIMIT)) {
       const read = await facade.call('animation.get', { id: summary.id }, context, fences)
       if (!read.ok) return remap(read, 'get_motion_context')
-      const clip = isRecord(read.result) ? read.result : {}
+      const clip = read.result
+      if (!isRecord(clip) || !Array.isArray(clip.tracks)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain animation tracks.', fences)
       const tracks = []
-      for (const track of Array.isArray(clip.tracks) ? clip.tracks : []) {
-        if (!ids.has(track.nodeId) || trackCount >= MOTION_TRACK_LIMIT || keyframeCount >= MOTION_KEYFRAME_TOTAL) continue
+      for (const track of clip.tracks) {
+        if (!ids.has(track.nodeId) || !track.keyframes?.length) continue
+        if (clips.length >= MOTION_CLIP_LIMIT || trackCount >= MOTION_TRACK_LIMIT || keyframeCount >= MOTION_KEYFRAME_TOTAL) {
+          animationTruncated = true
+          break
+        }
         const mapped = motionTrack(clip, track, MOTION_KEYFRAME_TOTAL - keyframeCount)
-        if (!mapped.keyframes.length) continue
+        if (mapped.truncated) animationTruncated = true
         tracks.push(mapped)
         trackCount += 1
         keyframeCount += mapped.keyframes.length
@@ -830,16 +846,20 @@ async function motionContext(facade, args, context) {
     }
   }
 
-  const truncated = subtreeTruncated || cssTruncated || prototypeTruncated || trackCount >= MOTION_TRACK_LIMIT ||
-    keyframeCount >= MOTION_KEYFRAME_TOTAL
+  const animationIncomplete = subtreeTruncated || animationTruncated
+  const truncated = animationIncomplete || cssTruncated || prototypeTruncated
   const result = {
     format: 'futureox.figma-motion.v1', nodeId: args.nodeId, recursive: args.recursive === true,
     clips, css: cssText, prototype, truncated,
     note: 'Authored local animation tracks, derived CSS, and authored prototype interactions. This is not Figma timeline playback, Motion (motion.dev) code generation, or a rendered animation. Easing is copied from the authored keyframe; spring easing has no CSS equivalent here.',
   }
+  const scope = args.recursive ? ' or its readable descendants' : ''
+  const noTracks = !canAnimate ? 'Animation tracks are unavailable in this session.'
+    : animationIncomplete ? `No matching animation tracks were found in the inspected data for ${args.nodeId}${scope}. Results are incomplete.`
+      : `No authored animation tracks reference ${args.nodeId}${scope}.`
   result.modelText = clips.length
-    ? `Motion for ${args.nodeId}: ${clips.length} clip(s), ${trackCount} track(s).\n${result.css}`
-    : `No authored animation tracks reference ${args.nodeId}${args.recursive ? ' or its readable descendants' : ''}.${prototype ? ` ${Object.keys(prototype.interactions).length} prototype interaction owner(s) read.` : ''}`
+    ? `Motion for ${args.nodeId}: ${clips.length} clip(s), ${trackCount} track(s).${truncated ? ' Results are incomplete.' : ''}\n${result.css}`
+    : `${noTracks}${prototype ? ` ${Object.keys(prototype.interactions).length} prototype interaction owner(s) read.` : ''}`
   return done('get_motion_context', fences, result)
 }
 
