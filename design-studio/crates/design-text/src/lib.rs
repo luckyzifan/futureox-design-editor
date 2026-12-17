@@ -57,6 +57,74 @@ pub struct ColrV0Layer {
     pub rgba: Option<[u8; 4]>,
 }
 
+/// Owned bitmap glyph payload extracted from `sbix`, `CBDT`/`CBLC`, or
+/// `EBDT`/`EBLC`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RasterGlyphData {
+    /// Complete PNG bytes as stored in the font bitmap table.
+    Png(Vec<u8>),
+    /// Premultiplied 32-bit BGRA pixels, row-major, `width * height * 4` bytes.
+    Bgra(Vec<u8>),
+}
+
+/// One validated bitmap glyph plus its placement metrics in font design units
+/// (`x` right, `y` up). `data` is decoded/owned so callers do not borrow the
+/// font backing allocation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterGlyph {
+    pub x_min: f32,
+    pub y_min: f32,
+    pub x_max: f32,
+    pub y_max: f32,
+    pub width: u32,
+    pub height: u32,
+    pub ppem_x: f32,
+    pub ppem_y: f32,
+    pub advance: Option<f32>,
+    pub data: RasterGlyphData,
+}
+
+const MAX_RASTER_DIMENSION: u32 = 4096;
+const MAX_RASTER_PIXELS: u64 = 4_000_000;
+const MAX_RASTER_PNG_BYTES: usize = 8 * 1024 * 1024;
+
+fn validate_bitmap_glyph(glyph: &skrifa::bitmap::BitmapGlyph<'_>) -> bool {
+    let width = glyph.width;
+    let height = glyph.height;
+    if width == 0
+        || height == 0
+        || width > MAX_RASTER_DIMENSION
+        || height > MAX_RASTER_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS
+        || !glyph.ppem_x.is_finite()
+        || !glyph.ppem_y.is_finite()
+        || glyph.ppem_x <= 0.0
+        || glyph.ppem_y <= 0.0
+        || !glyph.bearing_x.is_finite()
+        || !glyph.bearing_y.is_finite()
+        || !glyph.inner_bearing_x.is_finite()
+        || !glyph.inner_bearing_y.is_finite()
+    {
+        return false;
+    }
+    match &glyph.data {
+        skrifa::bitmap::BitmapData::Png(bytes) => {
+            bytes.len() >= 24
+                && bytes.len() <= MAX_RASTER_PNG_BYTES
+                && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+                && u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) == width
+                && u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) == height
+        }
+        skrifa::bitmap::BitmapData::Bgra(bytes) => {
+            let expected = u64::from(width) * u64::from(height) * 4;
+            usize::try_from(expected).is_ok_and(|expected| bytes.len() >= expected)
+        }
+        // Unsupported single-channel masks fail closed so callers fall through
+        // to a real outline or monochrome sibling instead of painting a blank box.
+        skrifa::bitmap::BitmapData::Mask(_) => false,
+    }
+}
+
 struct ExplicitCloseSink<'a, S> {
     inner: &'a mut S,
     start: Option<(f32, f32)>,
@@ -181,6 +249,7 @@ pub struct ShapingFace {
     font: SkrifaFont,
     untracked_shaper_font: Option<SkrifaFont>,
     has_bitmap_or_svg: bool,
+    has_bitmap: bool,
     has_colr: bool,
     has_cpal: bool,
     is_variable: bool,
@@ -200,6 +269,9 @@ impl ShapingFace {
             || has_raw(b"EBDT")
             || has_raw(b"bdat")
             || has_raw(b"SVG ");
+        let has_bitmap = has_raw(b"sbix")
+            || (has_raw(b"CBDT") && has_raw(b"CBLC"))
+            || (has_raw(b"EBDT") && has_raw(b"EBLC"));
         let has_colr = has_raw(b"COLR");
         let has_cpal = has_raw(b"CPAL");
         let is_variable = font.tables().fvar().is_ok_and(|fvar| fvar.axis_count() > 0);
@@ -216,6 +288,7 @@ impl ShapingFace {
             font,
             untracked_shaper_font,
             has_bitmap_or_svg,
+            has_bitmap,
             has_colr,
             has_cpal,
             is_variable,
@@ -486,6 +559,78 @@ impl ShapingFace {
     #[inline]
     pub fn has_bitmap_or_svg_tables(&self) -> bool {
         self.has_bitmap_or_svg
+    }
+
+    /// True if the face exposes a supported bitmap table pair (`sbix`,
+    /// `CBDT`/`CBLC`, or `EBDT`/`EBLC`) containing this glyph with a validated
+    /// PNG or 32-bit BGRA payload.
+    pub fn has_raster_glyph(&self, glyph_id: GlyphId16) -> bool {
+        if !self.has_bitmap {
+            return false;
+        }
+        let Ok(font_ref) = skrifa::raw::FontRef::from_index(&self.bytes, self.index) else {
+            return false;
+        };
+        let strikes = skrifa::bitmap::BitmapStrikes::new(&font_ref);
+        strikes
+            .glyph_for_size(
+                skrifa::instance::Size::unscaled(),
+                skrifa::GlyphId::from(glyph_id.0),
+            )
+            .is_some_and(|glyph| validate_bitmap_glyph(&glyph))
+    }
+
+    /// Extract one validated raster glyph with its placement metrics in font
+    /// design units. Unsupported SVG-only placeholders, invalid payloads, and
+    /// single-channel masks return `None`.
+    pub fn raster_glyph(&self, glyph_id: GlyphId16) -> Option<RasterGlyph> {
+        if !self.has_bitmap {
+            return None;
+        }
+        let font_ref = skrifa::raw::FontRef::from_index(&self.bytes, self.index).ok()?;
+        let strikes = skrifa::bitmap::BitmapStrikes::new(&font_ref);
+        let glyph = strikes.glyph_for_size(
+            skrifa::instance::Size::unscaled(),
+            skrifa::GlyphId::from(glyph_id.0),
+        )?;
+        if !validate_bitmap_glyph(&glyph) {
+            return None;
+        }
+        let data = match glyph.data {
+            skrifa::bitmap::BitmapData::Png(bytes) => RasterGlyphData::Png(bytes.to_vec()),
+            skrifa::bitmap::BitmapData::Bgra(bytes) => {
+                let len = usize::try_from(u64::from(glyph.width) * u64::from(glyph.height) * 4)
+                    .ok()?;
+                RasterGlyphData::Bgra(bytes.get(..len)?.to_vec())
+            }
+            skrifa::bitmap::BitmapData::Mask(_) => return None,
+        };
+        let upem = f32::from(self.units_per_em());
+        let px_to_units_x = upem / glyph.ppem_x;
+        let px_to_units_y = upem / glyph.ppem_y;
+        let x_min = glyph.bearing_x + glyph.inner_bearing_x * px_to_units_x;
+        let x_max = x_min + glyph.width as f32 * px_to_units_x;
+        let bitmap_height = glyph.height as f32 * px_to_units_y;
+        let y_anchor = glyph.bearing_y + glyph.inner_bearing_y * px_to_units_y;
+        let (y_min, y_max) = match glyph.placement_origin {
+            skrifa::bitmap::Origin::TopLeft => (y_anchor - bitmap_height, y_anchor),
+            skrifa::bitmap::Origin::BottomLeft => (y_anchor, y_anchor + bitmap_height),
+        };
+        if ![x_min, y_min, x_max, y_max].into_iter().all(f32::is_finite) {
+            return None;
+        }
+        Some(RasterGlyph {
+            x_min,
+            y_min,
+            x_max,
+            y_max,
+            width: glyph.width,
+            height: glyph.height,
+            ppem_x: glyph.ppem_x,
+            ppem_y: glyph.ppem_y,
+            advance: glyph.advance,
+            data,
+        })
     }
 
     /// True if the face exposes `COLR` or any bitmap/SVG glyph table where
@@ -966,6 +1111,215 @@ mod tests {
         assert_eq!(
             sink.0, 0,
             "0-contour placeholder glyf must emit zero outline commands"
+        );
+    }
+
+    const TEST_ROCKET_PNG: [u8; 75] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8,
+        6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 175, 160,
+        240, 31, 25, 51, 144, 46, 0, 0, 196, 64, 35, 225, 82, 142, 101, 116, 0, 0, 0, 0, 73, 69,
+        78, 68, 174, 66, 96, 130,
+    ];
+
+    fn sfnt_num_glyphs(font: &[u8]) -> u16 {
+        let count = usize::from(u16::from_be_bytes(font[4..6].try_into().unwrap()));
+        for index in 0..count {
+            let rec = 12 + index * 16;
+            if &font[rec..rec + 4] == b"maxp" {
+                let off = u32::from_be_bytes(font[rec + 8..rec + 12].try_into().unwrap()) as usize;
+                return u16::from_be_bytes(font[off + 4..off + 6].try_into().unwrap());
+            }
+        }
+        panic!("font lacks maxp");
+    }
+
+    fn build_cmap_format12_rocket(gid: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&3u16.to_be_bytes());
+        out.extend_from_slice(&10u16.to_be_bytes());
+        out.extend_from_slice(&12u32.to_be_bytes());
+        out.extend_from_slice(&12u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&28u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&1u32.to_be_bytes());
+        out.extend_from_slice(&0x1F680u32.to_be_bytes());
+        out.extend_from_slice(&0x1F680u32.to_be_bytes());
+        out.extend_from_slice(&u32::from(gid).to_be_bytes());
+        out
+    }
+
+    fn build_sbix(gid: u16, num_glyphs: u16, graphic_type: [u8; 4], png: &[u8]) -> Vec<u8> {
+        let header_len = 4 + (usize::from(num_glyphs) + 1) * 4;
+        let record_len = 8 + png.len();
+        let end = header_len + record_len;
+        let mut strike = Vec::new();
+        strike.extend_from_slice(&16u16.to_be_bytes());
+        strike.extend_from_slice(&72u16.to_be_bytes());
+        for index in 0..=usize::from(num_glyphs) {
+            let offset = if index <= usize::from(gid) {
+                header_len as u32
+            } else {
+                end as u32
+            };
+            strike.extend_from_slice(&offset.to_be_bytes());
+        }
+        strike.extend_from_slice(&0i16.to_be_bytes());
+        strike.extend_from_slice(&0i16.to_be_bytes());
+        strike.extend_from_slice(&graphic_type);
+        strike.extend_from_slice(png);
+        let mut sbix = Vec::new();
+        sbix.extend_from_slice(&1u16.to_be_bytes());
+        sbix.extend_from_slice(&1u16.to_be_bytes());
+        sbix.extend_from_slice(&1u32.to_be_bytes());
+        sbix.extend_from_slice(&12u32.to_be_bytes());
+        sbix.extend_from_slice(&strike);
+        sbix
+    }
+
+    fn build_cbdt_cblc(gid: u16, png: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut cbdt = Vec::new();
+        cbdt.extend_from_slice(&[4, 4, 0, 4, 5]);
+        cbdt.extend_from_slice(&(png.len() as u32).to_be_bytes());
+        cbdt.extend_from_slice(png);
+        let mut cblc = Vec::new();
+        cblc.extend_from_slice(&0x0003_0000u32.to_be_bytes());
+        cblc.extend_from_slice(&1u32.to_be_bytes());
+        cblc.extend_from_slice(&56u32.to_be_bytes());
+        cblc.extend_from_slice(&24u32.to_be_bytes());
+        cblc.extend_from_slice(&1u32.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&[16, (-4i8) as u8, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cblc.extend_from_slice(&[16, (-4i8) as u8, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&[16, 16, 32, 1]);
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&8u32.to_be_bytes());
+        cblc.extend_from_slice(&1u16.to_be_bytes());
+        cblc.extend_from_slice(&17u16.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&(cbdt.len() as u32).to_be_bytes());
+        (cbdt, cblc)
+    }
+
+    #[test]
+    fn bitmap_only_emoji_face_covers_rocket_and_extracts_cbdt_raster_metrics() {
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/lato/Lato-Regular.ttf");
+        let raw = std::fs::read(font_path).expect("bundled Lato-Regular.ttf");
+        let base = ShapingFace::parse(Arc::new(raw.clone()), 0, &[]).unwrap();
+        let target = base.glyph_index('A').unwrap();
+        let (cbdt, cblc) = build_cbdt_cblc(target.0, &TEST_ROCKET_PNG);
+        let patched = rebuild_sfnt_with_tables(
+            &raw,
+            &[
+                (*b"cmap", build_cmap_format12_rocket(target.0)),
+                (*b"CBDT", cbdt),
+                (*b"CBLC", cblc),
+            ],
+            &[],
+        );
+        let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("valid CBDT face");
+        assert!(face.has_bitmap_or_svg_tables());
+        assert!(face.has_color_or_non_outline_tables());
+        assert!(!face.has_colr_cpal());
+        let rocket = face.glyph_index('\u{1F680}').expect("rocket cmap entry");
+        assert_eq!(rocket, target);
+        assert!(face.has_raster_glyph(rocket));
+        let raster = face.raster_glyph(rocket).expect("CBDT raster glyph");
+        assert_eq!((raster.width, raster.height), (4, 4));
+        assert_eq!((raster.ppem_x, raster.ppem_y), (16.0, 16.0));
+        assert_eq!(raster.advance, Some(5.0));
+        let unit = f32::from(face.units_per_em()) / 16.0;
+        assert!((raster.x_min - 0.0).abs() < 1e-4);
+        assert!((raster.x_max - 4.0 * unit).abs() < 1e-3);
+        assert!((raster.y_min - 0.0).abs() < 1e-4);
+        assert!((raster.y_max - 4.0 * unit).abs() < 1e-3);
+        assert_eq!(raster.data, RasterGlyphData::Png(TEST_ROCKET_PNG.to_vec()));
+        assert!(!face.has_raster_glyph(GlyphId16(0)));
+        assert!(face.raster_glyph(GlyphId16(0)).is_none());
+    }
+
+    #[test]
+    fn sbix_bitmap_face_extracts_png_and_rejects_unsupported_graphic_type() {
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/lato/Lato-Regular.ttf");
+        let raw = std::fs::read(font_path).expect("bundled Lato-Regular.ttf");
+        let base = ShapingFace::parse(Arc::new(raw.clone()), 0, &[]).unwrap();
+        let target = base.glyph_index('A').unwrap();
+        let num_glyphs = sfnt_num_glyphs(&raw);
+        let sbix = build_sbix(target.0, num_glyphs, *b"png ", &TEST_ROCKET_PNG);
+        let patched = rebuild_sfnt_with_tables(
+            &raw,
+            &[(*b"cmap", build_cmap_format12_rocket(target.0)), (*b"sbix", sbix)],
+            &[],
+        );
+        let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("valid sbix face");
+        let rocket = face.glyph_index('\u{1F680}').expect("rocket cmap entry");
+        assert!(face.has_raster_glyph(rocket));
+        let raster = face.raster_glyph(rocket).expect("sbix raster glyph");
+        assert_eq!((raster.width, raster.height), (4, 4));
+        assert_eq!(raster.data, RasterGlyphData::Png(TEST_ROCKET_PNG.to_vec()));
+        assert!(raster.x_max > raster.x_min && raster.y_max > raster.y_min);
+
+        let unsupported = build_sbix(target.0, num_glyphs, *b"jpg ", &TEST_ROCKET_PNG);
+        let patched = rebuild_sfnt_with_tables(
+            &raw,
+            &[(*b"cmap", build_cmap_format12_rocket(target.0)), (*b"sbix", unsupported)],
+            &[],
+        );
+        let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("sbix face");
+        assert!(face.has_bitmap_or_svg_tables());
+        assert!(!face.has_raster_glyph(rocket));
+        assert!(face.raster_glyph(rocket).is_none());
+    }
+
+    #[test]
+    fn svg_only_placeholder_is_not_admitted_as_raster() {
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/lato/Lato-Regular.ttf");
+        let raw = std::fs::read(font_path).expect("bundled Lato-Regular.ttf");
+        let base = ShapingFace::parse(Arc::new(raw.clone()), 0, &[]).unwrap();
+        let target = base.glyph_index('A').unwrap();
+        let patched = rebuild_sfnt_with_tables(
+            &raw,
+            &[
+                (*b"cmap", build_cmap_format12_rocket(target.0)),
+                (*b"SVG ", vec![0, 0]),
+            ],
+            &[target.0],
+        );
+        let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("SVG placeholder face");
+        assert!(face.has_bitmap_or_svg_tables());
+        assert!(face.has_color_or_non_outline_tables());
+        let rocket = face.glyph_index('\u{1F680}').expect("rocket cmap entry");
+        assert!(!face.has_raster_glyph(rocket));
+        assert!(face.raster_glyph(rocket).is_none());
+        struct Probe(bool);
+        impl PathSink for Probe {
+            fn move_to(&mut self, _: f32, _: f32) {}
+            fn line_to(&mut self, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+                self.0 = true;
+            }
+            fn close(&mut self) {}
+        }
+        let mut probe = Probe(false);
+        let _ = face.outline_glyph(rocket, &mut probe);
+        let empty_outline = !probe.0;
+        assert!(
+            empty_outline,
+            "SVG-only placeholder glyf must have no outline ink to paint"
         );
     }
 }

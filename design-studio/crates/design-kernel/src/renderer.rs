@@ -4579,9 +4579,9 @@ impl Engine {
             _ => None,
         };
         let sketch_masks = self.has_sketch_masks();
-        let any_colr = self.fonts.has_any_colr_face();
+        let any_color = self.fonts.has_any_color_face();
         if let Some(doc) = &mut self.doc {
-            let colr_candidates = any_colr
+            let colr_candidates = any_color
                 && doc
                     .nodes
                     .values()
@@ -4652,7 +4652,7 @@ impl Engine {
                             .values()
                             .filter(|n| {
                                 n.kind == "text"
-                                    && ((any_colr && !n.text.is_ascii())
+                                    && ((any_color && !n.text.is_ascii())
                                         || n.text_runs.iter().any(|r| {
                                             r.color.is_some() || r.underline || r.strikethrough
                                         }))

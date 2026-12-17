@@ -4780,6 +4780,59 @@ mod issues_2150_2223_regressions {
         out
     }
 
+    const TEST_EMOJI_PNG: [u8; 75] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8,
+        6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 175, 160,
+        240, 31, 25, 51, 144, 46, 0, 0, 196, 64, 35, 225, 82, 142, 101, 116, 0, 0, 0, 0, 73, 69,
+        78, 68, 174, 66, 96, 130,
+    ];
+
+    fn build_cmap_format12_rocket(gid: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&3u16.to_be_bytes());
+        out.extend_from_slice(&10u16.to_be_bytes());
+        out.extend_from_slice(&12u32.to_be_bytes());
+        out.extend_from_slice(&12u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&28u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&1u32.to_be_bytes());
+        out.extend_from_slice(&0x1F680u32.to_be_bytes());
+        out.extend_from_slice(&0x1F680u32.to_be_bytes());
+        out.extend_from_slice(&u32::from(gid).to_be_bytes());
+        out
+    }
+
+    fn build_test_cbdt_cblc(gid: u16, png: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut cbdt = Vec::new();
+        cbdt.extend_from_slice(&[4, 4, 0, 4, 5]);
+        cbdt.extend_from_slice(&(png.len() as u32).to_be_bytes());
+        cbdt.extend_from_slice(png);
+        let mut cblc = Vec::new();
+        cblc.extend_from_slice(&0x0003_0000u32.to_be_bytes());
+        cblc.extend_from_slice(&1u32.to_be_bytes());
+        cblc.extend_from_slice(&56u32.to_be_bytes());
+        cblc.extend_from_slice(&24u32.to_be_bytes());
+        cblc.extend_from_slice(&1u32.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&[16, (-4i8) as u8, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cblc.extend_from_slice(&[16, (-4i8) as u8, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&[16, 16, 32, 1]);
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&gid.to_be_bytes());
+        cblc.extend_from_slice(&8u32.to_be_bytes());
+        cblc.extend_from_slice(&1u16.to_be_bytes());
+        cblc.extend_from_slice(&17u16.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&0u32.to_be_bytes());
+        cblc.extend_from_slice(&(cbdt.len() as u32).to_be_bytes());
+        (cbdt, cblc)
+    }
+
     fn make_text_node(text: &str, size: f64, width: f64, height: f64, style: TextStyle) -> Node {
         let mut node: Node = serde_json::from_value(serde_json::json!({
             "id": "t",
@@ -5061,6 +5114,108 @@ mod issues_2150_2223_regressions {
         assert!(
             sun_dark_ink > 40,
             "0-contour placeholder in Segoe UI Emoji must fall through to Segoe UI Symbol instead of rendering blank (got {sun_dark_ink} ink pixels)"
+        );
+    }
+
+    #[test]
+    fn issue_3801_bitmap_only_noto_color_emoji_fallback_materializes_rocket_image_span() {
+        use base64::Engine as _;
+        let abeezee = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+        let dejavu = bundled_font_bytes("dejavu/DejaVuSans.ttf");
+        let base_face =
+            futureox_design_text::ShapingFace::parse(Arc::new(dejavu.clone()), 0, &[]).unwrap();
+        let target = base_face.glyph_index('A').expect("DejaVu A glyph");
+        let (cbdt, cblc) = build_test_cbdt_cblc(target.0, &TEST_EMOJI_PNG);
+        let noto_emoji = patch_sfnt_font(
+            &dejavu,
+            Some("Noto Color Emoji"),
+            None,
+            &[
+                (*b"cmap", build_cmap_format12_rocket(target.0)),
+                (*b"CBDT", cbdt),
+                (*b"CBLC", cblc),
+            ],
+            &[target.0],
+        );
+        let payload = serde_json::json!([{
+            "family": "Noto Color Emoji",
+            "data": base64::engine::general_purpose::STANDARD.encode(&noto_emoji),
+            "index": 0,
+            "platformFallback": true
+        }])
+        .to_string();
+
+        let mut engine = crate::Engine::new();
+        engine.load_font(&abeezee).unwrap();
+        let doc = serde_json::json!({
+            "schemaVersion": 16,
+            "id": "bitmap-emoji-test",
+            "name": "bitmap emoji",
+            "pages": [{"id": "p", "name": "p", "children": ["title"], "background": "#ffffff"}],
+            "nodes": {
+                "title": {
+                    "id": "title", "kind": "text", "name": "title",
+                    "text": "Our Projects \u{1F680}", "fontSize": 24,
+                    "width": 240, "height": 40, "transform": [1, 0, 0, 1, 8, 8],
+                    "textStyle": {"fontId": "default"},
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                }
+            },
+            "fonts": {}
+        })
+        .to_string();
+        engine.load_document(&doc).unwrap();
+        assert_eq!(engine.install_local_fonts(&payload).unwrap(), 1);
+
+        let options = engine
+            .parse_options(serde_json::json!({
+                "pageId": "p",
+                "width": 300,
+                "height": 64,
+                "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+                "rasterProfile": "analytic"
+            }))
+            .unwrap();
+        let rgba = engine.render(&options).unwrap();
+        let mut colored_emoji = 0usize;
+        let mut dark_text = 0usize;
+        for y in 0..64usize {
+            for x in 0..300usize {
+                let index = (y * 300 + x) * 4;
+                let (r, g, b) = (rgba[index], rgba[index + 1], rgba[index + 2]);
+                if r > 180 && g < 120 && b < 120 {
+                    colored_emoji += 1;
+                } else if r < 80 && g < 80 && b < 80 {
+                    dark_text += 1;
+                }
+            }
+        }
+        assert!(
+            colored_emoji > 20,
+            "CBDT Noto Color Emoji fallback must paint the rocket image (colored pixels: {colored_emoji})"
+        );
+        assert!(
+            dark_text > 20,
+            "Latin text must still render as vector ink (dark pixels: {dark_text})"
+        );
+        let resolved = engine.doc.as_ref().expect("resolved document");
+        let image_spans: Vec<&Node> = resolved
+            .nodes
+            .values()
+            .filter(|node| {
+                node.derived_path.is_some()
+                    && node.fills.iter().any(|paint| {
+                        paint.kind == "image"
+                            && paint
+                                .image
+                                .as_deref()
+                                .is_some_and(|uri| uri.starts_with("data:image/png;base64,"))
+                    })
+            })
+            .collect();
+        assert!(
+            image_spans.iter().any(|node| node.id.contains("text-span")),
+            "bitmap emoji must materialize as a derived image-fill text span"
         );
     }
 

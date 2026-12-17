@@ -88,7 +88,7 @@ impl Fonts {
     }
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         check_font(data)?;
-        let (is_variable, noto, pingfang, has_colr) =
+        let (is_variable, noto, pingfang, has_color) =
             ttf_parser::Face::parse(data, 0)
                 .ok()
                 .map_or((false, false, false, false), |face| {
@@ -96,7 +96,7 @@ impl Fonts {
                         face.is_variable(),
                         is_noto_sans_sc(&face),
                         is_pingfang_sc(&face),
-                        face.tables().colr.is_some(),
+                        face_has_color_tables(&face),
                     )
                 });
         self.data = Arc::new(data.to_vec());
@@ -104,7 +104,7 @@ impl Fonts {
         self.default_is_variable = is_variable;
         self.default_is_noto_sans_sc = noto;
         self.default_is_pingfang_sc = pingfang;
-        self.default_has_colr = has_colr;
+        self.default_has_color = has_color;
         self.clear_derived_path_caches();
         self.refresh_resources_stamp();
         Ok(())
@@ -254,13 +254,13 @@ impl Fonts {
         bytes: Arc<Vec<u8>>,
         index: u32,
     ) -> Result<String, String> {
-        let (is_variable, pingfang, has_colr) = {
+        let (is_variable, pingfang, has_color) = {
             let parsed = ttf_parser::Face::parse(&bytes, index)
                 .map_err(|_| format!("Font face {index} missing from host font"))?;
             (
                 parsed.is_variable(),
                 is_pingfang_sc(&parsed),
-                parsed.tables().colr.is_some(),
+                face_has_color_tables(&parsed),
             )
         };
         self.local_source_fonts = true;
@@ -288,7 +288,7 @@ impl Fonts {
                     source_b64: None,
                     is_variable,
                     is_pingfang_sc: pingfang,
-                    has_colr,
+                    has_color,
                 },
             );
         }
@@ -1097,7 +1097,7 @@ impl Fonts {
             default_is_variable: self.default_is_variable,
             default_is_noto_sans_sc: self.default_is_noto_sans_sc,
             default_is_pingfang_sc: self.default_is_pingfang_sc,
-            default_has_colr: self.default_has_colr,
+            default_has_color: self.default_has_color,
             outlines: self.outlines.clone(),
             text_paths: Default::default(),
             rich_text_spans: Default::default(),
@@ -1167,7 +1167,7 @@ impl Fonts {
                     })?;
                     let is_variable = parsed.is_variable();
                     let pingfang = is_pingfang_sc(&parsed);
-                    let has_colr = parsed.tables().colr.is_some();
+                    let has_color = face_has_color_tables(&parsed);
                     FontData {
                         bytes: Arc::new(bytes),
                         digest,
@@ -1175,7 +1175,7 @@ impl Fonts {
                         source_b64: Some(Arc::clone(&resource.data)),
                         is_variable,
                         is_pingfang_sc: pingfang,
-                        has_colr,
+                        has_color,
                     }
                 }
             };
