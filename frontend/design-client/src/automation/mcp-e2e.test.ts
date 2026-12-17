@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { Editor } from '../engine'
 import { blank, node, paint } from '../model'
+import { createClip } from '../animation'
 import { emptySystem } from '../design-system'
 import { figmaFixture } from '../figma-fixtures'
 import { createEditorDesignAutomation } from './index'
@@ -19,10 +20,10 @@ type Json = Record<string, any>
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0)) await close() })
 
-async function fixture(document = blank('MCP live document'), scope: 'read' | 'write' = 'write', catalog: 'design' | 'figma' = 'design') {
+async function fixture(document = blank('MCP live document'), scope: 'read' | 'write' = 'write', catalog: 'design' | 'figma' = 'design', observe?: (method: string, params: Json) => void) {
   const editor = new Editor(document)
   const api = createEditorDesignAutomation(editor)
-  const operation = new OperationBackend({ capabilities: api.capabilities(), execute: request => api.execute(request), scope })
+  const operation = new OperationBackend({ capabilities: api.capabilities(), execute: request => { observe?.(request.method, request.params ?? {}); return api.execute(request) }, scope })
   const backend = catalog === 'figma'
     ? new FigmaFacade({ execute: operation.execute, methods: [...operation.methods.values()], scope })
     : operation
@@ -677,4 +678,91 @@ it.each([
   expect(f.editor.canUndo).toBe(false)
   expect((await f.mutate('history.redo')).isError).toBe(false)
   expect(f.editor.state.doc).toEqual(after)
+})
+
+function motionScene(lead: number, { otherPage = false, owner = 'target', count = 1 }: {
+  otherPage?: boolean; owner?: 'target' | 'child'; count?: number
+} = {}) {
+  const document = blank('Synthetic bounded motion')
+  document.id = 'qa-motion-doc'
+  document.schemaVersion = 12
+  const page = document.pages[0]
+  page.id = 'qa-page'
+  const target = { ...node('frame', 4, 3, 50, 20), id: 'qa-target', name: 'Badge' }
+  const child = { ...node('rectangle', 1, 1, 12, 10), id: 'qa-child' }
+  const noise = { ...node('rectangle', 80, 3, 48, 24), id: 'qa-noise', name: 'Badge' }
+  target.children = [child.id]
+  document.nodes = { [target.id]: target, [child.id]: child, [noise.id]: noise }
+  page.children = otherPage ? [target.id] : [target.id, noise.id]
+  if (otherPage) document.pages.push({ ...page, id: 'qa-other', children: [noise.id] })
+  document.animations = Array.from({ length: lead }, (_, i) => ({
+    ...createClip(document, otherPage ? 'qa-other' : page.id, [noise.id], false), id: 'noise-' + i, name: 'Noise ' + i,
+  }))
+  for (let i = 0; i < count; i++) {
+    const clip = { ...createClip(document, page.id, [owner === 'child' ? child.id : target.id], false), id: 'target-' + i, name: 'Target motion' }
+    clip.tracks[0].keyframes[1].value.opacity = 0.5
+    document.animations.push(clip)
+  }
+  return { document, page, target, child }
+}
+
+it('Figma motion reads the ninth same-page target and ignores cross-page noise with bounded native calls', async () => {
+  for (const [lead, otherPage, expectedGets] of [[8, false, 9], [8, true, 1], [0, false, 1], [7, false, 8]] as const) {
+    const { document, page, target } = motionScene(lead, { otherPage })
+    const native = await fixture(document, 'read', 'design')
+    expect((await native.read('animation.list')).result.clips).toHaveLength(lead + 1)
+    expect((await native.read('animation.get', { id: 'target-0' })).result.tracks[0].nodeId).toBe(target.id)
+    const calls: Array<[string, Json]> = []
+    const figma = await fixture(document, 'read', 'figma', (m, p) => calls.push([m, p]))
+    const before = figma.editor.authoredDocument
+    const result = (await figma.read('get_motion_context', { fileKey: fileKeyForDocument(document.id), nodeId: spokenNodeId(target.id, document.pages) })).result
+    expect(result.truncated).toBe(false)
+    expect(result.clips.map((clip: Json) => clip.id)).toEqual(['target-0'])
+    expect(result.clips[0].tracks[0].keyframes.map((frame: Json) => frame.timeMs)).toEqual([0, 1000])
+    expect(result.css).toContain('opacity: 0.5')
+    expect(calls.filter(([m]) => m === 'animation.list').map(([, args]) => args)).toEqual([{ pageId: page.id }])
+    expect(calls.filter(([m]) => m === 'animation.get')).toHaveLength(expectedGets)
+    expect(figma.editor.authoredDocument).toBe(before)
+  }
+})
+
+it('Figma motion distinguishes true empty, exact scope, and results incomplete at either budget', async () => {
+  for (const [lead, count, recursive, owner, expected, partial, expectedGets] of [
+    [1, 0, false, 'target', 0, false, 1],
+    [16, 0, false, 'target', 0, false, 16],
+    [16, 1, false, 'target', 0, true, 16],
+    [0, 8, false, 'target', 8, false, 8],
+    [0, 9, false, 'target', 8, true, 9],
+    [0, 1, false, 'child', 0, false, 1],
+    [0, 1, true, 'child', 1, false, 1],
+  ] as const) {
+    const { document, target } = motionScene(lead, { count, owner })
+    const requests: Array<[string, Json]> = []
+    const figma = await fixture(document, 'read', 'figma', (m, p) => requests.push([m, p]))
+    const args = { fileKey: fileKeyForDocument(document.id), nodeId: spokenNodeId(target.id, document.pages), recursive }
+    const wire = await figma.call('get_motion_context', args)
+    expect(wire.isError).toBe(false)
+    expect(wire.structuredContent.result.clips).toHaveLength(expected)
+    expect(wire.structuredContent.result.truncated).toBe(partial)
+    expect(wire.content[0].text.includes('Results are incomplete.')).toBe(partial)
+    expect(wire.content[0].text.includes('No authored animation tracks')).toBe(!partial && !expected)
+    expect(requests.filter(([m]) => m === 'animation.get')).toHaveLength(expectedGets)
+    // Speaking a Figma ID may find it first; only a root-bound lookup is descendant traversal.
+    expect(requests.some(([m, p]) => m === 'node.find' && p.rootId === target.id)).toBe(recursive)
+  }
+})
+
+it('Figma motion does not turn a failed detail read after an earlier match into partial success', async () => {
+  const { document, target } = motionScene(0, { count: 2 })
+  const gets: string[] = []
+  const figma = await fixture(document, 'read', 'figma', (method, params) => {
+    if (method !== 'animation.get') return
+    gets.push(params.id)
+    if (params.id === 'target-1') throw Object.assign(new Error('fixture transport stopped'), { code: 'fixture_read_failed' })
+  })
+  const wire = await figma.call('get_motion_context', { fileKey: fileKeyForDocument(document.id), nodeId: spokenNodeId(target.id, document.pages) })
+  expect(gets).toEqual(['target-0', 'target-1'])
+  expect(wire.isError).toBe(true)
+  expect(wire.structuredContent.error.code).toBe('fixture_read_failed')
+  expect(wire.structuredContent.result).toBeUndefined()
 })
