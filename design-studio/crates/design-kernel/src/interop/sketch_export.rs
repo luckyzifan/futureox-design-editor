@@ -5644,9 +5644,13 @@ fn collect_prototype_expr(e: &crate::prototype_logic::Expr, out: &mut BTreeSet<S
     }
 }
 
-fn collect_prototype_action(a: &crate::prototype::Action, out: &mut BTreeSet<String>) {
+fn collect_prototype_action(
+    a: &crate::prototype::Action,
+    variables: &mut BTreeSet<String>,
+    collections: &mut BTreeSet<String>,
+) {
     if let Some(expression) = &a.expression {
-        collect_prototype_expr(expression, out);
+        collect_prototype_expr(expression, variables);
     }
     for id in [
         a.target_variable.as_deref(),
@@ -5656,65 +5660,183 @@ fn collect_prototype_action(a: &crate::prototype::Action, out: &mut BTreeSet<Str
     .into_iter()
     .flatten()
     {
-        out.insert(id.to_string());
+        variables.insert(id.to_string());
     }
-    if let Some(id) = a
+    let data_id = a
         .target_variable_data
         .as_ref()
         .and_then(|data| data.get("id"))
-        .and_then(Value::as_str)
-    {
-        out.insert(id.to_string());
+        .and_then(Value::as_str);
+    if let Some(id) = data_id {
+        variables.insert(id.to_string());
     }
     // `set-variable` also resolves its variable through the plain target slot.
-    if a.kind == "set-variable"
-        && let Some(id) = a.target.as_deref()
+    let slot_target = if a.kind == "set-variable" {
+        a.target.as_deref()
+    } else {
+        None
+    };
+    if let Some(id) = slot_target {
+        variables.insert(id.to_string());
+    }
+    // A variable-mode switch names its variable set instead of a variable;
+    // `prototype::validate` resolves the collection in exactly this shape.
+    let mode = a
+        .target_variable_mode_id
+        .as_deref()
+        .or_else(|| a.target_variable_data.as_ref()?.get("modeId")?.as_str());
+    if a.target_variable.is_none()
+        && data_id.is_none()
+        && slot_target.is_none()
+        && a.value.is_none()
+        && a.expression.is_none()
+        && mode.is_some()
     {
-        out.insert(id.to_string());
+        for id in [
+            a.target_variable_set_id.as_deref(),
+            a.target_variable_set_key.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            collections.insert(id.to_string());
+        }
     }
     for list in [a.then_actions.as_ref(), a.else_actions.as_ref()] {
         if let Some(items) = list {
             for item in items {
-                collect_prototype_action(item, out);
+                collect_prototype_action(item, variables, collections);
             }
         }
     }
 }
 
-/// The first prototype-referenced variable a Sketch archive cannot carry, in
-/// deterministic order. Only native colour swatches round-trip as variables.
-fn uncarried_prototype_variable(doc: &Document) -> Option<String> {
-    let proto = doc.prototype.as_ref()?;
+/// A native colour swatch round-trips as a variable through `swatches::admit`.
+/// Every other variable has no native Sketch home and must ride our own
+/// document-level `userInfo` namespace.
+fn natively_carried_variable(doc: &Document, id: &str) -> bool {
+    let Some(system) = doc.design_system.as_ref() else {
+        return false;
+    };
+    let native_swatch = system
+        .sketch_containers
+        .get(swatches::IDS)
+        .and_then(Value::as_object)
+        .is_some_and(|ids| ids.contains_key(id));
+    native_swatch
+        && system
+            .variables
+            .get(id)
+            .is_some_and(|variable| variable.kind == "color")
+}
+
+/// The variables a prototype reference needs in the archive, with the
+/// collections that define their modes. `Ok(None)` means the archive carries
+/// nothing extra; an `Err` is a reference this archive cannot make
+/// self-consistent, so the export refuses instead of writing a file this
+/// editor cannot reopen.
+fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
+    let Some(proto) = doc.prototype.as_ref() else {
+        return Ok(None);
+    };
     let mut refs = BTreeSet::new();
+    let mut set_refs = BTreeSet::new();
     for interactions in proto.interactions.values() {
         for interaction in interactions {
             if let Some(condition) = &interaction.condition {
                 refs.insert(condition.variable.clone());
             }
             for action in &interaction.actions {
-                collect_prototype_action(action, &mut refs);
+                collect_prototype_action(action, &mut refs, &mut set_refs);
             }
             if let Some(actions) = &interaction.end_actions {
                 for action in actions {
-                    collect_prototype_action(action, &mut refs);
+                    collect_prototype_action(action, &mut refs, &mut set_refs);
                 }
             }
         }
     }
-    let carried = doc
-        .design_system
-        .as_ref()
-        .and_then(|system| system.sketch_containers.get(swatches::IDS))
-        .and_then(Value::as_object);
-    refs.into_iter().find(|id| {
-        let native_swatch = carried.is_some_and(|ids| ids.contains_key(id.as_str()));
-        let colour = doc
-            .design_system
-            .as_ref()
-            .and_then(|system| system.variables.get(id.as_str()))
-            .is_some_and(|variable| variable.kind == "color");
-        !(native_swatch && colour)
-    })
+    if refs.is_empty() && set_refs.is_empty() {
+        return Ok(None);
+    }
+    let Some(system) = doc.design_system.as_ref() else {
+        return Err(Error::Unsupported(
+            "Sketch export cannot preserve a prototype variable reference; the document has no design system. Save the native FD or FIG document, or remove the variable reference before exporting".into(),
+        ));
+    };
+    // An aliased value needs its target in the archive too. A natively carried
+    // alias target is re-derived under a swatch-owned key on import, so the
+    // alias could dangle; refuse rather than guess.
+    let mut resolved: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<String> = refs.iter().cloned().collect();
+    while let Some(id) = queue.pop() {
+        if !resolved.insert(id.clone()) {
+            continue;
+        }
+        if resolved.len() > 4096 {
+            return Err(Error::Unsupported(
+                "Sketch export cannot preserve more than 4096 prototype-referenced variables".into(),
+            ));
+        }
+        let Some(variable) = system.variables.get(&id) else {
+            return Err(Error::Unsupported(format!(
+                "Sketch export cannot preserve the prototype reference to variable `{id}`; the document has no such variable. Save the native FD or FIG document, or remove the variable reference before exporting"
+            )));
+        };
+        for value in variable.values.values() {
+            let Some(alias) = value.get("alias").and_then(Value::as_str) else {
+                continue;
+            };
+            if natively_carried_variable(doc, alias) {
+                return Err(Error::Unsupported(format!(
+                    "Sketch export cannot preserve the prototype reference to variable `{id}`; its value aliases the native colour swatch variable `{alias}`, which a Sketch archive re-derives under a swatch-owned key. Save the native FD or FIG document, or resolve the alias before exporting"
+                )));
+            }
+            queue.push(alias.to_string());
+        }
+    }
+    let mut collections = Map::new();
+    for id in &set_refs {
+        let Some(collection) = system.collections.get(id) else {
+            return Err(Error::Unsupported(format!(
+                "Sketch export cannot preserve the prototype variable-mode reference to collection `{id}`; the document has no such collection. Save the native FD or FIG document, or remove the mode reference before exporting"
+            )));
+        };
+        collections.insert(
+            id.clone(),
+            serde_json::to_value(collection).map_err(|e| Error::Io(e.to_string()))?,
+        );
+    }
+    let mut variables = Map::new();
+    for id in &resolved {
+        if natively_carried_variable(doc, id) {
+            continue;
+        }
+        let variable = &system.variables[id];
+        if !collections.contains_key(&variable.collection) {
+            let Some(collection) = system.collections.get(&variable.collection) else {
+                return Err(Error::Unsupported(format!(
+                    "Sketch export cannot preserve the prototype reference to variable `{id}`; its collection `{}` is missing. Save the native FD or FIG document, or repair the variable before exporting",
+                    variable.collection
+                )));
+            };
+            collections.insert(
+                variable.collection.clone(),
+                serde_json::to_value(collection).map_err(|e| Error::Io(e.to_string()))?,
+            );
+        }
+        variables.insert(
+            id.clone(),
+            serde_json::to_value(variable).map_err(|e| Error::Io(e.to_string()))?,
+        );
+    }
+    if collections.is_empty() && variables.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "collections": Value::Object(collections),
+        "variables": Value::Object(variables),
+    })))
 }
 
 fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Result<Vec<u8>> {
@@ -5812,14 +5934,11 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
         )));
     }
     settings.validate().map_err(Error::InvalidDocument)?;
-    // A Sketch archive carries variables only as native colour swatches. A
-    // prototype reference to any other variable would survive in `userInfo`
-    // while its variable does not, and this editor could not reopen the file.
-    if let Some(id) = uncarried_prototype_variable(doc) {
-        return Err(Error::Unsupported(format!(
-            "Sketch export cannot preserve the prototype reference to variable `{id}`; a Sketch archive carries only native colour swatches. Save the native FD or FIG document, or remove the variable reference before exporting"
-        )));
-    }
+    // A Sketch archive carries variables natively only as colour swatches.
+    // Every other prototype-referenced variable is written into our own
+    // document-level `userInfo` namespace so the archive stays self-consistent
+    // and this editor can reopen it. An unresolvable reference still refuses.
+    let prototype_variables = prototype_variables_payload(doc)?;
     // A symbol can omit generated display children. Authored placements,
     // including content assigned to a slot inside a symbol, keep their guard.
     for node in doc
@@ -6265,6 +6384,27 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
             kernel_info.insert("sketchDatasets".into(), Value::Array(datasets));
         }
         document["userInfo"] = json!({"com.futureox.design-kernel": Value::Object(kernel_info)});
+    }
+    if let Some(payload) = prototype_variables {
+        let user = document
+            .as_object_mut()
+            .expect("document object")
+            .entry("userInfo")
+            .or_insert_with(|| json!({}));
+        if !user.is_object() {
+            *user = json!({});
+        }
+        let ns = user
+            .as_object_mut()
+            .expect("userInfo object")
+            .entry("com.futureox.design-kernel")
+            .or_insert_with(|| json!({}));
+        if !ns.is_object() {
+            *ns = json!({});
+        }
+        ns.as_object_mut()
+            .expect("kernel userInfo object")
+            .insert("prototypeVariables".into(), payload);
     }
     start_points::write_names(doc, &mut document);
     let linear_composite_marker =

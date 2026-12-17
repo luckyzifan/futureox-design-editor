@@ -9,7 +9,8 @@
 //! contract `sketch_format_contract::baked_export_collapses_independent_stroke_topology`
 //! requires the default export to keep refusing that topology.
 //! * #3715 — a prototype reference to a variable a Sketch archive cannot carry
-//!   must refuse instead of writing an archive this editor cannot reopen.
+//!   natively must be written into the archive with its variable, so this
+//!   editor can reopen the file; a reference it cannot resolve still refuses.
 use futureox_design_kernel::{fig, interop, scene::Document};
 use serde_json::json;
 
@@ -117,12 +118,52 @@ fn prototype_variable_document() -> Document {
 }
 
 #[test]
-fn sketch_export_refuses_a_prototype_variable_the_archive_cannot_carry() {
+fn sketch_export_writes_the_prototype_variables_it_references() {
     let doc = prototype_variable_document();
     doc.validate().expect("fixture document must validate");
+    let bytes = interop::export_sketch(&doc)
+        .unwrap_or_else(|error| panic!("the referenced variable must be written: {error}"));
+    let report = interop::import_sketch_report(&bytes)
+        .unwrap_or_else(|error| panic!("the exported archive must reopen: {error}"));
+    let system = report
+        .document
+        .design_system
+        .as_ref()
+        .expect("the reopened document must carry the design system");
+    let variable = system
+        .variables
+        .get("n")
+        .expect("the prototype-referenced variable must survive the round trip");
+    assert_eq!(variable.kind, "number");
+    assert_eq!(variable.values["Default"], json!(1));
+    assert!(system.collections.contains_key("theme"));
+    let actions = &report
+        .document
+        .prototype
+        .as_ref()
+        .expect("the reopened document must keep its prototype")
+        .interactions["a"][0]
+        .actions;
+    assert_eq!(actions.len(), 2, "action order must survive");
+    assert_eq!(actions[0].kind, "set-variable");
+    assert_eq!(actions[1].kind, "if");
+    report
+        .document
+        .validate()
+        .expect("the reopened document must validate");
+}
+
+#[test]
+fn sketch_export_refuses_a_dangling_prototype_variable_reference() {
+    let mut doc = prototype_variable_document();
+    doc.design_system
+        .as_mut()
+        .expect("fixture design system")
+        .variables
+        .clear();
     let error = interop::export_sketch(&doc)
         .err()
-        .expect("an uncarried prototype variable must refuse");
+        .expect("a reference to a missing variable must refuse");
     assert!(
         error.to_string().contains("prototype reference to variable"),
         "unexpected refusal: {error}"

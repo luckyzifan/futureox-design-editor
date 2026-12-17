@@ -34,8 +34,18 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
   {
     match: /Sketch export cannot preserve the prototype reference to variable `([^`]+)`/,
-    zh: m => `无法导出 Sketch：原型引用了变量 ${m[1]}，而 Sketch 文件只能携带原生颜色色板变量。请保存 .fd 或 .fig 原生文档，或先移除该变量引用。`,
-    en: m => `Cannot export Sketch: the prototype references variable ${m[1]}, and a Sketch archive carries only native colour-swatch variables. Save the native .fd or .fig document, or remove the variable reference first.`,
+    zh: m => `无法导出 Sketch：原型引用了变量 ${m[1]}，但文档里找不到这个变量，或它的取值引用了 Sketch 无法原样带走的原生色板变量。请保存 .fd 或 .fig 原生文档，或先移除该变量引用。`,
+    en: m => `Cannot export Sketch: the prototype references variable ${m[1]}, but the document has no such variable, or its value aliases a native colour-swatch variable a Sketch archive re-derives under another key. Save the native .fd or .fig document, or remove the variable reference first.`,
+  },
+  {
+    match: /Sketch export cannot preserve (?:the prototype variable-mode reference to collection `([^`]+)`|a prototype variable reference)/,
+    zh: m => `无法导出 Sketch：原型的变量模式引用了变量集合${m[1] ? ` ${m[1]}` : ''}，而文档里没有这个集合。请保存 .fd 或 .fig 原生文档，或先移除该模式引用。`,
+    en: m => `Cannot export Sketch: the prototype variable-mode reference names variable collection${m[1] ? ` ${m[1]}` : ''}, which the document does not define. Save the native .fd or .fig document, or remove the mode reference first.`,
+  },
+  {
+    match: /Sketch export cannot preserve more than (\d+) prototype-referenced variables/,
+    zh: m => `无法导出 Sketch：原型引用的变量超过 ${m[1]} 个上限。请保存 .fd 或 .fig 原生文档，或先减少变量引用。`,
+    en: m => `Cannot export Sketch: the prototype references more than ${m[1]} variables. Save the native .fd or .fig document, or reduce the variable references first.`,
   },
 ]
 

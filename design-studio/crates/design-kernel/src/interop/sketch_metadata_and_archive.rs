@@ -396,6 +396,60 @@ pub(super) fn sketch_current_page_index(doc: &Document) -> usize {
         .unwrap_or(0)
 }
 
+/// Variables a prototype reference needs have no native Sketch home, so the
+/// exporter writes them into our own document-level `userInfo` namespace.
+/// Restore them here, before any validation, or the archive would reference
+/// variables this editor cannot resolve. A malformed or oversized payload is a
+/// hard error: silently skipping it would reproduce an unopenable file.
+fn restore_prototype_variables(doc: &mut Document, document: &Value) -> Result<()> {
+    let Some(payload) =
+        document.pointer("/userInfo/com.futureox.design-kernel/prototypeVariables")
+    else {
+        return Ok(());
+    };
+    let Some(object) = payload.as_object() else {
+        return Err(Error::MalformedJson(
+            "prototypeVariables must be an object".into(),
+        ));
+    };
+    let (Some(collections), Some(variables)) = (
+        object.get("collections").and_then(Value::as_object),
+        object.get("variables").and_then(Value::as_object),
+    ) else {
+        return Err(Error::MalformedJson(
+            "prototypeVariables requires `collections` and `variables` objects".into(),
+        ));
+    };
+    if variables.len() > 4096 || collections.len() > 128 {
+        return Err(Error::Unsupported(
+            "Imported prototype variable budget exceeded".into(),
+        ));
+    }
+    let mut motion = false;
+    {
+        let system = doc.design_system.get_or_insert_with(Default::default);
+        for (id, value) in collections {
+            let collection: crate::design_system::Collection =
+                serde_json::from_value(value.clone()).map_err(|e| {
+                    Error::MalformedJson(format!("prototypeVariables.collections.{id}: {e}"))
+                })?;
+            system.collections.entry(id.clone()).or_insert(collection);
+        }
+        for (id, value) in variables {
+            let variable: crate::design_system::Variable = serde_json::from_value(value.clone())
+                .map_err(|e| {
+                    Error::MalformedJson(format!("prototypeVariables.variables.{id}: {e}"))
+                })?;
+            motion |= matches!(variable.kind.as_str(), "timing" | "easing");
+            system.variables.entry(id.clone()).or_insert(variable);
+        }
+    }
+    if motion {
+        doc.schema_version = doc.schema_version.max(36);
+    }
+    Ok(())
+}
+
 pub(super) fn retain_sketch_user_json(
     files: &BTreeMap<String, Vec<u8>>,
     containers: &mut BTreeMap<String, Value>,
@@ -1836,6 +1890,7 @@ pub(super) fn import_sketch_parts(
         prototype.interactions = interactions;
         doc.prototype = Some(prototype);
     }
+    restore_prototype_variables(&mut doc, document)?;
     // honest serialization version, mirroring the fig importer gates: the
     // newly imported constraints/layouts/components/text styles need 4+,
     // stroke markers 8, slices 10
