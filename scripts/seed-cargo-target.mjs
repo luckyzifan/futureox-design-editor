@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const VALID_PROFILES = new Set(['desktop-dev', 'debug', 'release'])
+const VALID_PROFILES = new Set(['desktop-dev', 'debug', 'release', 'profiling'])
 const SEED_SUBDIRS = ['deps', 'build', '.fingerprint']
 
 export function parseSeedArgs(argv) {
@@ -25,7 +25,7 @@ export function parseSeedArgs(argv) {
     else throw new Error(`Unknown argument: ${arg}`)
   }
   if (!VALID_PROFILES.has(profile)) {
-    throw new Error(`Invalid --profile=${profile} (expected desktop-dev, debug, or release)`)
+    throw new Error(`Invalid --profile=${profile} (expected desktop-dev, debug, release, or profiling)`)
   }
   return { source, dest, profile, help }
 }
@@ -111,7 +111,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const opts = parseSeedArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('Usage: node scripts/seed-cargo-target.mjs [--source=/abs/target] [--dest=/abs/target] [--profile=desktop-dev|debug|release]')
+    console.log('Usage: node scripts/seed-cargo-target.mjs [--source=/abs/target] [--dest=/abs/target] [--profile=desktop-dev|debug|release|profiling]')
     process.exit(0)
   }
   const result = seedCargoTarget({
