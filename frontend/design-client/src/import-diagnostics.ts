@@ -14,7 +14,9 @@ export function importFailureCode(error: unknown, stage: number): number {
   if (message === '请选择 .fd、Sketch、JSON、SVG、FIG 或 PDF 文件') return ImportFailure.unsupportedFormat
   if (importInputStatus(error)) return ImportFailure.size
   if (message === '文件超过 32 MB' || message === 'SVG 文件超过 48 MiB' || typeof message === 'string' && message.startsWith('DOCUMENT_RESOURCE_LIMIT: ')) return ImportFailure.size
-  if (typeof message === 'string' && /^(FIG|SKETCH|PDF) 处理超过 30 秒预算；请拆分文件$/.test(message)) return ImportFailure.timeout
+  // The owned worker's processing budget differs per format (30 s or 120 s), so
+  // classify by label and budget, never by one hard-coded duration.
+  if (typeof message === 'string' && /^(FIG|SKETCH|PDF|FD|JSON|SVG|SVGZ) 处理超过 [0-9]{1,4} 秒预算；请拆分文件$/.test(message)) return ImportFailure.timeout
   if (stage === ImportStage.read) return ImportFailure.read
   if (error instanceof SyntaxError) return ImportFailure.syntax
   if (stage === ImportStage.validate) return ImportFailure.validation

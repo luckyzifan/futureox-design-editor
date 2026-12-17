@@ -2,10 +2,27 @@ import type { InterfaceLocale } from './interface-preference'
 import { isDocumentCapacityError, isPreviewCancelledError } from './kernel/error-codes'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 
+/** Exact kernel budget refusals, presented in the interface language. The
+ * refusal itself stays explicit; only its wording is localized. */
+const KERNEL_BUDGET_FAILURES: ReadonlyArray<readonly [RegExp, string, string]> = [
+  [/^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/,
+    '图片解码超出像素预算，当前画面已保留', 'Decoded image budget exceeded. The current picture is retained.'],
+  [/^Compositing memory budget exceeded$/,
+    '合成内存预算超限，当前画面已保留', 'Compositing memory budget exceeded. The current picture is retained.'],
+]
+
+/** Localized wording for an exact kernel budget refusal, or undefined. */
+export function kernelBudgetFailureText(message: string, locale: InterfaceLocale = 'zh-CN'): string | undefined {
+  const match = KERNEL_BUDGET_FAILURES.find(([pattern]) => pattern.test(message))
+  return match ? (locale === 'en' ? match[2] : match[1]) : undefined
+}
+
 /** Short Chinese for raw engine memory strings. A fixed conversion window is not an allocator failure. */
 export function canvasStatusLabel(message: string): string {
   if (sourceErrorKind(message) === 'window') return sourceErrorSummary(message)
   if (isPreviewCancelledError(message)) return '预览已取消'
+  const budget = kernelBudgetFailureText(message, 'zh-CN')
+  if (budget) return budget
   if (isDocumentCapacityError(message) || /memory allowance|working-memory|wasm memory|out of memory/i.test(message))
     return '内存不足，当前画面已保留'
   return message
@@ -13,6 +30,8 @@ export function canvasStatusLabel(message: string): string {
 
 /** Presentation of the kernel status line. Unknown diagnostics stay verbatim. */
 export function presentKernelStatus(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+  const budget = kernelBudgetFailureText(message, locale)
+  if (budget) return budget
   const labeled = canvasStatusLabel(message)
   if (locale !== 'en') return labeled
   if (labeled === '内存不足，当前画面已保留') return 'Insufficient memory. The current canvas has been retained.'

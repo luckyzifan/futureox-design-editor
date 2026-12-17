@@ -838,6 +838,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) trace.result(ActionOutcome.observed)
+        // The reading overlay closes in `finally`, so an import that resolved
+        // without adopting the document must never end without a reason.
+        // A retired request stays silent; a current one reports the refusal.
+        if (!opened && request.isCurrent() && !request.signal.aborted)
+          throw new Error(locale === 'en'
+            ? 'The imported design could not be opened. The current document is retained; finish the current operation and import again.'
+            : '导入的设计未能打开。当前文档已保留；请结束当前操作后重新导入。')
         const actionable = actionableImportWarnings(warnings)
         if (opened && request.isLatest() && editor.state.doc.id === document.id && actionable.length) {
           setImportReport({ documentId: document.id, warnings: actionable })
@@ -3290,6 +3297,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             prepareOpeningCanvas(openingToken)
             setImporting(false)
           })
+          if (!opened && request.isCurrent() && !request.signal.aborted)
+            throw new Error(locale === 'en'
+              ? 'The imported design could not be opened. The current document is retained; finish the current operation and import again.'
+              : '导入的设计未能打开。当前文档已保留；请结束当前操作后重新导入。')
           if (!opened || !request.isCurrent()) return
           setLibraryGap(null)
           setHomeImportError('')
