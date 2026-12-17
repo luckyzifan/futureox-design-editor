@@ -310,6 +310,12 @@ test('desktop workspace Home transitions from loading status to ready without al
 })
 
 const names = () => [...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)
+async function chooseFormat(value: string) {
+ await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="文件格式"]')!.click())
+ const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="文件格式"] [role="option"][data-value="${value}"]`)!
+ expect(option).not.toBeNull()
+ await act(async () => option.click())
+}
 test('sort direction and format filter narrow the same recent list', async () => {
  source = { kind: 'web-local', list: vi.fn(async () => [...records, { id: 's', name: 'Poster.sketch', revision: 1, updatedAt: 500, deleted: false }, { id: 'f', name: 'Board.fig', revision: 1, updatedAt: 400, deleted: false }]), open: vi.fn(async () => true) }
  await render()
@@ -320,11 +326,45 @@ test('sort direction and format filter narrow the same recent list', async () =>
  expect(names()).toEqual(['Alpha', 'Beta', 'Board.fig', 'Poster.sketch'])
  await act(async () => button('升序').click())
  expect(names()).toEqual(['Poster.sketch', 'Board.fig', 'Beta', 'Alpha'])
- const select = document.querySelector<HTMLSelectElement>('[aria-label="文件格式"]')!
- await act(async () => { select.value = 'sketch'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+ await chooseFormat('sketch')
  expect(names()).toEqual(['Poster.sketch'])
- await act(async () => { select.value = 'fd'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+ await chooseFormat('fd')
  expect(names()).toEqual(['Beta', 'Alpha'])
+})
+
+test.each(['figma', 'sketch'] as const)('#3930 home recent format filter uses an in-app listbox in %s layout', async uiMode => {
+ const preferences = interfacePreference.getSnapshot()
+ source = { kind: 'web-local', list: vi.fn(async () => [...records, { id: 's', name: 'Poster.sketch', revision: 1, updatedAt: 500, deleted: false }, { id: 'f', name: 'Board.fig', revision: 1, updatedAt: 400, deleted: false }]), open: vi.fn(async () => true) }
+ try {
+  await act(async () => { interfacePreference.set({ uiMode }) })
+  await render()
+  expect(home()?.getAttribute('data-ui-mode')).toBe(uiMode)
+  expect(document.querySelector('select[aria-label="文件格式"]')).toBeNull()
+  expect(document.querySelector('.local-home-filter select')).toBeNull()
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="文件格式"]')!
+  expect(trigger).not.toBeNull()
+  expect(trigger.getAttribute('role')).toBe('combobox')
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(trigger.querySelector('.app-select-label')?.textContent).toBe('全部格式')
+  await act(async () => trigger.click())
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="文件格式"]')!
+  expect(menu).not.toBeNull()
+  expect(menu.className).toContain('app-select-menu')
+  expect(menu.style.width).toBe('120px')
+  const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(options.map(option => option.dataset.value)).toEqual(['all', 'fd', 'fig', 'sketch'])
+  expect(options.map(option => option.textContent)).toEqual(['全部格式', '.fd', '.fig', '.sketch'])
+  expect(options.map(option => option.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false'])
+  await act(async () => options.find(option => option.dataset.value === 'sketch')!.click())
+  expect(document.querySelector('[role="listbox"]')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.querySelector('.app-select-label')?.textContent).toBe('.sketch')
+  expect(names()).toEqual(['Poster.sketch'])
+  expect(home()?.getAttribute('data-ui-mode')).toBe(uiMode)
+ } finally {
+  await act(async () => { interfacePreference.set(preferences) })
+ }
 })
 
 test('right-click menu follows the cursor and the corner button keeps its own anchor', async () => {

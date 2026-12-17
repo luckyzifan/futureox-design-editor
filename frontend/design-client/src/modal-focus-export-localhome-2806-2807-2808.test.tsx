@@ -518,11 +518,12 @@ test('#2808.1: batch trash fails closed atomically before deleting any item when
   expect(status).not.toContain('cancelled or did not finish')
 
   // Switching format filter to .sketch MUST prune hidden .fd selections immediately
-  const formatSelect = document.querySelector<HTMLSelectElement>('[aria-label="File format"]')!
-  await act(async () => {
-    formatSelect.value = 'sketch'
-    formatSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  expect(document.querySelector('select[aria-label="File format"]')).toBeNull()
+  const formatTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="File format"]')!
+  await act(async () => { formatTrigger.click() })
+  const formatOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="File format"] [role="option"][data-value="sketch"]')!
+  expect(formatOption).not.toBeNull()
+  await act(async () => { formatOption.click() })
   expect(document.querySelector('.local-home-batch')?.textContent).toContain('1 selected')
 
   // Single-card ... menu trash on a checked entry MUST prune it from selection
