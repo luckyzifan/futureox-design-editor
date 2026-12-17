@@ -24,6 +24,7 @@ struct Iv {
     hi: f64,
 }
 impl Iv {
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn new(a: f64, b: f64) -> Self {
         if !a.is_finite() || !b.is_finite() {
             return Self::unbounded();
@@ -87,6 +88,7 @@ impl Iv {
             Self::new(self.hi * k, self.lo * k)
         }
     }
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn mul(self, other: Self) -> Self {
         if !self.is_bounded() || !other.is_bounded() {
             return Self::unbounded();
@@ -166,6 +168,7 @@ impl Iv2 {
     fn sub(self, other: Self) -> Self {
         Self::new(self.x.sub(other.x), self.y.sub(other.y))
     }
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
     fn scale(self, k: Iv) -> Self {
         Self::new(self.x.mul(k), self.y.mul(k))
     }
