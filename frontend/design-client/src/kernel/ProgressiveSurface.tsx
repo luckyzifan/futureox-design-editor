@@ -2792,6 +2792,12 @@ export function ProgressiveSurfaceImpl(
           const plan = candidates
             .map(tile => ({ ...tile, key: tileComputationKey(tile, native.camera, cameraDependent) }))
           const resident = validCoverage()
+          // A short outward reversal revisits wider, already presented
+          // pixels. A speculative native tile for a moving dither phase has
+          // no consumer once the camera leaves it. Preserve inward, high
+          // zoom, exposed-edge and quiet native refinement.
+          if (target.zoom < ZOOM_OUT_DETAIL_MIN_ZOOM && target.zoom === requestedView.zoom &&
+              target.x === requestedView.x && target.y === requestedView.y && coveredFigmaReversal(resident)) return
           const missing = prioritizeTileFill(plan.filter(tile => {
             const existing = tileRef.current.get(tile.key)
             // Import-pending pixels already own this key. Do not duplicate
