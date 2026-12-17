@@ -100,6 +100,7 @@ function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
   const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
+  const selectionLayerNodes = new WeakMap()
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
   let pendingPrompts = 0
@@ -488,7 +489,7 @@ function __createSketchRuntime(figma) {
   function wrapLayer(node) {
     if (!node) return null
     if (node.type === 'PAGE') return wrapPage(node)
-    return {
+    const layer = {
       _figmaNode: node,
       get id() { return node.id },
       get type() { return sketchTypeOf(node) },
@@ -538,11 +539,23 @@ function __createSketchRuntime(figma) {
       duplicate: function () { return wrapLayer(node.clone()) },
       remove: function () { node.remove(); return this },
     }
+    selectionLayerNodes.set(layer, node)
+    return layer
   }
 
   function makeSelection(page) {
     return {
       get layers() { return (page.selection || []).map(wrapLayer) },
+      set layers(layers) {
+        if (!Array.isArray(layers)) throw new TypeError('Selection.layers must be an array of layers')
+        const ids = []
+        for (let i = 0; i < layers.length; i++) {
+          const node = selectionLayerNodes.get(layers[i])
+          if (!node) throw new TypeError('Selection.layers requires layers from this Sketch plugin document')
+          ids.push(node.id)
+        }
+        host('setSketchSelection', { ids: ids, pageId: page.id })
+      },
       get length() { return (page.selection || []).length },
       get isEmpty() { return (page.selection || []).length === 0 },
       clear: function () { page.selection = []; return this },

@@ -1,5 +1,6 @@
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
+import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue, type DesignSystem } from '../../design-system'
 import { allParents, apply, bounds, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
@@ -2600,6 +2601,34 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
           throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
         commands.push({ type: 'move', id: shortText(body.id, 'id', 80), parentId: shortText(body.parentId, 'parentId', 80), ...(index === undefined ? {} : { index }) })
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'setSketchSelection') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const pageId = shortText(body.pageId, 'pageId', 80)
+        // Preserve first occurrence order, while honoring selection.set's
+        // unique-ID contract. Preview the full batch before queuing anything.
+        const selected = [...new Set(ids(body.ids, 'selection'))]
+        const validateSelection = () => {
+          const ops = compile(commands, editor.state.page)
+          ops.push({ method: 'selection.set', params: { ids: selected } })
+          try {
+            if (api.preview(ops).pageId !== pageId)
+              throw new PluginApiError('invalid_selection', 'Selection is not on the current page')
+          } catch (error) {
+            if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
+            throw error
+          }
+        }
+        validateSelection()
+        if (commands.length >= PLUGIN_LIMITS.batchOps) {
+          ensureRoom()
+          failIfReplaced()
+          validateSelection()
+        }
+        commands.push({ type: 'selection', ids: selected })
         markCommandsDirty()
         return null
       }
