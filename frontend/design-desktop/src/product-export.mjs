@@ -4,7 +4,7 @@
 // carry a validated manifest. PDF panel exports use the kernel's PDF container.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
 
@@ -305,7 +305,10 @@ function validateZip(bytes, limit, validateBundle, minEntries, maxEntries = MAX_
     let inflated
     if (method === 0) {
       if (compressedSize !== uncompressedSize) reject('method')
-      inflated = Buffer.from(compressed)
+      // A stored entry is already the delivered bytes. Keep the exact view of
+      // the admitted archive instead of copying every stored entry again; the
+      // caller owns `bytes` for the whole validation and no entry is mutated.
+      inflated = compressed
     } else {
       try { inflated = inflateRawSync(compressed, { maxOutputLength: uncompressedSize }) }
       catch { reject('inflate') }
@@ -410,19 +413,39 @@ export async function syncExportDirectory(directory, openDirectory = open) {
   } catch { /* Best-effort after the rename. */ }
 }
 
+const EXPORT_READBACK_CHUNK_BYTES = 1024 * 1024
+
+/** Exact staged-byte verification through the owned write handle. The staged
+ * file must hold `payload` and nothing more; a short, long or differing file
+ * rejects identically to a whole-file comparison. */
+async function verifyStagedExport(handle, payload) {
+  // Size the window to the file so a folder export of many small assets does
+  // not allocate a megabyte per entry.
+  const chunk = Buffer.alloc(Math.max(1, Math.min(EXPORT_READBACK_CHUNK_BYTES, payload.length)))
+  for (let offset = 0; offset < payload.length;) {
+    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, payload.length - offset), offset)
+    if (!bytesRead || !chunk.subarray(0, bytesRead).equals(payload.subarray(offset, offset + bytesRead))) reject('write')
+    offset += bytesRead
+  }
+  const { bytesRead } = await handle.read(chunk, 0, 1, payload.length)
+  if (bytesRead) reject('write')
+}
+
 async function stageProductExportFile(target, bytes) {
   const payload = Buffer.from(bytes)
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
+  // O_RDWR so the staged bytes can be verified through the handle we already own.
+  const flags = constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
   const handle = await open(temporary, flags, 0o600)
   try {
     await handle.writeFile(payload)
     await handle.sync()
-    await handle.close()
     // Validate the bytes we own before publishing. A separate export may
-    // replace the destination once this rename has completed.
-    const staged = await readFile(temporary)
-    if (!staged.equals(payload)) reject('write')
+    // replace the destination once this rename has completed. Reading back
+    // through the handle we already own keeps the verification exact without
+    // a second whole-file Buffer.
+    await verifyStagedExport(handle, payload)
+    await handle.close()
   } catch (error) {
     await handle.close().catch(() => {})
     await rm(temporary, { force: true }).catch(() => {})

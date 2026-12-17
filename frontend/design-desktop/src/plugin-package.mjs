@@ -595,7 +595,9 @@ export function extractPluginArchiveBytes(bytes) {
       if (compSize > remaining) throw new Error('Plugin archive expands too far')
       if (origSize !== compSize) throw new Error('Plugin archive header size mismatch')
       if (nodeCrc32(payload) !== crc) throw new Error('Plugin archive checksum mismatch')
-      inflated = Buffer.from(payload)
+      // A stored entry is already the delivered bytes. Keep the exact view of
+      // the archive the caller owns instead of copying every stored entry.
+      inflated = payload
     } else if (method === 8) {
       try {
         inflated = inflateRawSync(payload, { maxOutputLength: remaining })
