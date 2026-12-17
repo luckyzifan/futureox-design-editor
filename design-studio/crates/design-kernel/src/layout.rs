@@ -2826,6 +2826,23 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     } else {
         state(doc)
     };
+    // A materialized symbol instance whose placement frame was resized away
+    // from its master has already been scaled by the component builder. Its
+    // inherited Smart Layout baseline describes the master frame, not this
+    // placement, so replaying it would collapse the resized instance to the
+    // master's intrinsic content bounds.
+    let independently_resized_symbol_instance = |doc: &Document, id: &str| {
+        let Some(node) = doc.nodes.get(id) else {
+            return false;
+        };
+        let Some(instance) = node.instance.as_deref() else {
+            return false;
+        };
+        let Some(master) = doc.nodes.get(&instance.component_id) else {
+            return false;
+        };
+        (node.width - master.width).abs() > 1e-6 || (node.height - master.height).abs() > 1e-6
+    };
     for _ in 0..68 {
         for id in ordered.iter().rev() {
             constrain(doc, id)
@@ -2845,14 +2862,14 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
                     Flow::None => {
-                        if reflow_smart {
+                        if reflow_smart && !independently_resized_symbol_instance(doc, id) {
                             crate::sketch_smart_layout::reflow(doc, id);
                         }
                     }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
                 }
-            } else if reflow_smart {
+            } else if reflow_smart && !independently_resized_symbol_instance(doc, id) {
                 // Archived Sketch Smart Layout groups keep their own one-axis
                 // reflow; an explicit stack above always wins.
                 crate::sketch_smart_layout::reflow(doc, id);

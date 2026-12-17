@@ -1387,20 +1387,14 @@ impl Builder<'_> {
                 });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);
-            } else if unpinned_scaled_sketch
-                && let Some(node) = self.output.get_mut(&child)
-            {
-                let scale = crate::math::Transform([
+            } else if unpinned_scaled_sketch {
+                scale_unpinned_sketch_subtree(
+                    &mut self.output,
+                    &child,
                     placement.width / template.width,
-                    0.,
-                    0.,
                     placement.height / template.height,
-                    0.,
-                    0.,
-                ]);
-                node.transform = scale.concat(node.transform);
-                node.width *= placement.width / template.width;
-                node.height *= placement.height / template.height;
+                    0,
+                );
             }
             n.children.push(child);
         }
@@ -1485,6 +1479,78 @@ impl Builder<'_> {
         self.insert(n)
     }
 }
+
+fn subtree_has_text(nodes: &crate::scene::DocumentNodes, id: &str, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let Some(node) = nodes.get(id) else {
+        return false;
+    };
+    node.kind == "text"
+        || node
+            .children
+            .iter()
+            .any(|child| subtree_has_text(nodes, child, depth + 1))
+}
+
+/// A legacy unpinned Sketch symbol instance scales non-text geometry with the
+/// instance frame. Text keeps its font metrics: scale its position and layout
+/// box, but never leave an anisotropic transform above its glyphs (Sketch
+/// reflows text inside resized symbols instead of stretching the type).
+fn scale_unpinned_sketch_subtree(
+    nodes: &mut crate::scene::DocumentNodes,
+    id: &str,
+    sx: f64,
+    sy: f64,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Some(node) = nodes.get(id) else {
+        return;
+    };
+    let text = node.kind == "text";
+    let has_text = text
+        || node
+            .children
+            .iter()
+            .any(|child| subtree_has_text(nodes, child, depth + 1));
+    if !has_text {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform = crate::math::Transform([sx, 0., 0., sy, 0., 0.])
+            .concat(node.transform);
+        node.width *= sx;
+        node.height *= sy;
+        return;
+    }
+    if text {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform.0[4] *= sx;
+        node.transform.0[5] *= sy;
+        let sizing = node.sizing_value();
+        if sizing.width != layout::SizeMode::Hug {
+            node.width *= sx;
+        }
+        if sizing.height != layout::SizeMode::Hug {
+            node.height *= sy;
+        }
+        return;
+    }
+    let children = {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform.0[4] *= sx;
+        node.transform.0[5] *= sy;
+        node.width *= sx;
+        node.height *= sy;
+        node.children.clone()
+    };
+    for child in children {
+        scale_unpinned_sketch_subtree(nodes, &child, sx, sy, depth + 1);
+    }
+}
+
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
     resolve_roots(doc,None)
 }

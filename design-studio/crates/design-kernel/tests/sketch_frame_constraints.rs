@@ -1092,3 +1092,175 @@ fn only_an_explicit_modern_style_scale_changes_the_manual_symbol_radius() {
         .document;
     assert_eq!(manual.nodes["inside"].kind, "group");
 }
+
+
+fn find_descendant_by_name(doc: &Document, id: &str, name: &str) -> Option<String> {
+    let node = doc.nodes.get(id)?;
+    if node.name == name {
+        return Some(id.to_owned());
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_descendant_by_name(doc, child, name))
+}
+
+#[test]
+fn resized_unpinned_sketch_symbol_keeps_text_metrics_and_reflows_inside_frame() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
+    let text_style = json!({
+        "_class": "style",
+        "textStyle": {
+            "_class": "textStyle",
+            "encodedAttributes": {
+                "MSAttributedStringFontAttribute": {
+                    "_class": "fontDescriptor",
+                    "attributes": {"name": "SFUIText-Regular", "size": 16}
+                },
+                "paragraphStyle": {
+                    "_class": "paragraphStyle",
+                    "minimumLineHeight": 24,
+                    "maximumLineHeight": 24
+                }
+            }
+        }
+    });
+    let body = "This is dummy copy. It is not meant to be read. It has been placed here solely to demonstrate the look and feel of finished, typeset text. Only for show.";
+    let text_layer = json!({
+        "_class": "text", "do_objectID": "body-text", "name": "Body Text",
+        "frame": {"x": 14, "y": 15, "width": 270, "height": 24},
+        "textBehaviour": 1, "style": text_style,
+        "attributedString": {
+            "_class": "attributedString", "string": "Body",
+            "attributes": [{
+                "_class": "stringAttribute", "location": 0, "length": 4,
+                "attributes": {
+                    "MSAttributedStringFontAttribute": {
+                        "_class": "fontDescriptor",
+                        "attributes": {"name": "SFUIText-Regular", "size": 16}
+                    },
+                    "paragraphStyle": {
+                        "_class": "paragraphStyle",
+                        "minimumLineHeight": 24,
+                        "maximumLineHeight": 24
+                    }
+                }
+            }]
+        }
+    });
+    let body_bg = json!({
+        "_class": "shapeGroup", "do_objectID": "body-bg", "name": "Body BG",
+        "frame": {"x": 0, "y": 0, "width": 298, "height": 59},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "body-bg-path", "name": "Path",
+            "frame": {"x": 0, "y": 0, "width": 298, "height": 59}
+        }]
+    });
+    let body_group = json!({
+        "_class": "group", "do_objectID": "body-group", "name": "Body Group",
+        "frame": {"x": 1, "y": 61, "width": 298, "height": 59},
+        "layers": [body_bg, text_layer]
+    });
+    let modal_bg = json!({
+        "_class": "shapeGroup", "do_objectID": "modal-bg", "name": "Modal BG",
+        "frame": {"x": 0, "y": 0, "width": 300, "height": 189},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "modal-bg-path", "name": "Path",
+            "frame": {"x": 0, "y": 0, "width": 300, "height": 189}
+        }]
+    });
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "modal-master", "name": "Modal",
+        "symbolID": "sym-modal", "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 300, "height": 189},
+        "layers": [modal_bg, body_group]
+    });
+    let instance = json!({
+        "_class": "symbolInstance", "do_objectID": "modal-instance",
+        "name": "Modal Regular", "symbolID": "sym-modal",
+        "frame": {"x": 20, "y": 20, "width": 300, "height": 620},
+        "overrides": {"0": {"body-text": body}}
+    });
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "43.2", "version": 88}),
+        json!({
+            "_class": "artboard", "do_objectID": "page-content", "name": "Content",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 700},
+            "layers": [master, instance]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_box(&doc, "modal-instance", [20., 20., 300., 620.]);
+
+    let bg = doc.nodes["modal-instance"].children[0].clone();
+    assert_box(&doc, &bg, [0., 0., 300., 620.]);
+    let group = doc.nodes["modal-instance"].children[1].clone();
+    let text = find_descendant_by_name(&doc, &group, "Body Text").expect("materialized body text");
+    let node = &doc.nodes[&text];
+    assert_eq!(node.kind, "text");
+    assert_eq!(node.text, body, "legacy instance override reaches the text layer");
+    assert_eq!(node.font_size, 16., "Sketch resizing keeps the font size");
+    assert_eq!(node.transform.0[..4], [1., 0., 0., 1.], "no anisotropic glyph transform");
+    assert_eq!(doc.nodes[&group].transform.0[..4], [1., 0., 0., 1.]);
+    assert_eq!(node.width, 270.);
+    assert!(
+        node.height > 24. && (node.height / 24.).fract().abs() < 1e-6,
+        "text reflows at the font's line height, not the instance scale: {}",
+        node.height
+    );
+    let bottom = doc.nodes[&group].transform.0[5] + node.transform.0[5] + node.height;
+    assert!(bottom <= 620., "body text stays inside the resized modal: bottom {bottom}");
+}
+
+#[test]
+fn resized_unpinned_smart_layout_symbol_instance_keeps_its_placement_size() {
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "page-content", "name": "Content",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 300},
+            "layers": [
+                {
+                    "_class": "symbolMaster", "do_objectID": "regular-master",
+                    "name": "Buttons/Combo/Regular", "symbolID": "sym-regular",
+                    "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+                    "groupLayout": {
+                        "_class": "MSImmutableInferredGroupLayout", "axis": 0,
+                        "layoutAnchor": 1, "minSize": 0, "maxSize": 0
+                    },
+                    "layers": [
+                        {
+                            "_class": "rectangle", "do_objectID": "price", "name": "Price",
+                            "frame": {"x": 0, "y": 0, "width": 40, "height": 40},
+                            "resizingConstraint": 63
+                        },
+                        {
+                            "_class": "rectangle", "do_objectID": "cart", "name": "Cart",
+                            "frame": {"x": 40, "y": 0, "width": 60, "height": 40},
+                            "resizingConstraint": 63
+                        }
+                    ]
+                },
+                {
+                    "_class": "symbolInstance", "do_objectID": "regular-instance",
+                    "name": "Button", "symbolID": "sym-regular",
+                    "frame": {"x": 20, "y": 10, "width": 140, "height": 40},
+                    "scale": 1, "resizingConstraint": 63
+                }
+            ]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "regular-instance", [20., 10., 140., 40.]);
+    let children = &doc.nodes["regular-instance"].children;
+    assert_box(&doc, &children[0], [0., 0., 56., 40.]);
+    assert_box(&doc, &children[1], [56., 0., 84., 40.]);
+}
