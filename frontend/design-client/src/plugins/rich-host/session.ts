@@ -2694,7 +2694,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
-      if (op === 'resize') { write(shortText(body.id, 'id', 80), 'width', body.width); write(shortText(body.id, 'id', 80), 'height', body.height); return null }
+      if (op === 'resize') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        // Figma lines expose zero height; rotation sets their direction.
+        // Reject before staging width, and leave Sketch frame resizing alone.
+        if (!options.sketchCompatibility && body.height !== 0 && workingForValidation(id).kind === 'line')
+          throw new PluginApiError('invalid_value', 'LineNode resize height must be 0')
+        write(id, 'width', body.width)
+        write(id, 'height', body.height)
+        return null
+      }
       if (op === 'remove') {
         ensureRoom()
         const id = shortText(body.id, 'id', 80)
