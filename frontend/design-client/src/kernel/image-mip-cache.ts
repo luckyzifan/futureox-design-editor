@@ -1,4 +1,5 @@
 import { kernelModuleResourceIdentity } from './module'
+import { retryableIndexedDbOpen } from '../retryable-indexeddb'
 /** Persistent decoded-image cache (Sketch's MSImageDataMipMap disk cache
  * equivalent). Level-0 decodes are frozen kernel
  * outputs — residency only, never a different value — so this store may
@@ -30,8 +31,6 @@ export type CachedImage = {
   lastUsed: number
 }
 
-let dbPromise: Promise<IDBDatabase> | undefined
-
 /** Upgrade existing profiles once. Normal eviction never opens a pixel cursor. */
 function indexLegacyImages(images: IDBObjectStore, metadata: IDBObjectStore): void {
   const entries: ImageCacheMetadata<IDBValidKey>[] = []
@@ -56,36 +55,16 @@ function indexLegacyImages(images: IDBObjectStore, metadata: IDBObjectStore): vo
   }
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  dbPromise ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION)
-    let blocked = false
-    request.onupgradeneeded = ({ oldVersion }) => {
-      const db = request.result
-      if (oldVersion === 0) db.createObjectStore(STORE)
-      const metadata = db.createObjectStore(METADATA_STORE, { keyPath: 'key' })
-      if (oldVersion > 0) indexLegacyImages(request.transaction!.objectStore(STORE), metadata)
-    }
-    request.onblocked = () => {
-      blocked = true
-      reject(new Error('image cache upgrade blocked'))
-    }
-    request.onsuccess = () => {
-      const db = request.result
-      if (blocked) {
-        db.close()
-        return
-      }
-      db.onversionchange = () => {
-        db.close()
-        dbPromise = undefined
-      }
-      resolve(db)
-    }
-    request.onerror = () => reject(request.error ?? new Error('image cache open failed'))
-  })
-  return dbPromise
-}
+const openDatabase = retryableIndexedDbOpen(
+  DB_NAME, DB_VERSION,
+  (request, { oldVersion }) => {
+    const db = request.result
+    if (oldVersion === 0) db.createObjectStore(STORE)
+    const metadata = db.createObjectStore(METADATA_STORE, { keyPath: 'key' })
+    if (oldVersion > 0) indexLegacyImages(request.transaction!.objectStore(STORE), metadata)
+  },
+  'image cache upgrade blocked',
+)
 
 async function modifyCache(run: (images: IDBObjectStore, metadata: IDBObjectStore) => void): Promise<void> {
   const db = await openDatabase()
