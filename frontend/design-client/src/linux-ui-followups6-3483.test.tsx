@@ -13,6 +13,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { defaultColorSettings } from './color'
 import { exportPresetsPreference } from './export-presets'
+import { setSketchExportSize } from './export-metadata'
 import { Inspector } from './Inspector'
 import { interfacePreference } from './interface-preference'
 import { SKETCH_LAYER_EXPORT_FORMATS } from './layer-export-choices'
@@ -179,6 +180,54 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(gridOf()).toMatchObject({ axis: 'row', alignment: 'stretch' })
   expect(gridOf().sectionSize).toBeUndefined()
   expect(trigger('网格对齐').textContent).toContain('拉伸')
+})
+
+test('#3481 Sketch inspector export scale preset is an in-app MenuSelect listbox with presets and custom', async () => {
+  const frame = sketchArtboard()
+  const element = mount()
+  await renderInspector()
+
+  const scaleTrigger = () => {
+    const button = element.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')
+    expect(button, '导出倍率预设 1').not.toBeNull()
+    expect(element.querySelector('select[aria-label="导出倍率预设 1"]')).toBeNull()
+    expect(button!.classList.contains('menu-select-trigger')).toBe(true)
+    expect(button!.getAttribute('aria-haspopup')).toBe('listbox')
+    return button!
+  }
+  expect(scaleTrigger().textContent).toContain('1x')
+
+  await act(async () => { scaleTrigger().click() })
+  const menu = element.querySelector<HTMLElement>('[role="listbox"][aria-label="导出倍率预设 1"]')!
+  expect(menu).not.toBeNull()
+  expect(menu.classList.contains('menu-select-menu')).toBe(true)
+  const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(options.map(option => [option.dataset.value, option.textContent])).toEqual([
+    ['0.5x', '0.5x'], ['0.75x', '0.75x'], ['1x', '1x'], ['1.5x', '1.5x'], ['2x', '2x'],
+    ['3x', '3x'], ['4x', '4x'], ['512w', '512w'], ['512h', '512h'],
+  ])
+  expect(options.find(option => option.dataset.value === '1x')?.getAttribute('aria-selected')).toBe('true')
+
+  await act(async () => { options.find(option => option.dataset.value === '2x')!.click() })
+  await renderInspector()
+  expect(editor!.state.doc.nodes[frame.id].exportSettings?.[0]).toMatchObject({ scale: 2, suffix: '@2x' })
+  expect(scaleTrigger().dataset.value).toBe('2x')
+
+  // A non-preset custom size keeps the custom entry selected at the top.
+  await act(async () => {
+    editor!.change('自定义导出倍率', draft => {
+      setSketchExportSize(draft, draft.nodes[frame.id], 0, { unit: 'x', value: 0.33 })
+    })
+  })
+  await renderInspector()
+  expect(scaleTrigger().dataset.value).toBe('')
+  expect(scaleTrigger().textContent).toContain('自定义')
+  await act(async () => { scaleTrigger().click() })
+  const customMenu = element.querySelector<HTMLElement>('[role="listbox"][aria-label="导出倍率预设 1"]')!
+  const customOptions = [...customMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(customOptions[0].dataset.value).toBe('')
+  expect(customOptions[0].textContent).toBe('自定义')
+  expect(customOptions[0].getAttribute('aria-selected')).toBe('true')
 })
 
 test('#3483 Sketch export format disables vector PDF for HDR but not Classic/Perceptual/Vibrant ramps', async () => {
