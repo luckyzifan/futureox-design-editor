@@ -299,7 +299,6 @@ impl Rect {
     pub fn pixels(self) -> usize {
         self.w as usize * self.h as usize
     }
-    #[inline]
     pub fn index(self, x: i32, y: i32) -> Option<usize> {
         (x >= self.x && x < self.right() && y >= self.y && y < self.bottom())
             .then(|| (y - self.y) as usize * self.w as usize + (x - self.x) as usize)
