@@ -105,19 +105,19 @@ fn bake_image(node: &Node, paint: &Paint, size: [u32; 2], images: &mut Images) -
     Ok(uri)
 }
 
-fn reachable_nodes(doc: &Document) -> BTreeSet<String> {
+fn reachable_nodes(doc: &Document) -> BTreeSet<&str> {
     let mut visited = BTreeSet::new();
-    let mut pending = doc
+    let mut pending: Vec<&str> = doc
         .pages
         .iter()
-        .flat_map(|page| page.children.iter().cloned())
-        .collect::<Vec<_>>();
+        .flat_map(|page| page.children.iter().map(String::as_str))
+        .collect();
     while let Some(id) = pending.pop() {
-        if !visited.insert(id.clone()) {
+        if !visited.insert(id) {
             continue;
         }
-        if let Some(node) = doc.nodes.get(&id) {
-            pending.extend(node.children.iter().cloned());
+        if let Some(node) = doc.nodes.get(id) {
+            pending.extend(node.children.iter().map(String::as_str));
         }
     }
     visited
@@ -139,13 +139,24 @@ pub fn export_sketch_preserve_image_appearance(
     for node in projected
         .nodes
         .values_mut()
-        .filter(|node| reachable.contains(&node.id))
+        .filter(|node| reachable.contains(node.id.as_str()))
     {
+        let eligible: Vec<(usize, [u32; 2])> = node
+            .fills
+            .iter()
+            .enumerate()
+            .filter_map(|(index, paint)| {
+                simple_adjusted_image(doc, node, paint).map(|size| (index, size))
+            })
+            .collect();
+        if eligible.is_empty() {
+            continue;
+        }
+        // Only a node that actually bakes needs the immutable snapshot the
+        // sampler and the diagnostics read while its paint is rewritten.
         let sampled_node = node.clone();
-        for paint in &mut node.fills {
-            let Some(size) = simple_adjusted_image(doc, &sampled_node, paint) else {
-                continue;
-            };
+        for (index, size) in eligible {
+            let paint = &mut node.fills[index];
             if diagnostics.len() >= MAX_APPEARANCE_LAYERS {
                 return Err(Error::Unsupported(
                     "Preserve Appearance exceeds the 1024-layer diagnostic limit".into(),
