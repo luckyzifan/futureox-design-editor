@@ -860,18 +860,49 @@ function __createSketchRuntime(figma) {
   }
 
   function exportLayers(layers, opts) {
+    const options = opts == null ? {} : opts
+    if (typeof options !== 'object' || Array.isArray(options)) throw new Error('invalid_value: sketch.export options must be an object')
+    if (options.output !== false) throw new Error('unsupported_api: sketch.export requires output: false; file export is unavailable')
     const list = Array.isArray(layers) ? layers : [layers]
-    const formats = String((opts && opts.formats) || 'png').toUpperCase()
-    const format = formats === 'SVG' ? 'SVG' : formats === 'JPG' || formats === 'JPEG' ? 'JPG' : formats === 'PDF' ? 'PDF' : 'PNG'
-    const scale = opts && typeof opts.scales === 'number' ? opts.scales : undefined
-    const settings = scale !== undefined ? { format: format, constraint: { type: 'SCALE', value: scale } } : { format: format }
-    const results = list.map(function (item) {
+    function single(value, fallback, field) {
+      if (value === undefined) return fallback
+      const entries = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [value]
+      if (entries.length === 0) return fallback
+      if (entries.length !== 1) throw new Error('unsupported_api: sketch.export only supports a single ' + field + ' in memory')
+      return entries[0]
+    }
+    let selectedFormat, size
+    const presets = options.exportFormats
+    if (presets !== undefined && !Array.isArray(presets)) throw new Error('invalid_value: exportFormats must be an array')
+    if (presets && presets.length) {
+      const preset = single(presets, null, 'export preset')
+      if (!preset || typeof preset !== 'object' || Array.isArray(preset)) throw new Error('invalid_value: expected a Sketch export preset')
+      selectedFormat = preset.fileFormat === undefined ? 'png' : preset.fileFormat
+      size = preset.size === undefined ? 1 : preset.size
+    } else {
+      selectedFormat = single(options.formats, 'png', 'format')
+      size = single(options.scales, 1, 'size')
+    }
+    if (typeof selectedFormat !== 'string') throw new Error('invalid_value: sketch.export format must be a string')
+    let format = selectedFormat.trim().toUpperCase()
+    if (format === 'JPEG') format = 'JPG'
+    if (format !== 'PNG' && format !== 'JPG' && format !== 'PDF' && format !== 'SVG') {
+      throw new Error('unsupported_api: sketch.export supports PNG, JPG, PDF and SVG in memory')
+    }
+    const match = typeof size === 'string' ? /^(\d+(?:\.\d*)?|\.\d+)([xwh]?)$/i.exec(size.trim()) : null
+    const value = match ? Number(match[1]) : typeof size === 'number' ? size : NaN
+    if (!Number.isFinite(value) || value <= 0) throw new Error('invalid_value: sketch.export needs a positive finite size')
+    const unit = match ? match[2].toLowerCase() : ''
+    const settings = { format: format, constraint: { type: unit === 'w' ? 'WIDTH' : unit === 'h' ? 'HEIGHT' : 'SCALE', value: value } }
+    const objects = list.map(function (item) {
       const raw = item && item._figmaNode ? item._figmaNode : item
       if (!raw || typeof raw.exportAsync !== 'function') throw new Error('invalid_value: sketch.export requires layer objects')
-      return raw.exportAsync(settings)
+      return raw
     })
+    const results = objects.map(function (raw) { return raw.exportAsync(settings) })
     return Array.isArray(layers) ? Promise.all(results) : results[0]
   }
+
 
   const Document = {
     getSelectedDocument: makeDocument,
