@@ -2766,28 +2766,7 @@ impl WorkspaceStore {
             if count >= 64 {
                 return Err(invalid("Local window limit reached"));
             }
-            let others =
-                sqlx::query("SELECT payload FROM local_sessions WHERE id!=? AND document_id=?")
-                    .bind(&presence.id)
-                    .bind(&presence.document_id)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(db)?;
-            let mut other_writer = false;
-            for row in &others {
-                let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
-                let peer = serde_json::from_slice::<LocalPresence>(&bytes)
-                    .map_err(|_| corrupt("Invalid local session"))?;
-                if peer.writing {
-                    other_writer = true;
-                }
-            }
-            if !other_writer {
-                presence.writing = true;
-            }
-            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
-            sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
-            let rows = sqlx::query(
+            let others = sqlx::query(
                 "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
             )
             .bind(&presence.id)
@@ -2795,14 +2774,19 @@ impl WorkspaceStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
-            let peers = rows
+            let peers = others
                 .iter()
-                .map(|r| {
-                    let bytes: Vec<u8> = r.try_get("payload").map_err(db)?;
+                .map(|row| {
+                    let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
                     serde_json::from_slice::<LocalPresence>(&bytes)
                         .map_err(|_| corrupt("Invalid local session"))
                 })
                 .collect::<Result<Vec<_>>>()?;
+            if !peers.iter().any(|peer| peer.writing) {
+                presence.writing = true;
+            }
+            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
+            sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
             (peers, presence.writing)
         } else {

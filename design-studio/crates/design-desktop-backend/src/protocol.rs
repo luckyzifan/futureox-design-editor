@@ -45,6 +45,16 @@ fn output(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| BackendError::new("INTERNAL_ERROR", e.to_string()))
 }
 
+fn output_opened(opened: crate::workspace::Opened) -> Result<Value> {
+    let crate::workspace::Opened { entry, document } = opened;
+    let mut value = output(entry)?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| BackendError::new("INTERNAL_ERROR", "Opened result is not an object"))?
+        .insert("document".into(), document);
+    Ok(value)
+}
+
 pub(crate) fn valid_id(id: &Value) -> bool {
     match id {
         Value::String(s) => !s.is_empty() && s.len() <= 128,
@@ -285,7 +295,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 revision: Option<i64>,
             }
             let request = parse_params::<Open>(params)?;
-            output(
+            output_opened(
                 backend
                     .workspace()?
                     .read(&request.id, request.revision)
@@ -308,7 +318,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             {
                 output(entry)
             } else {
-                output(workspace.read(&request.id, None).await?)
+                output_opened(workspace.read(&request.id, None).await?)
             }
         }
         "workspace.mutationRevision" => {
@@ -473,7 +483,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 .workspace()?
                 .authorize_document_write(&request.id, request.session_id.as_deref())
                 .await?;
-            output(
+            output_opened(
                 backend
                     .workspace()?
                     .restore(
@@ -543,7 +553,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 mutation_id: String,
             }
             let request = parse_params::<DuplicateRevision>(params)?;
-            output(
+            output_opened(
                 backend
                     .workspace()?
                     .duplicate_revision(
@@ -731,7 +741,11 @@ fn dispatch(
                 .status(parse_params(params)?)
                 .map_err(|e| BackendError::new("SKETCH_SESSION_FAILED", e))?,
         ),
-        "sketch.session.open" => output(backend.sketch_sessions.open(parse_params(params)?, cancel)?),
+        "sketch.session.open" => output(
+            backend
+                .sketch_sessions
+                .open(parse_params(params)?, cancel)?,
+        ),
         "sketch.session.rename" => output(
             backend
                 .sketch_sessions
@@ -746,7 +760,11 @@ fn dispatch(
         ),
         "sketch.inspect" => {
             let request = parse_params::<crate::sketch_inspect::InspectRequest>(params)?;
-            output(crate::sketch_inspect::inspect(&backend.sketch_sessions.2,request, cancel)?)
+            output(crate::sketch_inspect::inspect(
+                &backend.sketch_sessions.2,
+                request,
+                cancel,
+            )?)
         }
         "video.encode" => encode_video(params, cancel),
         "health" => {

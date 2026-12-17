@@ -107,7 +107,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
           retainedPixelOffset(offsetFor(current), camera.zoom, pixelRatio) !== null
       },
       apply(current, id, transform) {
-        const started = performance.now()
+        const started = import.meta.env.DEV ? performance.now() : 0
         if (!host.current) return false
         let offset: { x: number; y: number } | null = null
         if (retainedCurrent && retainedOffset && id === retainedCurrent.plan.id && retainedHost.current && offsetFor(current)) {
@@ -134,9 +134,11 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
           const scale = screenGroup ? view.zoom : 1
           element.style.transform = `translate(${offset.x * scale}px,${offset.y * scale}px)`
         }
-        directSamples.current.push(performance.now() - started)
-        directSamples.current = directSamples.current.slice(-60)
-        host.current.dataset.directMoveSamples = JSON.stringify(directSamples.current)
+        if (import.meta.env.DEV) {
+          directSamples.current.push(performance.now() - started)
+          if (directSamples.current.length > 60) directSamples.current.splice(0, directSamples.current.length - 60)
+          host.current.dataset.directMoveSamples = JSON.stringify(directSamples.current)
+        }
         return true
       },
     }
@@ -156,10 +158,13 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     [baseDocument, pageId, selectionKey, needsSplitPlan])
   const offset = useMemo(() => plan && movePreviewOffset(plan, document), [plan, document])
   useLayoutEffect(() => {
-    if (!visible || !host.current) return
+    if (!visible || !host.current || !import.meta.env.DEV) return
     const elapsed = inputAt ? performance.now() - inputAt : 0
     host.current.dataset.domReadyMs = elapsed.toFixed(2)
-    if (inputAt && elapsed < 5000) { samples.current.push(elapsed); samples.current = samples.current.slice(-60) }
+    if (inputAt && elapsed < 5000) {
+      samples.current.push(elapsed)
+      if (samples.current.length > 60) samples.current.splice(0, samples.current.length - 60)
+    }
     host.current.dataset.domSamples = JSON.stringify(samples.current)
     const frame = requestAnimationFrame(() => {
       if (host.current) host.current.dataset.frameReadyMs = inputAt ? (performance.now() - inputAt).toFixed(2) : '0'

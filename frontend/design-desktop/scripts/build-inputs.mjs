@@ -45,6 +45,7 @@ export const BUILD_FILES = [
   'frontend/design-client/scripts/production-public.mjs',
   'THIRD_PARTY_NOTICES.md',
   'frontend/design-client/tsconfig.json',
+  'frontend/design-client/tsconfig.build.json',
   ...RENDERER_DOCUMENTS.map(file => 'frontend/design-client/' + file),
   'frontend/design-desktop/package.json',
   'docs/ELECTRON_LOCAL_MCP.zh-CN.md',

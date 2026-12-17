@@ -8,7 +8,7 @@ use crate::{
     stroke,
 };
 use std::{collections::HashMap, sync::Arc};
-fn pair_control_bounds(
+pub(crate) fn pair_control_bounds(
     fill: &crate::path::Path,
     stroke: &crate::path::Path,
     matrix: Transform,

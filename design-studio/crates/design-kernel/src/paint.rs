@@ -1765,7 +1765,6 @@ fn affine_image_coordinate_grid(
     values
         .try_reserve_exact(count)
         .map_err(|_| "Sampling coordinate allocation failed")?;
-    values.resize(count, 0.);
     let source_origin = (f64::from(0i32), f64::from(0i32));
     let source_size = (f64::from(image[0]), f64::from(image[1]));
     let inverse = coordinates.inverse.0;
@@ -1774,8 +1773,8 @@ fn affine_image_coordinate_grid(
     let contain = coordinates.fit == "contain";
     let image_f = coordinates.image;
     let size = coordinates.size;
-    for (y, row) in (rect.y..bottom).zip(values.chunks_exact_mut(width * 4)) {
-        for (x, cell) in (rect.x..right).zip(row.chunks_exact_mut(4)) {
+    for y in rect.y..bottom {
+        for x in rect.x..right {
             let device = Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1);
             let local = Point::new(
                 inverse[0] * device.x + inverse[2] * device.y + inverse[4],
@@ -1799,7 +1798,7 @@ fn affine_image_coordinate_grid(
                 && (coordinates.contain_outside(q.x, image_f[0], 0.)
                     || coordinates.contain_outside(q.y, image_f[1], 0.))
             {
-                cell.copy_from_slice(&[-2., -2., 0., 0.]);
+                values.extend_from_slice(&[-2., -2., 0., 0.]);
                 continue;
             }
             let cx = q.x.clamp(0.5, image_f[0] - 0.5);
@@ -1814,9 +1813,14 @@ fn affine_image_coordinate_grid(
             let rx = ix - source_origin.0;
             let ry = iy - source_origin.1;
             if rx < -1. || ry < -1. || rx >= source_size.0 || ry >= source_size.1 {
-                cell.copy_from_slice(&[-2., -2., 0., 0.]);
+                values.extend_from_slice(&[-2., -2., 0., 0.]);
             } else {
-                cell.copy_from_slice(&[rx as f32, ry as f32, (sx - ix) as f32, (sy - iy) as f32]);
+                values.extend_from_slice(&[
+                    rx as f32,
+                    ry as f32,
+                    (sx - ix) as f32,
+                    (sy - iy) as f32,
+                ]);
             }
         }
     }

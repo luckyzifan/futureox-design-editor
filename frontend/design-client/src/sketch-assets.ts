@@ -1,6 +1,6 @@
 import { validVariableDescription } from './variable-editing'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
-import { allParents } from './geometry'
+import { allParents, type ParentMap } from './geometry'
 import { applyNotationChannel, type ColorNotation } from './color-field'
 import { validColor } from './color'
 import type { Editor } from './engine'
@@ -180,13 +180,13 @@ export function editSwatches(
 
 type StyleMetadata = Record<string, { userDescription?: string }>
 
-export function assetDescription(doc: DesignDocument, category: SketchComponentCategory, id: string) {
+export function assetDescription(doc: DesignDocument, category: SketchComponentCategory, id: string, parents?: ParentMap) {
   if (category === 'color') return doc.designSystem?.variables[id]?.description
   if (category === 'layer' || category === 'text') {
     const styles = doc.designSystem?.sketchContainers?.sharedStyleFidelity as StyleMetadata | undefined
     return styles?.[id]?.userDescription
   }
-  const family = category === 'symbols' ? variantOwner(doc, id) : undefined
+  const family = category === 'symbols' ? variantOwner(doc, id, parents) : undefined
   const node = family?.componentSet ? family : doc.nodes[id]
   return node && readSketchNodeBinding(doc, node, 'sketchUserDescription')
 }

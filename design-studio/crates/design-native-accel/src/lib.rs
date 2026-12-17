@@ -19,38 +19,37 @@ pub mod spatial_simd;
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
-pub use gpu_frame_slots::{parse_dmabuf_fd, validate_dxgi_shm_name};
+pub use gpu_buffer_simd::{
+    append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
+    f32_le_bytes, f32_le_slice, scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice,
+    unorm8_to_f32_vec,
+};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use gpu_frame_slots::LinuxDmaBufSlot;
 #[cfg(windows)]
 pub use gpu_frame_slots::WinDxgiSharedSlot;
-pub use gpu_buffer_simd::{
-    append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
-    f32_le_bytes, scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice,
-    unorm8_to_f32_vec,
-};
+pub use gpu_frame_slots::{parse_dmabuf_fd, validate_dxgi_shm_name};
 pub use pixel_simd::{
     color_matrix_3x3_f32x4, color_matrix_pixels_3x3, composite_over_normal_f32x4,
     composite_over_normal_masked_f32x4, composite_over_normal_opacity_f32x4,
     composite_pixels_over_normal, composite_pixels_over_normal_masked,
-    composite_pixels_over_normal_opacity, pixels_to_straight_rgba8, premul_f32_to_rgba8,
-    quantize_pixels_rgba8, quantize_rgba8_f32x4, rgba8_to_premul_f32, scale_f32x4, scale_pixels,
-    straight_rgba8_to_pixels,
+    composite_pixels_over_normal_opacity, pixel_le_bytes, pixels_to_straight_rgba8,
+    premul_f32_to_rgba8, quantize_pixels_rgba8, quantize_rgba8_f32x4, rgba8_to_premul_f32,
+    scale_f32x4, scale_pixels, straight_rgba8_to_pixels,
 };
-pub use platform_shm::{host_perf_core_count, os_page_size};
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
+pub use platform_shm::{host_perf_core_count, os_page_size};
 pub use sha256_hw::{
-    digest32_to_hex, legacy_sha256_digest, legacy_sha256_hex, sha256_digest, sha256_hex,
-    sha256_hw_supported, Sha256Stream,
+    Sha256Stream, digest32_to_hex, legacy_sha256_digest, legacy_sha256_hex, sha256_digest,
+    sha256_hex, sha256_hw_supported,
 };
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
 };
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Scalar reference scanner for plain unescaped JSON ASCII bytes (`0x20..0x80`
 /// excluding `"` and `\`). Used on `wasm32` without `simd128` and as the differential oracle in tests.
@@ -376,22 +375,7 @@ mod wasm_simd {
         let mut i = 0;
         let mut out = 0;
         let lut_offset = u8x16(
-            71,
-            252,
-            252,
-            252,
-            252,
-            252,
-            252,
-            252,
-            252,
-            252,
-            252,
-            237,
-            240,
-            65,
-            0,
-            0,
+            71, 252, 252, 252, 252, 252, 252, 252, 252, 252, 252, 237, 240, 65, 0, 0,
         );
         let c_51 = u8x16_splat(51);
         let c_26 = u8x16_splat(26);
@@ -453,7 +437,8 @@ pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
         if bytes.len() >= 16 {
             // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads and the C
             // function does not retain the pointer or read past `len`.
-            let count = unsafe { futureox_simd_json_plain_ascii_prefix(bytes.as_ptr(), bytes.len()) };
+            let count =
+                unsafe { futureox_simd_json_plain_ascii_prefix(bytes.as_ptr(), bytes.len()) };
             return count.min(bytes.len());
         }
     }
@@ -1046,8 +1031,8 @@ mod tests {
         let invalid_cases: &[&[u8]] = &[
             b"",
             b"ABC",
-            b"AAB=", // non-zero trailing 2 bits in pad=1
-            b"AB==", // non-zero trailing 4 bits in pad=2
+            b"AAB=",                             // non-zero trailing 2 bits in pad=1
+            b"AB==",                             // non-zero trailing 4 bits in pad=2
             b"TWFuTWFuTWFuTWFuTWFuTWFuTWFuTWF=", // non-zero pad bit after 16-byte SIMD loop
             b"TWFuTWFuTWFuTWFuTWFu\nWFuTWFuTWFu",
             b"TWFuTWFuTWFuTWFuTWFu-WFuTWFuTWFu",
@@ -1097,7 +1082,9 @@ mod tests {
         let mut block = vec![b'A'; 128];
         let mut out_simd = vec![0_u8; 96];
         let mut out_scalar = vec![0_u8; 96];
-        for pos in [0, 1, 2, 3, 15, 16, 31, 32, 47, 63, 64, 95, 124, 125, 126, 127] {
+        for pos in [
+            0, 1, 2, 3, 15, 16, 31, 32, 47, 63, 64, 95, 124, 125, 126, 127,
+        ] {
             for byte in 0_u8..=255 {
                 block.fill(b'Q');
                 block[pos] = byte;
@@ -1125,13 +1112,22 @@ mod tests {
         for pixels in 0..=72 {
             let slice = &buf[..pixels * 4];
             assert!(rgba8_is_fully_opaque(slice));
-            assert_eq!(rgba8_is_fully_opaque(slice), scalar_rgba8_is_fully_opaque(slice));
+            assert_eq!(
+                rgba8_is_fully_opaque(slice),
+                scalar_rgba8_is_fully_opaque(slice)
+            );
         }
         for pixel_idx in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 63, 64, 71] {
             let mut copy = buf[..72 * 4].to_vec();
             copy[pixel_idx * 4 + 3] = 0xFE;
-            assert!(!rgba8_is_fully_opaque(&copy), "missed non-opaque pixel at {pixel_idx}");
-            assert_eq!(rgba8_is_fully_opaque(&copy), scalar_rgba8_is_fully_opaque(&copy));
+            assert!(
+                !rgba8_is_fully_opaque(&copy),
+                "missed non-opaque pixel at {pixel_idx}"
+            );
+            assert_eq!(
+                rgba8_is_fully_opaque(&copy),
+                scalar_rgba8_is_fully_opaque(&copy)
+            );
         }
     }
 
@@ -1157,10 +1153,12 @@ mod tests {
             return;
         }
         // PingFang UI Text SC has 1028 upem on macOS; glyph 217 ("系") has a multi-contour outline.
-        let found = [1028, 1000, 2048]
-            .into_iter()
-            .find_map(|upem| (1_u16..512).find_map(|gid| macos_pingfang_outline(false, gid, upem).map(|res| (upem, res))));
-        let (upem, (segments, advance)) = found.expect("PingFang UI Text should yield a valid glyph outline");
+        let found = [1028, 1000, 2048].into_iter().find_map(|upem| {
+            (1_u16..512)
+                .find_map(|gid| macos_pingfang_outline(false, gid, upem).map(|res| (upem, res)))
+        });
+        let (upem, (segments, advance)) =
+            found.expect("PingFang UI Text should yield a valid glyph outline");
         assert!(!segments.is_empty());
         assert!(advance > 0.0 && advance < 4096.0);
         // Wrong units must fail closed.
@@ -1174,7 +1172,8 @@ mod tests {
             assert!(!sys_segs.is_empty());
             assert!(sys_adv > 0.0);
             // Second hit exercises the thread-safe LRU cache hit path.
-            let (sys_segs2, sys_adv2) = native_system_font_outline("Helvetica", 16.0, 36, 2048).unwrap();
+            let (sys_segs2, sys_adv2) =
+                native_system_font_outline("Helvetica", 16.0, 36, 2048).unwrap();
             assert_eq!(sys_segs, sys_segs2);
             assert_eq!(sys_adv, sys_adv2);
         }

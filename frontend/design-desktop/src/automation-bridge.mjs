@@ -14,6 +14,7 @@ export const STANDARD_AUTOMATION_FRAME_BYTES = 8 * 1024 * 1024
 export const REQUEST_TIMEOUT_MS = 15_000
 export const CAPTURE_EXPORT_TIMEOUT_MS = 60_000
 const MAX_RETAINED_REQUEST_BYTES = 48 * 1024 * 1024
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
 const LARGE_INPUT_METHODS = new Set(['workspace.importCopy', 'font.import', 'document.import', 'sketch.import', 'clipboard.paste', 'clipboard.pasteProperties'])
 const LARGE_OUTPUT_METHODS = new Set(['document.export', 'sketch.export', 'clipboard.export'])
 const CAPTURE_EXPORT_METHODS = new Set([
@@ -356,7 +357,7 @@ export class LocalAutomationBridge {
         searchFrom = newlineInChunk + 1
         if (!frame.length) continue
         let message
-        try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame)) } catch { send({ id: null, error: wireError(fail('PARSE_ERROR', 'Expected a valid UTF-8 JSON frame')) }); socket.destroy(); return }
+        try { message = JSON.parse(UTF8_DECODER.decode(frame)) } catch { send({ id: null, error: wireError(fail('PARSE_ERROR', 'Expected a valid UTF-8 JSON frame')) }); socket.destroy(); return }
         void handle(message, frame.length)
       }
       if (buffered > this.frameBytes) socket.destroy()

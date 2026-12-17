@@ -6641,7 +6641,7 @@ fn encode_sketch(
     push_json(&mut entries, "archive.json", &json!({"version": 1}));
     entries.extend(page_entries);
     entries.extend(images.entries);
-    write_zip(&entries)
+    write_sketch_zip(&entries)
 }
 
 // ---------------------------------------------------------------------------

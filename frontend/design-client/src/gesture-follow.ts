@@ -395,7 +395,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
     reconceal(host) { if (!destroyed) concealCanvasFeedback(host, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
-      const started = performance.now()
+      const started = import.meta.env.DEV ? performance.now() : 0
       const warp = screenWarp(options.view, worldDelta)
       if (!warp) return
       const matrix = elementMatrix(warp, crop)
@@ -415,9 +415,12 @@ export function mountGestureFollow(host: HTMLElement, options: {
         hint.style.top = `${clamped.y}px`
         hint.textContent = formatRotationHint(degrees)
       }
-      const samples = root.dataset.placeSamples ? JSON.parse(root.dataset.placeSamples) as number[] : []
-      samples.push(performance.now() - started)
-      root.dataset.placeSamples = JSON.stringify(samples.slice(-120))
+      if (import.meta.env.DEV) {
+        const samples = root.dataset.placeSamples ? JSON.parse(root.dataset.placeSamples) as number[] : []
+        samples.push(performance.now() - started)
+        if (samples.length > 120) samples.splice(0, samples.length - 120)
+        root.dataset.placeSamples = JSON.stringify(samples)
+      }
     },
     holdForCommit() {
       holding = true

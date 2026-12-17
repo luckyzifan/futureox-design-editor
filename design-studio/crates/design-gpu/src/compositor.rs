@@ -528,12 +528,17 @@ pub(crate) fn render(
             continue;
         }
         if scene.float_compositing {
-            let mut bytes = Vec::with_capacity(pixels.len() * 16);
-            for pixel in pixels {
-                crate::device::extend_floats(&mut bytes, &pixel.0);
+            if let Some(bytes) = futureox_design_kernel::native_accel::pixel_le_bytes(pixels) {
+                let out = c.frame.upload_persistent(key, source.rect, bytes, true)?;
+                c.images.insert(key.clone(), out);
+            } else {
+                let mut bytes = Vec::with_capacity(pixels.len() * 16);
+                for pixel in pixels {
+                    crate::device::extend_floats(&mut bytes, &pixel.0);
+                }
+                let out = c.frame.upload_persistent(key, source.rect, &bytes, true)?;
+                c.images.insert(key.clone(), out);
             }
-            let out = c.frame.upload_persistent(key, source.rect, &bytes, true)?;
-            c.images.insert(key.clone(), out);
         } else {
             let bytes: Vec<u8> = pixels
                 .iter()

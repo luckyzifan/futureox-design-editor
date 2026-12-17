@@ -3931,12 +3931,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                 return Ok(None);
             }
             let settings = ColorSettings::default();
+            let transform = settings.prepare_from_working(crate::color::ColorSpace::Srgb);
             let mut out = image::RgbaImage::new(linear.width(), linear.height());
             for (dst, src) in out.pixels_mut().zip(linear.pixels()) {
-                let rgb = settings.from_working(
-                    [f64::from(src[0]), f64::from(src[1]), f64::from(src[2])],
-                    crate::color::ColorSpace::Srgb,
-                );
+                let rgb =
+                    transform.apply([f64::from(src[0]), f64::from(src[1]), f64::from(src[2])]);
                 for ch in 0..3 {
                     dst[ch] = (rgb[ch].clamp(0., 1.) * 255.).round_ties_even() as u8;
                 }

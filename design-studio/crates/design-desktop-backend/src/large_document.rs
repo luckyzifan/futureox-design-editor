@@ -2,9 +2,7 @@
 //! fragments; paths are supplied only by the trusted native-dialog host.
 use crate::digest_hex;
 use crate::{BackendError, Result};
-use futureox_design_kernel::large_json::{
-    self, Addition, Changes, MAX_FRAGMENT_BYTES, Span,
-};
+use futureox_design_kernel::large_json::{self, Addition, Changes, MAX_FRAGMENT_BYTES, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
@@ -21,29 +19,29 @@ use std::{
 
 const HISTORY_LIMIT: usize = 32;
 const HISTORY_BYTES: usize = 64 * 1024 * 1024;
-mod checkpoint_io;
-pub(crate) mod native_sketch;
-#[cfg(test)]
-mod checkpoint_tests;
-mod index;
-mod capacity;
-mod projection;
-mod symbol_index;
-mod scene;
-mod hierarchy;
-mod selection_export;
 mod bitmaps;
 mod canvas_layout;
 mod canvas_snapshot;
-mod navigation_image;
-mod opening;
-mod window_cache;
-mod working_groups;
-mod variants;
-mod page_color;
+mod capacity;
+mod checkpoint_io;
+#[cfg(test)]
+mod checkpoint_tests;
 #[cfg(test)]
 #[path = "large_document/fragment_validation_tests.rs"]
 mod fragment_validation_tests;
+mod hierarchy;
+mod index;
+pub(crate) mod native_sketch;
+mod navigation_image;
+mod opening;
+mod page_color;
+mod projection;
+mod scene;
+mod selection_export;
+mod symbol_index;
+mod variants;
+mod window_cache;
+mod working_groups;
 use checkpoint_io::{CheckpointWriter, MAX_CHECKPOINT_BYTES};
 use index::DiskIndex;
 fn issue(error: impl std::fmt::Display) -> BackendError {
@@ -52,26 +50,31 @@ fn issue(error: impl std::fmt::Display) -> BackendError {
 fn save_io(error: io::Error) -> BackendError {
     let full = crate::is_storage_full_io(&error) || matches!(error.raw_os_error(), Some(112 | 122));
     // Cancellation and checkpoint-budget errors are not storage failures.
-    if error.kind() == io::ErrorKind::InvalidData
-        || (error.kind() == io::ErrorKind::Other && !full)
+    if error.kind() == io::ErrorKind::InvalidData || (error.kind() == io::ErrorKind::Other && !full)
     {
         return issue(error);
     }
     if full {
         BackendError::new(
             "SOURCE_STORAGE_FULL",
-            format!("Source working copy was not written because storage is full. The original file and the last consistent copy are unchanged: {error}"),
+            format!(
+                "Source working copy was not written because storage is full. The original file and the last consistent copy are unchanged: {error}"
+            ),
         )
     } else {
         BackendError::new(
             "SOURCE_WRITE_FAILED",
-            format!("Source working copy was not written. The original file and the last consistent copy are unchanged: {error}"),
+            format!(
+                "Source working copy was not written. The original file and the last consistent copy are unchanged: {error}"
+            ),
         )
     }
 }
 fn checkpoint_io(error: serde_json::Error) -> BackendError {
     match error.io_error_kind() {
-        Some(kind) if kind != io::ErrorKind::InvalidData => save_io(io::Error::new(kind, error.to_string())),
+        Some(kind) if kind != io::ErrorKind::InvalidData => {
+            save_io(io::Error::new(kind, error.to_string()))
+        }
         _ => issue(error),
     }
 }
@@ -109,13 +112,21 @@ impl<R: Seek> Seek for CheckedReader<'_, R> {
 }
 /// One-pass source tee. Only bytes actually accepted by the spool writer
 /// enter the receipt, and parser/CRC failures cannot publish a source part.
-struct IndexedSpool<'a,R,W>{inner:R,output:&'a mut W,hash:&'a mut Sha256,bytes:&'a mut u64}
-impl<R:Read,W:Write> Read for IndexedSpool<'_,R,W>{
-    fn read(&mut self,bytes:&mut [u8])->io::Result<usize>{
-        let n=self.inner.read(bytes)?;
+struct IndexedSpool<'a, R, W> {
+    inner: R,
+    output: &'a mut W,
+    hash: &'a mut Sha256,
+    bytes: &'a mut u64,
+}
+impl<R: Read, W: Write> Read for IndexedSpool<'_, R, W> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(bytes)?;
         self.output.write_all(&bytes[..n])?;
         self.hash.update(&bytes[..n]);
-        *self.bytes=self.bytes.checked_add(n as u64).ok_or_else(||io::Error::other("Source byte count overflow"))?;
+        *self.bytes = self
+            .bytes
+            .checked_add(n as u64)
+            .ok_or_else(|| io::Error::other("Source byte count overflow"))?;
         Ok(n)
     }
 }
@@ -136,9 +147,12 @@ fn hash_file(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
 fn open_source_no_symlink(path: &Path) -> Result<(PathBuf, File, fs::Metadata)> {
     if !path.is_absolute()
         || path.as_os_str().len() > crate::MAX_PATH_BYTES
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
     {
         return Err(issue("Invalid large document identity/path"));
     }
@@ -157,13 +171,17 @@ fn open_source_no_symlink(path: &Path) -> Result<(PathBuf, File, fs::Metadata)> 
         let meta = fs::symlink_metadata(ancestor)
             .map_err(|_| issue("Source directory is unreadable or invalid"))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(issue("Symbolic links and non-regular files are not supported"));
+            return Err(issue(
+                "Symbolic links and non-regular files are not supported",
+            ));
         }
     }
     let leaf = fs::symlink_metadata(path)
         .map_err(|_| issue("Source file cannot be inspected or does not exist"))?;
     if leaf.file_type().is_symlink() || !leaf.is_file() {
-        return Err(issue("Symbolic links and non-regular files are not supported"));
+        return Err(issue(
+            "Symbolic links and non-regular files are not supported",
+        ));
     }
     let canonical_parent = parent
         .canonicalize()
@@ -175,7 +193,9 @@ fn open_source_no_symlink(path: &Path) -> Result<(PathBuf, File, fs::Metadata)> 
         .metadata()
         .map_err(|_| issue("Source file cannot be inspected"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(issue("Symbolic links and non-regular files are not supported"));
+        return Err(issue(
+            "Symbolic links and non-regular files are not supported",
+        ));
     }
     let post = crate::storage::checked_metadata(&canonical)
         .map_err(|_| issue("Symbolic links and non-regular files are not supported"))?
@@ -320,13 +340,16 @@ struct Part {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     changes: Vec<Changes>,
-    #[serde(default, skip_serializing_if="BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     group_placements: working_groups::Placements,
 }
 impl State {
     fn retained_bytes(&self) -> usize {
-        self.changes.iter().map(Changes::retained_bytes).sum::<usize>()+
-            working_groups::retained_bytes(&self.group_placements)
+        self.changes
+            .iter()
+            .map(Changes::retained_bytes)
+            .sum::<usize>()
+            + working_groups::retained_bytes(&self.group_placements)
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -460,29 +483,41 @@ pub(crate) struct Sessions {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Open {
-    #[serde(default)] opening_preview: bool,
+    #[serde(default)]
+    opening_preview: bool,
     path: PathBuf,
     document_id: String,
     session_epoch: u64,
 }
 #[derive(Deserialize)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OpeningRequest {
-    owner: Owner, expected_revision:u64, offset:usize, cursor:usize,
-    #[serde(default)] detail_cursor:usize,
-    #[serde(default)] viewport_density:Option<f64>,
-    #[serde(default)] viewport_anchor:Option<[f64;2]>,
-    #[serde(default)] page_id:Option<String>,
-    #[serde(default)] material:Option<usize>,
-    #[serde(default)] viewport:Option<canvas_layout::Box2>,
+    owner: Owner,
+    expected_revision: u64,
+    offset: usize,
+    cursor: usize,
+    #[serde(default)]
+    detail_cursor: usize,
+    #[serde(default)]
+    viewport_density: Option<f64>,
+    #[serde(default)]
+    viewport_anchor: Option<[f64; 2]>,
+    #[serde(default)]
+    page_id: Option<String>,
+    #[serde(default)]
+    material: Option<usize>,
+    #[serde(default)]
+    viewport: Option<canvas_layout::Box2>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
     #[serde(default)]
     navigation_preview: bool,
-    #[serde(default)] navigation_window:Option<canvas_layout::Box2>,
-    #[serde(default)] material_keys: Option<Vec<String>>,
+    #[serde(default)]
+    navigation_window: Option<canvas_layout::Box2>,
+    #[serde(default)]
+    material_keys: Option<Vec<String>>,
     #[serde(default)]
     selection: Option<selection_export::Selection>,
     owner: Owner,
@@ -559,7 +594,9 @@ impl Sessions {
         fs::create_dir_all(&self.root).map_err(issue)?;
         let source_limit = capacity::source_limit(&self.root)?;
         if !before.is_file() || before.len() > source_limit {
-            return Err(issue("Source exceeds the backing storage capacity or is not a regular file"));
+            return Err(issue(
+                "Source exceeds the backing storage capacity or is not a regular file",
+            ));
         }
         fs::create_dir_all(&self.root).map_err(issue)?;
         // A crashed first copy has no journal. It is not a saved session, and
@@ -569,7 +606,17 @@ impl Sessions {
             .root
             .join(format!("{}-{}", request.document_id, request.session_epoch));
         let previews = request.opening_preview && extension == "sketch";
-        if let Some(session) = self.reuse_checkpoint(&request, &canonical_path, &mut source_file, &directory, before.len(), before.modified().ok(), source_limit, previews, cancel)? {
+        if let Some(session) = self.reuse_checkpoint(
+            &request,
+            &canonical_path,
+            &mut source_file,
+            &directory,
+            before.len(),
+            before.modified().ok(),
+            source_limit,
+            previews,
+            cancel,
+        )? {
             return self.install_session(&mut slot, session);
         }
         // Only a cache miss needs another full copy of the source.
@@ -589,19 +636,25 @@ impl Sessions {
                 .write(true)
                 .open(&original)
                 .map_err(save_io)?;
-            let mut copied=0;
-            let mut source_digest=Sha256::new();
+            let mut copied = 0;
+            let mut source_digest = Sha256::new();
             {
                 // Hash only bytes successfully written to this exclusively
                 // created session file. The receipt is used after sync and
                 // the existing source-mutation check.
-                let mut spool=IndexedSpool{inner:source.by_ref().take(source_limit+1),output:&mut destination,
-                    hash:&mut source_digest,bytes:&mut copied};
-                let mut buffer=vec![0u8;128*1024];
-                while spool.read(&mut buffer).map_err(save_io)?!=0 {}
+                let mut spool = IndexedSpool {
+                    inner: source.by_ref().take(source_limit + 1),
+                    output: &mut destination,
+                    hash: &mut source_digest,
+                    bytes: &mut copied,
+                };
+                let mut buffer = vec![0u8; 128 * 1024];
+                while spool.read(&mut buffer).map_err(save_io)? != 0 {}
             }
-            if copied != before.len() || destination.metadata().map_err(issue)?.len()!=copied {
-                return Err(issue("Source changed or exceeded storage capacity while reading"));
+            if copied != before.len() || destination.metadata().map_err(issue)?.len() != copied {
+                return Err(issue(
+                    "Source changed or exceeded storage capacity while reading",
+                ));
             }
             destination.sync_all().map_err(save_io)?;
             let after = source.inner.metadata().map_err(issue)?;
@@ -611,38 +664,56 @@ impl Sessions {
             self.progress.phase("validate", 0);
             check_cancel(cancel).map_err(issue)?;
             let source_hash = digest_hex(&source_digest.finalize()[..]);
-            let owner=Owner{document_id:request.document_id.clone(),session_epoch:request.session_epoch};
-            let previews=request.opening_preview && extension=="sketch";
-            let mut checked_cache=false;
-            if let Some(mut recovered) = recover_with_opening(&self.root, &directory, &source_hash, source_limit, cancel, || {
-                if !previews {return false}
-                checked_cache=true;
-                // Publish known pixels before the retained disk index is checked. A clean
-                // source with no preview cache may instead be re-indexed from the fresh copy.
-                !self.opening.restore(owner.clone(),&self.root,&source_hash)
-            })? {
+            let owner = Owner {
+                document_id: request.document_id.clone(),
+                session_epoch: request.session_epoch,
+            };
+            let previews = request.opening_preview && extension == "sketch";
+            let mut checked_cache = false;
+            if let Some(mut recovered) = recover_with_opening(
+                &self.root,
+                &directory,
+                &source_hash,
+                source_limit,
+                cancel,
+                || {
+                    if !previews {
+                        return false;
+                    }
+                    checked_cache = true;
+                    // Publish known pixels before the retained disk index is checked. A clean
+                    // source with no preview cache may instead be re-indexed from the fresh copy.
+                    !self
+                        .opening
+                        .restore(owner.clone(), &self.root, &source_hash)
+                },
+            )? {
                 recovered.owner = Owner {
                     document_id: request.document_id.clone(),
                     session_epoch: request.session_epoch,
                 };
                 let _ = fs::remove_dir_all(&directory);
-                if previews&&recovered.revision==0{
+                if previews && recovered.revision == 0 {
                     // Recovery has validated the authoritative index and original.
                     // Rebind optional viewport refinement to this new session.
-                    let _=self.opening.resume_indexed(&recovered,&source_hash,cancel);
+                    let _ = self
+                        .opening
+                        .resume_indexed(&recovered, &source_hash, cancel);
                     check_cancel(cancel).map_err(issue)?;
                 }
                 return Ok(recovered);
             }
             let mut parts = Vec::new();
-            if previews&&!checked_cache{self.opening.restore(owner,&self.root,&source_hash);}
+            if previews && !checked_cache {
+                self.opening.restore(owner, &self.root, &source_hash);
+            }
             // A restored thumbnail catalogue has no trusted source locators.
             // Scan the fresh CRC-checked parts as before, so a free zoom can
             // obtain more detail while the separate editing index is built.
-            let opening_preview=previews;
+            let opening_preview = previews;
             let mut staged = Vec::new();
             let mut preview_pages = Some(Vec::new());
-            let mut preview_roots=0usize;
+            let mut preview_roots = 0usize;
             let mut expanded_bytes = 0;
             if extension == "json" {
                 self.progress.phase("index", before.len());
@@ -685,50 +756,104 @@ impl Sessions {
                         continue;
                     }
                     if entry.size() > source_limit.saturating_sub(expanded_bytes) {
-                        return Err(issue("Sketch expanded data exceeds backing storage capacity"));
+                        return Err(issue(
+                            "Sketch expanded data exceeds backing storage capacity",
+                        ));
                     }
                     let declared = entry.size();
                     self.progress.phase("expand", declared);
                     if name.ends_with(".json") {
                         capacity::require_space(&directory, declared)?;
-                        let file = format!("part-{}", parts.len()+staged.len());
-                        let mut target = BufWriter::with_capacity(256*1024,File::create(directory.join(&file)).map_err(issue)?);
-                        let mut hash=Sha256::new();let mut copied=0u64;
-                        let reader=CheckedReader{inner:&mut entry,cancel,progress:Some(&self.progress)};
-                        self.progress.phase("index",declared);
+                        let file = format!("part-{}", parts.len() + staged.len());
+                        let mut target = BufWriter::with_capacity(
+                            256 * 1024,
+                            File::create(directory.join(&file)).map_err(issue)?,
+                        );
+                        let mut hash = Sha256::new();
+                        let mut copied = 0u64;
+                        let reader = CheckedReader {
+                            inner: &mut entry,
+                            cancel,
+                            progress: Some(&self.progress),
+                        };
+                        self.progress.phase("index", declared);
                         // The parser, immutable spool and receipt consume the
                         // same decompressed stream. CRC/EOF and fsync remain
                         // required; no full reread for hashing and indexing.
-                        let stream=IndexedSpool{
-                            inner:reader.take(declared+1),output:&mut target,hash:&mut hash,bytes:&mut copied,
+                        let stream = IndexedSpool {
+                            inner: reader.take(declared + 1),
+                            output: &mut target,
+                            hash: &mut hash,
+                            bytes: &mut copied,
                         };
-                        let index=if opening_preview {
+                        let index = if opening_preview {
                             // Publish immutable page members before indexing nested objects.
                             if name.starts_with("pages/") && preview_pages.is_some() {
-                                let scanned=index::pipe(stream,|input|{
-                                    let mut input=BufReader::with_capacity(128*1024,input);
-                                    let page=opening::read_page(&mut input,staged.len(),cancel).ok();
+                                let scanned = index::pipe(stream, |input| {
+                                    let mut input = BufReader::with_capacity(128 * 1024, input);
+                                    let page =
+                                        opening::read_page(&mut input, staged.len(), cancel).ok();
                                     // A declined optional projection still consumes the full member, including CRC/EOF.
-                                    io::copy(&mut input,&mut io::sink()).map_err(issue)?;
+                                    io::copy(&mut input, &mut io::sink()).map_err(issue)?;
                                     Ok(page)
                                 })?;
-                                if let Some(page)=scanned {preview_roots+=page.len();
-                                    if preview_roots<=16_384 && preview_pages.as_ref().unwrap().len()<512 {preview_pages.as_mut().unwrap().push(page)} else {preview_pages=None}
-                                } else {preview_pages=None}
+                                if let Some(page) = scanned {
+                                    preview_roots += page.len();
+                                    if preview_roots <= 16_384
+                                        && preview_pages.as_ref().unwrap().len() < 512
+                                    {
+                                        preview_pages.as_mut().unwrap().push(page)
+                                    } else {
+                                        preview_pages = None
+                                    }
+                                } else {
+                                    preview_pages = None
+                                }
                             } else {
-                                let mut stream=stream;let mut buf=vec![0u8;128*1024];
-                                while stream.read(&mut buf).map_err(issue)?!=0 {}
+                                let mut stream = stream;
+                                let mut buf = vec![0u8; 128 * 1024];
+                                while stream.read(&mut buf).map_err(issue)? != 0 {}
                             }
                             None
-                        } else if declared>=1024*1024 {
-                            Some(DiskIndex::build_pipelined(stream,source_limit-expanded_bytes,&directory)?)
-                        } else {Some(DiskIndex::build(stream,source_limit-expanded_bytes,&directory)?)};
-                        if copied!=declared||index.as_ref().is_some_and(|i|i.bytes!=declared){return Err(issue("Sketch member length changed"));}
+                        } else if declared >= 1024 * 1024 {
+                            Some(DiskIndex::build_pipelined(
+                                stream,
+                                source_limit - expanded_bytes,
+                                &directory,
+                            )?)
+                        } else {
+                            Some(DiskIndex::build(
+                                stream,
+                                source_limit - expanded_bytes,
+                                &directory,
+                            )?)
+                        };
+                        if copied != declared || index.as_ref().is_some_and(|i| i.bytes != declared)
+                        {
+                            return Err(issue("Sketch member length changed"));
+                        }
                         target.flush().map_err(issue)?;
                         target.get_ref().sync_all().map_err(issue)?;
-                        let hash=digest_hex(&hash.finalize()[..]);
-                        if let Some(index)=index {parts.push(Part{name,file,hash,base_bytes:declared,index,additions:Vec::new()})}
-                        else {staged.push((opening::Part{name,file,bytes:declared},hash));}
+                        let hash = digest_hex(&hash.finalize()[..]);
+                        if let Some(index) = index {
+                            parts.push(Part {
+                                name,
+                                file,
+                                hash,
+                                base_bytes: declared,
+                                index,
+                                additions: Vec::new(),
+                            })
+                        } else {
+                            staged.push((
+                                opening::Part {
+                                    name,
+                                    file,
+                                    bytes: declared,
+                                },
+                                hash,
+                            ));
+                        }
                     } else {
                         // Validate real decompression and CRC without retaining assets.
                         let mut reader = CheckedReader {
@@ -749,19 +874,56 @@ impl Sessions {
                     return Err(issue("Sketch archive has no document/meta"));
                 }
                 if !staged.is_empty() {
-                    let owner=Owner{document_id:request.document_id.clone(),session_epoch:request.session_epoch};
-                    let files=staged.iter().map(|(p,_)|opening::Part{name:p.name.clone(),file:p.file.clone(),bytes:p.bytes}).collect();
-                    if let Some(pages)=preview_pages {self.opening.start(owner,directory.clone(),files,pages,&source_hash,request.path.file_name().unwrap_or_default().to_string_lossy().into_owned());}
-                    for (p,hash) in staged {
-                        self.progress.phase("index",p.bytes);
-                        let reader=CheckedReader{inner:File::open(directory.join(&p.file)).map_err(issue)?,cancel,progress:Some(&self.progress)};
+                    let owner = Owner {
+                        document_id: request.document_id.clone(),
+                        session_epoch: request.session_epoch,
+                    };
+                    let files = staged
+                        .iter()
+                        .map(|(p, _)| opening::Part {
+                            name: p.name.clone(),
+                            file: p.file.clone(),
+                            bytes: p.bytes,
+                        })
+                        .collect();
+                    if let Some(pages) = preview_pages {
+                        self.opening.start(
+                            owner,
+                            directory.clone(),
+                            files,
+                            pages,
+                            &source_hash,
+                            request
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                    for (p, hash) in staged {
+                        self.progress.phase("index", p.bytes);
+                        let reader = CheckedReader {
+                            inner: File::open(directory.join(&p.file)).map_err(issue)?,
+                            cancel,
+                            progress: Some(&self.progress),
+                        };
                         let index = if p.bytes >= 1024 * 1024 {
                             DiskIndex::build_pipelined(reader, p.bytes, &directory)?
                         } else {
                             DiskIndex::build(reader, p.bytes, &directory)?
                         };
-                        if index.bytes!=p.bytes{return Err(issue("Sketch spool length changed"));}
-                        parts.push(Part{name:p.name,file:p.file,hash,base_bytes:p.bytes,index,additions:Vec::new()});
+                        if index.bytes != p.bytes {
+                            return Err(issue("Sketch spool length changed"));
+                        }
+                        parts.push(Part {
+                            name: p.name,
+                            file: p.file,
+                            hash,
+                            base_bytes: p.bytes,
+                            index,
+                            additions: Vec::new(),
+                        });
                     }
                 }
             }
@@ -844,13 +1006,22 @@ impl Sessions {
             session_epoch: request.session_epoch,
         };
         let mut checked_cache = false;
-        let Some(mut recovered) = recover_with_opening(&self.root, new_directory, &source_hash, source_limit, cancel, || {
-            if !previews {
-                return false;
-            }
-            checked_cache = true;
-            !self.opening.restore(owner.clone(), &self.root, &source_hash)
-        })?
+        let Some(mut recovered) = recover_with_opening(
+            &self.root,
+            new_directory,
+            &source_hash,
+            source_limit,
+            cancel,
+            || {
+                if !previews {
+                    return false;
+                }
+                checked_cache = true;
+                !self
+                    .opening
+                    .restore(owner.clone(), &self.root, &source_hash)
+            },
+        )?
         else {
             return Ok(None);
         };
@@ -859,10 +1030,12 @@ impl Sessions {
             session_epoch: request.session_epoch,
         };
         if previews && recovered.revision == 0 {
-            self.opening.resume_indexed(&recovered, &source_hash, cancel).map_err(|error| {
-                self.opening.clear(None);
-                error
-            })?;
+            self.opening
+                .resume_indexed(&recovered, &source_hash, cancel)
+                .map_err(|error| {
+                    self.opening.clear(None);
+                    error
+                })?;
             check_cancel(cancel).map_err(issue)?;
         }
         let _ = checked_cache;
@@ -897,7 +1070,9 @@ impl Sessions {
         *slot = Some(session);
         Ok(value)
     }
-    pub(crate) fn opening_view(&self,request:OpeningRequest)->Result<Value> {self.opening.read(&request)}
+    pub(crate) fn opening_view(&self, request: OpeningRequest) -> Result<Value> {
+        self.opening.read(&request)
+    }
     pub(crate) fn dispatch(
         &self,
         method: &str,
@@ -910,7 +1085,10 @@ impl Sessions {
         if method == "large.export" {
             return self.export_snapshot(request, cancel);
         }
-        let mut slot = if matches!(method, "large.status" | "large.children" | "large.read" | "large.canvasLayout") {
+        let mut slot = if matches!(
+            method,
+            "large.status" | "large.children" | "large.read" | "large.canvasLayout"
+        ) {
             self.current.try_lock().map_err(|_| {
                 BackendError::new(
                     "BUSY",
@@ -929,16 +1107,35 @@ impl Sessions {
             return Err(issue("Stale or foreign large document revision"));
         }
         check_cancel(cancel).map_err(issue)?;
-        if matches!(method,"large.apply"|"large.commitCanvas"|"large.sceneCommit"|"large.undo"|"large.redo"|"large.close") {
+        if matches!(
+            method,
+            "large.apply"
+                | "large.commitCanvas"
+                | "large.sceneCommit"
+                | "large.undo"
+                | "large.redo"
+                | "large.close"
+        ) {
             self.opening.clear(Some(&request.owner));
         }
         match method {
             "large.status" => Ok(status(s)),
             "large.children" => children(s, request),
             "large.canvasLayout" => canvas_layout::list(s, request, cancel),
-            "large.canvasSnapshot" => canvas_snapshot::prepare(s,cancel,request.navigation_preview,request.material_keys.as_deref(),request.navigation_window),
-            "large.canvasPreview" => Ok(s.canvas_snapshot.as_ref().filter(|snapshot|snapshot.revision==s.revision)
-                .and_then(|snapshot|snapshot.navigation.as_ref()).map(|preview|preview.poll()).unwrap_or_else(||json!({"phase":"unavailable"}))),
+            "large.canvasSnapshot" => canvas_snapshot::prepare(
+                s,
+                cancel,
+                request.navigation_preview,
+                request.material_keys.as_deref(),
+                request.navigation_window,
+            ),
+            "large.canvasPreview" => Ok(s
+                .canvas_snapshot
+                .as_ref()
+                .filter(|snapshot| snapshot.revision == s.revision)
+                .and_then(|snapshot| snapshot.navigation.as_ref())
+                .map(|preview| preview.poll())
+                .unwrap_or_else(|| json!({"phase":"unavailable"}))),
             "large.read" => {
                 let (part, node) = location(s, request.key.as_deref())?;
                 let (text, omitted) = self.fragments.lock().map_err(issue)?.read(
@@ -1025,7 +1222,7 @@ fn status(s: &Session) -> Value {
         .sum();
     // Recovery rebinds the session owner while retaining its durable source
     // directory. Bitmap URLs name that storage scope, not the new RPC epoch.
-    let bitmap_scope=s.directory.file_name().and_then(|name|name.to_str());
+    let bitmap_scope = s.directory.file_name().and_then(|name| name.to_str());
     json!({"owner":s.owner,"revision":s.revision,"name":s.name,"format":s.format,"bitmapScope":bitmap_scope,"expandedBytes":s.expanded_bytes-json_bytes+changed,"maxExpandedBytes":s.max_expanded_bytes,"indexedObjects":s.parts.iter().map(|p| p.index.entries.len()).sum::<usize>(),"dirty":s.revision!=s.saved_revision,"undoCount":s.undo.len(),"redoCount":s.redo.len()})
 }
 fn location(s: &Session, key: Option<&str>) -> Result<(usize, usize)> {
@@ -1062,10 +1259,21 @@ fn children(s: &Session, request: Request) -> Result<Value> {
     // Generic JSON inspection keeps the existing complete catalog.
     let canvas_only = request.canvas_only && s.format == "sketch";
     let layer_span = if canvas_only {
-        parent.map(|(p, n)| s.parts[p].index.entry(n, &s.directory)
-            .map(|entry| entry.fields.into_iter().find(|f| f.key == "layers").map(|f| f.value)))
-            .transpose()?.flatten()
-    } else { None };
+        parent
+            .map(|(p, n)| {
+                s.parts[p].index.entry(n, &s.directory).map(|entry| {
+                    entry
+                        .fields
+                        .into_iter()
+                        .find(|f| f.key == "layers")
+                        .map(|f| f.value)
+                })
+            })
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
     let limit = request.limit.unwrap_or(100).clamp(1, 200);
     let mut found = Vec::new();
     let mut total = 0;
@@ -1087,15 +1295,18 @@ fn children(s: &Session, request: Request) -> Result<Value> {
             let entry = &part.index.entries[n];
             if canvas_only {
                 if parent.is_none() {
-                    if entry.kind != "page" || !part.name.starts_with("pages/") { continue; }
-                } else if !layer_span.is_some_and(|span| entry.span.start >= span.start && entry.span.end <= span.end) {
+                    if entry.kind != "page" || !part.name.starts_with("pages/") {
+                        continue;
+                    }
+                } else if !layer_span.is_some_and(|span| {
+                    entry.span.start >= span.start && entry.span.end <= span.end
+                }) {
                     continue;
                 }
             }
-            if query
-                .as_ref()
-                .is_some_and(|query| !part.index.name_matches(n, query) && !entry.id.eq_ignore_ascii_case(query))
-            {
+            if query.as_ref().is_some_and(|query| {
+                !part.index.name_matches(n, query) && !entry.id.eq_ignore_ascii_case(query)
+            }) {
                 continue;
             }
             if total >= request.offset && found.len() < limit {
@@ -1172,10 +1383,19 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
     // keys, even when that object is not selected for source navigation.
     large_json::validate_fragment(text.as_bytes()).map_err(issue)?;
     let new: BTreeMap<String, Box<RawValue>> = serde_json::from_str(text).map_err(issue)?;
-    if working_groups::source(&s.state,p,&s.parts[p].index.entries[n].id).is_some() &&
-        ["frame","rotation","isFlippedHorizontal","isFlippedVertical"].iter().any(|key|
-            old.get(*key).map(|v|v.get())!=new.get(*key).map(|v|v.get())) {
-        return Err(issue("Edit the working-copy group placement through the canvas"));
+    if working_groups::source(&s.state, p, &s.parts[p].index.entries[n].id).is_some()
+        && [
+            "frame",
+            "rotation",
+            "isFlippedHorizontal",
+            "isFlippedVertical",
+        ]
+        .iter()
+        .any(|key| old.get(*key).map(|v| v.get()) != new.get(*key).map(|v| v.get()))
+    {
+        return Err(issue(
+            "Edit the working-copy group placement through the canvas",
+        ));
     }
     if old.keys().ne(new.keys()) {
         return Err(issue(
@@ -1219,7 +1439,13 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
         index.entries[n].name = name.chars().take(160).collect();
     }
     index.refresh_navigation();
-    commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)
+    commit(
+        s,
+        next,
+        HistoryTransition::PushEdit,
+        Some((p, index)),
+        cancel,
+    )
 }
 fn adjusted_index(
     s: &Session,
@@ -1296,7 +1522,10 @@ enum HistoryRollback {
 fn restore_edit_history(undo: &mut Vec<State>, mut evicted_undo: Vec<State>) -> State {
     // Eviction removes oldest entries first. If nothing remains, the last
     // eviction captured the original current state.
-    let previous = undo.pop().or_else(|| evicted_undo.pop()).expect("previous edit state was journaled");
+    let previous = undo
+        .pop()
+        .or_else(|| evicted_undo.pop())
+        .expect("previous edit state was journaled");
     if !evicted_undo.is_empty() {
         evicted_undo.append(undo);
         *undo = evicted_undo;
@@ -1311,7 +1540,7 @@ fn commit(
     indices: impl IntoIterator<Item = (usize, DiskIndex)>,
     cancel: &AtomicBool,
 ) -> Result<Value> {
-    working_groups::validate(&next.group_placements,s.parts.len())?;
+    working_groups::validate(&next.group_placements, s.parts.len())?;
     let source_json: u64 = s.parts.iter().map(|p| p.base_bytes).sum();
     let current_json = s
         .parts
@@ -1323,7 +1552,10 @@ fn commit(
                 .map(|n| sum + n)
         })
         .map_err(issue)?;
-    if current_json > s.max_expanded_bytes.saturating_sub(s.expanded_bytes - source_json) {
+    if current_json
+        > s.max_expanded_bytes
+            .saturating_sub(s.expanded_bytes - source_json)
+    {
         return Err(issue(
             "Total expanded JSON/assets exceed backing storage capacity after edit",
         ));
@@ -1558,8 +1790,21 @@ fn checkpoint_can_skip_copy(root: &Path, source_len: u64, previews: bool) -> boo
     false
 }
 #[cfg(test)]
-fn recover(root:&Path,new_directory:&Path,source_hash:&str,source_limit:u64,cancel:&AtomicBool)->Result<Option<Session>> {
-    recover_with_opening(root,new_directory,source_hash,source_limit,cancel,||false)
+fn recover(
+    root: &Path,
+    new_directory: &Path,
+    source_hash: &str,
+    source_limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Option<Session>> {
+    recover_with_opening(
+        root,
+        new_directory,
+        source_hash,
+        source_limit,
+        cancel,
+        || false,
+    )
 }
 fn recover_with_opening(
     root: &Path,
@@ -1599,7 +1844,14 @@ fn recover_with_opening(
             Ok(v) => v,
             Err(_) => continue,
         };
-        match load_checkpoint(&directory, checkpoint, source_hash, source_limit, cancel, &mut on_pristine)? {
+        match load_checkpoint(
+            &directory,
+            checkpoint,
+            source_hash,
+            source_limit,
+            cancel,
+            &mut on_pristine,
+        )? {
             CheckpointLoad::Ready(session) => return Ok(Some(session)),
             CheckpointLoad::Skip => continue,
             CheckpointLoad::Stop => return Ok(None),
@@ -1679,189 +1931,219 @@ fn load_checkpoint(
     cancel: &AtomicBool,
     on_pristine: &mut impl FnMut() -> bool,
 ) -> Result<CheckpointLoad> {
-        if checkpoint.source_hash != source_hash {
-            return Ok(CheckpointLoad::Skip);
+    if checkpoint.source_hash != source_hash {
+        return Ok(CheckpointLoad::Skip);
+    }
+    if !matches!(checkpoint.version, 1 | 2)
+        || checkpoint.expanded_bytes > source_limit
+        || !identity(&checkpoint.owner.document_id)
+        || !matches!(checkpoint.format.as_str(), "json" | "sketch")
+        || checkpoint.undo.len() > HISTORY_LIMIT
+        || checkpoint.redo.len() > HISTORY_LIMIT
+    {
+        return Err(issue("Retained large document checkpoint is invalid"));
+    }
+    for state in std::iter::once(&checkpoint.state)
+        .chain(&checkpoint.undo)
+        .chain(&checkpoint.redo)
+    {
+        working_groups::validate(&state.group_placements, state.changes.len())?;
+        if checkpoint.version == 1 && !state.group_placements.is_empty() {
+            return Err(issue(
+                "Working-copy placement requires checkpoint version 2",
+            ));
         }
-        if !matches!(checkpoint.version,1|2)
-            || checkpoint.expanded_bytes > source_limit
-            || !identity(&checkpoint.owner.document_id)
-            || !matches!(checkpoint.format.as_str(), "json" | "sketch")
-            || checkpoint.undo.len() > HISTORY_LIMIT
-            || checkpoint.redo.len() > HISTORY_LIMIT
+    }
+    if checkpoint.revision == 0
+        && checkpoint.saved_revision == 0
+        && checkpoint.undo.is_empty()
+        && checkpoint.redo.is_empty()
+        && checkpoint.state.group_placements.is_empty()
+        && checkpoint.additions.iter().all(Vec::is_empty)
+        && checkpoint.state.changes.iter().all(Changes::is_pristine)
+        && on_pristine()
+    {
+        return Ok(CheckpointLoad::Stop);
+    }
+    let index_path = directory.join("index.json");
+    let metadata = fs::symlink_metadata(&index_path).map_err(issue)?;
+    if !metadata.is_file() || metadata.len() > source_limit {
+        return Err(issue("Retained source index is invalid"));
+    }
+    let mut parts: Vec<Part> =
+        serde_json::from_reader(BufReader::new(File::open(index_path).map_err(issue)?))
+            .map_err(issue)?;
+    if parts.len() != checkpoint.state.changes.len() || parts.len() != checkpoint.additions.len() {
+        return Err(issue("Retained JSON part count mismatch"));
+    }
+    if checkpoint
+        .undo
+        .iter()
+        .chain(&checkpoint.redo)
+        .any(|state| state.changes.len() != parts.len())
+    {
+        return Err(issue("Retained history part count mismatch"));
+    }
+    let source_json = parts
+        .iter()
+        .try_fold(0u64, |bytes, part| bytes.checked_add(part.base_bytes))
+        .filter(|bytes| *bytes <= checkpoint.expanded_bytes)
+        .ok_or_else(|| issue("Retained source byte totals are invalid"))?;
+    let current_json = parts
+        .iter()
+        .enumerate()
+        .try_fold(0u64, |bytes, (p, part)| {
+            checkpoint.state.changes[p]
+                .output_bytes(part.base_bytes)
+                .ok()
+                .and_then(|size| bytes.checked_add(size))
+        })
+        .filter(|bytes| {
+            *bytes <= source_limit.saturating_sub(checkpoint.expanded_bytes - source_json)
+        })
+        .ok_or_else(|| issue("Retained source changes exceed backing storage capacity"))?;
+    let _ = current_json;
+    let original = directory.join("source");
+    if !fs::symlink_metadata(&original).map_err(issue)?.is_file() {
+        return Err(issue("Retained original source is invalid"));
+    }
+    let original_bytes = if checkpoint.format == "json" {
+        parts
+            .first()
+            .ok_or_else(|| issue("Retained JSON has no source part"))?
+            .base_bytes
+    } else {
+        fs::metadata(&original).map_err(issue)?.len()
+    };
+    if hash_range(
+        &original,
+        Span {
+            start: 0,
+            end: original_bytes,
+        },
+        cancel,
+    )
+    .map_err(issue)?
+        != checkpoint.source_hash
+    {
+        return Err(issue("Retained original source integrity check failed"));
+    }
+    use futureox_design_kernel::capacity::{REPRESENTATION_RESERVE, memory_budget_bytes};
+    let mut recovery_index_bytes =
+        MAX_CHECKPOINT_BYTES.min(memory_budget_bytes() / REPRESENTATION_RESERVE) as usize;
+    let mut names = HashSet::new();
+    for (p, part) in parts.iter_mut().enumerate() {
+        if !safe_member(&part.name) || !names.insert(part.name.clone()) {
+            return Err(issue("Retained source member identity is invalid"));
+        }
+        if part.file != "source"
+            && !(part.file.starts_with("part-")
+                && part.file[5..].bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err(issue("Retained large document checkpoint is invalid"));
+            return Err(issue("Retained source part path is invalid"));
         }
-        for state in std::iter::once(&checkpoint.state).chain(&checkpoint.undo).chain(&checkpoint.redo) {
-            working_groups::validate(&state.group_placements,state.changes.len())?;
-            if checkpoint.version==1 && !state.group_placements.is_empty() {
-                return Err(issue("Working-copy placement requires checkpoint version 2"));
+        part.additions = checkpoint.additions[p].clone();
+        let file = directory.join(&part.file);
+        if !fs::symlink_metadata(&file).map_err(issue)?.is_file()
+            || part.base_bytes > source_limit
+            || hash_range(
+                &file,
+                Span {
+                    start: 0,
+                    end: part.base_bytes,
+                },
+                cancel,
+            )
+            .map_err(issue)?
+                != part.hash
+        {
+            return Err(issue("Retained source part integrity check failed"));
+        }
+        for addition in &part.additions {
+            if addition.span.end < addition.span.start
+                || hash_range(&file, addition.span, cancel).map_err(issue)? != addition.sha256
+            {
+                return Err(issue("Retained JSON addition integrity check failed"));
             }
         }
-        if checkpoint.revision==0 && checkpoint.saved_revision==0 && checkpoint.undo.is_empty() && checkpoint.redo.is_empty() &&
-            checkpoint.state.group_placements.is_empty() && checkpoint.additions.iter().all(Vec::is_empty) && checkpoint.state.changes.iter().all(Changes::is_pristine) && on_pristine() {
-            return Ok(CheckpointLoad::Stop);
-        }
-        let index_path = directory.join("index.json");
-        let metadata = fs::symlink_metadata(&index_path).map_err(issue)?;
-        if !metadata.is_file() || metadata.len() > source_limit {
-            return Err(issue("Retained source index is invalid"));
-        }
-        let mut parts: Vec<Part> =
-            serde_json::from_reader(BufReader::new(File::open(index_path).map_err(issue)?))
-                .map_err(issue)?;
-        if parts.len() != checkpoint.state.changes.len()
-            || parts.len() != checkpoint.additions.len()
-        {
-            return Err(issue("Retained JSON part count mismatch"));
-        }
-        if checkpoint
-            .undo
-            .iter()
-            .chain(&checkpoint.redo)
-            .any(|state| state.changes.len() != parts.len())
-        {
-            return Err(issue("Retained history part count mismatch"));
-        }
-        let source_json = parts.iter().try_fold(0u64, |bytes, part| bytes.checked_add(part.base_bytes))
-            .filter(|bytes| *bytes <= checkpoint.expanded_bytes)
-            .ok_or_else(|| issue("Retained source byte totals are invalid"))?;
-        let current_json = parts.iter().enumerate().try_fold(0u64, |bytes, (p, part)| {
-            checkpoint.state.changes[p].output_bytes(part.base_bytes).ok().and_then(|size| bytes.checked_add(size))
-        }).filter(|bytes| *bytes <= source_limit.saturating_sub(checkpoint.expanded_bytes - source_json))
-            .ok_or_else(|| issue("Retained source changes exceed backing storage capacity"))?;
-        let _ = current_json;
-        let original = directory.join("source");
-        if !fs::symlink_metadata(&original).map_err(issue)?.is_file() {
-            return Err(issue("Retained original source is invalid"));
-        }
-        let original_bytes = if checkpoint.format == "json" {
-            parts
-                .first()
-                .ok_or_else(|| issue("Retained JSON has no source part"))?
-                .base_bytes
-        } else {
-            fs::metadata(&original).map_err(issue)?.len()
+        let open_part = || -> Result<_> {
+            Ok(CheckedReader {
+                inner: File::open(&file).map_err(issue)?,
+                cancel,
+                progress: None,
+            })
         };
-        if hash_range(
-            &original,
-            Span {
-                start: 0,
-                end: original_bytes,
-            },
-            cancel,
-        )
-        .map_err(issue)?
-            != checkpoint.source_hash
-        {
-            return Err(issue("Retained original source integrity check failed"));
-        }
-        use futureox_design_kernel::capacity::{REPRESENTATION_RESERVE, memory_budget_bytes};
-        let mut recovery_index_bytes = MAX_CHECKPOINT_BYTES
-            .min(memory_budget_bytes() / REPRESENTATION_RESERVE) as usize;
-        let mut names = HashSet::new();
-        for (p, part) in parts.iter_mut().enumerate() {
-            if !safe_member(&part.name) || !names.insert(part.name.clone()) {
-                return Err(issue("Retained source member identity is invalid"));
+        let rebuild = |index_directory: &Path| {
+            let mut reader = open_part()?;
+            DiskIndex::build(
+                checkpoint.state.changes[p]
+                    .reader(&mut reader, part.base_bytes)
+                    .map_err(issue)?,
+                source_limit,
+                index_directory,
+            )
+        };
+        let disk_index = match rebuild(directory) {
+            Err(error) if error.code == "SOURCE_STORAGE_FULL" => {
+                DiskIndex::build_temporary(rebuild)
             }
-            if part.file != "source"
-                && !(part.file.starts_with("part-")
-                    && part.file[5..].bytes().all(|b| b.is_ascii_digit()))
-            {
-                return Err(issue("Retained source part path is invalid"));
+            result => result,
+        };
+        part.index = match disk_index {
+            Err(error) if error.code == "SOURCE_STORAGE_FULL" => {
+                let mut part_reader = open_part()?;
+                let reader = checkpoint.state.changes[p]
+                    .reader(&mut part_reader, part.base_bytes)
+                    .map_err(issue)?;
+                DiskIndex::build_in_memory(reader, source_limit, &mut recovery_index_bytes)?
             }
-            part.additions = checkpoint.additions[p].clone();
-            let file = directory.join(&part.file);
-            if !fs::symlink_metadata(&file).map_err(issue)?.is_file()
-                || part.base_bytes > source_limit
-                || hash_range(
-                    &file,
-                    Span {
-                        start: 0,
-                        end: part.base_bytes,
-                    },
-                    cancel,
-                )
-                .map_err(issue)?
-                    != part.hash
-            {
-                return Err(issue("Retained source part integrity check failed"));
-            }
-            for addition in &part.additions {
-                if addition.span.end < addition.span.start
-                    || hash_range(&file, addition.span, cancel).map_err(issue)? != addition.sha256
-                {
-                    return Err(issue("Retained JSON addition integrity check failed"));
-                }
-            }
-            let open_part = || -> Result<_> {
-                Ok(CheckedReader {
-                    inner: File::open(&file).map_err(issue)?,
-                    cancel,
-                    progress: None,
-                })
-            };
-            let rebuild = |index_directory: &Path| {
-                let mut reader = open_part()?;
-                DiskIndex::build(
-                    checkpoint.state.changes[p]
-                        .reader(&mut reader, part.base_bytes)
-                        .map_err(issue)?,
-                    source_limit,
-                    index_directory,
-                )
-            };
-            let disk_index = match rebuild(directory) {
-                Err(error) if error.code == "SOURCE_STORAGE_FULL" => DiskIndex::build_temporary(rebuild),
-                result => result,
-            };
-            part.index = match disk_index {
-                Err(error) if error.code == "SOURCE_STORAGE_FULL" => {
-                    let mut part_reader = open_part()?;
-                    let reader = checkpoint.state.changes[p]
-                        .reader(&mut part_reader, part.base_bytes)
-                        .map_err(issue)?;
-                    DiskIndex::build_in_memory(reader, source_limit, &mut recovery_index_bytes)?
-                }
-                result => result?,
-            };
-        }
-        let opening_temp = directory.join("opening-material.next");
-        if fs::symlink_metadata(&opening_temp)
-            .ok()
-            .is_some_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
-        {
-            let _ = fs::remove_file(&opening_temp);
-        }
-        Ok(CheckpointLoad::Ready(Session {
-            version: checkpoint.version,
-            owner: checkpoint.owner,
-            name: checkpoint.name,
-            format: checkpoint.format,
-            source_hash: checkpoint.source_hash,
-            revision: checkpoint.revision,
-            saved_revision: checkpoint.saved_revision,
-            expanded_bytes: checkpoint.expanded_bytes,
-            max_expanded_bytes: source_limit,
-            parts,
-            state: checkpoint.state,
-            undo: checkpoint.undo,
-            redo: checkpoint.redo,
-            directory: directory.to_path_buf(),
-            projection: None,
-                scene: None,
-            canvas_layout: None,
-                canvas_snapshot: None,
-                recent_materials: Default::default(),
-                converted_windows: Mutex::default(),
-                snapshot_account: Default::default(),
-        }))
+            result => result?,
+        };
+    }
+    let opening_temp = directory.join("opening-material.next");
+    if fs::symlink_metadata(&opening_temp)
+        .ok()
+        .is_some_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+    {
+        let _ = fs::remove_file(&opening_temp);
+    }
+    Ok(CheckpointLoad::Ready(Session {
+        version: checkpoint.version,
+        owner: checkpoint.owner,
+        name: checkpoint.name,
+        format: checkpoint.format,
+        source_hash: checkpoint.source_hash,
+        revision: checkpoint.revision,
+        saved_revision: checkpoint.saved_revision,
+        expanded_bytes: checkpoint.expanded_bytes,
+        max_expanded_bytes: source_limit,
+        parts,
+        state: checkpoint.state,
+        undo: checkpoint.undo,
+        redo: checkpoint.redo,
+        directory: directory.to_path_buf(),
+        projection: None,
+        scene: None,
+        canvas_layout: None,
+        canvas_snapshot: None,
+        recent_materials: Default::default(),
+        converted_windows: Mutex::default(),
+        snapshot_account: Default::default(),
+    }))
 }
 fn persist(s: &Session) -> Result<Option<&'static str>> {
     let metadata = Checkpoint {
         // Older readers reject this capability instead of silently dropping
         // independent authored transforms during recovery or rollback.
-        version: if std::iter::once(&s.state).chain(&s.undo).chain(&s.redo)
-            .any(|state|!state.group_placements.is_empty()) {2} else {s.version},
+        version: if std::iter::once(&s.state)
+            .chain(&s.undo)
+            .chain(&s.redo)
+            .any(|state| !state.group_placements.is_empty())
+        {
+            2
+        } else {
+            s.version
+        },
         owner: &s.owner,
         name: &s.name,
         format: &s.format,
@@ -1877,7 +2159,11 @@ fn persist(s: &Session) -> Result<Option<&'static str>> {
     // Reject oversize metadata before creating index.json or touching journal.next.
     // commit() may already have spilled source additions; its existing rollback
     // remains responsible for those. This is not a no-append transaction plan.
-    serde_json::to_writer(&mut CheckpointWriter::new(io::sink()), &metadata).map_err(checkpoint_io)?;
+    // Serialize once inside the exact 16 MiB checkpoint guard; the same owned
+    // bytes become the staged journal without a second JSON traversal.
+    let mut encoded = Vec::new();
+    serde_json::to_writer(&mut CheckpointWriter::new(&mut encoded), &metadata)
+        .map_err(checkpoint_io)?;
     // Indexes are immutable and written once, rather than serialized on edits.
     let index_path = s.directory.join("index.json");
     if !index_path.exists() {
@@ -1917,7 +2203,8 @@ fn persist(s: &Session) -> Result<Option<&'static str>> {
     let staged = staged_options.open(&temporary).map_err(save_io)?;
     let result = (|| {
         let mut file = CheckpointWriter::new(BufWriter::new(staged));
-        serde_json::to_writer(&mut file, &metadata).map_err(checkpoint_io)?;
+        file.write_all(&encoded)
+            .map_err(|error| checkpoint_io(serde_json::Error::io(error)))?;
         file.flush().map_err(save_io)?;
         file.get_ref().get_ref().sync_all().map_err(save_io)?;
         drop(file);
@@ -1956,7 +2243,9 @@ fn validate_directory(path: &Path, start: u64, count: usize) -> io::Result<()> {
         file.read_exact(&mut header)?;
         let size = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as i64;
         file.seek(SeekFrom::Current(size(24) + size(26) + size(28)))?;
-        records = records.checked_add(1).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ZIP record address overflow"))?;
+        records = records.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "ZIP record address overflow")
+        })?;
         if records > count {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -2000,36 +2289,58 @@ impl Sessions {
                 return Err(issue("Stale or foreign large document revision"));
             }
             if !s.state.group_placements.is_empty() {
-                return Err(issue("The working copy is saved, but Sketch cannot represent its group transforms losslessly; export an image or restore a rigid placement before Sketch export"));
+                return Err(issue(
+                    "The working copy is saved, but Sketch cannot represent its group transforms losslessly; export an image or restore a rigid placement before Sketch export",
+                ));
             }
-            let selection = request.selection.as_ref().map(|target| {
-                selection_export::Archive::capture(s, target, request.request_id.as_deref(), cancel)
-            }).transpose()?;
-            (ExportSnapshot {
-                owner: s.owner.clone(),
-                revision: s.revision,
-                format: s.format.clone(),
-                source_hash: s.source_hash.clone(),
-                directory: s.directory.clone(),
-                parts: s
-                    .parts
-                    .iter()
-                    .map(|p| ExportPart {
-                        name: p.name.clone(),
-                        file: p.file.clone(),
-                        hash: p.hash.clone(),
-                        base_bytes: p.base_bytes,
-                        additions: p.additions.clone(),
-                    })
-                    .collect(),
-                state: s.state.clone(),
-                status: status(s),
-            }, selection)
+            let selection = request
+                .selection
+                .as_ref()
+                .map(|target| {
+                    selection_export::Archive::capture(
+                        s,
+                        target,
+                        request.request_id.as_deref(),
+                        cancel,
+                    )
+                })
+                .transpose()?;
+            (
+                ExportSnapshot {
+                    owner: s.owner.clone(),
+                    revision: s.revision,
+                    format: s.format.clone(),
+                    source_hash: s.source_hash.clone(),
+                    directory: s.directory.clone(),
+                    parts: s
+                        .parts
+                        .iter()
+                        .map(|p| ExportPart {
+                            name: p.name.clone(),
+                            file: p.file.clone(),
+                            hash: p.hash.clone(),
+                            base_bytes: p.base_bytes,
+                            additions: p.additions.clone(),
+                        })
+                        .collect(),
+                    state: s.state.clone(),
+                    status: status(s),
+                },
+                selection,
+            )
         };
         let _progress = self.progress.begin(snapshot.owner.clone(), "validate");
-        let warning = write_export(&snapshot, request, cancel, &self.progress, selection.as_ref())?;
+        let warning = write_export(
+            &snapshot,
+            request,
+            cancel,
+            &self.progress,
+            selection.as_ref(),
+        )?;
         if selection.is_some() {
-            return Ok(json!({"document":snapshot.status,"exported":true,"exportedRevision":snapshot.revision,"warning":warning}));
+            return Ok(
+                json!({"document":snapshot.status,"exported":true,"exportedRevision":snapshot.revision,"warning":warning}),
+            );
         }
         let mut guard = self.current.lock().map_err(issue)?;
         let mut output = snapshot.status;
@@ -2133,11 +2444,21 @@ fn write_export(
         if let Some(subset) = selection {
             for p in &subset.source_parts {
                 let part = &s.parts[*p];
-                if hash_range(&s.directory.join(&part.file), Span{start:0,end:part.base_bytes},cancel).map_err(issue)? != part.hash {
+                if hash_range(
+                    &s.directory.join(&part.file),
+                    Span {
+                        start: 0,
+                        end: part.base_bytes,
+                    },
+                    cancel,
+                )
+                .map_err(issue)?
+                    != part.hash
+                {
                     return Err(issue("Retained JSON part integrity check failed"));
                 }
             }
-            subset.write(output,&s.directory.join("source"),cancel)?;
+            subset.write(output, &s.directory.join("source"), cancel)?;
         } else if s.format == "json" {
             let mut file = CheckedReader {
                 inner: File::open(s.directory.join(&s.parts[0].file)).map_err(issue)?,
@@ -2244,15 +2565,25 @@ mod tests {
     fn source_archive_uses_storage_capacity_instead_of_entry_and_compression_quotas() {
         let f = Fixture::new();
         let path = f.root.join("many-members.sketch");
-        let original = format!("{{\"padding\":\"{}\",\"name\":\"retained\"}}", " ".repeat(2 * 1024 * 1024));
+        let original = format!(
+            "{{\"padding\":\"{}\",\"name\":\"retained\"}}",
+            " ".repeat(2 * 1024 * 1024)
+        );
         let long_name = format!("images/{}asset.bin", "segment/".repeat(200));
         let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
-        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         writer.start_file("document.json", options).unwrap();
         writer.write_all(original.as_bytes()).unwrap();
-        writer.start_file("meta.json", options).unwrap(); writer.write_all(br#"{"version":136}"#).unwrap();
-        for i in 0..4097 { writer.start_file(format!("images/{i}.bin"), options).unwrap(); }
-        writer.start_file(&long_name, options).unwrap(); writer.write_all(b"exact").unwrap();
+        writer.start_file("meta.json", options).unwrap();
+        writer.write_all(br#"{"version":136}"#).unwrap();
+        for i in 0..4097 {
+            writer
+                .start_file(format!("images/{i}.bin"), options)
+                .unwrap();
+        }
+        writer.start_file(&long_name, options).unwrap();
+        writer.write_all(b"exact").unwrap();
         writer.finish().unwrap();
         let mut archive = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
         let member = archive.by_name("document.json").unwrap();
@@ -2263,9 +2594,20 @@ mod tests {
         call(&f, &opened, "large.export", json!({"path":output}));
         let mut result = zip::ZipArchive::new(File::open(output).unwrap()).unwrap();
         assert_eq!(result.len(), archive.len());
-        let mut actual = String::new(); result.by_name("document.json").unwrap().read_to_string(&mut actual).unwrap();
+        let mut actual = String::new();
+        result
+            .by_name("document.json")
+            .unwrap()
+            .read_to_string(&mut actual)
+            .unwrap();
         assert_eq!(actual, original);
-        actual.clear(); result.by_name(&long_name).unwrap().read_to_string(&mut actual).unwrap(); assert_eq!(actual, "exact");
+        actual.clear();
+        result
+            .by_name(&long_name)
+            .unwrap()
+            .read_to_string(&mut actual)
+            .unwrap();
+        assert_eq!(actual, "exact");
         call(&f, &opened, "large.close", json!({}));
         let reopened = f.open(path);
         assert_eq!(reopened["indexedObjects"], opened["indexedObjects"]);
@@ -2275,7 +2617,11 @@ mod tests {
     fn scalar_to_container_edits_publish_the_same_index_as_reopen() {
         let f = Fixture::new();
         let path = f.root.join("structure.json");
-        fs::write(&path, br#"{"extra":1,"schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"extra":1,"schemaVersion":1,"pages":[],"nodes":{}}"#,
+        )
+        .unwrap();
         let status = f.open(path);
         let before_count = status["indexedObjects"].as_u64().unwrap();
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
@@ -2299,7 +2645,11 @@ mod tests {
     fn navigation_and_fragment_cache_follow_source_revision() {
         let f = Fixture::new();
         let path = f.root.join("cache.json");
-        fs::write(&path, br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#,
+        )
+        .unwrap();
         let status = f.open(path);
         let listing = call(&f, &status, "large.children", json!({"query":"child"}));
         assert_eq!(listing["total"], 1);
@@ -2343,9 +2693,18 @@ mod tests {
         let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
         for (name, bytes) in [
             ("meta.json".to_string(), br#"{"version":136}"#.to_vec()),
-            ("document.json".to_string(), br#"{"colorSpace":1,"pages":[]}"#.to_vec()),
-            ("pages/first.json".into(), page("page-1", "first").into_bytes()),
-            ("pages/second.json".into(), page("page-2", "second").into_bytes()),
+            (
+                "document.json".to_string(),
+                br#"{"colorSpace":1,"pages":[]}"#.to_vec(),
+            ),
+            (
+                "pages/first.json".into(),
+                page("page-1", "first").into_bytes(),
+            ),
+            (
+                "pages/second.json".into(),
+                page("page-2", "second").into_bytes(),
+            ),
         ] {
             zip.start_file(
                 name,
@@ -2363,11 +2722,19 @@ mod tests {
         let path = f.root.join("two-pages.sketch");
         write_two_page_sketch(&path);
         let status = f.open(path);
-        let listing = call(&f, &status, "large.children", json!({"query":"second layer"}));
+        let listing = call(
+            &f,
+            &status,
+            "large.children",
+            json!({"query":"second layer"}),
+        );
         assert_eq!(listing["total"], 1, "both page parts are indexed");
         let key = listing["items"][0]["key"].as_str().unwrap();
         let read = call(&f, &status, "large.read", json!({"key":key}));
-        let edited = read["json"].as_str().unwrap().replace("second layer", "edited layer");
+        let edited = read["json"]
+            .as_str()
+            .unwrap()
+            .replace("second layer", "edited layer");
         let next = call(
             &f,
             &status,
@@ -2382,26 +2749,51 @@ mod tests {
             "the untouched page part keeps its pristine index"
         );
         assert_eq!(
-            call(&f, &undone, "large.children", json!({"query":"second layer"}))["total"],
+            call(
+                &f,
+                &undone,
+                "large.children",
+                json!({"query":"second layer"})
+            )["total"],
             1
         );
         assert_eq!(
-            call(&f, &undone, "large.children", json!({"query":"edited layer"}))["total"],
+            call(
+                &f,
+                &undone,
+                "large.children",
+                json!({"query":"edited layer"})
+            )["total"],
             0
         );
         assert_eq!(
-            call(&f, &undone, "large.children", json!({"query":"first layer"}))["total"],
+            call(
+                &f,
+                &undone,
+                "large.children",
+                json!({"query":"first layer"})
+            )["total"],
             1
         );
         INDEX_REBUILDS.with(|count| count.set(0));
         let redone = call(&f, &undone, "large.redo", json!({}));
         assert_eq!(INDEX_REBUILDS.with(|count| count.get()), 1);
         assert_eq!(
-            call(&f, &redone, "large.children", json!({"query":"edited layer"}))["total"],
+            call(
+                &f,
+                &redone,
+                "large.children",
+                json!({"query":"edited layer"})
+            )["total"],
             1
         );
         assert_eq!(
-            call(&f, &redone, "large.children", json!({"query":"first layer"}))["total"],
+            call(
+                &f,
+                &redone,
+                "large.children",
+                json!({"query":"first layer"})
+            )["total"],
             1
         );
     }
@@ -2409,7 +2801,11 @@ mod tests {
     fn undo_rebuilds_a_part_whose_installed_index_left_the_pristine_extent() {
         let f = Fixture::new();
         let path = f.root.join("stale-index.json");
-        fs::write(&path, br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":"child"}}}"#,
+        )
+        .unwrap();
         let status = f.open(path);
         // Undo to the state already installed: the skip needs a pristine index,
         // so a part whose index extent no longer matches its source is rebuilt.
@@ -2437,7 +2833,11 @@ mod tests {
         let f = Fixture::new();
         let path = f.root.join("long-names.json");
         let long = "İstanbul Çok Uzun Katman Adı 🙂 With Mixed Case";
-        fs::write(&path, json!({"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":long}}}).to_string()).unwrap();
+        fs::write(
+            &path,
+            json!({"schemaVersion":1,"pages":[],"nodes":{"a":{"id":"a","name":long}}}).to_string(),
+        )
+        .unwrap();
         let status = f.open(path);
         for (query, expected) in [
             // Rust lowercases İ to i plus a combining dot, so ASCII "istanbul"
@@ -2476,7 +2876,8 @@ mod tests {
             self.sessions
                 .open(
                     Open {
-                        opening_preview:false, path,
+                        opening_preview: false,
+                        path,
                         document_id: "test-document".into(),
                         session_epoch: epoch,
                     },
@@ -2575,29 +2976,35 @@ mod tests {
             // Leaf symlink must be rejected.
             let leaf_link = f.root.join("leaf-link.json");
             symlink(&valid_json, &leaf_link).unwrap();
-            let leaf_err = f.sessions.open(
-                Open {
-                    opening_preview: false,
-                    path: leaf_link,
-                    document_id: "leaf-symlink".into(),
-                    session_epoch: 2,
-                },
-                &AtomicBool::new(false),
-            ).unwrap_err();
+            let leaf_err = f
+                .sessions
+                .open(
+                    Open {
+                        opening_preview: false,
+                        path: leaf_link,
+                        document_id: "leaf-symlink".into(),
+                        session_epoch: 2,
+                    },
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
             assert_eq!(leaf_err.code, "LARGE_DOCUMENT_ERROR");
 
             // Ancestor directory symlink must be rejected.
             let dir_link = f.root.join("dir-link");
             symlink(&valid_dir, &dir_link).unwrap();
-            let anc_err = f.sessions.open(
-                Open {
-                    opening_preview: false,
-                    path: dir_link.join("design.json"),
-                    document_id: "ancestor-symlink".into(),
-                    session_epoch: 3,
-                },
-                &AtomicBool::new(false),
-            ).unwrap_err();
+            let anc_err = f
+                .sessions
+                .open(
+                    Open {
+                        opening_preview: false,
+                        path: dir_link.join("design.json"),
+                        document_id: "ancestor-symlink".into(),
+                        session_epoch: 3,
+                    },
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
             assert_eq!(anc_err.code, "LARGE_DOCUMENT_ERROR");
         }
     }
@@ -2648,7 +3055,11 @@ mod tests {
     fn invalid_duplicate_keys_stale_revision_and_cancellation_are_atomic() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#,
+        )
+        .unwrap();
         let status = f.open(path);
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
         for data in [
@@ -2673,7 +3084,11 @@ mod tests {
     fn corrupted_retained_source_cannot_publish_export() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"name":"before","schemaVersion":1,"pages":[],"nodes":{}}"#,
+        )
+        .unwrap();
         let status = f.open(path);
         let directory = f
             .sessions
@@ -2701,7 +3116,11 @@ mod tests {
     fn durable_edits_recover_after_backend_recreation() {
         let f = Fixture::new();
         let path = f.root.join("source.json");
-        fs::write(&path, br#"{"name":"before","unknown":-0.0,"schemaVersion":1,"pages":[],"nodes":{}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"name":"before","unknown":-0.0,"schemaVersion":1,"pages":[],"nodes":{}}"#,
+        )
+        .unwrap();
         let status = f.open(path.clone());
         let read = call(&f, &status, "large.read", json!({"key":"0:0"}));
         let status = call(
@@ -2715,7 +3134,8 @@ mod tests {
         let status = sessions
             .open(
                 Open {
-                    opening_preview:false, path,
+                    opening_preview: false,
+                    path,
                     document_id: "fresh-owner".into(),
                     session_epoch: 2,
                 },
@@ -2834,7 +3254,8 @@ mod tests {
             sessions
                 .open(
                     Open {
-                        opening_preview:false, path: over,
+                        opening_preview: false,
+                        path: over,
                         document_id: "over".into(),
                         session_epoch: 1
                     },
@@ -2942,54 +3363,173 @@ mod tests {
     }
     #[test]
     fn scene_layout_can_be_saved_removed_and_saved_again_without_losing_source_members() {
-        let f=Fixture::new();let input=f.root.join("layout.sketch");
-        let page=json!({"_class":"page","do_objectID":"p","name":"Page","layers":[{"_class":"artboard","do_objectID":"n","name":"Layout target","frame":{"width":200,"height":120},"unknown":{"keep":[1,2,3]},"layers":[]}]});
-        let mut zip=zip::ZipWriter::new(File::create(&input).unwrap());
-        for(name,value)in[("meta.json",json!({"version":136})),("document.json",json!({"pages":[{"_ref":"pages/p"}]})),("pages/p.json",page.clone())]{zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();}zip.finish().unwrap();
-        let opened=f.open(input);let rows=call(&f,&opened,"large.children",json!({"query":"Layout target"}));let key=rows["items"][0]["key"].as_str().unwrap();
-        call(&f,&opened,"large.scene",json!({"key":key}));
-        let with_layout=call(&f,&opened,"large.sceneCommit",json!({"key":key,"json":json!({"n":{"patch":{"layout":{"mode":"vertical","gap":12,"padding":[16,16,16,16]}}}}).to_string(),"requestId":"layout-add"}));
-        let without=call(&f,&with_layout,"large.sceneCommit",json!({"key":key,"json":json!({"n":{"patch":{"layout":null}}}).to_string(),"requestId":"layout-remove"}));
-        let read=call(&f,&without,"large.read",json!({"key":key}));let node:Value=serde_json::from_str(read["json"].as_str().unwrap()).unwrap();
-        assert_eq!(node["unknown"],page["layers"][0]["unknown"]);
-        let output=f.root.join("layout-removed.sketch");call(&f,&without,"large.export",json!({"path":output}));
-        let mut archive=zip::ZipArchive::new(File::open(output).unwrap()).unwrap();assert_eq!(archive.len(),3);
-        let mut bytes=Vec::new();archive.by_name("pages/p.json").unwrap().read_to_end(&mut bytes).unwrap();
-        let final_page:Value=serde_json::from_slice(&bytes).unwrap();
+        let f = Fixture::new();
+        let input = f.root.join("layout.sketch");
+        let page = json!({"_class":"page","do_objectID":"p","name":"Page","layers":[{"_class":"artboard","do_objectID":"n","name":"Layout target","frame":{"width":200,"height":120},"unknown":{"keep":[1,2,3]},"layers":[]}]});
+        let mut zip = zip::ZipWriter::new(File::create(&input).unwrap());
+        for (name, value) in [
+            ("meta.json", json!({"version":136})),
+            ("document.json", json!({"pages":[{"_ref":"pages/p"}]})),
+            ("pages/p.json", page.clone()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        zip.finish().unwrap();
+        let opened = f.open(input);
+        let rows = call(
+            &f,
+            &opened,
+            "large.children",
+            json!({"query":"Layout target"}),
+        );
+        let key = rows["items"][0]["key"].as_str().unwrap();
+        call(&f, &opened, "large.scene", json!({"key":key}));
+        let with_layout = call(
+            &f,
+            &opened,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({"n":{"patch":{"layout":{"mode":"vertical","gap":12,"padding":[16,16,16,16]}}}}).to_string(),"requestId":"layout-add"}),
+        );
+        let without = call(
+            &f,
+            &with_layout,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({"n":{"patch":{"layout":null}}}).to_string(),"requestId":"layout-remove"}),
+        );
+        let read = call(&f, &without, "large.read", json!({"key":key}));
+        let node: Value = serde_json::from_str(read["json"].as_str().unwrap()).unwrap();
+        assert_eq!(node["unknown"], page["layers"][0]["unknown"]);
+        let output = f.root.join("layout-removed.sketch");
+        call(&f, &without, "large.export", json!({"path":output}));
+        let mut archive = zip::ZipArchive::new(File::open(output).unwrap()).unwrap();
+        assert_eq!(archive.len(), 3);
+        let mut bytes = Vec::new();
+        archive
+            .by_name("pages/p.json")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let final_page: Value = serde_json::from_slice(&bytes).unwrap();
         // Native Sketch groupLayout represents unwrapped default-aligned stacks
         // without injecting kernel userInfo. Removing layout restores the exact
         // authored layer while retaining opaque source fields, and re-adding
         // layout saves cleanly again.
-        assert_eq!(final_page,page);
-        let undo=call(&f,&without,"large.undo",json!({"requestId":"undo-remove"}));
-        let redo=call(&f,&undo,"large.redo",json!({"requestId":"redo-remove"}));
-        let read=call(&f,&redo,"large.read",json!({"key":key}));assert_eq!(serde_json::from_str::<Value>(read["json"].as_str().unwrap()).unwrap(),node);
-        call(&f,&redo,"large.scene",json!({"key":key}));
-        let saved_again=call(&f,&redo,"large.sceneCommit",json!({"key":key,"json":json!({"n":{"patch":{"layout":{"mode":"vertical","gap":8,"padding":[4,4,4,4]}}}}).to_string(),"requestId":"layout-add-again"}));
-        let output_again=f.root.join("layout-readded.sketch");call(&f,&saved_again,"large.export",json!({"path":output_again}));
-        let mut archive_again=zip::ZipArchive::new(File::open(output_again).unwrap()).unwrap();assert_eq!(archive_again.len(),3);
-        let mut bytes_again=Vec::new();archive_again.by_name("pages/p.json").unwrap().read_to_end(&mut bytes_again).unwrap();
-        let readded_page:Value=serde_json::from_slice(&bytes_again).unwrap();
-        assert_eq!(readded_page["layers"][0]["unknown"],page["layers"][0]["unknown"]);
+        assert_eq!(final_page, page);
+        let undo = call(
+            &f,
+            &without,
+            "large.undo",
+            json!({"requestId":"undo-remove"}),
+        );
+        let redo = call(&f, &undo, "large.redo", json!({"requestId":"redo-remove"}));
+        let read = call(&f, &redo, "large.read", json!({"key":key}));
+        assert_eq!(
+            serde_json::from_str::<Value>(read["json"].as_str().unwrap()).unwrap(),
+            node
+        );
+        call(&f, &redo, "large.scene", json!({"key":key}));
+        let saved_again = call(
+            &f,
+            &redo,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({"n":{"patch":{"layout":{"mode":"vertical","gap":8,"padding":[4,4,4,4]}}}}).to_string(),"requestId":"layout-add-again"}),
+        );
+        let output_again = f.root.join("layout-readded.sketch");
+        call(
+            &f,
+            &saved_again,
+            "large.export",
+            json!({"path":output_again}),
+        );
+        let mut archive_again = zip::ZipArchive::new(File::open(output_again).unwrap()).unwrap();
+        assert_eq!(archive_again.len(), 3);
+        let mut bytes_again = Vec::new();
+        archive_again
+            .by_name("pages/p.json")
+            .unwrap()
+            .read_to_end(&mut bytes_again)
+            .unwrap();
+        let readded_page: Value = serde_json::from_slice(&bytes_again).unwrap();
+        assert_eq!(
+            readded_page["layers"][0]["unknown"],
+            page["layers"][0]["unknown"]
+        );
     }
     #[test]
     fn scene_scale_updates_only_frame_when_source_points_exceed_fragment_budget() {
-        let f=Fixture::new();let input=f.root.join("dense.sketch");
+        let f = Fixture::new();
+        let input = f.root.join("dense.sketch");
         let points=(0..10001).map(|i|{let a=i as f64*std::f64::consts::TAU/10001.;json!({"_class":"curvePoint","point":format!("{{{}, {}}}",0.5+0.4*a.cos(),0.5+0.4*a.sin()),"hasCurveFrom":false,"hasCurveTo":false,"private":-0.0,"opaque":"x".repeat(256)})}).collect::<Vec<_>>();
-        let page=json!({"_class":"page","do_objectID":"p","name":"Page","layers":[{"_class":"shapePath","do_objectID":"n","name":"Large path","isClosed":true,"frame":{"width":20,"height":10},"points":points}]});
-        let original=serde_json::to_vec(&page).unwrap();assert!(original.len()>2*1024*1024);
-        let mut zip=zip::ZipWriter::new(File::create(&input).unwrap());
-        for (name,bytes) in [("meta.json",br#"{"version":136}"#.to_vec()),("document.json",br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec()),("pages/p.json",original.clone())]{zip.start_file(name,zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();zip.write_all(&bytes).unwrap();}zip.finish().unwrap();
-        let opened=f.open(input);let rows=call(&f,&opened,"large.children",json!({"query":"Large path"}));let key=rows["items"][0]["key"].as_str().unwrap();
-        call(&f,&opened,"large.scene",json!({"key":key}));
-        let changed=call(&f,&opened,"large.sceneCommit",json!({"key":key,"json":json!({"n":{"patch":{"width":40},"geometryScale":[2,1]}}).to_string(),"requestId":"scale"}));
-        let read=call(&f,&changed,"large.read",json!({"key":key}));assert!(read["omittedFields"].as_array().unwrap().contains(&json!("points")));
+        let page = json!({"_class":"page","do_objectID":"p","name":"Page","layers":[{"_class":"shapePath","do_objectID":"n","name":"Large path","isClosed":true,"frame":{"width":20,"height":10},"points":points}]});
+        let original = serde_json::to_vec(&page).unwrap();
+        assert!(original.len() > 2 * 1024 * 1024);
+        let mut zip = zip::ZipWriter::new(File::create(&input).unwrap());
+        for (name, bytes) in [
+            ("meta.json", br#"{"version":136}"#.to_vec()),
+            (
+                "document.json",
+                br#"{"pages":[{"_ref":"pages/p"}]}"#.to_vec(),
+            ),
+            ("pages/p.json", original.clone()),
+        ] {
+            zip.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let opened = f.open(input);
+        let rows = call(&f, &opened, "large.children", json!({"query":"Large path"}));
+        let key = rows["items"][0]["key"].as_str().unwrap();
+        call(&f, &opened, "large.scene", json!({"key":key}));
+        let changed = call(
+            &f,
+            &opened,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({"n":{"patch":{"width":40},"geometryScale":[2,1]}}).to_string(),"requestId":"scale"}),
+        );
+        let read = call(&f, &changed, "large.read", json!({"key":key}));
+        assert!(
+            read["omittedFields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("points"))
+        );
         assert_eq!(serde_json::from_str::<Value>(read["json"].as_str().unwrap()).unwrap()["frame"]["width"].as_f64(),Some(40.));
-        let output=f.root.join("edited.sketch");call(&f,&changed,"large.export",json!({"path":output}));
-        let mut archive=zip::ZipArchive::new(File::open(output).unwrap()).unwrap();let mut bytes=Vec::new();archive.by_name("pages/p.json").unwrap().read_to_end(&mut bytes).unwrap();
-        let before:BTreeMap<String,Box<RawValue>>=serde_json::from_slice(&original).unwrap();let after:BTreeMap<String,Box<RawValue>>=serde_json::from_slice(&bytes).unwrap();
-        let before:Vec<BTreeMap<String,Box<RawValue>>>=serde_json::from_str(before["layers"].get()).unwrap();let after:Vec<BTreeMap<String,Box<RawValue>>>=serde_json::from_str(after["layers"].get()).unwrap();assert_eq!(before[0]["points"].get(),after[0]["points"].get());
-        let bad=request(&changed,json!({"key":key,"json":json!({"n":{"patch":{"width":80},"geometryScale":[3,1]}}).to_string(),"requestId":"bad-scale"}));assert!(f.sessions.dispatch("large.sceneCommit",bad,&AtomicBool::new(false)).is_err());assert_eq!(call(&f,&changed,"large.status",json!({}))["revision"],changed["revision"]);
+        let output = f.root.join("edited.sketch");
+        call(&f, &changed, "large.export", json!({"path":output}));
+        let mut archive = zip::ZipArchive::new(File::open(output).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        archive
+            .by_name("pages/p.json")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let before: BTreeMap<String, Box<RawValue>> = serde_json::from_slice(&original).unwrap();
+        let after: BTreeMap<String, Box<RawValue>> = serde_json::from_slice(&bytes).unwrap();
+        let before: Vec<BTreeMap<String, Box<RawValue>>> =
+            serde_json::from_str(before["layers"].get()).unwrap();
+        let after: Vec<BTreeMap<String, Box<RawValue>>> =
+            serde_json::from_str(after["layers"].get()).unwrap();
+        assert_eq!(before[0]["points"].get(), after[0]["points"].get());
+        let bad = request(
+            &changed,
+            json!({"key":key,"json":json!({"n":{"patch":{"width":80},"geometryScale":[3,1]}}).to_string(),"requestId":"bad-scale"}),
+        );
+        assert!(
+            f.sessions
+                .dispatch("large.sceneCommit", bad, &AtomicBool::new(false))
+                .is_err()
+        );
+        assert_eq!(
+            call(&f, &changed, "large.status", json!({}))["revision"],
+            changed["revision"]
+        );
     }
     #[test]
     #[ignore = "real complete source page, property commit and full export"]
@@ -3000,82 +3540,183 @@ mod tests {
         let key = {
             let slot = f.sessions.current.lock().unwrap();
             let s = slot.as_ref().unwrap();
-            let p = s.parts.iter().position(|p| p.index.entries.first().is_some_and(|e| e.kind == "page" && e.name == "控件")).unwrap();
+            let p = s
+                .parts
+                .iter()
+                .position(|p| {
+                    p.index
+                        .entries
+                        .first()
+                        .is_some_and(|e| e.kind == "page" && e.name == "控件")
+                })
+                .unwrap();
             format!("{p}:0")
         };
         let loaded = call(&f, &opened, "large.scene", json!({"key":key}));
         assert!(loaded["nodes"].as_u64().unwrap() >= 700);
         let mut json_bytes = Vec::new();
         while json_bytes.len() < loaded["bytes"].as_u64().unwrap() as usize {
-            let chunk = call(&f, &opened, "large.sceneRead", json!({"key":key,"offset":json_bytes.len()}));
+            let chunk = call(
+                &f,
+                &opened,
+                "large.sceneRead",
+                json!({"key":key,"offset":json_bytes.len()}),
+            );
             use base64::Engine;
-            json_bytes.extend(base64::engine::general_purpose::STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap());
+            json_bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(chunk["data"].as_str().unwrap())
+                    .unwrap(),
+            );
         }
         assert_eq!(digest(&json_bytes), loaded["hash"].as_str().unwrap());
-        let mut doc: futureox_design_kernel::scene::Document = serde_json::from_slice(&json_bytes).unwrap();
+        let mut doc: futureox_design_kernel::scene::Document =
+            serde_json::from_slice(&json_bytes).unwrap();
         assert_eq!(doc.pages[0].children.len(), 42);
-        if let Ok(path) = std::env::var("CORE_PAGE_SCENE_OUTPUT") { fs::write(path, &json_bytes).unwrap(); }
-        let node = doc.nodes.values_mut().find(|n| n.kind == "rectangle" && n.component.is_none()).unwrap();
-        let id=node.id.clone();node.name.push_str(" page-save-test");
-        let changed=call(&f,&opened,"large.sceneCommit",json!({"key":key,"json":json!({id:{"patch":{"name":node.name}}}).to_string(),"requestId":"page-edit"}));
-        assert_eq!(changed["revision"],1);
-        let instance_id="0D747267-A0CA-40C0-BEFD-846C10CD98F2";
-        let mut instance=doc.nodes[instance_id].instance.clone().unwrap();
-        instance.overrides.entry("$root".into()).or_default().insert("width".into(),json!(120));
-        let changed=call(&f,&changed,"large.sceneCommit",json!({"key":key,"json":json!({instance_id:{"patch":{"width":120,"instance":instance}}}).to_string(),"requestId":"instance-resize"}));
-        assert_eq!(changed["revision"],2);
-        let output=f.root.join("page-edited.sketch");
-        call(&f,&changed,"large.export",json!({"path":output}));
-        let original=zip::ZipArchive::new(File::open(source).unwrap()).unwrap();
-        let mut exported=zip::ZipArchive::new(File::open(&output).unwrap()).unwrap();
-        assert_eq!(original.len(),exported.len());
-        let part = {let slot=f.sessions.current.lock().unwrap();slot.as_ref().unwrap().parts[key.split(':').next().unwrap().parse::<usize>().unwrap()].name.clone()};
-        let mut text=String::new();exported.by_name(&part).unwrap().read_to_string(&mut text).unwrap();
-        assert!(text.contains("page-save-test"));
-        fn find_layer<'a>(v:&'a Value,id:&str)->Option<&'a Value>{
-            if v.get("do_objectID").and_then(Value::as_str)==Some(id){return Some(v)}
-            v.get("layers").and_then(Value::as_array)?.iter().find_map(|v|find_layer(v,id))
+        if let Ok(path) = std::env::var("CORE_PAGE_SCENE_OUTPUT") {
+            fs::write(path, &json_bytes).unwrap();
         }
-        let page:Value=serde_json::from_str(&text).unwrap();
-        assert_eq!(find_layer(&page,instance_id).unwrap()["frame"]["width"].as_f64(),Some(120.));
-        call(&f,&changed,"large.close",json!({}));
-        let reopened=f.open(output.clone());
-        call(&f,&reopened,"large.scene",json!({"key":key}));
-        {let slot=f.sessions.current.lock().unwrap();let node=&slot.as_ref().unwrap().scene.as_ref().unwrap().document.nodes[instance_id];assert_eq!(node.width,120.);assert_eq!(node.instance.as_ref().unwrap().overrides["$root"]["width"].as_f64(),Some(120.));}
-        println!("complete page: {} nodes, {} source roots, {} model bytes; edited property persisted in full {}-member export",loaded["nodes"],doc.pages[0].children.len(),loaded["bytes"],exported.len());
+        let node = doc
+            .nodes
+            .values_mut()
+            .find(|n| n.kind == "rectangle" && n.component.is_none())
+            .unwrap();
+        let id = node.id.clone();
+        node.name.push_str(" page-save-test");
+        let changed = call(
+            &f,
+            &opened,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({id:{"patch":{"name":node.name}}}).to_string(),"requestId":"page-edit"}),
+        );
+        assert_eq!(changed["revision"], 1);
+        let instance_id = "0D747267-A0CA-40C0-BEFD-846C10CD98F2";
+        let mut instance = doc.nodes[instance_id].instance.clone().unwrap();
+        instance
+            .overrides
+            .entry("$root".into())
+            .or_default()
+            .insert("width".into(), json!(120));
+        let changed = call(
+            &f,
+            &changed,
+            "large.sceneCommit",
+            json!({"key":key,"json":json!({instance_id:{"patch":{"width":120,"instance":instance}}}).to_string(),"requestId":"instance-resize"}),
+        );
+        assert_eq!(changed["revision"], 2);
+        let output = f.root.join("page-edited.sketch");
+        call(&f, &changed, "large.export", json!({"path":output}));
+        let original = zip::ZipArchive::new(File::open(source).unwrap()).unwrap();
+        let mut exported = zip::ZipArchive::new(File::open(&output).unwrap()).unwrap();
+        assert_eq!(original.len(), exported.len());
+        let part = {
+            let slot = f.sessions.current.lock().unwrap();
+            slot.as_ref().unwrap().parts[key.split(':').next().unwrap().parse::<usize>().unwrap()]
+                .name
+                .clone()
+        };
+        let mut text = String::new();
+        exported
+            .by_name(&part)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.contains("page-save-test"));
+        fn find_layer<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
+            if v.get("do_objectID").and_then(Value::as_str) == Some(id) {
+                return Some(v);
+            }
+            v.get("layers")
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(|v| find_layer(v, id))
+        }
+        let page: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            find_layer(&page, instance_id).unwrap()["frame"]["width"].as_f64(),
+            Some(120.)
+        );
+        call(&f, &changed, "large.close", json!({}));
+        let reopened = f.open(output.clone());
+        call(&f, &reopened, "large.scene", json!({"key":key}));
+        {
+            let slot = f.sessions.current.lock().unwrap();
+            let node = &slot
+                .as_ref()
+                .unwrap()
+                .scene
+                .as_ref()
+                .unwrap()
+                .document
+                .nodes[instance_id];
+            assert_eq!(node.width, 120.);
+            assert_eq!(
+                node.instance.as_ref().unwrap().overrides["$root"]["width"].as_f64(),
+                Some(120.)
+            );
+        }
+        println!(
+            "complete page: {} nodes, {} source roots, {} model bytes; edited property persisted in full {}-member export",
+            loaded["nodes"],
+            doc.pages[0].children.len(),
+            loaded["bytes"],
+            exported.len()
+        );
     }
     #[test]
     #[ignore = "full native source-canvas materialization; never a GUI/GPU acceptance"]
     fn actual_source_single_artboard_snapshot() {
-        let f=Fixture::new();
-        let opened=f.open(PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap()));
-        let started=std::time::Instant::now();
-        let result=call(&f,&opened,"large.canvasSnapshot",json!({}));
-        assert_eq!(result["roots"],306);
-        println!("{}",json!({"phase":"native-canvas-snapshot","seconds":started.elapsed().as_secs_f64(),"bytes":result["bytes"],"nodes":result["nodes"],"roots":result["roots"],"hash":result["hash"],"bounds":result["bounds"]}));
-        if let Ok(path)=std::env::var("CORE_CANVAS_SNAPSHOT_OUTPUT") {
-            fs::copy(result["path"].as_str().unwrap(),path).unwrap();
+        let f = Fixture::new();
+        let opened = f.open(PathBuf::from(
+            std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
+        ));
+        let started = std::time::Instant::now();
+        let result = call(&f, &opened, "large.canvasSnapshot", json!({}));
+        assert_eq!(result["roots"], 306);
+        println!(
+            "{}",
+            json!({"phase":"native-canvas-snapshot","seconds":started.elapsed().as_secs_f64(),"bytes":result["bytes"],"nodes":result["nodes"],"roots":result["roots"],"hash":result["hash"],"bounds":result["bounds"]})
+        );
+        if let Ok(path) = std::env::var("CORE_CANVAS_SNAPSHOT_OUTPUT") {
+            fs::copy(result["path"].as_str().unwrap(), path).unwrap();
         }
     }
     #[test]
     #[ignore = "real source conversion-cache timing, not GUI or GPU acceptance"]
     fn actual_source_canvas_window_reuse() {
         let f = Fixture::new();
-        let opened = f.open(PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap()));
+        let opened = f.open(PathBuf::from(
+            std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
+        ));
         let key = {
-            let slot = f.sessions.current.lock().unwrap(); let s = slot.as_ref().unwrap();
-            s.parts.iter().enumerate().find_map(|(p, part)|part.index.entries.iter().enumerate()
-                .find(|(_,row)|row.id == "08856B36-020D-46FC-AC59-55F38CDB82BE").map(|(n,_)|format!("{p}:{n}"))).unwrap()
+            let slot = f.sessions.current.lock().unwrap();
+            let s = slot.as_ref().unwrap();
+            s.parts
+                .iter()
+                .enumerate()
+                .find_map(|(p, part)| {
+                    part.index
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, row)| row.id == "08856B36-020D-46FC-AC59-55F38CDB82BE")
+                        .map(|(n, _)| format!("{p}:{n}"))
+                })
+                .unwrap()
         };
         let mut hashes = Vec::new();
         for round in 0..2 {
             let start = std::time::Instant::now();
             let result = call(&f, &opened, "large.scene", json!({"key":key}));
             hashes.push(result["hash"].clone());
-            let slot = f.sessions.current.lock().unwrap(); let s = slot.as_ref().unwrap();
-            println!("{}",json!({"round":round,"seconds":start.elapsed().as_secs_f64(),"nodes":result["nodes"],"bytes":result["bytes"],"hash":result["hash"],"cacheHits":s.converted_windows.lock().unwrap().hits}));
+            let slot = f.sessions.current.lock().unwrap();
+            let s = slot.as_ref().unwrap();
+            println!(
+                "{}",
+                json!({"round":round,"seconds":start.elapsed().as_secs_f64(),"nodes":result["nodes"],"bytes":result["bytes"],"hash":result["hash"],"cacheHits":s.converted_windows.lock().unwrap().hits})
+            );
         }
-        assert_eq!(hashes[0],hashes[1]);
+        assert_eq!(hashes[0], hashes[1]);
     }
     #[test]
     #[ignore = "real whole-source canvas catalogue; no scene or GPU acceptance"]
@@ -3087,58 +3728,122 @@ mod tests {
         let mut items = Vec::new();
         let mut bounds = Value::Null;
         loop {
-            let listed = call(&f, &opened, "large.canvasLayout", json!({"offset":items.len(),"limit":200}));
+            let listed = call(
+                &f,
+                &opened,
+                "large.canvasLayout",
+                json!({"offset":items.len(),"limit":200}),
+            );
             assert_eq!(listed["total"], 306);
             assert_eq!(listed["offset"], items.len());
             assert_eq!(listed["boundsAreLayoutHints"], true);
-            if bounds.is_null() { bounds = listed["bounds"].clone(); }
+            if bounds.is_null() {
+                bounds = listed["bounds"].clone();
+            }
             assert_eq!(listed["bounds"], bounds);
             items.extend(listed["items"].as_array().unwrap().clone());
-            if listed["hasMore"] == false { break; }
+            if listed["hasMore"] == false {
+                break;
+            }
         }
         let mut pages = BTreeMap::<String, usize>::new();
         let mut kinds = BTreeMap::<String, usize>::new();
         let mut ids = HashSet::new();
         for item in &items {
             assert!(ids.insert(item["id"].as_str().unwrap()));
-            *pages.entry(item["pageName"].as_str().unwrap().into()).or_default() += 1;
-            *kinds.entry(item["kind"].as_str().unwrap().into()).or_default() += 1;
+            *pages
+                .entry(item["pageName"].as_str().unwrap().into())
+                .or_default() += 1;
+            *kinds
+                .entry(item["kind"].as_str().unwrap().into())
+                .or_default() += 1;
             let placed = &item["placed"];
-            for axis in ["x", "y", "width", "height"] { assert!(placed[axis].as_f64().unwrap().is_finite()); }
-            assert!(placed["x"].as_f64().unwrap() + placed["width"].as_f64().unwrap() <= bounds["width"].as_f64().unwrap());
-            assert!(placed["y"].as_f64().unwrap() + placed["height"].as_f64().unwrap() <= bounds["height"].as_f64().unwrap());
+            for axis in ["x", "y", "width", "height"] {
+                assert!(placed[axis].as_f64().unwrap().is_finite());
+            }
+            assert!(
+                placed["x"].as_f64().unwrap() + placed["width"].as_f64().unwrap()
+                    <= bounds["width"].as_f64().unwrap()
+            );
+            assert!(
+                placed["y"].as_f64().unwrap() + placed["height"].as_f64().unwrap()
+                    <= bounds["height"].as_f64().unwrap()
+            );
         }
-        assert_eq!(pages, BTreeMap::from([("浅色".into(),209),("深色".into(),55),("控件".into(),42)]));
-        assert_eq!(hash_file(&input, &AtomicBool::new(false)).unwrap(), source_hash);
+        assert_eq!(
+            pages,
+            BTreeMap::from([
+                ("浅色".into(), 209),
+                ("深色".into(), 55),
+                ("控件".into(), 42)
+            ])
+        );
+        assert_eq!(
+            hash_file(&input, &AtomicBool::new(false)).unwrap(),
+            source_hash
+        );
         let output = f.root.join("canvas-catalogue-export.sketch");
         call(&f, &opened, "large.export", json!({"path":output}));
         let mut original = zip::ZipArchive::new(File::open(&input).unwrap()).unwrap();
         let mut exported = zip::ZipArchive::new(File::open(&output).unwrap()).unwrap();
         assert_eq!(original.len(), exported.len());
         fn content_hash(mut source: impl Read) -> String {
-            let mut digest = Sha256::new(); let mut bytes = [0u8; 64 * 1024];
-            loop { let count = source.read(&mut bytes).unwrap(); if count == 0 { break; } digest.update(&bytes[..count]); }
+            let mut digest = Sha256::new();
+            let mut bytes = [0u8; 64 * 1024];
+            loop {
+                let count = source.read(&mut bytes).unwrap();
+                if count == 0 {
+                    break;
+                }
+                digest.update(&bytes[..count]);
+            }
             digest_hex(&digest.finalize()[..])
         }
         for i in 0..original.len() {
-            let member = original.by_index(i).unwrap(); let name = String::from_utf8_lossy(member.name_raw()).into_owned();
-            assert_eq!(content_hash(member), content_hash(exported.by_name(&name).unwrap()), "{name}");
+            let member = original.by_index(i).unwrap();
+            let name = String::from_utf8_lossy(member.name_raw()).into_owned();
+            assert_eq!(
+                content_hash(member),
+                content_hash(exported.by_name(&name).unwrap()),
+                "{name}"
+            );
         }
-        println!("{}",json!({"sourceSha256":source_hash,"roots":items.len(),"pages":pages,"kinds":kinds,"bounds":bounds,"byteIdenticalExportMembers":exported.len()}));
+        println!(
+            "{}",
+            json!({"sourceSha256":source_hash,"roots":items.len(),"pages":pages,"kinds":kinds,"bounds":bounds,"byteIdenticalExportMembers":exported.len()})
+        );
         if let Ok(path) = std::env::var("CORE_CANVAS_CATALOGUE_OUTPUT") {
-            fs::write(path, serde_json::to_vec(&json!({"sourceSha256":source_hash,"bounds":bounds,"items":items})).unwrap()).unwrap();
+            fs::write(
+                path,
+                serde_json::to_vec(
+                    &json!({"sourceSha256":source_hash,"bounds":bounds,"items":items}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
         }
     }
     #[test]
     #[ignore = "real source page ranges under the unchanged session allowance"]
     fn actual_source_page_segments() {
         let f = Fixture::new();
-        let opened = f.open(PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap()));
-        for (name, expected) in [("控件",42), ("深色",55), ("浅色",209)] {
+        let opened = f.open(PathBuf::from(
+            std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
+        ));
+        for (name, expected) in [("控件", 42), ("深色", 55), ("浅色", 209)] {
             let key = {
                 let slot = f.sessions.current.lock().unwrap();
                 let s = slot.as_ref().unwrap();
-                let p = s.parts.iter().position(|p| p.index.entries.first().is_some_and(|e| e.kind == "page" && e.name == name)).unwrap();
+                let p = s
+                    .parts
+                    .iter()
+                    .position(|p| {
+                        p.index
+                            .entries
+                            .first()
+                            .is_some_and(|e| e.kind == "page" && e.name == name)
+                    })
+                    .unwrap();
                 format!("{p}:0")
             };
             let mut offset = 0;
@@ -3146,49 +3851,92 @@ mod tests {
             let mut segments = 0;
             loop {
                 let start = std::time::Instant::now();
-                let loaded = call(&f, &opened, "large.scene", json!({"key":key,"offset":offset}));
+                let loaded = call(
+                    &f,
+                    &opened,
+                    "large.scene",
+                    json!({"key":key,"offset":offset}),
+                );
                 let range = &loaded["pageRange"];
                 assert_eq!(range["offset"], offset);
                 assert_eq!(range["totalRoots"], expected);
-                assert!(loaded["bytes"].as_u64().unwrap() <= futureox_design_kernel::capacity::document_byte_limit() as u64);
+                assert!(
+                    loaded["bytes"].as_u64().unwrap()
+                        <= futureox_design_kernel::capacity::document_byte_limit() as u64
+                );
                 {
                     let slot = f.sessions.current.lock().unwrap();
                     let doc = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
-                    assert_eq!(doc.pages[0].children.len(), range["end"].as_u64().unwrap() as usize - offset);
+                    assert_eq!(
+                        doc.pages[0].children.len(),
+                        range["end"].as_u64().unwrap() as usize - offset
+                    );
                     roots.extend(doc.pages[0].children.clone());
                 }
-                println!("page={name} range={range} nodes={} bytes={} seconds={:.6}", loaded["nodes"], loaded["bytes"], start.elapsed().as_secs_f64());
+                println!(
+                    "page={name} range={range} nodes={} bytes={} seconds={:.6}",
+                    loaded["nodes"],
+                    loaded["bytes"],
+                    start.elapsed().as_secs_f64()
+                );
                 segments += 1;
-                match range["nextOffset"].as_u64() { Some(next) => offset = next as usize, None => break }
+                match range["nextOffset"].as_u64() {
+                    Some(next) => offset = next as usize,
+                    None => break,
+                }
             }
             assert_eq!(roots.len(), expected);
             assert_eq!(roots.iter().collect::<HashSet<_>>().len(), expected);
-            println!("complete page={name} segments={segments} roots={}", roots.len());
+            println!(
+                "complete page={name} segments={segments} roots={}",
+                roots.len()
+            );
         }
     }
     #[test]
     #[ignore = "real source page conversion timing and model oracle"]
     fn actual_source_page_load_measurement() {
         let f = Fixture::new();
-        f.open(PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap()));
+        f.open(PathBuf::from(
+            std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
+        ));
         let slot = f.sessions.current.lock().unwrap();
         let s = slot.as_ref().unwrap();
         let names = std::env::var("CORE_SOURCE_PAGES").unwrap_or("控件,深色,浅色".into());
         for name in names.split(',') {
-            let p = s.parts.iter().position(|p| p.index.entries.first().is_some_and(|e| e.kind == "page" && e.name == name)).unwrap();
+            let p = s
+                .parts
+                .iter()
+                .position(|p| {
+                    p.index
+                        .entries
+                        .first()
+                        .is_some_and(|e| e.kind == "page" && e.name == name)
+                })
+                .unwrap();
             for round in 0..2 {
                 let start = std::time::Instant::now();
                 match scene::build(s, p, 0, &AtomicBool::new(false)) {
                     Ok((document, warnings)) => {
                         let seconds = start.elapsed().as_secs_f64();
                         let bytes = serde_json::to_vec(&document).unwrap();
-                        println!("page={name} round={round} seconds={seconds:.6} roots={} nodes={} bytes={} warnings={}", document.pages[0].children.len(), document.nodes.len(), bytes.len(), warnings.len());
+                        println!(
+                            "page={name} round={round} seconds={seconds:.6} roots={} nodes={} bytes={} warnings={}",
+                            document.pages[0].children.len(),
+                            document.nodes.len(),
+                            bytes.len(),
+                            warnings.len()
+                        );
                         if let Ok(dir) = std::env::var("CORE_SOURCE_MEASUREMENT_OUTPUT") {
                             fs::create_dir_all(&dir).unwrap();
-                            fs::write(PathBuf::from(&dir).join(format!("{name}.json")), &bytes).unwrap();
+                            fs::write(PathBuf::from(&dir).join(format!("{name}.json")), &bytes)
+                                .unwrap();
                         }
                     }
-                    Err(error) => println!("page={name} round={round} seconds={:.6} ERROR={error}", start.elapsed().as_secs_f64()),
+                    Err(error) => println!(
+                        "page={name} round={round} seconds={:.6} ERROR={error}",
+                        start.elapsed().as_secs_f64()
+                    ),
                 }
             }
         }
@@ -3197,25 +3945,61 @@ mod tests {
     #[ignore = "real Sketch bounded page-conversion measurement"]
     fn actual_topology_page_conversion_windows() {
         let f = Fixture::new();
-        f.open(PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap()));
+        f.open(PathBuf::from(
+            std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
+        ));
         let slot = f.sessions.current.lock().unwrap();
         let s = slot.as_ref().unwrap();
         let mut results = Vec::new();
-        for (p, part) in s.parts.iter().enumerate().filter(|(_, p)| p.name.starts_with("pages/")) {
-            let layers = part.index.entry(0, &s.directory).unwrap().fields.into_iter().find(|f| f.key == "layers").unwrap().value;
-            for (n, entry) in part.index.entries.iter().enumerate().filter(|(_, e)| e.parent == Some(0) && e.span.start >= layers.start && e.span.end <= layers.end) {
+        for (p, part) in s
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name.starts_with("pages/"))
+        {
+            let layers = part
+                .index
+                .entry(0, &s.directory)
+                .unwrap()
+                .fields
+                .into_iter()
+                .find(|f| f.key == "layers")
+                .unwrap()
+                .value;
+            for (n, entry) in part.index.entries.iter().enumerate().filter(|(_, e)| {
+                e.parent == Some(0) && e.span.start >= layers.start && e.span.end <= layers.end
+            }) {
                 let start = std::time::Instant::now();
                 let (doc, _) = match projection::sketch_window(s, p, n, 64 * 1024 * 1024) {
                     Ok(doc) => doc,
-                    Err(e) => { println!("page-window {p}:{n} FAILED: {e}"); results.push(json!({"key":format!("{p}:{n}"),"sourceBytes":entry.span.len(),"error":e.to_string()})); continue; }
+                    Err(e) => {
+                        println!("page-window {p}:{n} FAILED: {e}");
+                        results.push(json!({"key":format!("{p}:{n}"),"sourceBytes":entry.span.len(),"error":e.to_string()}));
+                        continue;
+                    }
                 };
                 let json = serde_json::to_vec(&doc).unwrap();
-                if let Ok(directory) = std::env::var("CORE_PAGE_WINDOW_OUTPUT") { fs::create_dir_all(&directory).unwrap(); fs::write(PathBuf::from(directory).join(format!("{p}-{n}.json")), &json).unwrap(); }
-                println!("page-window {p}:{n} source={} model={} nodes={} elapsed={:.3}", entry.span.len(), json.len(), doc.nodes.len(), start.elapsed().as_secs_f64());
+                if let Ok(directory) = std::env::var("CORE_PAGE_WINDOW_OUTPUT") {
+                    fs::create_dir_all(&directory).unwrap();
+                    fs::write(
+                        PathBuf::from(directory).join(format!("{p}-{n}.json")),
+                        &json,
+                    )
+                    .unwrap();
+                }
+                println!(
+                    "page-window {p}:{n} source={} model={} nodes={} elapsed={:.3}",
+                    entry.span.len(),
+                    json.len(),
+                    doc.nodes.len(),
+                    start.elapsed().as_secs_f64()
+                );
                 results.push(json!({"key":format!("{p}:{n}"),"sourceBytes":entry.span.len(),"modelBytes":json.len(),"nodes":doc.nodes.len(),"seconds":start.elapsed().as_secs_f64()}));
             }
         }
-        if let Ok(path) = std::env::var("CORE_PAGE_MEASUREMENT") { fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap(); }
+        if let Ok(path) = std::env::var("CORE_PAGE_MEASUREMENT") {
+            fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
+        }
     }
     #[test]
     #[ignore = "explicit user-owned Sketch disk/index/JSON/canvas-codec/export/reopen acceptance"]

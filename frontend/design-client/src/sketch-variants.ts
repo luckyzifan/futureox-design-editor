@@ -110,8 +110,7 @@ function componentMember(doc: DesignDocument, id: string | undefined) {
  * the insertion target so existing instances remain linked to their variant.
  * A set whose first child is a label or other non-component still names a
  * real variant, otherwise the whole family disappears from the asset view. */
-export function sketchComponentEntries(doc: DesignDocument, current?: string) {
-  const parents = allParents(doc)
+export function sketchComponentEntries(doc: DesignDocument, current?: string, parents: ParentMap = allParents(doc)) {
   const firsts = new Map<string, string>()
   return Object.values(doc.nodes).flatMap(node => {
     if (!node.component || node.instanceOrigin) return []
@@ -133,11 +132,10 @@ export function sketchComponentEntries(doc: DesignDocument, current?: string) {
  * first child is not itself a component. Library pages and foreign masters
  * stay out of the local list; a user-page master is local even if a library
  * map happens to mention its id. */
-export function sketchSymbolItems(doc: DesignDocument) {
+export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allParents(doc)) {
   const system = doc.designSystem
   const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
   const libraryRoots = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.componentIds))
-  const parents = allParents(doc)
   const pageOf = (id: string) => {
     let current = id
     const seen = new Set<string>()
@@ -157,7 +155,7 @@ export function sketchSymbolItems(doc: DesignDocument) {
     const page = pageOf(id)
     return !!page && libraryPages.has(page)
   }
-  const primary = sketchComponentEntries(doc).flatMap(item => {
+  const primary = sketchComponentEntries(doc, undefined, parents).flatMap(item => {
     const node = doc.nodes[item.id]
     if (!node?.component || node.instanceOrigin || foreign(item.id)) return []
     return [{ id: item.id, name: item.name, detail: Object.values(node.component.variants).join(' / ') }]

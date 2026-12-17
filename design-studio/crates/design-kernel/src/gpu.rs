@@ -4054,9 +4054,7 @@ impl Compiler<'_> {
             || (self.profile == crate::fidelity::RasterProfile::Analytic
                 && n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some()));
         let mut rect = if needs_own {
-            fill_path
-                .control_bounds(matrix)
-                .union(stroke_path.control_bounds(matrix))
+            crate::geometry_snapshot::pair_control_bounds(fill_path, stroke_path, matrix)
         } else {
             Rect::default()
         };
@@ -4411,7 +4409,9 @@ impl Compiler<'_> {
                     .filter(|alpha| *alpha < 1.),
                 passthrough: n.passes_backdrop(),
                 backdrop_box: crate::coverage::backdrop_box(
-                    crate::bounds::path_bounds(fill_path, matrix),
+                    prepared
+                        .and_then(|p| p.fill_bounds)
+                        .or_else(|| crate::bounds::path_bounds(fill_path, matrix)),
                     self.stages
                         .as_ref()
                         .and_then(|s| s.backdrop_inputs.get(id))
@@ -8889,6 +8889,7 @@ mod integrated_leaf_culling_tests {
         p.matrix = Transform([0., 2., -3., 0., 0., 0.]);
         p.fill_program_bounds = Rect::new(-100, -100, 200, 200);
         n.effects[0].radius = 3.1;
+        n.effects[0].sketch_shadow_offset = true;
         let support = integrated_leaf_output_bounds(&n, &p).unwrap();
         for x in [-100, 99] {
             for y in [-100, 99] {

@@ -274,7 +274,16 @@ pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<
     Ok(members)
 }
 
+#[cfg(test)]
 pub(super) fn write_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    write_zip_with(entries, None)
+}
+
+pub(super) fn write_sketch_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    write_zip_with(entries, Some("images/"))
+}
+
+fn write_zip_with(entries: &[(String, Vec<u8>)], stored_prefix: Option<&str>) -> Result<Vec<u8>> {
     // The writer obeys the same per-entry/total expanded budgets the reader
     // enforces, so an oversized payload fails loudly at export instead of
     // producing an archive this codec (and the strict Sketch adapter) would
@@ -301,9 +310,13 @@ pub(super) fn write_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut sink = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut sink);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in entries {
+            let method = if stored_prefix.is_some_and(|prefix| name.starts_with(prefix)) {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            };
+            let options = zip::write::SimpleFileOptions::default().compression_method(method);
             zip.start_file(name.as_str(), options)
                 .map_err(|e| Error::Io(e.to_string()))?;
             zip.write_all(data).map_err(|e| Error::Io(e.to_string()))?;

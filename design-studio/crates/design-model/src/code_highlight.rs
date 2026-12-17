@@ -335,6 +335,9 @@ pub fn highlight(text: &str, language: &str) -> Result<Vec<TextRun>, String> {
         return Ok(out);
     }
     if ascii {
+        if !text.contains("\r\n") {
+            return Ok(out);
+        }
         let boundaries = ascii_boundaries(text);
         Ok(normalize(out, &boundaries))
     } else {

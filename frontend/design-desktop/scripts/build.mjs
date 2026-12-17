@@ -4,6 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageCheckedRenderer } from './renderer-staging.mjs'
+import { renderDiagnosticBuildIdentity } from './render-diagnostic-build.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -103,6 +104,10 @@ const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
 run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
+// Compute the renderer diagnostic identity once from the already-hashed source
+// inventory, then hand it to Vite so config evaluation does not re-read the
+// whole input tree. Standalone Vite builds keep the original fallback.
+const renderIdentity = await renderDiagnosticBuildIdentity(core, 'build', { sources: async () => inputs })
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -129,7 +134,7 @@ const nativeCargoEnv = (() => {
 await Promise.all([
   stageCheckedRenderer(
     output,
-    () => runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client')),
+    () => runBuildCommandAsync(bun, ['run', 'typecheck:build'], path.join(core, 'frontend/design-client')),
     stagedRenderer => runBuildCommandAsync(
       bun,
       [
@@ -144,6 +149,7 @@ await Promise.all([
       ],
       path.join(core, 'frontend/design-client'),
       { env: { ...process.env,
+        FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY: JSON.stringify(renderIdentity),
         VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
         VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
         VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',

@@ -124,12 +124,24 @@ impl ChunkedLoadAssembler {
         if chunk_b64.is_empty() || chunk_b64.len() > max_b64 {
             return Err("Chunked load chunk exceeds per-frame chunk limit".into());
         }
-        let decoded =
-            futureox_design_kernel::native_accel::canonical_base64_decode(chunk_b64.as_bytes())
-                .ok_or("Invalid base64 in chunked load")?;
-        if decoded.is_empty() || decoded.len() > MAX_LOAD_CHUNK_BYTES {
+        let decoded_len = futureox_design_kernel::native_accel::canonical_base64_decoded_len(
+            chunk_b64.as_bytes(),
+        )
+        .ok_or("Invalid base64 in chunked load")?;
+        if decoded_len == 0 || decoded_len > MAX_LOAD_CHUNK_BYTES {
             return Err("Decoded load chunk exceeds per-chunk byte limit".into());
         }
+        let decode_chunk = |chunk: &str, len: usize| -> Result<Vec<u8>, String> {
+            let mut data = vec![0_u8; len];
+            let written = futureox_design_kernel::native_accel::canonical_base64_decode_slice(
+                chunk.as_bytes(),
+                &mut data,
+            );
+            if written != Some(len) {
+                return Err("Invalid base64 in chunked load".into());
+            }
+            Ok(data)
+        };
 
         let is_last = index + 1 == total_chunks;
         let extra_font = match message.get("font") {
@@ -161,13 +173,14 @@ impl ChunkedLoadAssembler {
             if index != 0 {
                 return Err("Chunked load sequence mismatch: expected index 0".into());
             }
-            if decoded.len() > total_bytes {
+            if decoded_len > total_bytes {
                 return Err("Chunked load exceeded declared totalBytes".into());
             }
             if is_last {
-                if decoded.len() != total_bytes {
+                if decoded_len != total_bytes {
                     return Err("Chunked load totalBytes mismatch".into());
                 }
+                let decoded = decode_chunk(chunk_b64, decoded_len)?;
                 let document = String::from_utf8(decoded)
                     .map_err(|_| "Chunked load document is not valid UTF-8".to_string())?;
                 return Ok(ChunkedLoadOutcome::Completed {
@@ -175,10 +188,11 @@ impl ChunkedLoadAssembler {
                     extra_font,
                 });
             }
-            let received_bytes = decoded.len();
+            let received_bytes = decoded_len;
             if received_bytes == total_bytes {
                 return Err("Chunked load reached totalBytes before final chunk".into());
             }
+            let decoded = decode_chunk(chunk_b64, decoded_len)?;
             self.active = Some(ActiveChunkedLoad {
                 upload_id: upload_id.to_owned(),
                 total_chunks,
@@ -204,12 +218,25 @@ impl ChunkedLoadAssembler {
         let next_len = state
             .buffer
             .len()
-            .checked_add(decoded.len())
+            .checked_add(decoded_len)
             .ok_or("Chunked load size overflow")?;
         if next_len > state.total_bytes {
             return Err("Chunked load exceeded declared totalBytes".into());
         }
-        state.buffer.extend_from_slice(&decoded);
+        let old_len = state.buffer.len();
+        state
+            .buffer
+            .try_reserve(decoded_len)
+            .map_err(|_| "Chunked load allocation failed".to_string())?;
+        state.buffer.resize(next_len, 0);
+        let written = futureox_design_kernel::native_accel::canonical_base64_decode_slice(
+            chunk_b64.as_bytes(),
+            &mut state.buffer[old_len..],
+        );
+        if written != Some(decoded_len) {
+            state.buffer.truncate(old_len);
+            return Err("Invalid base64 in chunked load".into());
+        }
         state.next_index += 1;
 
         if !is_last {

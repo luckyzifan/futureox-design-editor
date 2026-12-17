@@ -252,6 +252,31 @@ def kernel_input_fingerprint(args, root=ROOT):
     return digest.hexdigest()
 
 
+def _read_verified_artifacts(directory, expected_fingerprint):
+    stamp_path = directory / STAMP_NAME
+    if not stamp_path.is_file():
+        return None
+    try:
+        stamp = json.loads(stamp_path.read_text('utf-8'))
+    except (OSError, ValueError):
+        return None
+    if stamp.get('format') != 1 or stamp.get('inputSha256') != expected_fingerprint:
+        return None
+    expected_outputs = stamp.get('outputs')
+    if not isinstance(expected_outputs, dict):
+        return None
+    contents = {}
+    for name in GENERATED_ARTIFACTS:
+        target = directory / name
+        if not target.is_file():
+            return None
+        data = target.read_bytes()
+        if _sha256_bytes(data) != expected_outputs.get(name):
+            return None
+        contents[name] = data
+    return stamp, contents
+
+
 def _can_reuse_existing(output, public, expected_fingerprint):
     stamp_path = output / STAMP_NAME
     if not stamp_path.is_file():
@@ -290,15 +315,10 @@ def _shared_cache_slot(fingerprint, isolated_output):
 def _hydrate_from_shared_cache(slot, output, public, expected_fingerprint):
     if slot is None or not slot.is_dir():
         return None
-    stamp = _can_reuse_existing(slot, None, expected_fingerprint)
-    if stamp is None:
+    verified = _read_verified_artifacts(slot, expected_fingerprint)
+    if verified is None:
         return None
-    contents = {}
-    for name in GENERATED_ARTIFACTS:
-        data = (slot / name).read_bytes()
-        if _sha256_bytes(data) != stamp['outputs'].get(name):
-            return None
-        contents[name] = data
+    stamp, contents = verified
     for name, data in contents.items():
         _atomic_write(output / name, data)
     if public is not None:

@@ -363,20 +363,20 @@ impl Document {
         self.pages.iter_mut().find_map(|p| p.root.find_mut(id))
     }
     pub fn to_sketch(&self) -> Result<Vec<u8>> {
-        let mut files = self.files.clone();
+        let mut overrides = BTreeMap::new();
         for page in &self.pages {
             let value = page.root.to_native_value();
             // Preserve exact bytes for unedited JSON parts, including whitespace.
-            let original: Value = serde_json::from_slice(&files[&page.archive_path])
+            let original: Value = serde_json::from_slice(&self.files[&page.archive_path])
                 .map_err(|e| Error::Invalid(e.to_string()))?;
             if value != original {
-                files.insert(
+                overrides.insert(
                     page.archive_path.clone(),
                     page.root.to_native_json()?.get().as_bytes().to_vec(),
                 );
             }
         }
-        archive::write(&files)
+        archive::write_with_overrides(&self.files, &overrides)
     }
     /// Manual local frame edit for plain native shape/bitmap leaves. Constraint
     /// metadata is retained, not interpreted as a second parent-resize command.

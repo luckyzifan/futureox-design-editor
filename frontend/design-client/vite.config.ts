@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
-import { renderDiagnosticBuildIdentity } from '../design-desktop/scripts/render-diagnostic-build.mjs'
+import { parseRenderDiagnosticBuildIdentity, renderDiagnosticBuildIdentity } from '../design-desktop/scripts/render-diagnostic-build.mjs'
 import { devKernelWasmFallback, productionPublicAssets } from './scripts/production-public.mjs'
 
 /**
@@ -26,7 +26,8 @@ function dedupeKernelWasmAsset() {
 }
 
 export default defineConfig(async ({ command }) => {
-  const identity = await renderDiagnosticBuildIdentity(fileURLToPath(new URL('../../', import.meta.url)), command)
+  const identity = parseRenderDiagnosticBuildIdentity(process.env.FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY) ??
+    await renderDiagnosticBuildIdentity(fileURLToPath(new URL('../../', import.meta.url)), command)
   return {
     define: { __CORE_RENDER_DIAGNOSTIC_BUILD__: JSON.stringify(identity) },
     plugins: [

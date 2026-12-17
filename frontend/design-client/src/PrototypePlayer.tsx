@@ -499,7 +499,8 @@ export function PrototypePlayer({
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
   }, [animateBaseScreen, lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
-  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
+  const valuesKey = useMemo(() => JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility]),
+    [state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, state)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!state.changeToTransition || !state.transitionMs) return undefined
@@ -576,36 +577,39 @@ export function PrototypePlayer({
   const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, true),
     [sampled.document, state.current, nestedOffsets])
   const doc = nested.doc
-  const current = state.current,
-    n = doc.nodes[current],
-    parents = allParents(doc)
-  const page =
-    doc.pages.find((p) => {
-      let id = current
-      while (parents.has(id)) id = parents.get(id)!
-      return p.id === id
-    }) || doc.pages[0]
-  const entries = scene(doc, page.id),
-    entry = entries.find((e) => e.id === current)!
+  const current = state.current
+  const n = doc.nodes[current]
+  const parents = useMemo(() => allParents(doc), [doc])
+  const page = useMemo(() => {
+    let id = current
+    while (parents.has(id)) id = parents.get(id)!
+    return doc.pages.find((p) => p.id === id) || doc.pages[0]
+  }, [doc, parents, current])
+  const entries = useMemo(() => scene(doc, page.id), [doc, page.id])
+  const entry = entries.find((e) => e.id === current)!
   // An active overlay may live on another page, or become invisible through
   // an interaction on the overlay or an ancestor.
   const editorPage = nativePreview?.page ?? startPage ?? page.id
   const picker = useMemo(() => sketch ? sketchPreviewFrames(source, editorPage) : undefined, [sketch, source, editorPage])
   const isStart = picker?.starts.some(frame => frame.id === current)
-  const overlayScenes = new Map([[page.id, entries]])
-  const visibleOverlays = state.overlays.flatMap((id, index) => {
-    let pageId = id
-    while (parents.has(pageId)) pageId = parents.get(pageId)!
-    if (!doc.pages.some(p => p.id === pageId)) return []
-    let layers = overlayScenes.get(pageId)
-    if (!layers) {
-      layers = scene(doc, pageId)
-      overlayScenes.set(pageId, layers)
-    }
-    const layer = layers.find(e => e.id === id)
-    return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
-  })
-  const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
+  const overlayState = useMemo(() => {
+    const overlayScenes = new Map([[page.id, entries]])
+    const visibleOverlays = state.overlays.flatMap((id, index) => {
+      let pageId = id
+      while (parents.has(pageId)) pageId = parents.get(pageId)!
+      if (!doc.pages.some(p => p.id === pageId)) return []
+      let layers = overlayScenes.get(pageId)
+      if (!layers) {
+        layers = scene(doc, pageId)
+        overlayScenes.set(pageId, layers)
+      }
+      const layer = layers.find(e => e.id === id)
+      return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
+    })
+    const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
+    return { visibleOverlays, blockers }
+  }, [doc, parents, page.id, entries, state.overlays])
+  const { visibleOverlays, blockers } = overlayState
   const blocked = blockers.length > 0
   const blockedOwner = (id: string, index = -1) => blockers.some(layer => {
     if (layer.index <= index) return false
@@ -614,14 +618,17 @@ export function PrototypePlayer({
     // release. A modal backdrop still disables unrelated links below it.
     return position?.sketchSource !== id || !(position.toggle || position.sketchHold)
   })
-  const descendants = new Set<string>()
-  const visit = (id: string) => {
-    const node = doc.nodes[id]
-    if (!node || node.visible === false) return
-    descendants.add(id)
-    node.children.forEach(visit)
-  }
-  visit(current)
+  const descendants = useMemo(() => {
+    const set = new Set<string>()
+    const visit = (id: string) => {
+      const node = doc.nodes[id]
+      if (!node || node.visible === false) return
+      set.add(id)
+      node.children.forEach(visit)
+    }
+    visit(current)
+    return set
+  }, [doc, current])
   const frame = entry?.bounds || { x: 0, y: 0, width: n.width, height: n.height }
   const overflow = n.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
@@ -896,8 +903,9 @@ export function PrototypePlayer({
   }
   const playKeyRef = useRef(playKey)
   playKeyRef.current = playKey
-  const watchesGamepad = Object.values(doc.prototype?.interactions || {}).some(events =>
-    events.some(event => event.trigger === 'key' && event.key?.startsWith('Gamepad:')))
+  const watchesGamepad = useMemo(() => Object.values(doc.prototype?.interactions || {}).some(events =>
+    events.some(event => event.trigger === 'key' && event.key?.startsWith('Gamepad:'))),
+    [doc.prototype?.interactions])
   useEffect(() => {
     if (!watchesGamepad || typeof navigator.getGamepads !== 'function') return
     let previous = new Set<string>()
@@ -2719,18 +2727,30 @@ function Overlay({
   hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
 }) {
   const { tr } = useProfessionalDialogText()
-  const parents = allParents(doc)
-  const nodes = { ...doc.nodes },
-    children = new Set<string>()
-  const visit = (target: string) => {
-    const node = doc.nodes[target]
-    if (!node || node.visible === false) return
-    children.add(target)
-    node.children.forEach(visit)
-  }
-  visit(id)
-  const overlayEntryTable = new Map(entries.map(item => [item.id, item]))
-  const transparent = shouldUseTransparentOverlay(doc, nodes[id], sketch)
+  const parents = useMemo(() => allParents(doc), [doc])
+  const overlayData = useMemo(() => {
+    const nodes = { ...doc.nodes }
+    const children = new Set<string>()
+    const visit = (target: string) => {
+      const node = doc.nodes[target]
+      if (!node || node.visible === false) return
+      children.add(target)
+      node.children.forEach(visit)
+    }
+    visit(id)
+    let at = id
+    while (parents.has(at)) {
+      const parent = parents.get(at)!,
+        siblings = nodes[parent]?.children || doc.pages.find((p) => p.id === parent)!.children
+      for (const sibling of siblings)
+        if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
+      at = parent
+    }
+    return { nodes, children }
+  }, [doc, id, parents])
+  const { nodes, children } = overlayData
+  const overlayEntryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
+  const transparent = useMemo(() => shouldUseTransparentOverlay(doc, nodes[id], sketch), [doc, id, nodes, sketch])
   const element = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
@@ -2747,14 +2767,6 @@ function Overlay({
     const animation = el.animate(frames, { duration })
     return () => animation.cancel()
   }, [id, motion?.serial])
-  let at = id
-  while (parents.has(at)) {
-    const parent = parents.get(at)!,
-      siblings = nodes[parent]?.children || doc.pages.find((p) => p.id === parent)!.children
-    for (const sibling of siblings)
-      if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
-    at = parent
-  }
   const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
   useEffect(() => {
