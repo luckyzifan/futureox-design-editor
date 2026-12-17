@@ -1615,6 +1615,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, figmaMaskOutlines, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
+  // Mount the renderer only after an opening fit has measured this canvas.
+  // Otherwise both the placeholder 1000×800 camera and the real viewport
+  // can enqueue a complete preview before the first native-density pass.
+  // This gate is consumed once. A later page or session retains its renderer.
+  const [awaitingInitialFit, setAwaitingInitialFit] = useState(() =>
+    !openingSource && !nativeSource && !prepareSourceDisplay && isFreshDefaultCamera &&
+    editor.preservedViewSession !== editor.sessionGeneration &&
+    (editor.initialFitSession === editor.sessionGeneration || fitInitialSession === editor.sessionGeneration))
   const consumedFitSession = useRef(-1)
   const lastOpenedSession = useRef(
     (openingSource || nativeSource || editor.initialFitSession === editor.sessionGeneration ||
@@ -1627,6 +1635,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
     if (renderPaused) return
+    if (awaitingInitialFit) {
+      const width = host.current?.clientWidth, height = host.current?.clientHeight
+      if (width && height) setSize(previous => previous.width === width && previous.height === height
+        ? previous : { width, height })
+      setAwaitingInitialFit(false)
+    }
     // The Home session prop can outlive this Canvas while a blank document gets
     // its first root. Consume it once so the first shape never triggers a fit.
     const requested = editor.initialFitSession === session ||
@@ -1664,7 +1678,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         ? fitSelectedBounds(box, { width, height }, 'sketch')
         : fitBounds(box, { width, height }, { maxZoom: 1 }),
     })
-  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused, fitInitialSession])
+  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused, fitInitialSession, awaitingInitialFit])
   const reveal = useSyncExternalStore(editor.subscribeReveal, editor.revealSnapshot)
   useLayoutEffect(() => {
     if (!reveal) return
@@ -6734,7 +6748,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (view.x === frame.view.x && view.y === frame.view.y && view.zoom === frame.view.zoom) onOpeningStatus('ready')
           }
         }
-      }}/>:cameraLeaf((camera) => <KernelSurface
+      }}/>:!awaitingInitialFit && cameraLeaf((camera) => <KernelSurface
         suppressLoadingPlaceholder={Boolean(suppressLoadingPlaceholder || showStartup)}
         paused={renderPaused}
         releaseRetainedSource={releaseRetainedSource}

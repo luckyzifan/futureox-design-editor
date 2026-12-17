@@ -69,18 +69,21 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     return requests
   }, [doc])
   const localFonts = useHostLocalFonts(rawMissingRequests.some(req => !req.digest))
-  const missingNames = useMemo(() => {
-    const names = new Set<string>()
-    for (const req of rawMissingRequests) {
-      if (req.digest || !resolveListedFace(req.name, localFonts)) names.add(req.name)
-    }
-    return [...names]
-  }, [localFonts, rawMissingRequests])
   const missing = useMemo(() => {
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
-    return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
-  }, [choices, missingNames])
-  const fontAudit = useMemo(() => auditDocumentFonts(doc), [doc.fonts, doc.nodes, doc.designSystem, missingNames])
+    const unresolved = new Map<string, { references: number; requiresDigest: boolean }>()
+    for (const req of rawMissingRequests) {
+      if (!req.digest && resolveListedFace(req.name, localFonts)) continue
+      const row = unresolved.get(req.name) ?? { references: 0, requiresDigest: false }
+      row.references++
+      row.requiresDigest ||= !!req.digest
+      unresolved.set(req.name, row)
+    }
+    return Array.from(unresolved, ([name, usage]) => ({
+      name, ...usage, suggestion: suggestDocumentFont(name, faces),
+    }))
+  }, [choices, localFonts, rawMissingRequests])
+  const fontAudit = useMemo(() => auditDocumentFonts(doc), [doc.fonts, doc.nodes, doc.designSystem])
   const replacementFor = (item: (typeof missing)[number]) => {
     const custom = missingOverrides[item.name]
     const suggested = item.suggestion.fontId || 'default'
@@ -162,7 +165,14 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
         const suggestedId = suggestion.fontId || 'default'
         const hasSuggestedChoice = choices.some(font => font.id === suggestedId)
         return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>{item.name}<br /><small>{label}</small></span>
+          <span style={{ overflowWrap: 'anywhere' }}>{item.name}<br /><small>{label}</small><br />
+            <small>{locale === 'en'
+              ? `${item.references} editable ${item.references === 1 ? 'reference' : 'references'}. Fallback can change line breaks and text bounds.`
+              : `${item.references} 处可编辑引用。回退字体可能改变换行和文字边界。`}</small>
+            {item.requiresDigest && <small>{locale === 'en'
+              ? ' The original font file has not been verified. A matching name alone is insufficient.'
+              : ' 原字体文件尚未校验，只有名称相同不能确认匹配。'}</small>}
+          </span>
           <select
             aria-label={locale === 'en' ? `Replacement font for ${item.name}` : `替换 ${item.name} 的字体`}
             value={selectedReplacement}

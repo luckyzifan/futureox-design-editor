@@ -330,28 +330,29 @@ fn offset_smooth_coverage(
     if start == 0 || parameters.len() != points.len().saturating_sub(start) {
         return;
     }
-    let original = points.to_vec();
+    // Only `start - 1 ..= last` is read back, so a long contour with many
+    // biased sections no longer copies its whole prefix per section.
+    let head = start - 1;
+    let original = points[head..].to_vec();
+    let len = points.len();
     let delta_at = |t: f64| match bias {
         SmoothCoverageBias::Arc(smoothing) => arc_coverage_bias(t, smoothing),
         SmoothCoverageBias::Shoulder(smoothing) => shoulder_coverage_bias(smoothing),
     };
-    for (k, i) in (start..original.len()).enumerate() {
-        let prev = if i == start {
-            original[start - 1]
+    for (k, i) in (start..len).enumerate() {
+        let at = i - head;
+        let prev = original[at - 1];
+        let next = if i + 1 < len {
+            original[at + 1]
         } else {
-            original[i - 1]
+            original[at]
         };
-        let next = if i + 1 < original.len() {
-            original[i + 1]
-        } else {
-            original[i]
-        };
-        let tangent = if i + 1 < original.len() {
+        let tangent = if i + 1 < len {
             next - prev
         } else {
-            original[i] - prev
+            original[at] - prev
         };
-        points[i] = offset_along_normal(original[i], tangent, delta_at(parameters[k]), center);
+        points[i] = offset_along_normal(original[at], tangent, delta_at(parameters[k]), center);
     }
 }
 pub fn flatten_cubic(
@@ -1028,17 +1029,22 @@ pub fn area(ps: &[Point]) -> f64 {
 pub fn winding(p: Point, cs: &[Contour]) -> i32 {
     let mut winding = 0;
     for c in cs {
-        if !c.closed {
+        if !c.closed || c.points.is_empty() {
             continue;
         }
-        for (i, a) in c.points.iter().enumerate() {
-            let b = c.points[(i + 1) % c.points.len()];
-            let cross = (b - *a).cross(p - *a);
-            if a.y <= p.y && b.y > p.y && cross > 0. {
-                winding += 1;
-            } else if a.y > p.y && b.y <= p.y && cross < 0. {
+        // Same closed edge set as the indexed rotation, in a cyclically
+        // shifted order: integer accumulation does not depend on that order,
+        // and the cross product is only needed when the edge straddles `p.y`.
+        let mut a = c.points[c.points.len() - 1];
+        for &b in &c.points {
+            if a.y <= p.y && b.y > p.y {
+                if (b - a).cross(p - a) > 0. {
+                    winding += 1;
+                }
+            } else if a.y > p.y && b.y <= p.y && (b - a).cross(p - a) < 0. {
                 winding -= 1;
             }
+            a = b;
         }
     }
     winding

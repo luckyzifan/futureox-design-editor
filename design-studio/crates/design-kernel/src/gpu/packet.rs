@@ -1501,6 +1501,7 @@ impl FrameSceneContext {
         previous_plan: Option<Box<FlatPlan>>,
     ) -> Result<Vec<u8>, String> {
         let shared = request.and_then(|r| r.get("prepareViewport")).is_some();
+        let __t0 = std::time::Instant::now();
         // Borrow semantic fields; a large ACK must never be cloned only to be
         // removed from the frame key immediately afterwards.
         let frame_key = request
@@ -1562,7 +1563,9 @@ impl FrameSceneContext {
                 false
             }
         });
+        let __p0 = std::time::Instant::now();
         let plan = PacketPlan::prepare(&scene, flat_plan, previous_plan);
+        PROFILE[9].fetch_add(__p0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request) {
             curve_partition(&scene)
         } else {
@@ -1629,7 +1632,9 @@ impl FrameSceneContext {
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
         let order = plan.source_order()?;
-        let mut node_resources = Vec::with_capacity(order.len());
+        PROFILE[0].fetch_add(__t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let __t1 = std::time::Instant::now();
+        let mut node_resources: Vec<(&str, u32)> = Vec::with_capacity(order.len());
         let mut source_ids = HashMap::<&str, u32>::with_capacity(order.len());
         let mut wire = frame_wire::Batch::new();
         let share_children = !self.scope.is_empty() && child_lists_requested(request);
@@ -1699,6 +1704,7 @@ impl FrameSceneContext {
                 }
             }
             source_key.clear();
+            let __n0 = std::time::Instant::now();
             if mismatched_image {
                 wire.append_node_source(node, &mut source_key)?;
                 let mut idx = 0usize;
@@ -1733,6 +1739,8 @@ impl FrameSceneContext {
                 wire.append_node_source(node, &mut source_key)?;
                 wire.begin_node_resource(node, false)?;
             }
+            PROFILE[7].fetch_add(__n0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let __n0b = std::time::Instant::now();
             for path in path_meshes(node) {
                 let (data, first, count) = if let Some(area) = &path.area {
                     (&curves, area.first as usize * 4, area.count as usize * 4)
@@ -1773,6 +1781,8 @@ impl FrameSceneContext {
                 )?;
             }
             let source_id = self.source_identity_slice(name, &source_key)?;
+            PROFILE[8].fetch_add(__n0b.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let __n1 = std::time::Instant::now();
             source_ids.insert(name.as_str(), source_id);
             // A sparse tile still needs the authored sequence and every gap
             // for masks, solid runs, focus prefixes and offscreen parent lookups.
@@ -1809,7 +1819,8 @@ impl FrameSceneContext {
                 entry
             };
             record(id, 2, &data)?;
-            node_resources.push((name.clone(), id));
+            node_resources.push((name.as_str(), id));
+            PROFILE[6].fetch_add(__n1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         }
         self.image_semantics.retain(|uri, source| {
             if image_transports.contains_key(source) {
@@ -1827,6 +1838,8 @@ impl FrameSceneContext {
             }
         });
         node_resources.sort_by(|a, b| a.0.cmp(&b.0));
+        PROFILE[1].fetch_add(__t1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let __t2 = std::time::Instant::now();
         let compiled_nodes = node_resources.len();
         // Keep the transfer ID and acknowledgement semantics of the general
         // path even when the topology proof lets us reuse the encoded bytes.
@@ -1844,7 +1857,7 @@ impl FrameSceneContext {
             scene: &'a GpuScene,
             resource_scope: &'a str,
             frame_sequence: frame_wire::FrameSequence,
-            node_resources: Vec<(String, u32)>,
+            node_resources: Vec<(&'a str, u32)>,
             scene_plan: u32,
             #[serde(skip_serializing_if = "Option::is_none")]
             curve_resources: Option<&'a CurveResources>,
@@ -1897,11 +1910,15 @@ impl FrameSceneContext {
         append_geometry(&mut bytes, &vertices);
         append_geometry(&mut bytes, inline_curves);
         let prefix_len = bytes.len();
+        PROFILE[2].fetch_add(__t2.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let __t3 = std::time::Instant::now();
         for (id, kind, data) in pending_resources {
             crate::render_cancellation::checkpoint()?;
             append_resource(&mut bytes, id, kind, &data)?;
         }
         crate::render_cancellation::checkpoint()?;
+        PROFILE[3].fetch_add(__t3.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let __t4 = std::time::Instant::now();
         if matches!(plan, PacketPlan::Reused(_)) {
             self.flat_plan_hits = self.flat_plan_hits.saturating_add(1);
         }
@@ -1976,9 +1993,22 @@ impl FrameSceneContext {
                 });
             }
         }
+        PROFILE[4].fetch_add(__t4.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(bytes)
     }
 }
+static PROFILE: [std::sync::atomic::AtomicU64; 10] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 impl GpuScene {
     pub fn into_packet(self) -> Result<Vec<u8>, String> {
         FrameSceneContext::default().encode(self, None, 0)
@@ -4038,6 +4068,138 @@ mod single_pass_packet_tests {
             warm_ms[(warm_ms.len() * 95) / 100],
             warm_len,
         );
+    }
+}
+
+#[cfg(test)]
+mod perf_bench {
+    use super::*;
+    use serde_json::json;
+
+    /// Isolated native CPU measurement of the packet encoder only. The scene is
+    /// compiled outside every timed interval, so the numbers describe encode
+    /// work and never a physical frame rate.
+    #[test]
+    #[ignore = "isolated native CPU benchmark; run with --ignored --nocapture"]
+    fn benchmark_packet_encode_1000_nodes() {
+        let mut nodes = serde_json::Map::new();
+        let mut boards = Vec::new();
+        for board_idx in 0..10 {
+            let board_id = format!("board-{board_idx}");
+            boards.push(board_id.clone());
+            let mut children = Vec::with_capacity(100);
+            for item_idx in 0..100 {
+                let id = format!("n-{board_idx}-{item_idx}");
+                children.push(id.clone());
+                nodes.insert(
+                    id.clone(),
+                    json!({
+                        "id": id,
+                        "kind": if item_idx % 3 == 0 { "ellipse" } else { "rectangle" },
+                        "width": 24,
+                        "height": 18,
+                        "radius": (item_idx % 6) as f64,
+                        "transform": [1, 0, 0, 1, (item_idx % 20) * 28, (item_idx / 20) * 22],
+                        "fills": [{"kind": "solid", "color": "#2b59c3"}],
+                        "strokes": [{"width": 1.0, "paint": {"kind": "solid", "color": "#102030"}}]
+                    }),
+                );
+            }
+            nodes.insert(
+                board_id.clone(),
+                json!({
+                    "id": board_id,
+                    "kind": "frame",
+                    "width": 580,
+                    "height": 240,
+                    "clip": true,
+                    "blend": "pass-through",
+                    "transform": [1, 0, 0, 1, (board_idx % 5) * 600, (board_idx / 5) * 260],
+                    "children": children
+                }),
+            );
+        }
+        let doc = json!({
+            "schemaVersion": 20,
+            "id": "bench-1000",
+            "name": "bench-1000",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": boards}],
+            "nodes": nodes
+        });
+        let options = json!({
+            "pageId": "p",
+            "width": 1280,
+            "height": 800,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 0.4},
+            "rasterProfile": "figmaSubpixel"
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let probe = engine.compile_gpu_request(&options).unwrap();
+        let node_count = probe.nodes.len();
+        drop(probe);
+
+        for _ in 0..3 {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let mut ctx = FrameSceneContext::default();
+            ctx.bind("bench-cold");
+            let _ = ctx.encode(scene, None, 1).unwrap();
+        }
+        let rounds = 200;
+        let mut cold_ms = Vec::with_capacity(rounds);
+        let mut cold_len = 0usize;
+        let mut cold_digest = 0u64;
+        let mut warm_digest = 0u64;
+        for iter in 0..rounds {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let mut ctx = FrameSceneContext::default();
+            ctx.bind("bench-cold");
+            let start = std::time::Instant::now();
+            let out = ctx.encode(scene, None, iter as u64 + 1).unwrap();
+            cold_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            cold_len = out.len();
+            cold_digest = cold_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
+                a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
+            }));
+        }
+        cold_ms.sort_by(|a, b| a.total_cmp(b));
+
+        let mut warm_ctx = FrameSceneContext::default();
+        warm_ctx.bind("bench-warm");
+        let first = warm_ctx
+            .encode(engine.compile_gpu_request(&options).unwrap(), None, 1)
+            .unwrap();
+        let max_id = warm_ctx.next;
+        let ack = json!({"frameResources": {"scope": "bench-warm", "ranges": [[1, max_id]]}});
+        for _ in 0..3 {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let _ = warm_ctx.encode(scene, Some(&ack), 2).unwrap();
+        }
+        let mut warm_ms = Vec::with_capacity(rounds);
+        let mut warm_len = 0usize;
+        for iter in 0..rounds {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let start = std::time::Instant::now();
+            let out = warm_ctx.encode(scene, Some(&ack), iter as u64 + 10).unwrap();
+            warm_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            warm_len = out.len();
+            warm_digest = warm_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
+                a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
+            }));
+        }
+        warm_ms.sort_by(|a, b| a.total_cmp(b));
+        assert!(warm_len < first.len());
+        eprintln!(
+            "BENCH nodes={node_count} cold median={:.3}ms p95={:.3}ms bytes={cold_len} digest={cold_digest:016x}/{warm_digest:016x} warm median={:.3}ms p95={:.3}ms bytes={warm_len}",
+            cold_ms[cold_ms.len() / 2],
+            cold_ms[(cold_ms.len() * 95) / 100],
+            warm_ms[warm_ms.len() / 2],
+            warm_ms[(warm_ms.len() * 95) / 100],
+        );
+        let p: Vec<u64> = PROFILE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        eprintln!("PHASES(ns, {} cold+warm encodes): prep={} nodeloop={} frame_meta={} payload={} cache={}", rounds * 2 + 8, p[0], p[1], p[2], p[3], p[4]);
+        eprintln!("  node: serialize={} geom+children+identity={} intern+record={} plan={}", p[7], p[8], p[6], p[9]);
     }
 }
 

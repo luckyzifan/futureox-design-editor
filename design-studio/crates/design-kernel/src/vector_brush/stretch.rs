@@ -546,7 +546,19 @@ struct Corner {
     theta: f64,
 }
 
+// A subdivision is identified by its guide segment and its path through
+// Curve::split (root 1, left 2k, right 2k+1). All inverse lookups use the
+// same tolerance. Cache only exact hits within this one immutable mapper.
+#[derive(Clone, Copy)]
+struct LengthEntry {
+    segment: usize,
+    path: u64,
+    bounds: (f64, f64),
+    work: usize,
+}
+
 struct Mapper {
+    lengths: Box<[std::cell::Cell<Option<LengthEntry>>]>,
     segs: Vec<SpineSeg>,
     corners: Vec<Corner>,
     profile: Vec<WidthPoint>,
@@ -805,6 +817,7 @@ impl Mapper {
             .map(|knot| xmin + knot.position * x_span)
             .collect();
         Ok(Self {
+            lengths: vec![std::cell::Cell::new(None); 512].into_boxed_slice(),
             segs,
             corners,
             profile: profile.to_vec(),
@@ -943,21 +956,45 @@ impl Mapper {
                 } else if local >= span {
                     1.
                 } else {
-                    self.parameter_at(p, local, work)?
+                    self.parameter_at(index, p, local, work)?
                 };
                 Ok(frame_at_parameter(Piece::Cubic { p }, t))
             }
         }
     }
 
+    fn interval_length(
+        &self, segment: usize, path: u64, curve: Curve, work: &mut usize,
+    ) -> Result<(f64, f64), String> {
+        // Nearby samples share the upper levels. A collision only evicts
+        // an entry. Charge its original work even on hits so admission,
+        // including refusal of over-budget brushes, remains identical.
+        let key = (segment as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ path;
+        let slot = &self.lengths[(key.wrapping_mul(0x517cc1b727220a95) >> 55) as usize];
+        if let Some(hit) = slot.get()
+            && hit.segment == segment && hit.path == path
+        {
+            *work += hit.work;
+            if *work > WORK_LIMIT {
+                return Err("Vector brush arc-length work budget exceeded".into());
+            }
+            return Ok(hit.bounds);
+        }
+        let before = *work;
+        let bounds = curve.bounds(ARC_ERROR / 64., 0, work)?;
+        slot.set(Some(LengthEntry { segment, path, bounds, work: *work - before }));
+        Ok(bounds)
+    }
+
     /// Parameter whose certified arc length is `distance`, bracketed inside the
     /// published inverse-length budget.
-    fn parameter_at(&self, p: [Point; 4], distance: f64, work: &mut usize) -> Result<f64, String> {
+    fn parameter_at(&self, index: usize, p: [Point; 4], distance: f64, work: &mut usize) -> Result<f64, String> {
         if distance <= 0. {
             return Ok(0.);
         }
         let curve = Curve(p);
-        let (_total_lo, total_hi) = curve.bounds(ARC_ERROR / 64., 0, work)?;
+        let mut path = 1u64;
+        let (_, total_hi) = self.interval_length(index, path, curve, work)?;
         if distance >= total_hi {
             return Ok(1.);
         }
@@ -967,7 +1004,7 @@ impl Mapper {
         let mut distance = distance.max(0.);
         for _ in 0..48 {
             tick(work)?;
-            let (_lo, hi) = interval.bounds(ARC_ERROR / 64., 0, work)?;
+            let (_, hi) = self.interval_length(index, path, interval, work)?;
             if hi <= ARC_ERROR / 64. {
                 return Ok((start + end) * 0.5);
             }
@@ -978,12 +1015,14 @@ impl Mapper {
                 return Ok(end);
             }
             let (left, right) = interval.split();
-            let (left_lo, left_hi) = left.bounds(ARC_ERROR / 64., 0, work)?;
+            path <<= 1;
+            let (left_lo, left_hi) = self.interval_length(index, path, left, work)?;
             let mid = (start + end) * 0.5;
             if distance < left_lo {
                 interval = left;
                 end = mid;
             } else if distance > left_hi {
+                path |= 1;
                 interval = right;
                 start = mid;
                 distance -= (left_lo + left_hi) * 0.5;

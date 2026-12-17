@@ -112,3 +112,20 @@ test('minimal kernel documents omitting empty fills or strokes diff and apply wi
   expect(applied.nodes.n0.fills).toBeUndefined()
   expect(applied.nodes.n0.strokes).toBeUndefined()
 })
+
+test('a pose patch inspects every change and never certifies a declined mixed edit (#1507)', async () => {
+  const { documentPosePatch, documentTransition } = await import('./document-patch')
+  const { blank, node } = await import('./model')
+  const a = blank(), first = node('rectangle', 0, 0, 40, 40), other = node('rectangle', 80, 0, 30, 30)
+  a.pages[0].children = [first.id, other.id]
+  a.nodes = { [first.id]: first, [other.id]: other }
+  const moved = { ...first, transform: [1, 0, 0, 1, 12, 24] as typeof first.transform }
+  const b = { ...a, nodes: { ...a.nodes, [first.id]: moved } }
+  const mixed = { ...b, nodes: { ...b.nodes, [other.id]: { ...other, opacity: .4 } } }
+  expect(documentPosePatch(a, mixed)).toBeUndefined()
+  expect(documentTransition(mixed)).toBeUndefined()
+  expect(documentPosePatch(a, { ...b, id: 'foreign' })).toBeUndefined()
+  expect(documentPosePatch(a, { ...b, nodes: { [first.id]: moved } })).toBeUndefined()
+  expect(documentPosePatch(a, b)).toEqual({ fields: {}, nodes: { [first.id]: moved } })
+  expect(documentTransition(b)?.before).toBe(a)
+})
