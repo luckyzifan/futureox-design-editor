@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -81,6 +81,27 @@ test('copyProductionPublic dereferences worktree symlinks so design-app protocol
     resourcePath(rendererOut, 'design-app://app/kernel/escaped.wasm'),
     /Resource outside renderer bundle/,
   )
+})
+
+test('copyProductionPublic materializes file symlinks, empty directories, and executable modes', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-home-tree-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const publicDir = path.join(root, 'public')
+  await mkdir(path.join(publicDir, 'empty'), { recursive: true })
+  await writeFile(path.join(publicDir, 'target.txt'), 'target')
+  await chmod(path.join(publicDir, 'target.txt'), 0o755)
+  await symlink(path.join(publicDir, 'target.txt'), path.join(publicDir, 'linked.txt'))
+  await copyProductionPublic(publicDir, path.join(root, 'out'))
+
+  const linked = path.join(root, 'out/linked.txt')
+  assert.equal((await lstat(linked)).isSymbolicLink(), false)
+  assert.equal((await lstat(linked)).isFile(), true)
+  assert.equal((await stat(linked)).mode & 0o777, 0o755)
+  assert.equal(await readFile(linked, 'utf8'), 'target')
+  const empty = await lstat(path.join(root, 'out/empty'))
+  assert.equal(empty.isSymbolicLink(), false)
+  assert.equal(empty.isDirectory(), true)
 })
 
 test('productionPublicAssets fails closed when requireWasm is enabled and public kernel WASM is missing', async t => {

@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
@@ -33,6 +33,57 @@ export async function assertPublicWasmHash(directory, expected, generatedDirecto
 
 // Reference fixtures remain available to development/test tooling, but must not
 // silently become distributed product assets through Vite's public-directory copy.
+const EXCLUDED_PUBLIC_ENTRIES = new Set([
+  'fidelity',
+  'figma-blur-verify.html',
+  'canvas-chrome-verify.html',
+  'sdf-shadow-verify.html',
+])
+const COPY_CONCURRENCY = 32
+
+function unsupportedPublicAsset(source) {
+  throw new Error(`Unsupported production public asset type: ${source}`)
+}
+
+// Resolve the tree first, then copy regular files concurrently. Recursive cp
+// walks entries serially and is many times slower over font-sized trees; the
+// explicit copy preserves dereference semantics for worktree symlinks.
+async function collectPublicEntry(state, source, destination, entry, ancestors) {
+  let directory = entry.isDirectory()
+  if (entry.isSymbolicLink()) {
+    const info = await stat(source)
+    if (info.isDirectory()) directory = true
+    else if (info.isFile()) {
+      state.files.push([source, destination])
+      return
+    } else unsupportedPublicAsset(source)
+  } else if (!directory) {
+    if (!entry.isFile()) unsupportedPublicAsset(source)
+    state.files.push([source, destination])
+    return
+  }
+  const real = await realpath(source)
+  if (ancestors.has(real)) throw new Error(`Symbolic link cycle in production public assets: ${source}`)
+  const nested = new Set(ancestors)
+  nested.add(real)
+  state.directories.push(destination)
+  const entries = await readdir(source, { withFileTypes: true })
+  await Promise.all(entries.map(child => collectPublicEntry(
+    state, path.join(source, child.name), path.join(destination, child.name), child, nested,
+  )))
+}
+
+async function copyRegularFiles(files) {
+  let next = 0
+  async function worker() {
+    while (next < files.length) {
+      const [source, destination] = files[next++]
+      await copyFile(source, destination)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, files.length) }, worker))
+}
+
 export async function copyProductionPublic(source, destination, wasmIdentity = {}) {
   const from = path.resolve(source), to = path.resolve(destination)
   if (to === from || to.startsWith(from + path.sep) || from.startsWith(to + path.sep))
@@ -41,12 +92,16 @@ export async function copyProductionPublic(source, destination, wasmIdentity = {
   const verified = expectedWasmSha256 !== undefined
   if (verified) await assertPublicWasmHash(from, expectedWasmSha256, generatedDirectory)
   await mkdir(to, { recursive: true })
-  const entries = (await readdir(from)).filter(
-    entry => entry !== 'fidelity' && entry !== 'figma-blur-verify.html' && entry !== 'canvas-chrome-verify.html' && entry !== 'sdf-shadow-verify.html',
+  const entries = (await readdir(from, { withFileTypes: true })).filter(
+    entry => !EXCLUDED_PUBLIC_ENTRIES.has(entry.name),
   )
-  await Promise.all(
-    entries.map(entry => cp(path.join(from, entry), path.join(to, entry), { recursive: true, dereference: true })),
-  )
+  const state = { directories: [], files: [] }
+  const rootAncestors = new Set([await realpath(from)])
+  await Promise.all(entries.map(entry => collectPublicEntry(
+    state, path.join(from, entry.name), path.join(to, entry.name), entry, rootAncestors,
+  )))
+  await Promise.all(state.directories.map(directory => mkdir(directory, { recursive: true })))
+  await copyRegularFiles(state.files)
   if (verified) {
     await assertPublicWasmHash(from, expectedWasmSha256, generatedDirectory)
     await assertPublicWasmHash(to, expectedWasmSha256)

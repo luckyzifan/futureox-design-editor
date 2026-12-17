@@ -111,15 +111,15 @@ test('expected identity rejects missing or invalid public WASM rather than silen
   await assert.rejects(copyProductionPublic(source, path.join(root, 'dist'), copyIdentity(root, 'invalid')), /expected public WASM hash/)
 })
 
-// The wrapper still performs the real fs.cp. It changes one file only after
-// cp has returned, so rejection proves the copier's own post-copy wiring.
+// The wrapper still performs the real fs.copyFile. It changes one file only
+// after the copy has returned, so rejection proves the copier's own post-copy wiring.
 for (const changed of ['output', 'source']) {
-  test(`copy rejects ${changed} changed after real cp returns`, async t => {
+  test(`copy rejects ${changed} changed after real copyFile returns`, async t => {
     const root = await fixture(t, { [publicPath]: wasm })
     const from = path.join(root, 'frontend/design-client/public'), to = path.join(root, 'dist')
-    const original = fs.promises.cp
+    const original = fs.promises.copyFile
     let copied = 0
-    fs.promises.cp = async (...args) => {
+    fs.promises.copyFile = async (...args) => {
       await original(...args)
       copied++
       await writeFile(path.join(changed === 'output' ? to : from, 'kernel/design_kernel_bg.wasm'), otherWasm)
@@ -129,7 +129,7 @@ for (const changed of ['output', 'source']) {
       await assert.rejects(copyProductionPublic(from, to, copyIdentity(root)), /WASM/)
       assert.equal(copied, 1, 'negative control must pass the real copy boundary')
     } finally {
-      fs.promises.cp = original
+      fs.promises.copyFile = original
       syncBuiltinESMExports()
     }
   })
