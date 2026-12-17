@@ -931,19 +931,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const [fileImports] = useState(() => new ImportOwner())
   const importMode = useRef<'open' | 'append'>('open')
-  async function importDesignFile(f: File, mode: 'open' | 'append' = 'open') {
-    if(source){if(mode==='open')await source.openFile(f);else editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return}
+  async function importDesignFile(f: File, mode: 'open' | 'append' = 'open'): Promise<boolean> {
+    if(source){
+      if(mode==='open'){await source.openFile(f);return true}
+      editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return false
+    }
     const fileSessionBusy = desktopSession?.status.busy ?? desktopStatus.busy
     if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>documentCapacity().documentBytes){
-      if(!ready||switching||fileSessionBusy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
-      setLargeDocument({ file: f, openingToken: beginOpening('import') });return
+      if(!ready||switching||fileSessionBusy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return false}
+      setLargeDocument({ file: f, openingToken: beginOpening('import') });return true
     }
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 312)
     const diagnostic = beginImportDiagnostic(f, mode, trace)
     trace.result(ActionOutcome.cancelled, ActionReason.unobserved)
     let trackImport = false
     try {
-    if(!ready || switching || fileSessionBusy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
+    if(!ready || switching || fileSessionBusy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return false}
     trackImport = true
     setImporting(true)
     reportDesktopProgress(0.15)
@@ -989,13 +992,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           opened = await open(prepared, warnings)
           if (opened && request.isLatest()) saveConversion?.()
         } finally { warm?.finish(opened) }
-        return
+        return opened
       }
       const imported = await importStep(request, () => readDesignFile(f, request.signal, diagnostic))
       request.assertCurrent()
       const document = diagnostic.run(ImportStage.copy, () => createImportedCopy(imported.document))
       if (mode === 'append') {
-        if (!commitPendingEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
+        if (!commitPendingEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return false }
         request.assertCurrent()
         const revision = editor.state.version
         const roots = diagnostic.run(ImportStage.commit, () => editor.appendDocument(document))
@@ -1004,9 +1007,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const actionable = actionableImportWarnings(imported.warnings)
         setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable } : null)
         editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
-        return
+        return true
       }
-      await open(document, imported.warnings)
+      return await open(document, imported.warnings)
     } catch (error) {
       const retired = request.signal.aborted || !request.isCurrent()
       const cancelled = diagnostic.fail(error, retired) === ImportFailure.cancelled
@@ -1014,7 +1017,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!cancelled && request.isCurrent()) {
         if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&(isDocumentCapacityError(error)||/Sketch archive: Limit|archive resource limit:/.test(String(error)))){
           openingSourceFile = true
-          setLargeDocument({ file: f, openingToken });return
+          setLargeDocument({ file: f, openingToken });return true
         }
         desktopPet.event('error')
         const raw = error instanceof Error ? error.message : String(error)
@@ -1027,6 +1030,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (showHome) setHomeImportError(reason)
       }
       settleOpening(openingToken, 'failed')
+      return false
     }
     finally {
       request.finish()
@@ -2117,7 +2121,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (result.status === 'ok' && result.hasPendingOpen && desktopSession) {
         const opened = await desktopSession.openPending(async payload => {
-          if (active) await handlePendingImport(payload)
+          return active ? handlePendingImport(payload) : false
         })
         if (active && opened) resumeEditor()
       }
@@ -2725,7 +2729,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
-    await handleDelegatedNativeOpen(payload)
+    return handleDelegatedNativeOpen(payload)
   }
   function resumeEditor() {
     if (!ready) return
@@ -2821,8 +2825,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       await importImageFiles([picked])
       return true
     }
-    await importDesignFile(picked, 'open')
-    return true
+    return importDesignFile(picked, 'open')
   }
   async function openPendingDesign(): Promise<boolean> {
     const imported = await desktop?.openPendingImport?.()

@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 #[cfg(test)]
+thread_local! { static COMPONENT_SET_LINEAR_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
 thread_local! { static COMPONENT_BYTE_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
 pub(crate) fn byte_measurements() -> usize { COMPONENT_BYTE_MEASUREMENTS.with(std::cell::Cell::get) }
@@ -382,6 +384,8 @@ fn property_value(d: &Document, p: &Property, v: &Value) -> bool {
 }
 /// Find the owning `componentSet` node for a variant member, if any.
 pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Option<&'a Node> {
+    #[cfg(test)]
+    COMPONENT_SET_LINEAR_SCANS.with(|count| count.set(count.get() + 1));
     d.nodes.values().find(|n| {
         n.component_set
             && variant_members(d, n)
@@ -997,13 +1001,14 @@ fn adopt_wrapped_rectangle_corners(target: &mut Node, source: &Node) {
 
 fn bound_overrides(
     d: &Document,
+    sets: &ComponentSets<'_>,
     component_id: &str,
     _component: &Component,
     values: &BTreeMap<String, Value>,
     prefix: &str,
 ) -> Result<Overrides, String> {
     let template = template_nodes(d, component_id)?;
-    let properties = effective_properties(d, component_id)?;
+    let properties = effective_properties_indexed(d, sets, component_id)?;
     let mut result = Overrides::new();
     for (id, p) in &properties {
         let v = values.get(id).unwrap_or(&p.default_value);
@@ -1107,8 +1112,9 @@ struct LayerContext<'a> {
     depth: usize,
     modes: &'a Modes,
 }
-struct Builder<'a> {
+struct Builder<'a, 's> {
     source: &'a Document,
+    component_sets: &'s ComponentSets<'a>,
     output: crate::scene::DocumentNodes,
     owner: String,
     stack: Vec<String>,
@@ -1119,7 +1125,7 @@ struct Builder<'a> {
     remaining_bytes: Option<usize>,
     slots: BTreeMap<String, Vec<String>>,
 }
-impl Builder<'_> {
+impl Builder<'_, '_> {
     fn authored(&mut self, id: &str, depth: usize, modes: &Modes) -> Result<String, String> {
         if depth > 64 { return Err("Slot content depth exceeded".into()); }
         let mut n = self.source.nodes.get(id).ok_or("Missing slot content")?.clone();
@@ -1159,11 +1165,12 @@ impl Builder<'_> {
             self.remaining_bytes=Some(remaining.checked_sub(bytes)
                 .ok_or("Expanded component document exceeds this session's resource allowance")?);
         }
-        if self.output.len() >= self.budget || self.output.insert(n.id.clone(), n.clone()).is_some()
-        {
+        let id = n.id.clone();
+        if self.output.len() >= self.budget || self.output.contains_key(&id) {
             return Err("Instance expansion exceeds budget or has duplicate layer keys".into());
         }
-        Ok(n.id)
+        self.output.insert(id.clone(), n);
+        Ok(id)
     }
     fn instance(
         &mut self,
@@ -1207,6 +1214,7 @@ impl Builder<'_> {
         }
         let mut overrides = bound_overrides(
             self.source,
+            self.component_sets,
             &spec.component_id,
             component,
             &actual.property_values,
@@ -1635,6 +1643,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         .filter(|id| !nested_roots.contains(id))
         .collect();
     let inherited_modes = crate::design_system::node_mode_contexts(&source)?;
+    let component_sets = component_set_index(&source);
     let byte_limit=(!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
     let known_bytes=source_bytes.filter(|_|selected.is_some()&&matches!(source,Cow::Borrowed(_)));
     let mut bytes=if let Some(limit)=byte_limit {if let Some(bytes)=known_bytes {crate::capacity::check_document_bytes(bytes)?;bytes}else{encoded_len(source.as_ref(),limit)?}}else{0};
@@ -1672,6 +1681,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         if let Some(limit)=byte_limit {bytes=bytes.saturating_sub(encoded_len(&result[&id],limit)?+id.len()+4);}
         let mut builder = Builder {
             source: &source,
+            component_sets: &component_sets,
             output: Default::default(),
             owner: id.clone(),
             stack: Vec::new(),
@@ -1795,6 +1805,38 @@ mod resolved_document_tests {
         assert_eq!(sets.get("v1").map(|n| n.id.as_str()), Some("a-set"));
         assert_eq!(sets.get("v2").map(|n| n.id.as_str()), Some("a-set"));
         assert!(!sets.contains_key("v3"));
+    }
+
+    #[test]
+    fn instance_resolution_uses_component_set_index_without_linear_owner_scans() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 15, "id": "d", "name": "set resolution",
+            "pages": [{"id": "p", "name": "p", "children": ["set", "inst"], "background": "#ffffff"}],
+            "nodes": {
+                "set": {
+                    "id": "set", "kind": "section", "width": 200, "height": 80,
+                    "componentSet": true, "children": ["variant"],
+                    "componentSetProperties": {
+                        "prop": {"name": "Label", "kind": "text", "targetKey": "label", "defaultValue": "Default"}
+                    }
+                },
+                "variant": {
+                    "id": "variant", "kind": "frame", "width": 100, "height": 40,
+                    "children": ["label"],
+                    "component": {"variants": {"State": "Default"}, "properties": {}}
+                },
+                "label": {"id": "label", "kind": "text", "componentKey": "label", "width": 100, "height": 40, "text": "Master"},
+                "inst": {
+                    "id": "inst", "kind": "frame", "width": 100, "height": 40,
+                    "instance": {"componentId": "variant", "overrides": {}, "propertyValues": {"prop": "Override"}}
+                }
+            }
+        })).unwrap();
+        COMPONENT_SET_LINEAR_SCANS.with(|count| count.set(0));
+        resolve(&mut doc).unwrap();
+        assert_eq!(COMPONENT_SET_LINEAR_SCANS.with(|count| count.get()), 0,
+            "resolve must reuse the component-set index instead of scanning all nodes per instance");
+        assert!(doc.nodes.values().any(|n| n.kind == "text" && n.text == "Override"));
     }
 
     fn component_document() -> Document {
