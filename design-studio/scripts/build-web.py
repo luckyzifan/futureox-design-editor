@@ -69,7 +69,8 @@ KERNEL_INPUT_DIRS = (
     'design-studio/crates/design-color/src',
     'design-studio/crates/design-raster/src',
     'design-studio/crates/design-native-accel/src',
-    'design-studio/crates/design-native-accel/csrc',
+    # Native-only C/C++ is not read by cargo's wasm32 build. Its build.rs,
+    # manifest, Rust fallback and build config remain fingerprinted.
     'design-studio/crates/design-runtime/src',
     'design-studio/crates/design-formats/src',
     'design-studio/crates/design-gpu-packet/src',
