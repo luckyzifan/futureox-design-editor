@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,8 +46,13 @@ func digest(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 func valid(r report) bool {
 	e := r.Environment
@@ -80,15 +84,42 @@ func read(name string) (report, error) {
 		return r, invalid
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil || len(b) > maxBytes || json.Unmarshal(b, &r) != nil || !valid(r) {
+	if info.Size() < 0 {
+		return r, invalid
+	}
+	capacity := int64(maxBytes + 1)
+	if info.Size() < capacity {
+		capacity = info.Size() + 1
+	}
+	b := make([]byte, 0, int(capacity))
+	limited := io.LimitReader(f, maxBytes+1)
+	for {
+		if len(b) == cap(b) {
+			b = append(b, 0)[:len(b)]
+		}
+		n, readErr := limited.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return r, invalid
+		}
+	}
+	if len(b) > maxBytes || json.Unmarshal(b, &r) != nil || !valid(r) {
 		return r, invalid
 	}
 	return r, nil
 }
 func compare(a, b report) (comparison, error) {
+	if !valid(a) || !valid(b) {
+		return comparison{}, invalid
+	}
+	return compareValidated(a, b)
+}
+func compareValidated(a, b report) (comparison, error) {
 	var c comparison
-	if !valid(a) || !valid(b) || a.Count != b.Count || a.Variant != b.Variant || a.Fixture != b.Fixture ||
+	if a.Count != b.Count || a.Variant != b.Variant || a.Fixture != b.Fixture ||
 		a.TierHz != b.TierHz || a.Environment.Electron != b.Environment.Electron || a.Environment.DPR != b.Environment.DPR ||
 		a.Environment.Size[0] != b.Environment.Size[0] || a.Environment.Size[1] != b.Environment.Size[1] {
 		return c, invalid
@@ -132,7 +163,7 @@ func run(names []string) int {
 					errs[i] = err
 					continue
 				}
-				results[i], errs[i] = compare(a, b)
+				results[i], errs[i] = compareValidated(a, b)
 				results[i].Pair = i + 1
 			}
 		}()
