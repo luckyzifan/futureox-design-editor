@@ -1318,23 +1318,37 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // The hidden Sketch mask becomes an active FIG outline; vector endpoint
   // arrowheads remain native FIG vertex strokeCap styles (#2865).
   //
-  // The canvas fingerprint moved in #3598 with no data change: only the
-  // embedded Kiwi schema grew (5271 -> 5347 bytes) when variable-bound paint
-  // stops and the EMOJI/PATTERN/FONT_WEIGHT enum values landed in #3145-#3164.
-  // The encoded node payload and all 575 blobs stayed byte-identical, so pin
-  // them separately: a future failure now says whether the schema moved or
-  // the exported data did.
+  // #3598 originally involved a schema-only change. The newer export also
+  // retains anchor constraints, paragraph metrics and a Gaussian blur tag.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('6a21028ac22ea1c353ad25757702cc987342e3a1388fa32eb4f142c200fabb7e')
+    .toBe('d9ba22ba7286663b06647ee9417529196f2958bc12491333f704a0f67d053e53')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('6091d66195fd241d3a9724eba2f2ba7dc7366b2c39c4b263bd9f8bdbd0507808')
+    .toBe('cad2b9b8c0e6d988e8e131dd974c1bce4195f53a39e82a7e4c250c7018ed8832')
   const message = decodeFig(bytes).data
-  const blobDigest = createHash('sha256')
-  for (const blob of message.blobs as { bytes?: Uint8Array }[]) blobDigest.update(blob.bytes ?? new Uint8Array())
-  expect(blobDigest.digest('hex'))
-    .toBe('79d32c4b2b1940a809237fd52ec8769292aa06c0768ba3bf82f5fce7edd69e09')
+  const blobs = (message.blobs as { bytes?: Uint8Array }[]).map(b => Uint8Array.from(b.bytes ?? []))
+  const blobHash = () => blobs.reduce((hash, b) => hash.update(b), createHash('sha256')).digest('hex')
+  expect(blobHash()).toBe('8deaa67719aed742dec4f8eb8535843506e6112795dc8f0d170642b65d2cced6')
+  // Keep the previous byte oracle. Only the new vertex style references
+  // may differ. Leave coordinates, edges, regions and all other blobs intact.
+  let mirrored = 0
+  for (const { vectorData } of message.nodeChanges) {
+    if (!vectorData?.styleOverrideTable) continue
+    const network = new DataView(blobs[vectorData.vectorNetworkBlob].buffer)
+    for (let i = 0; i < network.getUint32(0, true); i++) {
+      const pos = 12 + i * 12
+      const id = network.getUint32(pos, true)
+      if (!id) continue
+      expect(vectorData.styleOverrideTable[id - 1]).toEqual({styleID: id, handleMirroring: 'ANGLE_AND_LENGTH'})
+      network.setUint32(pos, 0, true)
+      mirrored++
+    }
+  }
+  expect(mirrored).toBe(252)
+  expect(blobHash()).toBe('79d32c4b2b1940a809237fd52ec8769292aa06c0768ba3bf82f5fce7edd69e09')
+  const reopened = importFig(bytes).document
+  expect(Object.values(reopened.nodes).filter(n => n.kind === 'text').map(n => n.text).sort()).toEqual(source)
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
   expect(message.blobs).toHaveLength(575)

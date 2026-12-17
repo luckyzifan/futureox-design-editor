@@ -87,7 +87,7 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     // is still projected losslessly, which the equality assertion above proves.
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
-        "01b516dd012ae90362f467fe2e9637891141ac908dffc7dd3a80f98f8b07dbcf"
+        "316aac298d25128f62d7b8413ea8e9e6fb1b9b2c2f83b5f6ff79d8f9cf435b8c"
     );
-    eprintln!("post-v106 fields carried by this export: {removed}");
+    assert_eq!(removed, 252 + 1, "252 handle modes and one Gaussian blur");
 }

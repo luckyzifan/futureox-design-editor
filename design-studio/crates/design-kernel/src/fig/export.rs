@@ -681,8 +681,7 @@ fn curve_mirroring_styles(net: &Network) -> Option<(Vec<u32>, Vec<Value>)> {
             // still owns a handle; a handle-less anchor would return as
             // Straight, so it stays unclaimed instead.
             Some(CurveMode::Independent)
-                if inferred != InferredMirror::None
-                    && incident[i].iter().any(Option::is_some) =>
+                if inferred != InferredMirror::None && incident[i].iter().any(Option::is_some) =>
             {
                 "NONE"
             }
@@ -3707,8 +3706,10 @@ impl<'a> FigExporter<'a> {
             if self.retained_line_box_baselines.len() >= 512 {
                 self.note_fidelity("text-line-box-retention-truncated");
             } else {
-                self.retained_line_box_baselines
-                    .insert(format!("{session}:{local}"), style.line_box_baseline.clone());
+                self.retained_line_box_baselines.insert(
+                    format!("{session}:{local}"),
+                    style.line_box_baseline.clone(),
+                );
             }
         }
         // FIG has no fixed-width box that refuses to soft-wrap: every
@@ -4069,9 +4070,7 @@ impl<'a> FigExporter<'a> {
                             _ => false,
                         };
                         if !representable {
-                            self.note_fidelity(
-                                "stack-line-group-alignment-not-expressible-in-fig",
-                            );
+                            self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
                         }
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
@@ -5630,33 +5629,44 @@ fn fig_hidden_sketch_outline(node: &Node) -> bool {
         && node.effects.iter().all(|e| !e.visible)
 }
 
-/// `Ignore Underlying Mask` only changes rendering when a mask actually clips
-/// the layer. With no mask below it in any enclosing scope the flag is inert,
-/// so nothing in the exported FIG would differ from the authored appearance.
-fn mask_chain_break_is_inert(
-    doc: &Document,
-    parents: &crate::render_index::Parents,
-    id: &str,
-) -> bool {
-    if doc.nodes.get(id).is_none_or(|node| node.mask) {
+/// Only discard breaks proven inert throughout the validated hierarchy.
+/// A page is a sibling scope too. Scanning each list once avoids walking the
+/// same prefix for every flagged layer in a large imported document.
+fn has_active_mask_break(doc: &Document) -> bool {
+    let mut unchecked = doc
+        .nodes
+        .values()
+        .filter(|node| node.mask_chain == Some(crate::scene::MaskChain::Break))
+        .count();
+    if unchecked == 0 {
         return false;
     }
-    let mut child = id;
-    for ancestor in parents.ancestors(id) {
-        let Some(parent) = doc.nodes.get(ancestor) else {
-            return false;
-        };
-        let Some(position) = parent.children.iter().position(|c| c == child) else {
-            return false;
-        };
-        if parent.children[..position]
-            .iter()
-            .any(|sibling| doc.nodes.get(sibling).is_some_and(|node| node.mask))
-        {
-            return false;
+    let mut scopes: Vec<_> = doc
+        .pages
+        .iter()
+        .map(|p| (p.children.as_slice(), false))
+        .collect();
+    while let Some((children, mut masked)) = scopes.pop() {
+        for id in children {
+            let Some(node) = doc.nodes.get(id) else {
+                return true;
+            };
+            if node.mask_chain == Some(crate::scene::MaskChain::Break) {
+                if node.mask || masked {
+                    return true;
+                }
+                unchecked -= 1;
+                if unchecked == 0 {
+                    return false;
+                }
+            }
+            if !node.children.is_empty() {
+                scopes.push((node.children.as_slice(), masked));
+            }
+            masked |= node.mask;
         }
-        child = ancestor;
     }
+    // No page witnessed the remaining breaks.
     true
 }
 
@@ -5667,20 +5677,10 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             "FIG export cannot preserve editable Sketch Fade".into(),
         ));
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| n.mask_chain == Some(crate::scene::MaskChain::Break))
-    {
-        let parents = crate::render_index::Parents::new(doc);
-        if doc.nodes.values().any(|n| {
-            n.mask_chain == Some(crate::scene::MaskChain::Break)
-                && !mask_chain_break_is_inert(doc, &parents, &n.id)
-        }) {
-            return Err(Error::Unsupported(
-                "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
-            ));
-        }
+    if has_active_mask_break(doc) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
+        ));
     }
     if doc.nodes.values().any(|n| {
         n.mask

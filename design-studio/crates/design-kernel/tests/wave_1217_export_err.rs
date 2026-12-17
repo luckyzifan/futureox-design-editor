@@ -165,7 +165,26 @@ fn sketch_export_refuses_a_dangling_prototype_variable_reference() {
         .err()
         .expect("a reference to a missing variable must refuse");
     assert!(
-        error.to_string().contains("prototype reference to variable"),
+        error
+            .to_string()
+            .contains("prototype reference to variable"),
         "unexpected refusal: {error}"
     );
+}
+
+#[test]
+fn page_level_mask_break_is_not_inert() {
+    let mut doc = mask_chain_document("above");
+    let board = doc.nodes.remove("board").unwrap();
+    doc.pages[0].children = board.children;
+    doc.validate().unwrap();
+    fig::export_fig(&doc).expect("no mask below the page-level break");
+    let below = doc.nodes.get_mut("below").unwrap();
+    below.mask = true;
+    below.mask_type = Some("alpha".into());
+    doc.validate().unwrap();
+    let error = fig::export_fig(&doc)
+        .err()
+        .expect("page mask must not be ignored");
+    assert!(error.to_string().contains("Ignore Underlying Mask"));
 }
