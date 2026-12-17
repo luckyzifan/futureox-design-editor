@@ -31,7 +31,11 @@ fn main() {
         println!("cargo::rerun-if-changed={file}");
     }
     if target_os == "macos" || target_os == "ios" {
-        for file in ["csrc/coretext_outline.c", "csrc/apple_iosurface.h", "csrc/apple_iosurface.c"] {
+        for file in [
+            "csrc/coretext_outline.c",
+            "csrc/apple_iosurface.h",
+            "csrc/apple_iosurface.c",
+        ] {
             println!("cargo::rerun-if-changed={file}");
         }
     }
@@ -41,7 +45,11 @@ fn main() {
         }
     }
     if target_os == "windows" {
-        for file in ["csrc/dwrite_outline.cpp", "csrc/win_dxgi_shared.hpp", "csrc/win_dxgi_shared.cpp"] {
+        for file in [
+            "csrc/dwrite_outline.cpp",
+            "csrc/win_dxgi_shared.hpp",
+            "csrc/win_dxgi_shared.cpp",
+        ] {
             println!("cargo::rerun-if-changed={file}");
         }
     }
