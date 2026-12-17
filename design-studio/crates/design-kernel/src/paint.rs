@@ -2313,6 +2313,17 @@ impl GradientCoordinates {
         );
         let t = spread_parameter(raw, self.spread);
         let index = self.offsets.partition_point(|offset| *offset < t);
+        if index < self.offsets.len() && self.offsets[index] == t {
+            // SVG 2 §14.2.4.3: at an exact coincident offset the last stop at
+            // that offset wins. Unique exact stops keep the established
+            // `(previous, current, 1)` representation so non-coincident
+            // gradients retain their existing binary64 rounding and hue-pair
+            // behavior. Coincident stops use the final stop of the group.
+            let after = self.offsets.partition_point(|offset| *offset <= t);
+            if after - index > 1 {
+                return Some((after - 1, after - 1, 0.));
+            }
+        }
         if index == 0 {
             Some((0, 0, 0.))
         } else if index == self.offsets.len() {

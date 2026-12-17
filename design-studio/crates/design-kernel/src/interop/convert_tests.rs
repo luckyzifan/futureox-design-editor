@@ -4356,8 +4356,9 @@ fn ruler_guides_and_assets_round_trip() {
 
 #[test]
 fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
-    // 1) Importing Sketch angular gradient from="{0.5, 0.5}", to="{1, 0.5}" must center at (0.5, 0.5),
-    //    not (0.75, 0.5), and export must write from="{0.5, 0.5}", to="{1, 0.5}", not "{0, 0.5}".
+    // 1) Sketch angular gradients ignore their archived ends and sweep around the
+    //    layer centre. Importing from="{0.5, 0.5}", to="{1, 0.5}" keeps the
+    //    identity square-layer transform, and export writes those canonical ends.
     let sketch_in = gap_test_files(
         json!([{
             "_class": "rectangle",

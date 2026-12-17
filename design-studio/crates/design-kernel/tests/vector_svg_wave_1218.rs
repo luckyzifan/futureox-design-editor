@@ -1,7 +1,9 @@
 //! Regression coverage for the wave-1218 vector/SVG lane.
 //!
-//! - #3804 Sketch angular gradients measure their sweep in layer pixels, so the
-//!   imported paint transform must stay a similarity in pixel space.
+//! - #3804 / #3876 Sketch angular gradients ignore `from`/`to`, center on the
+//!   layer and sweep clockwise from three o'clock with angles even on screen.
+//!   The imported paint transform only squares the layer's pixel aspect ratio;
+//!   it never re-centers or rotates the sweep from the archived gradient ends.
 //! - #3773 / #3720 stay deferred: they need one Sketch layer per contour.
 
 use futureox_design_kernel::{
@@ -30,6 +32,10 @@ fn sketch_files(layer: Value) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn angular_layer(width: f64, height: f64, rotation: f64) -> Value {
+    angular_layer_with_ends(width, height, rotation, "{1, 0}", "{0, 1}")
+}
+
+fn angular_layer_with_ends(width: f64, height: f64, rotation: f64, from: &str, to: &str) -> Value {
     json!({
         "_class": "rectangle",
         "do_objectID": "r1",
@@ -43,8 +49,8 @@ fn angular_layer(width: f64, height: f64, rotation: f64) -> Value {
                 "color": {"red": 0, "green": 0, "blue": 0, "alpha": 1},
                 "gradient": {
                     "gradientType": 2,
-                    "from": "{1, 0}",
-                    "to": "{0, 1}",
+                    "from": from,
+                    "to": to,
                     "elipseLength": 0,
                     "stops": [
                         {"position": 0, "color": {"red": 1, "green": 0, "blue": 1, "alpha": 1}},
@@ -65,46 +71,52 @@ fn imported_angular(width: f64, height: f64, rotation: f64) -> (Document, Value)
     (import_sketch_source_window(&files).unwrap().document, layer)
 }
 
-/// #3804: Sketch angular gradients sweep in layer pixels. On a non-square
-/// layer the paint transform must map the paint unit circle to a pixel-space
-/// similarity (equal-length perpendicular columns), otherwise the color bands
-/// shear toward a diagonal and diverge from Sketch's preview.
+/// #3804 / #3876: Sketch angular gradients ignore `from`/`to`, center on the
+/// layer and sweep clockwise from three o'clock with pixel-even angles. On a
+/// non-square layer the paint transform only squares the layer pixels; it must
+/// not rotate the sweep or move its center to the archived gradient ends.
 #[test]
-fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
+fn sketch_angular_gradient_transform_squares_pixels_and_ignores_ends() {
     let (doc, _) = imported_angular(200., 100., 90.);
     let node = doc.nodes.values().find(|n| n.name == "Angular").unwrap();
     assert_eq!(node.fills[0].kind, "angular");
     let t = node.fills[0].transform.expect("angular paint transform");
     let center = t.point(Point::new(0.5, 0.5));
     assert!(
-        (center.x - 1.).abs() < 1e-9 && center.y.abs() < 1e-9,
+        (center.x - 0.5).abs() < 1e-12 && (center.y - 0.5).abs() < 1e-12,
         "center={center:?}"
     );
     // Paint axes converted to layer pixels: (x,y) normalized times (w,h).
     let u = (t.0[0] * 200., t.0[1] * 100.);
     let v = (t.0[2] * 200., t.0[3] * 100.);
-    let u_len = u.0.hypot(u.1);
-    let v_len = v.0.hypot(v.1);
     assert!(
-        (u_len - v_len).abs() <= 1e-9 * u_len.max(v_len),
-        "u={u:?} v={v:?}"
+        (u.0 - 200.).abs() < 1e-9 && u.1.abs() < 1e-9,
+        "zero-angle ray must stay at three o'clock: u={u:?}"
     );
-    let dot = u.0 * v.0 + u.1 * v.1;
     assert!(
-        dot.abs() <= 1e-9 * u_len * v_len,
-        "not perpendicular in pixels: u={u:?} v={v:?} dot={dot}"
+        v.0.abs() < 1e-9 && (v.1 - 200.).abs() < 1e-9,
+        "quarter turn must stay square in pixels: v={v:?}"
     );
-    // The zero-angle ray follows from -> to in pixels: (-200, 100).
-    let cross = u.0 * 100. - u.1 * (-200.);
-    assert!(cross.abs() <= 1e-9 * u_len * 200., "ray rotated: u={u:?}");
-    assert!(u.0 * (-200.) + u.1 * 100. > 0., "ray reversed: u={u:?}");
 
-    // A square layer keeps the existing isotropic mapping (reference control).
+    // Ending anchors are ignored: a different from/to yields the same transform.
+    let files = sketch_files(angular_layer_with_ends(
+        200.,
+        100.,
+        90.,
+        "{0.2, 0.8}",
+        "{0.9, 0.1}",
+    ));
+    let other = import_sketch_source_window(&files).unwrap().document;
+    let other = other.nodes.values().find(|n| n.name == "Angular").unwrap();
+    assert_eq!(other.fills[0].transform, Some(t));
+
+    // A square layer keeps the identity mapping.
     let (square, _) = imported_angular(100., 100., 0.);
     let sq = square.nodes.values().find(|n| n.name == "Angular").unwrap();
-    let st = sq.fills[0].transform.expect("square transform");
-    assert!((st.0[0] + 2.).abs() < 1e-12 && (st.0[1] - 2.).abs() < 1e-12);
-    assert!((st.0[2] + 2.).abs() < 1e-12 && (st.0[3] + 2.).abs() < 1e-12);
+    assert_eq!(
+        sq.fills[0].transform,
+        Some(futureox_design_kernel::math::Transform::default())
+    );
 }
 
 #[test]
