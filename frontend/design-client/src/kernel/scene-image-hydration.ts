@@ -5,6 +5,7 @@ import { sceneIndex } from './gpu/scene-index'
 import type { GpuScene } from './gpu/types'
 import { largePngRowCandidate, nativeImageRows, sourceBitmapDimensions } from './image-row-source'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../embedded-raster'
+import { isDecodedImageBudgetFailure } from '../canvas-status-label'
 
 export type ImageVariant = 'byte' | 'linear'
 export type ImagePersistence = {
@@ -108,9 +109,8 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       // A source can fit individually while other decoded assets already fill
       // the native cache. Do not evict borrowed pixels or enlarge its quota:
       // use the same bounded row decoder only for the exact capacity rejection.
-      const message=error instanceof Error?error.message:typeof error==='string'?error:''
       if(!byte&&level===0&&!rowFallbackDeclined&&uri.startsWith('data:image/png;base64,')&&
-        /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/.test(message)){
+        isDecodedImageBudgetFailure(error)){
         try { return rows(2) }
         catch (rowError) {
           if (isPngRowFallbackError(rowError)) throw error

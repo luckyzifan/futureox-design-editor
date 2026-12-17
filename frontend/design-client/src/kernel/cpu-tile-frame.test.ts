@@ -19,7 +19,12 @@ test('pressure errors are the only cpu tile failures that stay on screen', () =>
   expect(cpuDisplayPressure(Error('Layer surface exceeds 16 million pixels'))).toBe(true)
   expect(cpuDisplayPressure('Gaussian sigma must be in 0..1')).toBe(true)
   expect(cpuDisplayPressure(Error('Page not found'))).toBe(false)
-
+  const decoded = 'Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled'
+  expect(cpuDisplayPressure(Error(decoded))).toBe(true)
+  expect(cpuDisplayPressure(decoded)).toBe(true)
+  expect(cpuDisplayPressure(Error('Decoded image budget exceeded'))).toBe(true)
+  expect(cpuDisplayPressure(Error('Decoded image budget exceeded: private payload'))).toBe(false)
+  expect(cpuDisplayPressure(Error(decoded + ' extra'))).toBe(false)
 })
 
 test('CPU previews sample the same world origin and keep a separate exact-density receipt',async()=>{

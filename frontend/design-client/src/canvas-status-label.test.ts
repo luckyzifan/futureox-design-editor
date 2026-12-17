@@ -10,6 +10,7 @@ test('exact kernel budget refusals are presented in the interface language', () 
   expect(kernelBudgetFailureText(compositing, 'en')).toBe('Compositing memory budget exceeded. The current picture is retained.')
   expect(canvasStatusLabel(decoded)).toBe('图片解码超出像素预算，当前画面已保留')
   expect(presentKernelStatus(decoded, 'zh-CN')).toBe('图片解码超出像素预算，当前画面已保留')
+  expect(presentKernelStatus('图片解码超出像素预算，当前画面已保留', 'en')).toBe('Decoded image budget exceeded. The current picture is retained.')
   expect(presentKernelStatus(compositing, 'en')).toBe('Compositing memory budget exceeded. The current picture is retained.')
 })
 
