@@ -1,4 +1,4 @@
-import { color_controls_matrix } from './generated/design-kernel/design_kernel'
+import { color_controls_matrix, extract_tiff_page_json } from './generated/design-kernel/design_kernel'
 import {plainGradientBorder, type CompatibleRamp, type CompatibleRamps} from './svg-perceptual'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
@@ -61,6 +61,19 @@ export function gradientLine(angle: number) {
   const half = (Math.abs(x) + Math.abs(y)) / 2
   return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
 }
+function svgImageHref(source: string | undefined): string | undefined {
+  if (!source || !/^data:image\/(?:x-)?tiff(?:;|,)/i.test(source)) return source
+  try {
+    // The editor displays the first page of a standalone TIFF. Reuse its
+    // bounded page decoder, orientation handling and lossless PNG encoder.
+    // No color settings: accept only samples that can be preserved as RGBA8.
+    const { data } = JSON.parse(extract_tiff_page_json(source, 0)) as { data: string }
+    return data
+  } catch (error) {
+    throw new Error(`SVG cannot embed this TIFF losslessly; use native document export. ${String(error)}`)
+  }
+}
+
 function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp; exporting?: boolean }) {
   const stops=()=>{
     // SVG requires non-decreasing offsets. Authored stops may be stored in
@@ -90,6 +103,7 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
       </radialGradient>
     )
   if (p.kind === 'image') {
+    const href = exporting ? svgImageHref(p.image) : p.image
     // A period-authenticated tile repeats exactly as a `<pattern>`; the
     // kernel's fract() lattice and the SVG pattern lattice are the same grid.
     const tiled = exporting ? svgImageTile(p, n) : null
@@ -104,7 +118,7 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
         {tiled.images.map((image, index) => (
           <image
             key={index}
-            href={p.image}
+            href={href}
             x={image.x}
             y={image.y}
             width={image.width}
@@ -128,7 +142,7 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
       <pattern id={id} patternUnits="userSpaceOnUse" width={n.width} height={n.height}>
         {cropped ? (
           <image
-            href={p.image}
+            href={href}
             width={1}
             height={1}
             preserveAspectRatio="none"
@@ -136,7 +150,7 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
           />
         ) : (
           <image
-            href={p.image}
+            href={href}
             width={n.width}
             height={n.height}
             preserveAspectRatio={
