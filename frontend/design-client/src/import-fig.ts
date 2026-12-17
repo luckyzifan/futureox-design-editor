@@ -53,7 +53,7 @@ import { emptySystem } from './design-system'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
-import { figImageAdjust, figImageTile, validateFigImageBytes } from './import-fig-image'
+import { figImageAdjust, figImageTile, markFigImagePlaceholder, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
@@ -1527,23 +1527,45 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     if (kind === 'image') {
       const bytes = findImageBytes(p.image) ?? findImageBytes(p.animatedImage)
-      if (!bytes) {
+      let cached = bytes ? imageCache.get(bytes) : undefined
+      if (bytes && cached === undefined) {
+        try {
+          const validated = validateFigImageBytes(bytes, p3)
+          cached = {
+            uri: `data:${validated.mime};base64,${bytesData(bytes)}`,
+            width: validated.width,
+            height: validated.height,
+          }
+          imageCache.set(bytes, cached)
+        } catch {
+          cached = undefined
+        }
+      }
+      if (!cached) {
         if (p.visible === false || (typeof p.opacity === 'number' && p.opacity <= 0)) {
           note?.('missing invisible image fill')
-          warnings.add('FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充')
+          warnings.add(bytes
+            ? 'FIG 隐藏图片填充的数据无法解码，已跳过该隐藏填充'
+            : 'FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充')
           return undefined
         }
-        throw new Error('FIG 缺少图片资源')
-      }
-      let cached = imageCache.get(bytes)
-      if (cached === undefined) {
-        const validated = validateFigImageBytes(bytes, p3)
-        cached = {
-          uri: `data:${validated.mime};base64,${bytesData(bytes)}`,
-          width: validated.width,
-          height: validated.height,
+        const meta = p.image && typeof p.image === 'object' ? p.image : p.animatedImage
+        const rawName = meta && typeof meta === 'object' ? meta.name : undefined
+        const label = (typeof rawName === 'string' ? rawName.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80) : '') || '未命名图片'
+        warnings.add(bytes
+          ? `FIG 图片「${label}」无法解码，已用占位填充代替`
+          : `FIG 图片「${label}」缺少图片资源，已用占位填充代替`)
+        // A missing or corrupt embedded image must not reject the document:
+        // keep the layer visible with a neutral placeholder and report which
+        // image could not be used. The source archive is never modified.
+        const placeholder: Paint = {
+          ...paint('#e5e7eb', 'solid'),
+          opacity: result.opacity,
+          visible: result.visible,
+          blend: result.blend,
         }
-        imageCache.set(bytes, cached)
+        markFigImagePlaceholder(placeholder)
+        return placeholder
       }
       result.image = cached.uri
       result.adjust = figImageAdjust(p)

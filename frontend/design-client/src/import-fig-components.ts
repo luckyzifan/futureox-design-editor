@@ -4,6 +4,7 @@ import type { FigReceipts } from './import-fig-nodes'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids } from './import-fig-properties'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, importFigTextRuns, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
+import { isFigImagePlaceholder } from './import-fig-image'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
   if (kind === 'boolean' && typeof value?.boolValue === 'boolean') return value.boolValue
@@ -613,6 +614,13 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
           const mappedFills = (value as any[]).flatMap(p => {
             try {
               const mapped = toPaint(p)
+              // An image override whose asset is absent or undecodable comes
+              // back as a neutral placeholder: keep the master fill instead.
+              if (mapped && p?.type === 'IMAGE' && isFigImagePlaceholder(mapped)) {
+                missingOverrideImage = true
+                warnings?.add('FIG 实例覆盖图片资源缺失，已保留原填充')
+                return []
+              }
               return mapped ? [mapped] : []
             } catch (err) {
               if (p?.type === 'IMAGE' && err instanceof Error && err.message.includes('缺少图片资源')) {

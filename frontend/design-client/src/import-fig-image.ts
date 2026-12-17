@@ -1,8 +1,23 @@
-import type { ImageAdjust, PatternTile } from './model'
+import type { ImageAdjust, Paint, PatternTile } from './model'
 
 export const MAX_FIG_IMAGE_URI_BYTES = 12 * 1024 * 1024
 const MAX_FIG_IMAGE_DIM = 8192
 const MAX_FIG_IMAGE_PIXELS = 16_777_216
+
+// Import marks the solid placeholder that replaces a missing or undecodable
+// FIG image fill so callers (instance overrides) can tell it apart from an
+// authored solid fill without changing the persisted paint shape.
+const figImagePlaceholders = new WeakSet<Paint>()
+
+/** Marks `paint` as the neutral placeholder standing in for an unusable image. */
+export function markFigImagePlaceholder(paint: Paint): void {
+  figImagePlaceholders.add(paint)
+}
+
+/** True only for paints this import replaced an unusable FIG image fill with. */
+export function isFigImagePlaceholder(paint: unknown): boolean {
+  return typeof paint === 'object' && paint !== null && figImagePlaceholders.has(paint as Paint)
+}
 
 export interface ValidatedFigImage {
   mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/tiff'
