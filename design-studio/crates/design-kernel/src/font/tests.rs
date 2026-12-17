@@ -1341,6 +1341,61 @@ mod tests {
     }
 
     #[test]
+    fn issue_3805_fallback_font_titles_overflow_instead_of_splitting_mid_token() {
+        for (text, size, width, height, tracking) in [
+            ("400+", 350., 617., 399., 0.),
+            ("GRADIENTS", 75., 596., 83., 33.75),
+        ] {
+            let mut style = serde_json::json!({
+                "wrap": true,
+                "fontId": "default",
+                "weight": 700,
+                "lineHeight": height / size,
+                "lineBoxBaseline": "figma-pixel-leading",
+            });
+            if tracking > 0. {
+                style["letterSpacing"] = serde_json::json!(tracking);
+            }
+            let mut n = node(text, style, width);
+            n.font_size = size;
+            n.height = height;
+            let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+                "schemaVersion": 4,
+                "id": "issue-3805",
+                "name": "fallback metrics",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["t"]}],
+                "nodes": {"t": n},
+                "designSystem": {
+                    "fontSources": {
+                        "t": {"style": "MarkaziText-Bold"}
+                    }
+                }
+            }))
+            .unwrap();
+            let mut fonts = fonts();
+            assert!(fonts.adopt_sketch_source_fonts(&doc));
+            let layout = fonts.node_layout(&doc.nodes["t"], Some(width)).unwrap();
+            assert_eq!(layout.lines.len(), 1, "{text}");
+            assert_eq!(
+                (layout.lines[0].start, layout.lines[0].end),
+                (0, text.encode_utf16().count()),
+                "{text}"
+            );
+            assert_eq!(layout.glyphs.len(), text.len(), "{text}");
+            assert!(
+                layout.width > width,
+                "{text}: fixture must exercise fallback overflow ({} <= {width})",
+                layout.width
+            );
+            assert!(
+                (layout.height - height).abs() < 1e-9,
+                "{text}: second line would overlap the next layer ({})",
+                layout.height
+            );
+        }
+    }
+
+    #[test]
     fn horizontal_caret_round_trips_start_middle_and_end() {
         let fonts = fonts();
         let text = "中文排版换行测试";

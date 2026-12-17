@@ -1658,6 +1658,7 @@ fn greedy_wrap_ranges(
     paragraph: std::ops::Range<usize>,
     maximum: f64,
     [list_indent, first_indent]: [f64; 2],
+    overflow_unbroken: bool,
     measure: impl Fn(usize) -> (bool, f64),
     can_break: impl Fn(usize) -> bool,
 ) -> Vec<std::ops::Range<usize>> {
@@ -1689,7 +1690,21 @@ fn greedy_wrap_ranges(
             }
         }
         if end < entries.len() {
-            end = legal.filter(|index| *index > begin).unwrap_or(end);
+            let fitting = legal.filter(|index| *index > begin);
+            if let Some(index) = fitting {
+                end = index;
+            } else if overflow_unbroken {
+                // No legal break fits. Keep an unbreakable run whole so an
+                // overflowing token (such as fallback-font text in an authored
+                // box) overflows on one line instead of splitting mid-token,
+                // then resume at the next legal break after the overflow.
+                while end < entries.len() {
+                    end += 1;
+                    if end == entries.len() || can_break(end) {
+                        break;
+                    }
+                }
+            }
         }
         let from = if begin == 0 {
             paragraph.start
@@ -2038,6 +2053,7 @@ impl Fonts {
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
         max_height: Option<f64>,
+        overflow_unbroken: bool,
     ) -> Option<Vec<u8>> {
         // Same bounded JSON identity the text-path cache uses, plus the font
         // bytes that shaping actually read. Paint, node id and outlines are
@@ -2051,6 +2067,7 @@ impl Fonts {
             text_path,
             font_line_box,
             max_height.map(f64::to_bits),
+            overflow_unbroken,
         ))
         .ok()?;
         if key.len() > 65_536 {
@@ -2354,6 +2371,7 @@ impl Fonts {
                 None,
                 false,
                 None,
+                false,
             )?
             .path)
     }
@@ -2368,6 +2386,7 @@ impl Fonts {
             None,
             false,
             None,
+            false,
         )?;
         Ok((l.width.max(0.01), l.height))
     }
@@ -2512,6 +2531,57 @@ impl Fonts {
         }
         parts.join("\u{1}")
     }
+    /// True when this text node renders through fallback metrics because its
+    /// authored face is missing or cannot be resolved. Fallback metrics can be
+    /// wider than an authored source box, so keep unbreakable tokens whole
+    /// instead of splitting them mid-token there.
+    fn uses_fallback_font_metrics(&self, node: &Node) -> bool {
+        let base_id = node
+            .text_style
+            .as_ref()
+            .map_or("default", |style| style.font_id.as_str());
+        let base_weight = node.text_style.as_ref().map_or(400., |style| style.weight);
+        let missing_face = |id: &str, weight: f32| {
+            id != "default" && self.face(id, weight).is_err()
+        };
+        if missing_face(base_id, base_weight) {
+            return true;
+        }
+        for run in &node.text_runs {
+            let id = run.font_id.as_deref().unwrap_or(base_id);
+            if missing_face(id, run.weight.unwrap_or(base_weight)) {
+                return true;
+            }
+        }
+        let Some(source) = self
+            .source_names
+            .get(&node.id)
+            .cloned()
+            .or_else(|| SketchSourceNames::from_bindings(&node.bindings))
+            .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node))
+        else {
+            return false;
+        };
+        let unresolved = |name: &str| self.local_face_id(name).is_none();
+        if base_id == "default"
+            && source
+                .style
+                .as_deref()
+                .is_some_and(|name| unresolved(name))
+        {
+            return true;
+        }
+        source.runs.iter().any(|(index, name)| {
+            let Some(run) = index
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| node.text_runs.get(index))
+            else {
+                return false;
+            };
+            run.font_id.as_deref().unwrap_or(base_id) == "default" && unresolved(name)
+        })
+    }
     fn node_outline_layout(
         &self,
         node: &Node,
@@ -2532,6 +2602,7 @@ impl Fonts {
             Some((style, runs)) => (style, runs.as_slice()),
             None => (style, node.text_runs.as_slice()),
         };
+        let overflow_unbroken = self.uses_fallback_font_metrics(node);
         let mut result = self.layout(
             &node.text,
             node.font_size,
@@ -2542,6 +2613,7 @@ impl Fonts {
             node.text_path.as_deref(),
             sketch_font_line_box(style),
             text_truncation_limit(node),
+            overflow_unbroken,
         )?;
         if style.writing_mode == "horizontal" && node.text_path.is_none() {
             let offset = (node.height - result.height).max(0.)
@@ -2608,6 +2680,7 @@ impl Fonts {
             node.text_path.as_deref(),
             sketch_font_line_box(style),
             None,
+            self.uses_fallback_font_metrics(node),
         )
     }
     pub fn node_path(&self, node: &Node) -> Result<Path, String> {
@@ -2616,6 +2689,7 @@ impl Fonts {
     pub fn node_path_shared(&self, node: &Node) -> Result<Arc<Path>, String> {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
+        let overflow_unbroken = self.uses_fallback_font_metrics(node);
         let key = serde_json::to_vec(&(
             &node.text,
             node.font_size.to_bits(),
@@ -2629,6 +2703,7 @@ impl Fonts {
             // hides overflow. The style alone does not record that choice.
             text_truncation_limit(node).map(f64::to_bits),
             host_faces,
+            overflow_unbroken,
         ))
         .map_err(|e| e.to_string())?;
         let cached = self
@@ -2655,6 +2730,7 @@ impl Fonts {
     ) -> Result<Arc<Vec<CachedTextSpan>>, String> {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
+        let overflow_unbroken = self.uses_fallback_font_metrics(node);
         let key = serde_json::to_vec(&(
             &node.text,
             node.font_size.to_bits(),
@@ -2666,6 +2742,7 @@ impl Fonts {
             self.quantize_glyph_origins,
             text_truncation_limit(node).map(f64::to_bits),
             host_faces,
+            overflow_unbroken,
         ))
         .map_err(|e| e.to_string())?;
         if let Some(hit) = self
@@ -3406,6 +3483,7 @@ impl Fonts {
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
         max_height: Option<f64>,
+        overflow_unbroken: bool,
     ) -> Result<TextLayout, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
@@ -3419,6 +3497,7 @@ impl Fonts {
                 text_path,
                 font_line_box,
                 max_height,
+                overflow_unbroken,
             )
         } else {
             None
@@ -3438,6 +3517,7 @@ impl Fonts {
             text_path,
             font_line_box,
             max_height,
+            overflow_unbroken,
         )?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
@@ -3456,6 +3536,7 @@ impl Fonts {
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
         max_height: Option<f64>,
+        overflow_unbroken: bool,
     ) -> Result<TextLayout, String> {
         if style.text_case == TextCase::Original
             && runs
@@ -3472,6 +3553,7 @@ impl Fonts {
                 text_path,
                 font_line_box,
                 max_height,
+                overflow_unbroken,
             );
         }
         let display = crate::text_case::display_text(text, style.text_case, runs);
@@ -3485,6 +3567,7 @@ impl Fonts {
             text_path,
             font_line_box,
             max_height,
+            overflow_unbroken,
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -3512,6 +3595,7 @@ impl Fonts {
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
         max_height: Option<f64>,
+        overflow_unbroken: bool,
     ) -> Result<TextLayout, String> {
         style.validate()?;
         if !size.is_finite() || size <= 0. || size > 4096. || text.len() > 400000 {
@@ -3835,6 +3919,7 @@ impl Fonts {
                     paragraph.clone(),
                     maximum,
                     insets,
+                    overflow_unbroken,
                     &measure,
                     &can_break,
                 );
@@ -3845,6 +3930,7 @@ impl Fonts {
                         &mut greedy,
                         maximum,
                         insets,
+                        overflow_unbroken,
                         measure,
                         &breaks,
                     );
@@ -3863,6 +3949,7 @@ impl Fonts {
                             paragraph.clone(),
                             width,
                             insets,
+                            overflow_unbroken,
                             |index| measurements[index],
                             |index| break_positions[index],
                         )

@@ -74,6 +74,41 @@ impl WeightSlots {
         self.store_with_postscripts(None, node);
     }
 
+    /// Retained FIG source face names in the weight binding, for documents
+    /// without a host `fontSources` table (native FIG import).
+    pub(crate) fn retained_source_names(node: &Node) -> Option<crate::font::SketchSourceNames> {
+        let raw = node.bindings.get(KEY)?;
+        let bound: Bound = serde_json::from_str(raw).ok()?;
+        if !bound.slots.valid() {
+            return None;
+        }
+        let display = |name: &super::face::Name| {
+            if name.postscript.is_empty() {
+                format!("{} {}", name.family, name.style)
+            } else {
+                name.postscript.clone()
+            }
+        };
+        let style = bound.slots.names.layer.as_ref().map(display);
+        let runs: std::collections::BTreeMap<String, String> = node
+            .text_runs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, run)| {
+                bound
+                    .slots
+                    .names
+                    .range(run)
+                    .map(|name| (index.to_string(), display(name)))
+            })
+            .collect();
+        (style.is_some() || !runs.is_empty()).then_some(crate::font::SketchSourceNames {
+            style,
+            runs,
+            fallbacks: Vec::new(),
+        })
+    }
+
     pub fn store_with_postscripts(
         self,
         postscripts: Option<&std::collections::BTreeMap<String, String>>,
