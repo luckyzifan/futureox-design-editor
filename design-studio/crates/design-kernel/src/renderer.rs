@@ -1339,6 +1339,10 @@ pub struct Engine {
     animation_sample: Option<crate::animation::Sample>,
     layout_dirty: bool,
     layout_noop_verified: bool,
+    // Cold-render pages already resolved into `doc` while other pages remain
+    // authored. `layout_dirty` stays true so whole-document consumers still
+    // take the full solve instead of mistaking a partial graph for complete.
+    partial_layout_pages: Option<std::collections::BTreeSet<String>>,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
     images: Images,
@@ -1460,6 +1464,7 @@ impl Engine {
             animation_sample: None,
             layout_dirty: true,
             layout_noop_verified: false,
+            partial_layout_pages: None,
             doc: None,
             fonts,
             images: Images::default(),
@@ -1515,6 +1520,7 @@ impl Engine {
         }
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.partial_layout_pages = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1540,6 +1546,7 @@ impl Engine {
         self.text_base = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.partial_layout_pages = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1727,6 +1734,7 @@ impl Engine {
         self.pending_layout = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.partial_layout_pages = None;
         self.render_index = None;
         self.interaction_transform_revision = None;
         self.degrade_frame = None;
@@ -1823,6 +1831,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.partial_layout_pages = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.render_index = None;
@@ -3924,6 +3933,7 @@ impl Engine {
         if pose.is_some() {
             self.layout_dirty = false;
             self.layout_noop_verified = false;
+            self.partial_layout_pages = None;
             self.interaction_transform_revision = Some((
                 previous_revision,
                 self.geo_revision,
@@ -3932,6 +3942,7 @@ impl Engine {
         } else {
             self.layout_dirty = true;
             self.layout_noop_verified = true;
+            self.partial_layout_pages = None;
             self.interaction_transform_revision = None;
         }
         let index = self.render_index.as_ref().unwrap();
@@ -4204,6 +4215,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.partial_layout_pages = None;
         self.geo_revision += 1;
         self.camera_prepare = None;
         self.camera_residency.clear();
@@ -4398,6 +4410,7 @@ impl Engine {
             // again: that would overwrite interpolated position tracks.
             self.layout_dirty = false;
             self.layout_noop_verified = false;
+            self.partial_layout_pages = None;
             self.animation_sample = Some(request.clone());
         } else if let Some(mut base) = self.animation_base.take() {
             self.paths.retain(|id, _| {
@@ -4419,6 +4432,7 @@ impl Engine {
             self.animation_sample = None;
             self.layout_dirty = false;
             self.layout_noop_verified = false;
+            self.partial_layout_pages = None;
         }
         // Sampling and restoring the authored page replace the resolved
         // scene without changing its geometry revision.
@@ -4565,13 +4579,201 @@ impl Engine {
             .as_ref()
             .is_some_and(|index| !index.sketch_mask_owners.is_empty())
     }
+    fn can_scope_page_layout(&self) -> bool {
+        let (Some(source), Some(_)) = (&self.source_doc, &self.doc) else {
+            return false;
+        };
+        if source.pages.len() <= 1
+            || source.color_management.is_some()
+            || !source.animations.is_empty()
+            || source.prototype.is_some()
+            || self.pending_layout.is_some()
+            || self.animation_base.is_some()
+            || self.animation_sample.is_some()
+        {
+            return false;
+        }
+        !self
+            .render_index
+            .as_ref()
+            .is_some_and(|index| index.has_connectors)
+    }
+
+    /// Resolve the requested page and its dependency roots into the current
+    /// document. Other pages remain authored until a render needs them or a
+    /// whole-document API calls `resolve_layout`.
+    fn resolve_page_layout(&mut self, page_id: &str) -> Result<bool, String> {
+        let source = self
+            .source_doc
+            .clone()
+            .ok_or("Load document before resolving layout")?;
+        let Some(projection) = crate::page_scope::project_page(&source, page_id)? else {
+            return Ok(false);
+        };
+        let sketch_masks = self.has_sketch_masks();
+        let mut scoped = projection.document;
+        let resolved = (|| -> Result<(), String> {
+            crate::design_system::resolve_authored(&mut scoped)?;
+            crate::components::resolve(&mut scoped)?;
+            crate::layout::resolve(&mut scoped, &self.fonts)?;
+            crate::curve_boolean::resolve(&mut scoped)?;
+            crate::components::check_budget(&scoped)?;
+            scoped.validate()?;
+            crate::repeat::resolve(&mut scoped)?;
+            crate::vector_brush::resolve_layers(&mut scoped)?;
+            crate::connectors::resolve_labels(&mut scoped, Some(&self.fonts))?;
+            if sketch_masks {
+                crate::sketch_masks::resolve(&mut scoped, &self.fonts)?;
+            }
+            crate::font::expand_rich_text(&mut scoped, &self.fonts)?;
+            crate::spatial::resolve_with_fonts(&mut scoped, &self.fonts)
+        })();
+        resolved?;
+
+        let current = self
+            .doc
+            .clone()
+            .ok_or("Load document before resolving layout")?;
+        let mut updates: Vec<(String, Option<Node>)> = Vec::new();
+        for id in &projection.original_nodes {
+            let new = scoped.nodes.get(id);
+            let old = current.nodes.get(id);
+            let base = source.nodes.get(id);
+            match (new, old) {
+                (Some(new), Some(old)) => {
+                    if old != new {
+                        if base.is_some_and(|base| old != base) {
+                            return Ok(false);
+                        }
+                        updates.push((id.clone(), Some(new.clone())));
+                    }
+                }
+                (Some(new), None) => {
+                    if base.is_some() {
+                        return Ok(false);
+                    }
+                    updates.push((id.clone(), Some(new.clone())));
+                }
+                (None, Some(old)) => {
+                    if base.is_some_and(|base| old != base) {
+                        return Ok(false);
+                    }
+                    updates.push((id.clone(), None));
+                }
+                (None, None) => {}
+            }
+        }
+        for (id, new) in &scoped.nodes {
+            if projection.original_nodes.contains(id) {
+                continue;
+            }
+            match current.nodes.get(id) {
+                Some(existing) if existing != new => return Ok(false),
+                Some(_) => {}
+                None => updates.push((id.clone(), Some(new.clone()))),
+            }
+        }
+
+        let previous_doc = current;
+        if let Some(doc) = self.doc.as_mut() {
+            for (id, node) in updates {
+                match node {
+                    Some(node) => {
+                        doc.nodes.insert(id, node);
+                    }
+                    None => {
+                        doc.nodes.remove(&id);
+                    }
+                }
+            }
+        }
+        let validated = (|| -> Result<(), String> {
+            let doc = self
+                .doc
+                .as_ref()
+                .ok_or("Load document before resolving layout")?;
+            // The scoped projection already passed full authored validation and
+            // `scoped.validate()` before derived text/mask/spatial passes, the
+            // same admission point as whole-document `resolve_layout`. Keep the
+            // complete serialized size check without re-validating derived
+            // paint/mask nodes after those passes.
+            crate::components::check_budget(doc)
+        })();
+        if let Err(error) = validated {
+            self.doc = Some(previous_doc);
+            return Err(error);
+        }
+        let after = self
+            .doc
+            .as_ref()
+            .ok_or("Load document before resolving layout")?;
+        self.paths.retain(|id, _| {
+            previous_doc
+                .nodes
+                .get(id)
+                .zip(after.nodes.get(id))
+                .is_some_and(|(before, after)| before.same_geometry(after))
+        });
+        self.partial_layout_pages
+            .get_or_insert_with(Default::default)
+            .insert(page_id.to_owned());
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.pending_layout = None;
+        Ok(true)
+    }
+
+    pub(crate) fn resolve_layout_for_page(&mut self, page_id: &str) -> Result<(), String> {
+        if !self.layout_dirty {
+            return Ok(());
+        }
+        if self
+            .partial_layout_pages
+            .as_ref()
+            .is_some_and(|pages| pages.contains(page_id))
+        {
+            return Ok(());
+        }
+        if self.layout_noop_verified {
+            return self.resolve_layout();
+        }
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|doc| !doc.pages.iter().any(|page| page.id == page_id))
+        {
+            return Ok(());
+        }
+        if self.can_scope_page_layout() && self.resolve_page_layout(page_id)? {
+            return Ok(());
+        }
+        self.resolve_layout()
+    }
+
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
+        if self.partial_layout_pages.take().is_some() {
+            if let Some(source) = self.source_doc.clone() {
+                self.doc = Some(source);
+            }
+            self.text_base = None;
+            self.pending_layout = None;
+            self.pending_camera = None;
+            self.pending_cpu_geometry = None;
+            self.paths.clear();
+            self.world_support = None;
+            self.page_support = None;
+            self.camera_prepare = None;
+            self.cpu_geometry.clear();
+            self.display_budget_cache = None;
+            self.invalidate_page_projection();
+        }
         if !self.layout_dirty {
             return Ok(());
         }
         if self.layout_noop_verified {
             self.layout_noop_verified = false;
             self.layout_dirty = false;
+            self.partial_layout_pages = None;
             return Ok(());
         }
         let scope = match (&self.pending_layout, &self.doc) {
@@ -4612,6 +4814,7 @@ impl Engine {
                     }
                 }
                 self.layout_dirty = false;
+                self.partial_layout_pages = None;
                 self.pending_layout = None;
                 self.restore_resolved_camera();
                 return Ok(());
@@ -4708,6 +4911,7 @@ impl Engine {
             });
         }
         self.layout_dirty = false;
+        self.partial_layout_pages = None;
         self.pending_layout = None;
         self.restore_resolved_camera();
         Ok(())
@@ -5221,7 +5425,7 @@ impl Engine {
             return Ok(false);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         self.page_has_backdrop_effects(&options.page_id)
     }
     fn remember_exact_viewport(
@@ -5723,7 +5927,7 @@ impl Engine {
                 .collect());
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             let plan = crate::preview::plan(options)?;
             let source = self.render_unretained(&plan.source)?;
@@ -5917,7 +6121,7 @@ impl Engine {
                 .doc
                 .as_ref()
                 .is_none_or(|d| d.color_management.is_none());
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.width == 0
             || options.height == 0
             || options.width > 8192
@@ -6858,7 +7062,7 @@ impl Engine {
         h: u32,
     ) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             return Err("Pixel preview presents a resampled frame".into());
         }
@@ -7734,6 +7938,7 @@ impl Engine {
             animation_sample: self.animation_sample.clone(),
             layout_dirty: self.layout_dirty,
             layout_noop_verified: self.layout_noop_verified,
+            partial_layout_pages: self.partial_layout_pages.clone(),
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
             images: self.images.clone(),
@@ -8479,7 +8684,7 @@ impl crate::tiled_renderer::TileRasterSource for Engine {
 
     fn prepare(&mut self, options: &RenderOptions) -> Result<(), String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         Ok(())
     }
 
@@ -13138,6 +13343,10 @@ mod linear_tile_residency_tests;
 #[cfg(test)]
 #[path = "renderer_tests/cpu_frame.rs"]
 mod cpu_frame_tests;
+
+#[cfg(test)]
+#[path = "renderer_tests/page_scope.rs"]
+mod page_scope_tests;
 
 #[cfg(test)]
 #[path = "renderer_tests/plain_root_cull.rs"]

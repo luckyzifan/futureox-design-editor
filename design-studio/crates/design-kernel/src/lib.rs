@@ -149,6 +149,7 @@ pub mod fig_geometry;
 mod mutation;
 pub mod ops;
 pub mod optics;
+mod page_scope;
 pub mod paint;
 pub mod vector_geometry;
 pub(crate) use futureox_design_color::image_plane;
@@ -711,7 +712,7 @@ pub fn build_page_two_level_lbvh(
         TwoLevelLbvh, node_hot_flags,
     };
 
-    engine.resolve_layout()?;
+    engine.resolve_layout_for_page(page_id)?;
     let doc = engine
         .doc
         .as_deref()

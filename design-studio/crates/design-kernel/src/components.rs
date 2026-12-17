@@ -397,8 +397,8 @@ pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Optio
 /// sets are visited in the same node order and the first owner wins. Whole-
 /// document validation looks up one set per instance and component; one
 /// pass replaces a full node scan per lookup.
-type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
-fn component_set_index(d: &Document) -> ComponentSets<'_> {
+pub(crate) type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
+pub(crate) fn component_set_index(d: &Document) -> ComponentSets<'_> {
     let mut sets = ComponentSets::new();
     for n in d.nodes.values().filter(|n| n.component_set) {
         if let Ok(members) = variant_members(d, n) {
