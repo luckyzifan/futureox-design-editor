@@ -245,3 +245,52 @@ fn sketch_baked_export_accepts_scaled_placement_where_default_refuses() {
         "baked archive must reopen"
     );
 }
+
+#[test]
+fn fig_relaxed_export_reports_dropped_explicit_p3_compositing_space() {
+    let nodes = json!({"a": rect("a")});
+    let doc = document(
+        nodes.clone(),
+        json!({"colorManagement": {
+            "documentSpace": "display-p3",
+            "referenceWhiteNits": 203,
+            "peakLuminanceNits": 1000,
+            "compositingSpace": "display-p3"
+        }}),
+    );
+    let before = serde_json::to_value(&doc).unwrap();
+    let error = fig::export_fig(&doc)
+        .expect_err("default FIG export must refuse explicit P3 compositing space");
+    assert!(error.to_string().contains("compositing space"), "{error}");
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
+    assert!(
+        discarded.contains("discarded-display-p3-compositing-space"),
+        "{discarded:?}"
+    );
+    let reopened = fig::import_fig_native(&bytes).expect("compatibility archive must reopen");
+    let settings = reopened
+        .color_management
+        .expect("document P3 profile is still kept");
+    assert_eq!(
+        settings.document_space,
+        futureox_design_kernel::color::ColorSpace::DisplayP3
+    );
+    assert_eq!(settings.compositing_space, None);
+    assert_eq!(serde_json::to_value(&doc).unwrap(), before);
+
+    // Negative control: ordinary Display P3 documents without an explicit
+    // compositing space keep their strict export and unchanged diagnostics.
+    let plain = document(
+        nodes,
+        json!({"colorManagement": {
+            "documentSpace": "display-p3",
+            "referenceWhiteNits": 203,
+            "peakLuminanceNits": 1000
+        }}),
+    );
+    let plain_bytes = fig::export_fig(&plain).expect("plain P3 document exports strictly");
+    let (_, plain_discarded) =
+        fig::export_fig_relaxed(&plain, None).expect("plain P3 compatibility copy");
+    assert!(!plain_discarded.contains("discarded-display-p3-compositing-space"));
+    assert!(!plain_bytes.is_empty());
+}

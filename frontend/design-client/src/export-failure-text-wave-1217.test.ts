@@ -2,7 +2,7 @@
 // zh-CN interface must surface as localized explanations. Pure text mapping;
 // no Electron, Linux GUI or real-GPU result is claimed here.
 import { expect, test } from 'vitest'
-import { figExportFailureText } from './fig-export-failure-text'
+import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
 import { sketchExportFailureText } from './sketch-export-failure-text'
 
 const SKETCH_REFUSALS: [string, RegExp][] = [
@@ -19,6 +19,7 @@ const SKETCH_REFUSALS: [string, RegExp][] = [
 const FIG_REFUSALS: [string, RegExp][] = [
   ['unsupported: FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting', /忽略底层蒙版/],
   ['unsupported: FIG export cannot preserve a painted or hidden Sketch outline mask; hide its underpaint or switch to an outline/alpha mask before exporting', /轮廓蒙版/],
+  ['unsupported: FIG export cannot preserve explicit Display P3 compositing space; keep the native .fd file or discard it from the compatibility copy', /Display P3 混合空间/],
   ['unsupported: FIG page references content outside its scope: Missing main component; detach instances before removing its definition', /主组件/],
   ['unsupported: FIG schema cannot encode GUID.guid', /GUID/],
 ]
@@ -47,6 +48,12 @@ test('known FIG refusals localize and never leak the raw English phrase', () => 
       expect(en).not.toMatch(/unsupported:/)
     }
   }
+})
+
+test('#3868 explicit Display P3 compositing space refusal is discardable', () => {
+  const raw = 'unsupported: FIG export cannot preserve explicit Display P3 compositing space; keep the native .fd file or discard it from the compatibility copy'
+  expect(figExportDiscardableRefusal(raw)).toBe(true)
+  expect(figExportDiscardableRefusal(new Error(raw))).toBe(true)
 })
 
 test('unrelated failures keep their existing handling', () => {
