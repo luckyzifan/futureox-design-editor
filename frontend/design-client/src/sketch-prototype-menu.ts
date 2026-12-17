@@ -128,7 +128,12 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
         case 'sketch-easing-back-in': action!.easingCurve = SKETCH_BACK_CURVES.in; break
         case 'sketch-easing-back-out': action!.easingCurve = SKETCH_BACK_CURVES.out; break
         case 'sketch-easing-back-both': action!.easingCurve = SKETCH_BACK_CURVES.both; break
-        case 'sketch-preserve-scroll': action!.transitionPreserveScroll = preserve; break
+        case 'sketch-preserve-scroll':
+          action!.transitionPreserveScroll = preserve
+          // Reset wins over preserve during playback; enabling the native
+          // Sketch option must clear a stale opposing rule.
+          if (preserve) delete action!.transitionResetScrollPosition
+          break
         case 'sketch-scroll-none': node.prototypeOverflow = 'none'; break
         case 'sketch-scroll-vertical': node.prototypeOverflow = 'vertical'; break
         case 'sketch-scroll-horizontal': node.prototypeOverflow = 'horizontal'; break

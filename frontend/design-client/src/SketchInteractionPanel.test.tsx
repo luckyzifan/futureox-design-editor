@@ -191,14 +191,22 @@ test('the Interaction inspector exposes the native maintain-scroll flag on navig
   expect(flag()).not.toBeNull()
   expect(flag().disabled).toBe(true)
   await setSelect('链接到', frame.id)
+  await act(async () => {
+    editor.change('Stale reset', draft => {
+      draft.prototype!.interactions![rectangle.id][0].actions[0].transitionResetScrollPosition = true
+    })
+  })
   await render()
   expect(flag().disabled).toBe(false)
+  expect(flag().checked).toBe(false)
   await act(async () => { flag().click() })
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0]).toMatchObject({
     kind: 'navigate', target: frame.id, transitionPreserveScroll: true,
   })
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionResetScrollPosition).toBeUndefined()
   await act(async () => { editor.undo() })
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionPreserveScroll).toBeUndefined()
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionResetScrollPosition).toBe(true)
 })
 
 test('floating inspector labels reuse the native prototype menu terms', async () => {

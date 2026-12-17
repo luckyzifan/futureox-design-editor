@@ -251,6 +251,15 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                 {
                     floor = floor.max(12);
                 }
+                // Overlay backdrop settings (dim color, opacity, click-outside
+                // dismissal) are validated as schema-39 payloads.
+                if action.overlay_position.as_ref().is_some_and(|p| {
+                    p.background_color.is_some()
+                        || p.background_opacity.is_some()
+                        || p.close_on_outside_click.is_some()
+                }) {
+                    floor = floor.max(39);
+                }
             }
         }
     }
