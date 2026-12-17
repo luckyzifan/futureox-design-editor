@@ -250,8 +250,8 @@ vec4 gradientBlurComposite(vec2 p){
   return addRN4(sharp,mulRN4(addRN4(blurred,-sharp),vec4(t)));
  }
  if(u[60].x<.5){
-  sharp=vec4(divideRN(round(mulRN(sharp.x,255.)),255.),divideRN(round(mulRN(sharp.y,255.)),255.),divideRN(round(mulRN(sharp.z,255.)),255.),divideRN(round(mulRN(sharp.w,255.)),255.));
-  blurred=vec4(divideRN(round(mulRN(blurred.x,255.)),255.),divideRN(round(mulRN(blurred.y,255.)),255.),divideRN(round(mulRN(blurred.z,255.)),255.),divideRN(round(mulRN(blurred.w,255.)),255.));
+  sharp=vec4(divideRN(roundEven(mulRN(sharp.x,255.)),255.),divideRN(roundEven(mulRN(sharp.y,255.)),255.),divideRN(roundEven(mulRN(sharp.z,255.)),255.),divideRN(roundEven(mulRN(sharp.w,255.)),255.));
+  blurred=vec4(divideRN(roundEven(mulRN(blurred.x,255.)),255.),divideRN(roundEven(mulRN(blurred.y,255.)),255.),divideRN(roundEven(mulRN(blurred.z,255.)),255.),divideRN(roundEven(mulRN(blurred.w,255.)),255.));
  }
  float t=clamp(fmaRN(u[9].x,p.x,fmaRN(u[9].y,p.y,u[9].z)),0.,1.);
  float b=addRN(u[10].x,mulRN(addRN(u[10].y,-u[10].x),t));
@@ -315,8 +315,8 @@ vec4 halfScaleStretch(vec2 p){
  if(managed)return sum/denom;
  return clamp(floor(sum/denom+vec4(.5)),vec4(0.),vec4(255.))/255.;
 }
-vec4 encodePoint(vec2 p){if(p.x<0.)return vec4(1);uvec2 q=uvec2(round(p));return vec4(float(q.x&255u),float(q.x>>8),float(q.y&255u),float(q.y>>8))/255.;}
-vec2 decodePoint(vec4 v){uvec4 q=uvec4(round(v*255.));if(q.x==255u&&q.y==255u)return vec2(-1);return vec2(float(q.x|(q.y<<8)),float(q.z|(q.w<<8)));}
+vec4 encodePoint(vec2 p){if(p.x<0.)return vec4(1);uvec2 q=uvec2(roundEven(p));return vec4(float(q.x&255u),float(q.x>>8),float(q.y&255u),float(q.y>>8))/255.;}
+vec2 decodePoint(vec4 v){uvec4 q=uvec4(roundEven(v*255.));if(q.x==255u&&q.y==255u)return vec2(-1);return vec2(float(q.x|(q.y<<8)),float(q.z|(q.w<<8)));}
 float distanceField(vec2 p){vec2 q=decodePoint(at(sourceB,p,u[2]));return q.x<0.?1000000.:length(p-u[2].xy-.5-q);}
 // BEGIN GENERATED MATERIAL MATH
 uint materialSelect(uint a,uint b,bool s){return s?b:a;}
@@ -567,14 +567,14 @@ vec4 materialSample(vec2 p,vec2 delta){
 // Each backend uploads the same immutable baseline/residual assets and computes
 // the alpha indices and weight itself. See texture_noise/clip-weight-metadata.
 uint textureClipReadWord(highp sampler2D math,uint word){
- uvec4 bytes=uvec4(round(texelFetch(math,ivec2(int(word%1024u),int(word/1024u)),0)*255.));
+ uvec4 bytes=uvec4(roundEven(texelFetch(math,ivec2(int(word%1024u),int(word/1024u)),0)*255.));
  return bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u);
 }
 uint textureClipAlphaIndex(float alpha){
  uint bits=floatBitsToUint(alpha);
  // Unsigned bit order also rejects every negative value, including -0.
  if(bits>0x3f800000u){return 0xffffffffu;}
- uint index=uint(round(mulRN(alpha,4080.)));
+ uint index=uint(roundEven(mulRN(alpha,4080.)));
  if(index>=4081u){return 0xffffffffu;}
  if(floatBitsToUint(figmaNormalizeQ4(index))!=bits){return 0xffffffffu;}
  return index;
@@ -660,10 +660,10 @@ vec4 exportTapSum(ColorTaps taps){
 // beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
 // half to even. Split rows and colored endpoints keep ordinary Q4 math.
 vec4 figmaDevicePair(highp sampler2D tex,vec2 p,vec4 r){
- uvec4 a=uvec4(round(at(tex,p,r)*255.));
- uvec4 b=uvec4(round(at(tex,p+vec2(1,0),r)*255.));
- uvec4 c=uvec4(round(at(tex,p+vec2(0,1),r)*255.));
- uvec4 d=uvec4(round(at(tex,p+vec2(1,1),r)*255.));
+ uvec4 a=uvec4(roundEven(at(tex,p,r)*255.));
+ uvec4 b=uvec4(roundEven(at(tex,p+vec2(1,0),r)*255.));
+ uvec4 c=uvec4(roundEven(at(tex,p+vec2(0,1),r)*255.));
+ uvec4 d=uvec4(roundEven(at(tex,p+vec2(1,1),r)*255.));
  uvec4 endpoint=uvec4(212u,212u,212u,255u);
  uvec4 white=uvec4(255u);
  if(all(equal(a,c))&&all(equal(b,d))&&((all(equal(a,endpoint))&&all(equal(b,white)))||(all(equal(a,white))&&all(equal(b,endpoint))))){
@@ -741,10 +741,10 @@ vec4 materialOver(vec4 b,vec4 s){
 // texel edges and rounds fractions to Q8 before Q4 channel normalization.
 vec4 captureSample(vec2 p){
  vec2 q=p-vec2(0.5);ivec2 base=ivec2(floor(q));ivec2 last=ivec2(u[1].zw)-ivec2(1);
- uvec4 a=uvec4(round(texelFetch(sourceA,clamp(base,ivec2(0),last),0)*255.));
- uvec4 b=uvec4(round(texelFetch(sourceA,clamp(base+ivec2(1,0),ivec2(0),last),0)*255.));
- uvec4 c=uvec4(round(texelFetch(sourceA,clamp(base+ivec2(0,1),ivec2(0),last),0)*255.));
- uvec4 d=uvec4(round(texelFetch(sourceA,clamp(base+ivec2(1,1),ivec2(0),last),0)*255.));
+ uvec4 a=uvec4(roundEven(texelFetch(sourceA,clamp(base,ivec2(0),last),0)*255.));
+ uvec4 b=uvec4(roundEven(texelFetch(sourceA,clamp(base+ivec2(1,0),ivec2(0),last),0)*255.));
+ uvec4 c=uvec4(roundEven(texelFetch(sourceA,clamp(base+ivec2(0,1),ivec2(0),last),0)*255.));
+ uvec4 d=uvec4(roundEven(texelFetch(sourceA,clamp(base+ivec2(1,1),ivec2(0),last),0)*255.));
  return figmaSampleQ8(a,b,c,d,figmaFractionQ8(q.x-floor(q.x)),figmaFractionQ8(q.y-floor(q.y)));
 }
 vec4 captureEncode(vec4 value){
@@ -758,10 +758,10 @@ vec4 textureCaptureSample(highp sampler2D tex,vec2 uv,vec2 size){
  vec2 bounded=clamp(uv,vec2(0),vec2(1));
  vec2 q=max(vec2(0),vec2(addRN(mulRN(bounded.x,size.x),-0.5),addRN(mulRN(bounded.y,size.y),-0.5)));
  ivec2 base=ivec2(floor(q));ivec2 last=ivec2(size)-ivec2(1);
- uvec4 a=uvec4(round(texelFetch(tex,clamp(base,ivec2(0),last),0)*255.));
- uvec4 b=uvec4(round(texelFetch(tex,clamp(base+ivec2(1,0),ivec2(0),last),0)*255.));
- uvec4 c=uvec4(round(texelFetch(tex,clamp(base+ivec2(0,1),ivec2(0),last),0)*255.));
- uvec4 d=uvec4(round(texelFetch(tex,clamp(base+ivec2(1,1),ivec2(0),last),0)*255.));
+ uvec4 a=uvec4(roundEven(texelFetch(tex,clamp(base,ivec2(0),last),0)*255.));
+ uvec4 b=uvec4(roundEven(texelFetch(tex,clamp(base+ivec2(1,0),ivec2(0),last),0)*255.));
+ uvec4 c=uvec4(roundEven(texelFetch(tex,clamp(base+ivec2(0,1),ivec2(0),last),0)*255.));
+ uvec4 d=uvec4(roundEven(texelFetch(tex,clamp(base+ivec2(1,1),ivec2(0),last),0)*255.));
  return figmaSampleQ8(a,b,c,d,figmaFractionQ8(addRN(q.x,-floor(q.x))),figmaFractionQ8(addRN(q.y,-floor(q.y))));
 }
 vec2 textureForwardUV(vec2 moved){
@@ -793,10 +793,10 @@ vec4 textureReplaySource(vec2 p){
  vec4 field=at(sourceB,p,u[2]);
  float coordinate=clamp(addRN(mulRN(clamp(field.x,0.,1.),1024.),-0.5),0.,1023.);
  int left=int(floor(coordinate));int right=min(left+1,1023);
- uvec4 a=uvec4(round(texelFetch(sourceA,ivec2(left,0),0)*255.));
- uvec4 b=uvec4(round(texelFetch(sourceA,ivec2(right,0),0)*255.));
- uvec4 c=uvec4(round(texelFetch(sourceA,ivec2(left,1),0)*255.));
- uvec4 d=uvec4(round(texelFetch(sourceA,ivec2(right,1),0)*255.));
+ uvec4 a=uvec4(roundEven(texelFetch(sourceA,ivec2(left,0),0)*255.));
+ uvec4 b=uvec4(roundEven(texelFetch(sourceA,ivec2(right,0),0)*255.));
+ uvec4 c=uvec4(roundEven(texelFetch(sourceA,ivec2(left,1),0)*255.));
+ uvec4 d=uvec4(roundEven(texelFetch(sourceA,ivec2(right,1),0)*255.));
  vec4 color=mulRN4(figmaSampleQ8(a,b,c,d,figmaFractionQ8(addRN(coordinate,-float(left))),1u),vec4(u[8].x));
  if(color.a==0.){return vec4(0);}vec4 source=min(abs(addRN4(color,vec4(field.y))),vec4(1));
  if(color.a==1.){source.a=1.;}return captureEncode(source);
@@ -810,10 +810,10 @@ vec4 measuredGradientOver(vec2 p){
  if(coverage<=0.){return dst;}vec4 field=at(sourceD,p,u[13]);
  float coordinate=clamp(addRN(mulRN(clamp(field.x,0.,1.),1024.),-0.5),0.,1023.);
  int left=int(floor(coordinate));int right=min(left+1,1023);
- uvec4 a=uvec4(round(texelFetch(sourceC,ivec2(left,0),0)*255.));
- uvec4 b=uvec4(round(texelFetch(sourceC,ivec2(right,0),0)*255.));
- uvec4 c=uvec4(round(texelFetch(sourceC,ivec2(left,1),0)*255.));
- uvec4 d=uvec4(round(texelFetch(sourceC,ivec2(right,1),0)*255.));
+ uvec4 a=uvec4(roundEven(texelFetch(sourceC,ivec2(left,0),0)*255.));
+ uvec4 b=uvec4(roundEven(texelFetch(sourceC,ivec2(right,0),0)*255.));
+ uvec4 c=uvec4(roundEven(texelFetch(sourceC,ivec2(left,1),0)*255.));
+ uvec4 d=uvec4(roundEven(texelFetch(sourceC,ivec2(right,1),0)*255.));
  vec4 color=mulRN4(figmaSampleQ8(a,b,c,d,figmaFractionQ8(addRN(coordinate,-float(left))),1u),vec4(u[8].x));
  if(color.a==0.){return dst;}
  vec4 source=min(abs(addRN4(color,vec4(field.y))),vec4(1));
@@ -859,10 +859,10 @@ vec4 opticalRay(vec2 p,vec2 delta,float factor){
  vec2 offset=vec2(addRN(u[11].x,mulRN(delta.x,factor)),addRN(u[11].y,mulRN(delta.y,factor)));
  if(!BYTE_SURFACE){return materialSample(p,offset);}
  vec2 base=p+floor(offset);vec2 k=offset-floor(offset);
- uvec4 a=uvec4(round(at(sourceA,base,u[1])*255.));
- uvec4 b=uvec4(round(at(sourceA,base+vec2(1,0),u[1])*255.));
- uvec4 c=uvec4(round(at(sourceA,base+vec2(0,1),u[1])*255.));
- uvec4 d=uvec4(round(at(sourceA,base+vec2(1,1),u[1])*255.));
+ uvec4 a=uvec4(roundEven(at(sourceA,base,u[1])*255.));
+ uvec4 b=uvec4(roundEven(at(sourceA,base+vec2(1,0),u[1])*255.));
+ uvec4 c=uvec4(roundEven(at(sourceA,base+vec2(0,1),u[1])*255.));
+ uvec4 d=uvec4(roundEven(at(sourceA,base+vec2(1,1),u[1])*255.));
  return figmaSampleQ8(a,b,c,d,figmaFractionQ8(k.x),figmaFractionQ8(k.y));
 }
 vec2 opticalRayChannelAlpha(vec2 p,vec2 delta,float factor,uint channel){
@@ -1013,7 +1013,7 @@ uvec4 previewStraightBytes(vec4 value){
  if(value.w>1e-10){for(uint c=0u;c<3u;c=c+1u){bytes[c]=previewByteRound(divideRN(value[c],value.w));}}
  return bytes;
 }
-uint previewCDF(float edge,float lo,float scale){return uint(round(mulRN(clamp(mulRN(addRN(edge,-lo),scale),0.,1.),4096.)));}
+uint previewCDF(float edge,float lo,float scale){return uint(roundEven(mulRN(clamp(mulRN(addRN(edge,-lo),scale),0.,1.),4096.)));}
 vec4 bytePreview(vec2 point){
  float scale=u[9].z;vec2 q=vec2(divideRN(addRN(point.x,-u[9].x),scale),divideRN(addRN(point.y,-u[9].y),scale));
  uvec4 bytes=uvec4(0);
@@ -1043,14 +1043,14 @@ vec4 bytePreview(vec2 point){
 // by u[51].w, then bsBilinear4. u[46].w stays clear: that branch mixes bytes
 // and skips the table.
 float sourceTableWord(int index,int row){
- uvec4 bits=uvec4(round(texelFetch(sourceB,ivec2(index,row),0)*255.));
+ uvec4 bits=uvec4(roundEven(texelFetch(sourceB,ivec2(index,row),0)*255.));
  return uintBitsToFloat(bits.r|(bits.g<<8u)|(bits.b<<16u)|(bits.a<<24u));
 }
 vec4 linearImageTexel(ivec2 q){
  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(u[2].zw)))){return vec4(0);}
  vec4 v=texelFetch(sourceB,q,0);
  if(u[4].x==2.&&u[7].x==3.&&u[51].w==1.){
-  ivec4 b=ivec4(round(v*255.));int row=int(u[2].w);
+  ivec4 b=ivec4(roundEven(v*255.));int row=int(u[2].w);
   float a=sourceTableWord(b.a,row+1);
   return vec4(mulRN4(vec4(sourceTableWord(b.r,row),sourceTableWord(b.g,row),sourceTableWord(b.b,row),1.),vec4(a)).rgb,a);
  }
@@ -1575,7 +1575,7 @@ vec4 shade(vec2 p){
  }
 
  if(mode==22){float radius=u[9].x;int reach=int(ceil(radius));vec2 axis=u[9].y<.5?vec2(1,0):vec2(0,1);vec4 total=vec4(0);
-  if(u[9].w>1.5&&u[9].w!=4.){uvec4 sum=uvec4(0);for(int i=-reach;i<=reach;i++){sum+=uvec4(round(blurAt(p+axis*float(i))*255.));}uint denominator=uint(2*reach+1);return vec4((sum+uvec4(denominator/2u))/denominator)/255.;}
+  if(u[9].w>1.5&&u[9].w!=4.){uvec4 sum=uvec4(0);for(int i=-reach;i<=reach;i++){sum+=uvec4(roundEven(blurAt(p+axis*float(i))*255.));}uint denominator=uint(2*reach+1);return vec4((sum+uvec4(denominator/2u))/denominator)/255.;}
   if(u[9].w>.5){uvec4 sum=uvec4(0);for(int i=-reach;i<=reach;i++){uvec4 v=uvec4(roundEven(texelFetch(sourceB,ivec2(abs(i),0),0)*255.));uint weight=v.x|(v.y<<8u)|(v.z<<16u)|(v.w<<24u);sum+=uvec4(roundEven(blurAt(p+axis*float(i))*255.))*weight;}uvec4 q=sum>>24u,r=sum&0x00ffffffu;uvec4 up=uvec4(greaterThan(r,uvec4(0x00800000u)))+(uvec4(equal(r,uvec4(0x00800000u)))&(q&1u));return vec4(q+up)/255.;}
   if(radius==floor(radius))return tentInteger(p,axis,reach);
   for(int i=-reach;i<=reach;i++)total+=blurAt(p+axis*float(i))*tentWeight(radius,abs(float(i)));

@@ -7,7 +7,7 @@ uint rfLoad(uint index) {
  uvec2 dimensions=uvec2(textureSize(sourceB,0));
  ivec2 point=ivec2(int(index),0);
  if(dimensions.y>1u){point=ivec2(int(index%dimensions.x),int(index/dimensions.x));}
- uvec4 bytes=uvec4(round(texelFetch(sourceB,point,0)*255.));
+ uvec4 bytes=uvec4(roundEven(texelFetch(sourceB,point,0)*255.));
  return bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u);
 }
 vec4 rfSource(vec2 point) {

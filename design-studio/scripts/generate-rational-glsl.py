@@ -95,6 +95,9 @@ def translate(source):
     for a,b in sorted(kinds.items(),key=lambda x:-len(x[0])):
         source=re.sub(r'\b'+re.escape(a)+r'\(',b+'(',source)
     source=source.replace('atan2(', 'atan(')
+    # WGSL round is round-to-nearest-even; GLSL round leaves ties to the
+    # implementation, so Windows/macOS/Linux drivers can disagree.
+    source=re.sub(r'\bround\(', 'roundEven(', source)
     source=source.replace('textureLoad(', 'texelFetch(')
     source=source.replace('textureDimensions(', 'textureSize(')
     source=re.sub(r'\bu\(([^()]+)\)',r'u[\1]',source)

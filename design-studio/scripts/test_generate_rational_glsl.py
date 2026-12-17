@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import runpy
 import unittest
 
@@ -23,6 +24,14 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(shader.count('float atan2RN('), 1)
         self.assertIn(generator['translate'](angle), shader)
         self.assertLess(shader.index('float atan2RN('), shader.index('ha=atan2RN('))
+
+    def test_round_lowers_to_deterministic_glsl_round_even(self):
+        self.assertEqual(generator['translate']('return round(x);'), 'return roundEven(x);')
+        for path in sorted((generator['ROOT'] / 'frontend/design-client/src/kernel/gpu').glob('*.glsl')):
+            self.assertIsNone(
+                re.search(r'\bround\(', path.read_text()),
+                f'{path.name} uses implementation-defined GLSL round',
+            )
 
     def test_unknown_declaration_and_array_are_rejected(self):
         for text in ["let x=other();", "fn x()->array<vec4<u32>,5>{}"]:
