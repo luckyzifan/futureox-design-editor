@@ -2449,6 +2449,12 @@ describe('Figma Plugin API surface', () => {
         // 4. LineNode resize(200, 0) succeeds and reports height 0
         const line = figma.createLine()
         line.resize(200, 0)
+        for (const resize of ['resize', 'resizeWithoutConstraints']) {
+          let denied = false
+          try { line[resize](311, 5) } catch { denied = true }
+          if (!denied || line.width !== 200 || line.height !== 0) throw new Error('invalid line resize mutated the line')
+          line[resize](200, 0)
+        }
         if (line.width !== 200 || line.height !== 0) throw new Error('line size ' + line.width + 'x' + line.height)
 
         // 5. Rich text: insertCharacters BEFORE mid-run, textDecoration NONE preserves runs, textCase TITLE, lineHeight AUTO

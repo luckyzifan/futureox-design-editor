@@ -63,7 +63,7 @@ test('local save rejects invalid mask contracts before opening IndexedDB', async
 test('source contract: opening prepares before local publication and adoption accepts only owned preparation', () => {
   const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
   const picking = read('./kernel/picking.ts')
-  const preparation = picking.slice(picking.indexOf('export function prepareDocumentForEditing'), picking.indexOf('export function kernelLayout'))
+  const preparation = picking.slice(picking.indexOf('export function prepareDocumentForEditing'), picking.indexOf('export function kernelLayout('))
   assert.match(preparation, /return prepareAdmittedDocument\(documentStage\(DocumentStage\.admission, \(\) => admitDocumentSync\(value\)\), captureValidatedJson\)/)
   assert.match(preparation, /return prepareAdmittedDocument\(admitDocumentJsonSync\(source, syntaxFailureAttempt\), captureValidatedJson\)/)
   const prepareAdmitted = preparation.slice(preparation.indexOf('function prepareAdmittedDocument('), preparation.indexOf('export function activateDocumentFonts'))

@@ -509,7 +509,7 @@ function __createSketchRuntime(figma) {
     const requested = target(position)
     if (!Number.isSafeInteger(requested)) throw new TypeError('Layer index must be an integer')
     const index = Math.max(0, Math.min(position.length - 1, requested))
-    if (index !== position.index) position.parent.insertChild(index, node)
+    if (index !== position.index) host('setSketchLayerIndex', { id: node.id, index: index })
   }
 
   function wrapLayer(node) {
@@ -547,7 +547,10 @@ function __createSketchRuntime(figma) {
         if (target && typeof target.appendChild === 'function') target.appendChild(node)
       },
       get index() { return host('readSketchLayerIndex', { id: node.id }) },
-      set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
+      set index(index) {
+        if (!Number.isSafeInteger(index)) throw new TypeError('Layer index must be an integer')
+        host('setSketchLayerIndex', { id: node.id, index: index })
+      },
       moveToFront: function () { reorderLayer(node, function (p) { return p.length - 1 }); return this },
       moveToBack: function () { reorderLayer(node, function () { return 0 }); return this },
       moveForward: function () { reorderLayer(node, function (p) { return p.index + 1 }); return this },
