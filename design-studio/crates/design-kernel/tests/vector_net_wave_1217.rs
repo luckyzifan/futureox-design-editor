@@ -14,8 +14,8 @@
 
 use futureox_design_kernel::{
     interop::{
-        export_fig, export_sketch, export_sketch_preserve_image_appearance, import_fig,
-        import_sketch, read_zip_public,
+        export_fig, export_sketch, export_sketch_preserve_image_appearance, export_sketch_report,
+        import_fig, import_sketch, import_sketch_report, read_zip_public,
     },
     scene::{CurveMode, Document},
 };
@@ -595,11 +595,26 @@ fn sketch_export_names_the_pass_through_group_it_cannot_express() {
         .pointer("/userInfo/com.futureox.design-kernel/lossy")
         .and_then(Value::as_array)
         .expect("the affected group carries its own diagnostic");
+    let expected = "group-pass-through-isolated-in-sketch:blends=screen:group=Passing";
     assert!(
-        lossy
-            .iter()
-            .any(|note| note.as_str() == Some("group-pass-through-isolated-in-sketch")),
+        lossy.iter().any(|note| note.as_str() == Some(expected)),
         "specific per-group note: {lossy:?}"
+    );
+    let (_, notes) = export_sketch_report(&source).expect("report");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == &format!("Sketch: {expected}")),
+        "report must name the group and affected blend mode: {notes:?}"
+    );
+    let reopened = import_sketch_report(&bytes).expect("reopen");
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|note| note == &format!("Sketch: {expected}")),
+        "reopened archive warnings must carry the same specific loss: {:?}",
+        reopened.warnings
     );
     // An isolating group must not gain the note.
     let mut isolating = source.clone();
@@ -612,5 +627,58 @@ fn sketch_export_names_the_pass_through_group_it_cannot_express() {
             .pointer("/userInfo/com.futureox.design-kernel/lossy")
             .is_none(),
         "an isolating group stays silent"
+    );
+}
+
+#[test]
+fn sketch_export_report_bounds_nested_pass_through_group_diagnostics() {
+    let mut source = doc(json!({
+        "schemaVersion": 1,
+        "id": "d",
+        "name": "nested blend",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff",
+                   "children": ["group"]}],
+        "nodes": {
+            "group": {"id": "group", "kind": "group", "name": "Outer",
+                      "width": 96., "height": 80., "blend": "pass-through",
+                      "children": ["inner"]},
+            "inner": {"id": "inner", "kind": "group", "name": "Inner",
+                      "width": 96., "height": 80., "blend": "pass-through",
+                      "children": ["screen", "difference"]},
+            "screen": {"id": "screen", "kind": "rectangle", "name": "Screen",
+                       "width": 52., "height": 33., "blend": "screen"},
+            "difference": {"id": "difference", "kind": "rectangle", "name": "Difference",
+                           "width": 10., "height": 10., "blend": "difference"}
+        }
+    }));
+    source.nodes.get_mut("group").expect("group").name = format!("\u{0}{}", "长".repeat(80));
+    let (_, notes) = export_sketch_report(&source).expect("report");
+    let outer = notes
+        .iter()
+        .find(|note| {
+            note.starts_with("Sketch: group-pass-through-isolated-in-sketch:blends=")
+                && note.ends_with(&format!(":group={}", "长".repeat(40)))
+        })
+        .expect("named group diagnostic");
+    assert!(outer.contains(":blends=difference,screen:"), "{outer}");
+    assert!(outer.chars().count() <= "Sketch: ".len() + 160, "{outer}");
+    assert!(!outer.chars().any(char::is_control), "{outer}");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.ends_with(":group=Inner")),
+        "nested pass-through group keeps its own name: {notes:?}"
+    );
+
+    let mut plain = source.clone();
+    for id in ["screen", "difference"] {
+        plain.nodes.get_mut(id).expect(id).blend = "normal".into();
+    }
+    let (_, notes) = export_sketch_report(&plain).expect("plain report");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == "Sketch: group-pass-through-isolated-in-sketch"),
+        "plain pass-through groups keep the generic token: {notes:?}"
     );
 }

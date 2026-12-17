@@ -1,4 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
+import { blendModeLabel } from './property-interface-messages'
 
 type BilingualMessage = readonly [zh: string, en: string]
 
@@ -278,8 +279,8 @@ const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Ob
     'Outline mask fills/strokes were disabled in native Sketch data to match Sketch masking semantics.',
   ],
   'group-pass-through-isolated-in-sketch': [
-    '该组在 Sketch 中没有「穿透」混合模式，已写成普通组：组内带混合模式的子图层不再与组外底层内容混合，重开后颜色会与原稿不同。',
-    'Sketch has no pass-through blend mode, so this group was written as a normal group: children with their own blend modes no longer blend with the content behind the group, and colors change on reopen.',
+    '该组在 Sketch 中没有「穿透」混合模式，已写成普通组：组的混合模式会从穿透变为正常，组内带混合模式的子图层不再与组外底层内容混合，重开后颜色可能与原稿不同。请保留原始文件并核对外观。',
+    'Sketch has no pass-through blend mode, so this group was written as a normal group: its blend mode changes from pass-through to normal, and children with their own blend modes no longer blend with the content behind the group; colors may change on reopen. Keep the original file and review the appearance.',
   ],
 
   // Text & typography
@@ -443,6 +444,8 @@ const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Ob
   ],
 })
 
+const MAX_NOTICE_GROUP_NAME_CHARS = 64
+const PASS_THROUGH_GROUP_ISOLATED = /^group-pass-through-isolated-in-sketch:blends=([^:]*):group=([\s\S]*)$/
 const UNKNOWN_LAYER_CLASS = /^sketch-unknown-layer-class:(.+)$/
 const OVERRIDE_IMAGE_UNRESOLVED = /^override-(.+)-image-ref-unresolved$/
 const FLOW_UNMAPPED_FIELD = /^flow-(actionType|animationType|interactionTrigger|animationTiming)=(.+)$/
@@ -491,6 +494,28 @@ export function translateSketchKernelDiagnostic(message: string, locale: Interfa
 
   if (Object.prototype.hasOwnProperty.call(SKETCH_DIAGNOSTIC_CATALOG, body)) {
     return pick(SKETCH_DIAGNOSTIC_CATALOG[body], locale)
+  }
+
+  const passThroughGroup = PASS_THROUGH_GROUP_ISOLATED.exec(body)
+  if (passThroughGroup) {
+    const parts = passThroughGroup[1].slice(0, 256).split(',').filter(Boolean)
+    const labels = parts
+      .filter(mode => !/^\+\d+$/.test(mode))
+      .map(mode => blendModeLabel(mode, locale))
+    const extra = Number(parts.find(mode => /^\+\d+$/.test(mode))?.slice(1) ?? 0)
+    if (!labels.length && extra <= 0) {
+      return pick(SKETCH_DIAGNOSTIC_CATALOG['group-pass-through-isolated-in-sketch'], locale)
+    }
+    const modes = locale === 'en'
+      ? `${labels.join(', ')}${extra > 0 ? ` and ${extra} more` : ''}`
+      : `${labels.join('、')}${extra > 0 ? `等 ${extra} 种` : ''}`
+    const rawGroup = passThroughGroup[2].replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
+    const group = rawGroup
+      ? [...rawGroup].slice(0, MAX_NOTICE_GROUP_NAME_CHARS).join('')
+      : locale === 'en' ? 'Unnamed group' : '未命名组'
+    return locale === 'en'
+      ? `Group “${group}” uses pass-through blending, which Sketch cannot represent: it was written as a normal group, so children using ${modes} blending no longer blend with the content behind the group and colors will change on reopen. Keep the original file and review the appearance.`
+      : `组「${group}」是穿透混合组，Sketch 无法保留穿透：已写成普通组，组内使用${modes}混合模式的子图层不再与组外底层内容混合，重开后颜色会与原稿不同。请保留原始文件并核对外观。`
   }
 
   const unknownClass = UNKNOWN_LAYER_CLASS.exec(body)

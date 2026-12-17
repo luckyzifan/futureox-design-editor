@@ -815,6 +815,86 @@ pub(super) fn note_lossy(lossy: &mut Vec<String>, note: &str) {
     }
 }
 
+const PASS_THROUGH_GROUP_NOTE: &str = "group-pass-through-isolated-in-sketch";
+/// Keep the complete structured note below the 160-character cap applied by
+/// both the report collector and import warning aggregation.
+const MAX_EXPORT_LOSSY_NOTE_CHARS: usize = 160;
+const MAX_PASS_THROUGH_GROUP_NAME_CHARS: usize = 40;
+
+fn collect_pass_through_descendant_blends(
+    doc: &Document,
+    node: &Node,
+    modes: &mut BTreeSet<String>,
+) {
+    let mut pending: Vec<&str> = node.children.iter().map(String::as_str).collect();
+    while let Some(id) = pending.pop() {
+        let Some(child) = doc.nodes.get(id) else {
+            continue;
+        };
+        if child.blend != "normal" && child.blend != "pass-through" {
+            modes.insert(child.blend.clone());
+        }
+        pending.extend(child.children.iter().map(String::as_str));
+    }
+}
+
+fn pass_through_group_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in name.trim_start().chars() {
+        if ch.is_control() {
+            if !out.is_empty()
+                && !out.ends_with(' ')
+                && count < MAX_PASS_THROUGH_GROUP_NAME_CHARS
+            {
+                out.push(' ');
+                count += 1;
+            }
+            continue;
+        }
+        if count >= MAX_PASS_THROUGH_GROUP_NAME_CHARS {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out.trim_end().to_owned()
+}
+
+/// Name the affected group and descendant blend modes so the reopened
+/// appearance change is attributable before the user relies on the archive.
+fn pass_through_group_note(name: &str, modes: &BTreeSet<String>) -> String {
+    let group = pass_through_group_name(name);
+    let overhead = PASS_THROUGH_GROUP_NOTE.len()
+        + ":blends=".len()
+        + ":group=".len()
+        + group.chars().count();
+    let budget = MAX_EXPORT_LOSSY_NOTE_CHARS.saturating_sub(overhead);
+    let modes: Vec<&str> = modes.iter().map(String::as_str).collect();
+    let mut listed: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for (index, mode) in modes.iter().enumerate() {
+        let separator = if listed.is_empty() { 0 } else { 1 };
+        // Reserve room for a possible `,+N` suffix so the note never
+        // overflows its cap and loses the group name.
+        let more_reserve = if index + 1 < modes.len() { 5 } else { 0 };
+        if used + separator + mode.len() + more_reserve > budget {
+            break;
+        }
+        used += separator + mode.len();
+        listed.push(*mode);
+    }
+    let mut blends = listed.join(",");
+    if listed.len() < modes.len() {
+        if !blends.is_empty() {
+            blends.push(',');
+        }
+        blends.push('+');
+        blends.push_str(&(modes.len() - listed.len()).to_string());
+    }
+    format!("{PASS_THROUGH_GROUP_NOTE}:blends={blends}:group={group}")
+}
+
 /// Canonical native masks for the shared anchor subset. Center has no exact
 /// legacy mapping (mask 5 preserves proportional center, not a fixed offset).
 pub(super) fn constraint_axis_bits(anchor: crate::layout::Anchor, lossy: &mut Vec<String>) -> u64 {
@@ -2787,11 +2867,18 @@ pub(super) fn export_prepared_layer(
         }
         // Sketch has no pass-through container: `blend_code` writes the group
         // as Normal, so the group isolates its children and a child blend mode
-        // no longer reaches the content behind the group. Name this group so
-        // the reopened appearance difference is attributed to the layer that
-        // causes it instead of arriving as one generic compatibility notice.
+        // no longer reaches the content behind the group. Name this group and
+        // the affected descendant blend modes so the reopened appearance
+        // difference is attributed to the layer that causes it instead of
+        // arriving as one generic compatibility notice.
         if n.blend == "pass-through" && !n.children.is_empty() {
-            note_lossy(&mut lossy, "group-pass-through-isolated-in-sketch");
+            let mut modes = BTreeSet::new();
+            collect_pass_through_descendant_blends(doc, n, &mut modes);
+            if modes.is_empty() {
+                note_lossy(&mut lossy, PASS_THROUGH_GROUP_NOTE);
+            } else {
+                note_lossy(&mut lossy, &pass_through_group_note(&n.name, &modes));
+            }
         }
         if n.graphic {
             layer.insert("groupBehavior".into(), json!(2));
