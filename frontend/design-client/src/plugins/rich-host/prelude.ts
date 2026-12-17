@@ -1164,7 +1164,8 @@ globalThis.__deliverPluginEvent = function (type, changes) {
     dead.clear()
     event = changes || { documentChanges: [] }
     event.documentChanges = event.documentChanges.map(function (change) {
-      const node = change.type === 'DELETE' ? { id: change.id, removed: true } : wrap(change.id)
+      const node = change.type === 'DELETE' ? { id: change.id, removed: true, type: change.nodeType } : wrap(change.id)
+      if (change.type === 'DELETE') delete change.nodeType
       return Object.assign(change, { node: node, origin: 'LOCAL' })
     })
   }

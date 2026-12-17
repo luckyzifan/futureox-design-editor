@@ -22,6 +22,7 @@ import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
 import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
 import { PluginApiError, PluginClosed } from './errors'
+import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import {
@@ -395,17 +396,6 @@ function mapEffects(value: unknown): Effect[] {
     }
     throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
   })
-}
-function figmaType(node: DesignNode): string {
-  if (node.componentSet) return 'COMPONENT_SET'
-  if (node.component) return 'COMPONENT'
-  if (node.instance) return 'INSTANCE'
-  if (node.booleanOperation) return 'BOOLEAN_OPERATION'
-  const names: Record<Kind, string> = {
-    rectangle: 'RECTANGLE', ellipse: 'ELLIPSE', frame: 'FRAME', section: 'SECTION', group: 'GROUP',
-    polygon: 'POLYGON', star: 'STAR', line: 'LINE', vector: 'VECTOR', text: 'TEXT', slice: 'SLICE',
-  }
-  return names[node.kind]
 }
 function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>) {
   return fills.map(item => {
