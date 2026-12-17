@@ -8,6 +8,7 @@
 //! reassociate. Alpha is coverage and never receives a transfer function.
 use crate::blend::Pixel;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ColorSpace {
@@ -133,6 +134,29 @@ fn inverse(m: Matrix) -> Matrix {
         [d * h - e * g, b * g - a * h, a * e - b * d],
     ]
     .map(|r| r.map(|v| v / det))
+}
+// Every inverse below belongs to a constant matrix. `from_working` and the
+// prepared transforms are built per pixel by the exporter and the renderer,
+// so the adjoint/determinant pass used to repeat per pixel; it now runs once.
+static INVERSE_SRGB: LazyLock<Matrix> = LazyLock::new(|| inverse(SRGB));
+static INVERSE_P3: LazyLock<Matrix> = LazyLock::new(|| inverse(P3));
+static INVERSE_REC2020: LazyLock<Matrix> = LazyLock::new(|| inverse(REC2020));
+static INVERSE_A98: LazyLock<Matrix> = LazyLock::new(|| inverse(A98));
+static INVERSE_PROPHOTO: LazyLock<Matrix> = LazyLock::new(|| inverse(PROPHOTO));
+static INVERSE_D50_TO_D65: LazyLock<Matrix> = LazyLock::new(|| inverse(D50_TO_D65));
+static INVERSE_IDENTITY: LazyLock<Matrix> = LazyLock::new(|| inverse(IDENTITY));
+/// Same value as `inverse(matrix(space))`, from the cached constant inverse.
+fn inverse_matrix(space: ColorSpace) -> Matrix {
+    match space {
+        ColorSpace::Srgb | ColorSpace::LinearSrgb => *INVERSE_SRGB,
+        ColorSpace::DisplayP3 | ColorSpace::LinearP3 => *INVERSE_P3,
+        ColorSpace::Rec2020 | ColorSpace::LinearRec2020 | ColorSpace::Pq | ColorSpace::Hlg => {
+            *INVERSE_REC2020
+        }
+        ColorSpace::A98 => *INVERSE_A98,
+        ColorSpace::ProPhoto => *INVERSE_PROPHOTO,
+        ColorSpace::XyzD50 | ColorSpace::XyzD65 => *INVERSE_IDENTITY,
+    }
 }
 fn matrix(space: ColorSpace) -> Matrix {
     match space {
@@ -273,7 +297,7 @@ impl ColorSettings {
 
     pub fn linear_srgb_to_working(&self, rgb: [f64; 3]) -> [f64; 3] {
         if self.uses_encoded_p3() {
-            mul(inverse(P3), mul(SRGB, rgb)).map(srgb_encode)
+            mul(*INVERSE_P3, mul(SRGB, rgb)).map(srgb_encode)
         } else {
             rgb
         }
@@ -304,22 +328,27 @@ impl ColorSettings {
         if d50(space) {
             xyz = mul(D50_TO_D65, xyz);
         }
-        mul(inverse(SRGB), xyz)
+        mul(*INVERSE_SRGB, xyz)
     }
     pub fn prepare_from_working(&self, space: ColorSpace) -> FromWorkingTransform {
         FromWorkingTransform {
             settings: *self,
             space,
-            from_encoded_p3: self.uses_encoded_p3().then(|| inverse(SRGB)),
+            from_encoded_p3: self.uses_encoded_p3().then(|| *INVERSE_SRGB),
             destination: if matches!(space, ColorSpace::Srgb | ColorSpace::LinearSrgb) {
                 IDENTITY
             } else {
-                inverse(matrix(space))
+                inverse_matrix(space)
             },
             adaptation: if d50(space) {
-                inverse(D50_TO_D65)
+                *INVERSE_D50_TO_D65
             } else {
                 IDENTITY
+            },
+            hlg_gamma: if space == ColorSpace::Hlg {
+                1.2 + 0.42 * (self.peak_luminance_nits / 1000.).log10()
+            } else {
+                0.
             },
         }
     }
@@ -332,8 +361,8 @@ impl ColorSettings {
             settings: *self,
             space,
             encoded_p3,
-            inverse_p3: if encoded_p3 { inverse(P3) } else { IDENTITY },
-            inverse_srgb: inverse(SRGB),
+            inverse_p3: if encoded_p3 { *INVERSE_P3 } else { IDENTITY },
+            inverse_srgb: *INVERSE_SRGB,
             matrix_space: matrix(space),
             d50: d50(space),
             hlg_gamma: if space == ColorSpace::Hlg {
@@ -431,6 +460,9 @@ pub struct FromWorkingTransform {
     from_encoded_p3: Option<Matrix>,
     destination: Matrix,
     adaptation: Matrix,
+    /// HLG system gamma, prepared with the matrices above instead of being
+    /// re-derived from a `log10` on every encoded pixel.
+    hlg_gamma: f64,
 }
 impl FromWorkingTransform {
     pub fn apply(&self, rgb: [f64; 3]) -> [f64; 3] {
@@ -466,8 +498,7 @@ impl FromWorkingTransform {
                 c * self.settings.reference_white_nits / self.settings.peak_luminance_nits
             });
             let y = mul(REC2020, v)[1].max(0.);
-            let gamma = 1.2 + 0.42 * (self.settings.peak_luminance_nits / 1000.).log10();
-            let gain = if y > 0. { y.powf(1. / gamma - 1.) } else { 0. };
+            let gain = if y > 0. { y.powf(1. / self.hlg_gamma - 1.) } else { 0. };
             v = v.map(|c| c * gain);
         }
         v.map(|c| encode(c, space))

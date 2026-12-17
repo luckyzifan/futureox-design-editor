@@ -28,6 +28,16 @@ fn field_std() -> f64 {
     (envelope / (SPACING * SPACING) * AMPLITUDE_STD * AMPLITUDE_STD * 0.5).sqrt()
 }
 
+/// `field_std()` depends only on this module's constants, so one evaluation
+/// serves every displacement call.
+static FIELD_STD: std::sync::LazyLock<f64> = std::sync::LazyLock::new(field_std);
+
+/// The Hann support lies inside the disc of radius `SUPPORT·SIGMA_ALONG`, the
+/// larger of the two envelope half-widths. The 1e-9 keeps this bound clear of
+/// the rounding in the exact `rr >= SUPPORT` test it replaces, so a rejected
+/// cell is one the exact test rejects too.
+const CELL_REACH: f64 = SUPPORT * SIGMA_ALONG * (1. + 1e-9);
+
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -56,6 +66,15 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
         let i_hash = mix(i as u64);
         for dj in -reach..=reach {
             let j = base[1] + dj;
+            // A kernel centre is jittered anywhere inside its own cell, so the
+            // cell bounds alone bound the distance to `point`. Cells whose
+            // whole reachable range clears the support disc cannot contribute
+            // and are skipped before any hash, sine, cosine or square root.
+            let dx = (point[0] - (i + 1) as f64 * SPACING).max(i as f64 * SPACING - point[0]).max(0.);
+            let dy = (point[1] - (j + 1) as f64 * SPACING).max(j as f64 * SPACING - point[1]).max(0.);
+            if dx * dx + dy * dy > CELL_REACH * CELL_REACH {
+                continue;
+            }
             let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
             let c = [
                 (i as f64 + uniform_hash(key, slot_hash[0])) * SPACING,
@@ -95,7 +114,7 @@ pub fn displacement(q: [f64; 2], noise_size: [f64; 2], radius: f64) -> Result<[f
     if radius == 0. {
         return Ok([0.; 2]);
     }
-    let scale = radius / 4. / field_std();
+    let scale = radius / 4. / *FIELD_STD;
     let p = [q[0] / noise_size[0], q[1] / noise_size[1]];
     let out = [field(p, 0) * scale, field(p, 1) * scale];
     if out.iter().any(|v| !v.is_finite()) {
