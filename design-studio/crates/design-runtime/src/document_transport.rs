@@ -227,7 +227,11 @@ pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
     let end = offset.saturating_add(CHUNK_BYTES).min(bytes.len());
     let data = &bytes[offset..end];
     let encoded = base64_encoded_len(data.len()).ok_or_else(invalid)?;
-    let mut frame = Vec::with_capacity(96 + encoded + 8);
+    // Worst-case envelope: 107 fixed bytes (keys, two 20-digit counters and the
+    // closing quotes), plus a JSON-escaped id at up to 6 bytes per input byte.
+    // The previous 96 + 8 reserve was shorter than a UUID id's envelope, so the
+    // frame reallocated to twice the base64 payload before encoding into it.
+    let mut frame = Vec::with_capacity(107 + 6 * id.len() + encoded);
     frame.extend_from_slice(b"{\"desktopChunk\":{\"version\":1,\"id\":");
     serde_json::to_writer(&mut frame, id)?;
     write!(

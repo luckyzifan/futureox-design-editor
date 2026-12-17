@@ -90,6 +90,9 @@ impl FragmentKeyBudget {
 struct ObjectFrame {
     depth: usize, owner: Option<usize>, label: String, start: u64,
     member_start: Option<u64>, ordinal: usize, entry: Option<Entry>, select: bool,
+    /// Whether this object's keys must be decoded in full. Constant for the
+    /// lifetime of the frame, so it is derived once instead of per field.
+    keep_keys: bool,
     common_keys: u64, keys: HashSet<[u8; 32]>, fragment_keys: BTreeSet<Box<str>>,
     fragment_key_bytes: usize, field_bytes: usize, first: bool,
 }
@@ -216,14 +219,32 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                     };
                     let mut utf8 = [0u8; 4];
                     utf8[0] = b;
-                    for item in utf8.iter_mut().take(size).skip(1) {
-                        *item = self.byte()?;
+                    // Take the continuation bytes straight from the buffer when
+                    // the whole sequence is already there: `byte()` re-enters
+                    // `fill_buf` once per byte. Only a sequence straddling the
+                    // buffer boundary falls back to the per-byte path.
+                    let tail = size - 1;
+                    let buffered = self.input.fill_buf()?;
+                    if buffered.len() >= tail {
+                        utf8[1..size].copy_from_slice(&buffered[..tail]);
+                        self.advance(tail)?;
+                    } else {
+                        for item in utf8.iter_mut().take(size).skip(1) {
+                            *item = self.byte()?;
+                        }
                     }
-                    std::str::from_utf8(&utf8[..size])
-                        .map_err(|_| invalid("Invalid JSON UTF-8"))?
-                        .chars()
-                        .next()
-                        .unwrap()
+                    let sequence = std::str::from_utf8(&utf8[..size])
+                        .map_err(|_| invalid("Invalid JSON UTF-8"))?;
+                    // Append the validated bytes instead of decoding to `char`
+                    // and re-encoding them through `String::push`.
+                    if let Some(out) = &mut result {
+                        if out.len() + size > max {
+                            return Err(invalid("JSON indexed string/key limit exceeded"));
+                        }
+                        out.try_reserve(size).map_err(io::Error::other)?;
+                        out.push_str(sequence);
+                    }
+                    continue;
                 }
                 32..=127 => b as char,
                 _ => return Err(invalid("Invalid JSON UTF-8")),
@@ -362,9 +383,11 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                     parent: value.parent, depth: value.depth, span: Span::default(), fields: Vec::new(),
                                 })
                             } else { None };
+                            let keep_keys = entry.is_some()||self.fragment_keys.is_some()||value.depth==0||value.label=="nodes";
                             work.push(ScanWork::Object(ObjectFrame { depth: value.depth,
                                 owner: if value.select { Some(ordinal) } else { value.parent },
                                 label: value.label, start, member_start: value.member_start, ordinal, entry, select: value.select,
+                                keep_keys,
                                 common_keys:0, keys: HashSet::new(), fragment_keys: BTreeSet::new(), fragment_key_bytes: 0, field_bytes: 0, first: true }));
                         }
                         Some(b'[') => {
@@ -398,7 +421,7 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                         if self.peek()? == Some(b'}') { self.close_object(object)?; break; }
                         if !object.first { self.expect(b',')?; self.whitespace()?; }
                         let field_start = self.at;
-                        let key = self.object_key(object.entry.is_some()||self.fragment_keys.is_some()||object.depth==0||object.label=="nodes",string_limit)?;
+                        let key = self.object_key(object.keep_keys,string_limit)?;
                         if let Some(budget) = &mut self.fragment_keys {
                             if object.fragment_keys.contains(key.as_str()) { return Err(invalid("Duplicate JSON object key in edit fragment")); }
                             budget.retain(key.len())?;
@@ -436,8 +459,13 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                             continue;
                         } else {
                             let nested = (object.depth == 0 || object.label == "nodes") && self.peek()? == Some(b'{');
+                            // Only a selected child keeps the key as its indexed
+                            // name, and only a `nodes` child can select its own
+                            // descendants. Every other nested value drops the key
+                            // here instead of allocating a label it never reads.
+                            let label = if nested || field.key == "nodes" { field.key.clone() } else { String::new() };
                             let value = ValueFrame { depth: object.depth.checked_add(1).ok_or_else(|| invalid("JSON depth address overflow"))?,
-                                parent: object.owner, select: nested, label: field.key.clone(),
+                                parent: object.owner, select: nested, label,
                                 array_children: field.key == "layers" || object.depth == 0, member_start: Some(field_start) };
                             work.push(ScanWork::Field(object, field)); work.push(ScanWork::Value(value));
                             break;
@@ -504,7 +532,10 @@ pub fn validate_fragment(bytes: &[u8]) -> io::Result<()> {
         return Err(invalid("JSON replacement fragment exceeds 4 MiB"));
     }
     let mut scanner = Scanner {
-        input: BufReader::with_capacity(64 * 1024, bytes),
+        // An edit fragment is already fully in memory and usually tiny, so the
+        // read buffer never needs to exceed it. The fixed 64 KiB reserve cost a
+        // full-size allocation for every validated replacement.
+        input: BufReader::with_capacity(bytes.len().clamp(1, 64 * 1024), bytes),
         at: 0,
         limit: MAX_FRAGMENT_BYTES,
         sink: |_, _| Ok(()),
