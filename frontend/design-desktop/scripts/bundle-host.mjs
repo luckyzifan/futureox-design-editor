@@ -32,31 +32,33 @@ const hostPlugin = {
 }
 
 await mkdir(output, { recursive: true })
-const main = await Bun.build({
-  entrypoints: [path.join(src, 'main.mjs')],
-  outdir: output,
-  naming: '[name].mjs',
-  target: 'node',
-  format: 'esm',
-  // Keep identifiers for debuggable packaged stacks; drop whitespace and
-  // redundant syntax only.
-  minify: { whitespace: true, identifiers: false, syntax: true },
-  external: ['electron'],
-  plugins: [hostPlugin],
-})
+const [main, preload] = await Promise.all([
+  Bun.build({
+    entrypoints: [path.join(src, 'main.mjs')],
+    outdir: output,
+    naming: '[name].mjs',
+    target: 'node',
+    format: 'esm',
+    // Keep identifiers for debuggable packaged stacks; drop whitespace and
+    // redundant syntax only.
+    minify: { whitespace: true, identifiers: false, syntax: true },
+    external: ['electron'],
+    plugins: [hostPlugin],
+  }),
+  Bun.build({
+    entrypoints: [path.join(src, 'preload.cjs')],
+    outdir: output,
+    naming: '[name].cjs',
+    target: 'node',
+    format: 'cjs',
+    minify: { whitespace: true, identifiers: false, syntax: true },
+    external: ['electron'],
+  }),
+])
 if (!main.success) {
   for (const log of main.logs) console.error(String(log))
   throw new Error('Host main bundle failed')
 }
-const preload = await Bun.build({
-  entrypoints: [path.join(src, 'preload.cjs')],
-  outdir: output,
-  naming: '[name].cjs',
-  target: 'node',
-  format: 'cjs',
-  minify: { whitespace: true, identifiers: false, syntax: true },
-  external: ['electron'],
-})
 if (!preload.success) {
   for (const log of preload.logs) console.error(String(log))
   throw new Error('Host preload bundle failed')

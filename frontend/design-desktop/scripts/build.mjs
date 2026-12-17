@@ -123,12 +123,14 @@ const nativeCargoEnv = (() => {
   return env
 })()
 // Run frontend typecheck + Vite bundle, the host entry bundling, and native
-// Cargo builds in parallel.
+// Cargo builds in parallel. Typecheck and Vite run concurrently inside
+// stageRendererBuild so a typecheck failure still aborts before the staged
+// renderer is swapped into output/renderer.
 await Promise.all([
-  (async () => {
-    await runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
-    await stageRendererBuild(output, async (stagedRenderer) => {
-      await runBuildCommandAsync(
+  stageRendererBuild(output, async (stagedRenderer) => {
+    await Promise.all([
+      runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client')),
+      runBuildCommandAsync(
         bun,
         [
           'run',
@@ -146,9 +148,9 @@ await Promise.all([
           VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
           VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
           ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
-      )
-    })
-  })(),
+      ),
+    ])
+  }),
   // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
   // Packaging stages these over the raw entry copies; worker entries and
   // runtime-read data files keep their standalone src layout.

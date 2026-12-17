@@ -44,6 +44,9 @@ export default defineConfig(async ({ command }) => {
     server: { port: 1430 },
     build: {
       sourcemap: process.env.VITE_SOURCEMAP !== '0',
+      // Pure-local Electron desktop builds package uncompressed assets into
+      // app.asar; skip per-chunk gzip size reporting that only burns build CPU.
+      reportCompressedSize: false,
       rolldownOptions: {
         input: ['index.html', 'prototype.html', 'assistant.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
         output: {
