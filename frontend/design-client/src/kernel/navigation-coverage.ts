@@ -145,17 +145,30 @@ export function previewUnderlayHides(tile: { document?: object; revision?: numbe
   return tile.document !== preview.document || tile.revision !== preview.revision
 }
 
+const DECODED_IMAGE_BUDGET = /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/
+
+/** The exact decoded-image refusal, tolerating only the fixed worker/Error
+ * wrappers that cross the render boundary. Malformed/detail payloads never
+ * qualify as retained pressure. */
+export function isDecodedImageBudgetError(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
+  return DECODED_IMAGE_BUDGET.test(message.replace(/^(?:Error: )?(?:(?:webgpu|webgl2|cpu): )?/, ''))
+}
+
 /** Compositing and halo failures must not replace a frame that still has
  * residents. The kernel retries a degraded display; this keeps the last
  * pixels if that retry is still in flight. A float-image admission failure
  * is the same kind of display pressure: the host budget stays put, and a
- * frame that already covers the view stays on screen. */
+ * frame that already covers the view stays on screen. A decoded-image budget
+ * refusal for an optional/refined request also keeps the already displayed
+ * picture instead of reporting the visible frame as broken. */
 export function retainedPressureError(error: unknown) {
-  return isFloatImageBudgetError(error) || /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
+  return isDecodedImageBudgetError(error) || isFloatImageBudgetError(error) || /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
 }
 
 /** Status for a display that kept its last usable picture. */
 export function retainedPreviewStatus(error: unknown) {
+  if (isDecodedImageBudgetError(error)) return '图片解码超出像素预算，当前画面已保留'
   if (isFloatImageBudgetError(error)) return 'GPU 浮点图片内存预算超限，已保留可用预览'
   return '当前视口精修受限，已保留缓存画面'
 }

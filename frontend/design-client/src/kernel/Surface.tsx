@@ -2,7 +2,7 @@ import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { isPreviewCancelledError } from './error-codes'
 import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
-import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
+import { isDecodedImageBudgetError, retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
 import type { ColorPresenter } from './color-presenter'
@@ -506,8 +506,13 @@ export function ReferenceSurface(
             if (pending.current) continue
             const previous = displayedRef.current
             if (previous?.request.document === request.document && previous.request.options.pageId === request.options.pageId) {
+              const decodedImageBudget = isDecodedImageBudgetError(message)
               setSurfaceStatus(current => current.scope === requestScope
-                ? { ...current, status: retainedPreviewStatus(message) }
+                ? {
+                    ...current,
+                    status: retainedPreviewStatus(message),
+                    ...(decodedImageBudget ? { error: false } : {}),
+                  }
                 : current)
               continue
             }

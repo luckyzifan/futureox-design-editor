@@ -3454,3 +3454,53 @@ test.each([false, true])('selection arriving before a stroke reuses only the mat
     expect(request.options.tileViewport.length).toBeLessThan(seeds.length)
   }
 })
+
+async function rejectDecodedBudgetCalls(error: Error) {
+  for (let i = 0; i < 6; i++) {
+    await settleRejected()
+    const call = worker.calls[i]
+    if (!call) break
+    call.reject(error)
+  }
+  await settleRejected()
+}
+
+test.each([
+  ['zh-CN', '图片解码超出像素预算，当前画面已保留'],
+  ['en', 'Decoded image budget exceeded. The current picture is retained.'],
+] as const)('decoded image budget with ready coverage keeps the normal non-error status (%s)', async (locale, retained) => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  const h = harness(), onRenderFailure = vi.fn(), onFallback = vi.fn()
+  const opts = { backend: 'webgl2' as const, locale, onRenderFailure, onFallback }
+  h.render(opts)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  await rejectDecodedBudgetCalls(Error('Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled'))
+  const tree = h.render(opts)
+  const status = tree.props.children.find((element: any) => element?.props?.role === 'status')
+  expect(status.props.className).not.toContain('error')
+  expect(String(status.props.title)).not.toContain('Decoded image budget exceeded')
+  expect(String(status.props.children)).not.toContain('Decoded image budget exceeded')
+  expect(String(status.props.children)).not.toBe(retained)
+  expect(onRenderFailure).not.toHaveBeenCalled()
+  expect(onFallback).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['zh-CN', '图片解码超出像素预算，当前画面已保留'],
+  ['en', 'Decoded image budget exceeded. The current picture is retained.'],
+] as const)('decoded image budget without usable coverage still reports a localized error (%s)', async (locale, localized) => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  const h = harness(false), onRenderFailure = vi.fn(), onFallback = vi.fn()
+  const opts = { backend: 'webgl2' as const, locale, onRenderFailure, onFallback }
+  h.render(opts)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  await rejectDecodedBudgetCalls(Error('Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled'))
+  const tree = h.render(opts)
+  const status = tree.props.children.find((element: any) => element?.props?.role === 'status')
+  expect(status.props.className).toContain('error')
+  expect(status.props.title).toBe(localized)
+  expect(status.props.children).toBe(localized)
+  expect(String(status.props.children)).not.toContain('Decoded image budget exceeded:')
+  expect(onRenderFailure).toHaveBeenCalledOnce()
+  expect(onFallback).not.toHaveBeenCalled()
+})

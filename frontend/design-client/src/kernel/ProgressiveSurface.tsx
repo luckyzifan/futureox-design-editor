@@ -45,7 +45,7 @@ import { useSharpZoomActivity } from './use-sharp-zoom-activity'
 import { useNavigationZoom } from './use-navigation-zoom'
 import { inFlightPreviewCancelRatio, navigationPreviewDensity, zoomDetailInsteadOfViewportPreview } from './navigation-zoom'
 import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage } from './zoom-underlay'
-import { captureMostlyOffscreen, coversOutwardPreview, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
+import { captureMostlyOffscreen, coversOutwardPreview, deferCoveredOutwardPreview, isDecodedImageBudgetError, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import { scheduleRasterMaintenance } from './idle-raster-maintenance'
 import { panPrefetch } from './pan-prefetch'
@@ -2645,8 +2645,10 @@ export function ProgressiveSurfaceImpl(
       if (String(error).includes('PREVIEW_CANCELLED')) return
       // A retained camera image may cover the request. An empty or unrelated
       // tile cannot hide a failed first frame or suppress backend recovery.
+      // A decoded-image budget refusal does not break the already displayed
+      // picture: keep the normal non-error status instead of a red failure.
       if (retainedPressureError(error) && hasReadyCoverage()) {
-        setFailure(retainedPreviewStatus(error))
+        if (!isDecodedImageBudgetError(error)) setFailure(retainedPreviewStatus(error))
         return
       }
       // Recovery changes the renderer, not the fact that this GPU request failed.

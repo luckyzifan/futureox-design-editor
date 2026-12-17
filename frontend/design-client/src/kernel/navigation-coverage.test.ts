@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { coversOutwardPreview, captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
+import { coversOutwardPreview, captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, isDecodedImageBudgetError, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
 import { presentKernelStatus } from '../canvas-status-label'
 import { navigationPreviewDensity } from './navigation-zoom'
 import { focusTileDuringZoom } from './zoom-underlay'
@@ -267,6 +267,25 @@ test('reversal needs complete ordinary resident coverage within the preview scal
   expect(covers([left, { ...right, residentDevice: { client, key: 'other' } }])).toBe(false)
   expect(covers([left, right], 2.1)).toBe(false)
   expect(covers([left, right], NaN)).toBe(false)
+})
+
+test('decoded image budget refusals stay recognizable retained pressure only for exact kernel messages', () => {
+  const decoded = 'Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled'
+  expect(isDecodedImageBudgetError(Error(decoded))).toBe(true)
+  expect(isDecodedImageBudgetError(`Error: webgpu: ${decoded}`)).toBe(true)
+  expect(isDecodedImageBudgetError(Error('Decoded image budget exceeded'))).toBe(true)
+  expect(isDecodedImageBudgetError(Error('Decoded image budget exceeded: private payload'))).toBe(false)
+  expect(isDecodedImageBudgetError(Error('private Decoded image budget exceeded'))).toBe(false)
+  expect(retainedPressureError(Error(decoded))).toBe(true)
+  expect(retainedPressureError(Error('Decoded image budget exceeded: private payload'))).toBe(false)
+  expect(retainedPreviewStatus(Error(decoded))).toBe('图片解码超出像素预算，当前画面已保留')
+  expect(presentKernelStatus(retainedPreviewStatus(Error(decoded)), 'zh-CN')).toBe('图片解码超出像素预算，当前画面已保留')
+  expect(presentKernelStatus(retainedPreviewStatus(Error(decoded)), 'en')).toBe('Decoded image budget exceeded. The current picture is retained.')
+  expect(presentKernelStatus(`Error: ${decoded}`, 'zh-CN')).toBe('图片解码超出像素预算，当前画面已保留')
+  expect(presentKernelStatus(`Error: webgpu: ${decoded}`, 'en')).toBe('Decoded image budget exceeded. The current picture is retained.')
+  // Existing compositing pressure behavior remains unchanged.
+  expect(retainedPressureError(Error('Compositing memory budget exceeded'))).toBe(true)
+  expect(retainedPreviewStatus(Error('Compositing memory budget exceeded'))).toBe('当前视口精修受限，已保留缓存画面')
 })
 
 test('a bounded moving crop keeps the Figma camera key separate from both parent and next phase', () => {
