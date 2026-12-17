@@ -1,16 +1,19 @@
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const IHDR_TAG = Buffer.from('IHDR', 'ascii')
+const IDAT_TAG = Buffer.from('IDAT', 'ascii')
+const IEND_TAG = Buffer.from('IEND', 'ascii')
+const EMPTY_CHUNK_DATA = Buffer.alloc(0)
 export const MAX_DIMENSION = 4096
 
-function pngChunk(type, data) {
-  const tag = Buffer.from(type, 'ascii')
-  const chunk = Buffer.allocUnsafe(12 + data.length)
-  chunk.writeUInt32BE(data.length, 0)
-  tag.copy(chunk, 4)
-  data.copy(chunk, 8)
-  chunk.writeUInt32BE(crc32(data, crc32(tag)) >>> 0, 8 + data.length)
-  return chunk
+/** Write one PNG chunk in place and return the offset just past it. */
+function writePngChunk(out, offset, tag, data) {
+  out.writeUInt32BE(data.length, offset)
+  tag.copy(out, offset + 4)
+  data.copy(out, offset + 8)
+  out.writeUInt32BE(crc32(data, crc32(tag)) >>> 0, offset + 8 + data.length)
+  return offset + 12 + data.length
 }
 
 export function encodeRgbaPng(width, height, rgba) {
@@ -32,7 +35,16 @@ export function encodeRgbaPng(width, height, rgba) {
     raw[row * stride] = 0
     rgba.copy(raw, row * stride + 1, row * rowBytes, (row + 1) * rowBytes)
   }
-  return Buffer.concat([PNG_MAGIC, pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))])
+  const compressed = deflateSync(raw)
+  // Assemble signature and chunks straight into the final buffer: the deflated
+  // image is the bulk of the file and must not be copied once per chunk plus
+  // once more by a concatenation.
+  const out = Buffer.allocUnsafe(PNG_MAGIC.length + (12 + ihdr.length) + (12 + compressed.length) + 12)
+  PNG_MAGIC.copy(out, 0)
+  let offset = writePngChunk(out, PNG_MAGIC.length, IHDR_TAG, ihdr)
+  offset = writePngChunk(out, offset, IDAT_TAG, compressed)
+  writePngChunk(out, offset, IEND_TAG, EMPTY_CHUNK_DATA)
+  return out
 }
 
 function paethPredictor(a, b, c) {
@@ -82,7 +94,9 @@ export function decodeRgbaPng(bytes) {
   const channels = colorType === 6 ? 4 : 3
   const rowBytes = width * channels
   const stride = rowBytes + 1
-  const inflated = inflateSync(Buffer.concat(idat), { maxOutputLength: stride * height + 64 })
+  // A single IDAT chunk is the common case and needs no concatenation copy.
+  const compressed = idat.length === 1 ? idat[0] : Buffer.concat(idat)
+  const inflated = inflateSync(compressed, { maxOutputLength: stride * height + 64 })
   if (inflated.length !== stride * height) throw new Error('Decompressed PNG scanline length mismatch')
   const unpacked = Buffer.allocUnsafe(rowBytes * height)
   for (let row = 0; row < height; row += 1) {
