@@ -31,3 +31,19 @@ test('asset payloads never appear in diff; key ordering is immaterial', () => {
   const c = structuredClone(a); c.nodes[n.id] = Object.fromEntries(Object.entries(n).reverse()) as typeof n
   expect(diffDocuments(a, c)).toEqual([])
 })
+test('reordered node keys still report changed fields, parent moves and added pages', () => {
+  const a = blank(), first = node('rectangle'), second = node('ellipse')
+  a.nodes = { [first.id]: first, [second.id]: second }; a.pages[0].children = [first.id, second.id]
+  const b = structuredClone(a)
+  b.nodes[second.id] = Object.fromEntries(Object.entries(b.nodes[second.id]).reverse()) as typeof second
+  b.nodes[second.id].name = 'Moved child'; b.nodes[second.id].opacity = 0.25
+  b.pages[0].children = [second.id, first.id]
+  b.pages.push({ id: 'page-2', name: 'Page 2', children: [], background: '#ffffff' })
+  expect(diffDocuments(a, b)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: second.id, field: '名称', after: 'Moved child' }),
+    expect.objectContaining({ id: second.id, field: '不透明度', after: '0.25' }),
+    expect.objectContaining({ id: second.id, kind: 'move', field: '所属容器 / 顺序' }),
+    expect.objectContaining({ id: first.id, kind: 'move', field: '所属容器 / 顺序' }),
+    expect.objectContaining({ id: 'page-2', kind: 'add', field: '页面' }),
+  ]))
+})
