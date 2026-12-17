@@ -136,12 +136,13 @@ function editInstance(d: DesignDocument, owner: string, fn: (i: ComponentInstanc
 export function effectiveComponentProperties(
   d: DesignDocument,
   componentId: string,
+  parents?: ParentMap,
 ): Record<string, ComponentProperty> {
   const compNode = d.nodes[componentId]
   const comp = compNode?.component
   if (!comp) return {}
   const out: Record<string, ComponentProperty> = { ...comp.properties }
-  const set = family(d, componentId)
+  const set = family(d, componentId, parents)
   const setProps = set?.componentSetProperties
   if (!setProps || !Object.keys(setProps).length) return out
   const targets = templateMap(d, componentId)
@@ -420,7 +421,7 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
     }
     if (Object.keys(changed).length) {
       const compId = d.nodes[owner].instance!.componentId
-      const props = effectiveComponentProperties(d, compId)
+      const props = effectiveComponentProperties(d, compId, afterParents)
       // If an edited text override matches the main component's source text,
       // prune the redundant diff instead of recording a stale override (#3160).
       if ('text' in changed && old.instanceOrigin) {
@@ -479,7 +480,7 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
         d.nodes[root.id] = { ...d.nodes[root.id], component }
       }
     }
-    const owningSet = family(d, root.id)
+    const owningSet = family(d, root.id, afterParents)
     if (owningSet?.componentSetProperties && before.nodes[owningSet.id]?.componentSetProperties) {
       const oldSetProps = before.nodes[owningSet.id].componentSetProperties!
       for (const [id, p] of Object.entries(owningSet.componentSetProperties)) {
@@ -1354,8 +1355,10 @@ export function defineComponentSetProperty(
   }
   return propId
 }
-export function family(d: DesignDocument, componentId: string) {
-  const family = variantOwner(d, componentId)
+/** Pass the caller's topology when it is still current for `d`. A mutable
+ * draft never enters the shared parent cache, so each omitted map is a full walk. */
+export function family(d: DesignDocument, componentId: string, parents?: ParentMap) {
+  const family = parents ? variantOwner(d, componentId, parents) : variantOwner(d, componentId)
   return family?.componentSet ? family : undefined
 }
 export { variantMembers } from './sketch-variants'
