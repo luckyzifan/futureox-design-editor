@@ -45,7 +45,7 @@ import { useSharpZoomActivity } from './use-sharp-zoom-activity'
 import { useNavigationZoom } from './use-navigation-zoom'
 import { inFlightPreviewCancelRatio, navigationPreviewDensity, zoomDetailInsteadOfViewportPreview } from './navigation-zoom'
 import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage } from './zoom-underlay'
-import { captureMostlyOffscreen, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
+import { captureMostlyOffscreen, coversOutwardPreview, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import { scheduleRasterMaintenance } from './idle-raster-maintenance'
 import { panPrefetch } from './pan-prefetch'
@@ -1861,6 +1861,13 @@ export function ProgressiveSurfaceImpl(
     // An outward high-zoom gesture can already be covered by its wider
     // same-revision residents. Give exact tiles the raster turn instead of
     // starting a large filter graph for each intermediate viewport.
+    const coveredFigmaReversal = (tiles: ReturnType<typeof validCoverage>, minimum = 0) =>
+      cameraDependent && rasterProfile === 'figma' && residentDisplay &&
+      navigationZoom.active && navigationZoom.zoomingOut && zoomOutCoverage && !nativeNavigation &&
+      !props.panGestureActive && !props.grid && !props.checkerboard && !props.pixelPreview &&
+      !props.interaction?.active && !props.animation && !hdrCompositing && syncedDoc.current === doc &&
+      coversOutwardPreview(tiles, requestedView, width, height,
+        navigationReadyDensity(requestedView.zoom, dpr, width, height), minimum)
     const coveredHighZoomOut = movingDetailAvailable && zoomOutCoverage && filteredContent &&
       requestedView.zoom >= ZOOM_OUT_DETAIL_MIN_ZOOM && hasContinuityBacking()
     // After a real hand-pan displacement, an owned resident union can keep the
@@ -2949,9 +2956,10 @@ export function ProgressiveSurfaceImpl(
             // live view. Don't start an entire page render ahead of the
             // camera's own preview. A newly exposed strip fails this proof.
             if (navigationZoom.active && zoomOutCoverage && !nativeNavigation && reusableFrame &&
-                !props.panGestureActive && !cameraDependent && syncedDoc.current === doc &&
-                navigationHasCoverage(validCoverage().filter(tile => !tile.viewportPreview),
-                  requestedView, width, height, camera.zoom)) return
+                !props.panGestureActive && syncedDoc.current === doc &&
+                (cameraDependent ? coveredFigmaReversal(validCoverage(), camera.zoom)
+                  : navigationHasCoverage(validCoverage().filter(tile => !tile.viewportPreview),
+                    requestedView, width, height, camera.zoom))) return
             missing = overviewWarmBatch(missing,view,width,height,tile=>tileIntersectsView(tile,view,{width,height}))
             if (!missing.length) return
           }
@@ -3195,7 +3203,7 @@ export function ProgressiveSurfaceImpl(
             retained.some(tile => !tile.viewportPreview) &&
             tilesCoverBounds(retained.filter(tile => !tile.viewportPreview &&
               tile.zoom * MAX_PREVIEW_SCALE_RATIO > detailLevel + 1e-6), viewport)
-          if (retained.length && (coalescedWithinPreviewLimit ||
+          if (retained.length && (coveredFigmaReversal(retained) || coalescedWithinPreviewLimit ||
               filteredContent && tilesCoverBounds(retained, viewport, navigationReadyDensity(captureView.zoom,dpr,width,height)))) {
             // Only the optional continuity capture is superseded. A channel-
             // wide cancel also revokes the native tile currently filling this

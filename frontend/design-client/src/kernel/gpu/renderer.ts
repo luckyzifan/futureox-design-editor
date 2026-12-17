@@ -1683,7 +1683,7 @@ export class GpuRenderer {
     return out
   }
   private copy(s: Surface, r = s.rect) {
-    if (this.optimized && this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyColorRegion &&
+    if (this.optimized && this.driver.name === 'webgpu' && this.driver.copyColorRegion &&
         this.outputFrame?.present === true && this.outputFrame.readback !== true &&
         !s.logicalBounds && !s.texture.uniformColor && !s.texture.transparentZero &&
         !s.texture.scalarCoverage && !s.texture.binaryCoverage &&
@@ -1691,7 +1691,10 @@ export class GpuRenderer {
         r.w > 0 && r.h > 0 && containsRect(s.rect, r) &&
         [r.x, r.y, r.w, r.h, s.rect.x, s.rect.y].every(Number.isSafeInteger)) {
       const fromFmt = (s.texture.resource as { format?: string } | undefined)?.format
-      if (fromFmt) {
+      // On the integer lattice, mode 0 samples the exact RGBA8 texel.
+      // Retain the sampler for subpixel, out-of-range and virtual surfaces.
+      if (fromFmt && (this.driver.managed || (fromFmt === 'rgba8unorm' &&
+          !this.driver.hdr && !this.driver.displayMath && !this.drawRegion(r) && exactBlendLattice([s.rect, r])))) {
         const out = this.acquire(r, false, false, SurfaceAllocationSite.passOutput, 0)
         const toFmt = (out.texture.resource as { format?: string } | undefined)?.format
         if (toFmt === fromFmt) {
@@ -2334,7 +2337,7 @@ export class GpuRenderer {
       let region = intersect(src.rect, dst.rect)
       if (mask) region = intersect(region, mask.rect)
       if (!region.w || !region.h || opacity <= 0) return dst
-      const before = this.run(0, region, [dst])
+      const before = this.copy(dst, region)
       const u = parameters(dst.rect, src.rect, before.rect, mask?.rect)
       u.set([29, 0, opacity, mask ? 1 : 0], 16)
       this.driver.pass(

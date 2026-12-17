@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
+import { coversOutwardPreview, captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
 import { presentKernelStatus } from '../canvas-status-label'
 import { navigationPreviewDensity } from './navigation-zoom'
 import { compositeDrawPlan, compositeRasterQuad } from './gpu/composite-draw-plan'
@@ -249,4 +249,20 @@ test('geometry admission is never a clipped submitted-fragment coverage certific
     clip: { left: 0, top: 0, width: 1023, height: 512 } }], view, 1024, 512)
   const rows = draws.map(row => ({ ...compositeRasterQuad(row.placement, row.clip, 1024, 512, 1)!, native: false }))
   expect(physicalCoverage(rows, 1024, 512)).toEqual({ pixelCoverageComplete: false, nativeCoverageComplete: false })
+})
+
+test('reversal needs complete ordinary resident coverage within the preview scale limit', () => {
+  const view = { x: 0, y: 0, zoom: 1 }
+  const left = { ...tile, width: 512, zoom: 1 }
+  const right = { ...left, key: 'right', x: 512 }
+  const covers = (tiles: (typeof left & { viewportPreview?: true })[], density = 1.8) =>
+    coversOutwardPreview(navigationCoverageTiles(tiles, new Set([left.key, right.key]), owner),
+      view, 1024, 512, density)
+  expect(covers([left, right])).toBe(true)
+  expect(covers([left, { ...right, x: 513 }])).toBe(false)
+  expect(covers([left, { ...right, viewportPreview: true }])).toBe(false)
+  expect(covers([left, { ...right, revision: 3 }])).toBe(false)
+  expect(covers([left, { ...right, residentDevice: { client, key: 'other' } }])).toBe(false)
+  expect(covers([left, right], 2.1)).toBe(false)
+  expect(covers([left, right], NaN)).toBe(false)
 })

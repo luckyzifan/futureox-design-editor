@@ -314,3 +314,77 @@ fn crossed_axes_and_uncertain_zero_use_dense_fields_and_oversize_is_rejected() {
         .contains("integer range")
     );
 }
+
+#[test]
+fn residual_rotation_byte_axes_match_dense_bits_in_every_phase_and_mip() {
+    use futureox_design_kernel::paint::{
+        image_byte_sampling_field_placed, image_byte_sampling_grid_placed,
+    };
+    let bounds = Rect::new(-37, 18, 129, 97);
+    let origin = [37, -91];
+    let s = std::f64::consts::TAU.sin();
+    for transform in [
+        Transform([1., s, -s, 1., -31.984, 21.016]),
+        Transform([-1., -s, -s, 1., 89., 21.]),
+    ] {
+        for fit in ["contain", "cover", "stretch"] {
+            for level in 0..=2 {
+                for sample in [Some(0), Some(1), Some(2), Some(3), None] {
+                    let p = paint(fit);
+                    let field = image_byte_sampling_field_placed(
+                        bounds,
+                        transform,
+                        [128., 96.],
+                        [64, 32],
+                        &p,
+                        sample,
+                        level,
+                        origin,
+                    )
+                    .unwrap();
+                    let dense = image_byte_sampling_grid_placed(
+                        bounds,
+                        transform,
+                        [128., 96.],
+                        [64, 32],
+                        &p,
+                        sample,
+                        level,
+                        origin,
+                    )
+                    .unwrap();
+                    let span = bounds.w as usize;
+                    assert_eq!(field.len(), span * 8);
+                    for (i, expected) in dense.chunks_exact(4).enumerate() {
+                        let x = 4 * (i % span);
+                        let y = 4 * (span + i / span);
+                        let pixel = if field[x + 2] * field[y + 2] == 1. {
+                            [field[x], field[y], 1., 0.]
+                        } else {
+                            [0.; 4]
+                        };
+                        assert_eq!(
+                            pixel.map(f32::to_bits),
+                            std::array::from_fn(|j| expected[j].to_bits())
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_phase_crossing_a_texel_or_contain_edge_keeps_all_planes_dense() {
+    use futureox_design_kernel::paint::{image_byte_sampling_field, image_byte_sampling_grid};
+    let rect = Rect::new(0, -16, 32, 32);
+    // The residual is tiny, but a column straddles a transparent margin
+    // at the centre phase. Rounding the matrix to an identity loses pixels.
+    let m = Transform([1., 0., 1e-14, 1., 0.5, 0.]);
+    let p = paint("contain");
+    for sample in [Some(0), Some(1), Some(2), Some(3), None] {
+        let field = image_byte_sampling_field(rect, m, [32., 32.], [32, 32], &p, sample).unwrap();
+        let dense = image_byte_sampling_grid(rect, m, [32., 32.], [32, 32], &p, sample).unwrap();
+        assert_eq!(field, dense);
+    }
+}

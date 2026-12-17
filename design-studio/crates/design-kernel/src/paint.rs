@@ -1216,6 +1216,35 @@ impl ImageCoordinates {
         let valid = self.fit != "contain" || !self.contain_outside(q, extent, -0.5);
         Some((value, f32::from(valid)))
     }
+    // For a fixed column (row), an affine inverse followed by cover, contain
+    // or stretch is monotone in the other coordinate. Each f64 operation,
+    // clamping and the final f32 conversion preserve that ordering. A rotation
+    // such as sin(2π) can therefore be *provably* invisible to the byte shader
+    // without rounding a matrix coefficient or choosing an epsilon. Compare
+    // the actual endpoints, including the sign of zero and which side of a
+    // contain margin they occupy. Two invalid ends alone do not prove that
+    // the middle is invalid. No second transform, projection or tile wrap.
+    fn constant_byte_axis(&self, first: Point, last: Point, axis: usize) -> bool {
+        let extent = self.image[axis];
+        let endpoint = |point| {
+            let p = self.byte_point(point);
+            let q = if axis == 0 { p.x } else { p.y };
+            if !q.is_finite() {
+                return None;
+            }
+            let side = if self.fit != "contain" {
+                0
+            } else if q < -0.5 {
+                -1
+            } else if q >= extent - 0.5 {
+                1
+            } else {
+                0
+            };
+            Some(((q.clamp(0., extent - 1.) as f32).to_bits(), side))
+        };
+        endpoint(first).is_some_and(|a| endpoint(last) == Some(a))
+    }
     fn byte_index_at(&self, device: Point) -> Option<[f32; 2]> {
         let q = self.byte_point(device);
         if !q.x.is_finite() || !q.y.is_finite() {
@@ -2095,9 +2124,13 @@ pub fn image_byte_sampling_field_placed(
     let level_image = crate::image_mipmap::level_dimensions(image, level);
     let coordinates = ImageCoordinates::new(paint, size, matrix, rect, level_image)?;
     let axis_aligned = |m: Transform| m.0[1] == 0. && m.0[2] == 0.;
+    let crossed = !axis_aligned(coordinates.inverse);
     if rect.w <= 2
         || rect.h <= 2
-        || !axis_aligned(coordinates.inverse)
+        || (crossed
+            && (coordinates.paint_inverse.is_some()
+                || coordinates.pattern.is_some()
+                || coordinates.projection.is_some()))
         || coordinates.paint_inverse.is_some_and(|m| !axis_aligned(m))
     {
         return image_byte_sampling_grid_placed(
@@ -2128,13 +2161,17 @@ pub fn image_byte_sampling_field_placed(
             for index in 0..length {
                 let x = rect.x + if axis == 0 { index as i32 } else { 0 };
                 let y = rect.y + if axis == 1 { index as i32 } else { 0 };
-                if coordinates
-                    .independent_byte_axis(
-                        Point::new(f64::from(x) + phase.0, f64::from(y) + phase.1),
-                        axis,
-                    )
-                    .is_none()
-                {
+                let point = Point::new(f64::from(x) + phase.0, f64::from(y) + phase.1);
+                let certified = coordinates.independent_byte_axis(point, axis).is_some()
+                    && (!crossed || {
+                        let last = if axis == 0 {
+                            Point::new(point.x, f64::from(rect.bottom() - 1) + phase.1)
+                        } else {
+                            Point::new(f64::from(rect.right() - 1) + phase.0, point.y)
+                        };
+                        coordinates.constant_byte_axis(point, last, axis)
+                    });
+                if !certified {
                     return image_byte_sampling_grid_placed(
                         rect, matrix, size, image, paint, sample, level, origin,
                     );

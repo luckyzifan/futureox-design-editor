@@ -577,6 +577,32 @@ fn shoulder_cubic(radius: f64, smoothing: f64) -> (Point, Point, Point, Point) {
     )
 }
 
+// Independent of the document, transform and curve. Keep the original
+// evaluation order for the radius-dependent products below.
+struct ArcCandidate {
+    smoothing: f64,
+    sin: f64,
+    cos: f64,
+    factor: f64,
+    handle: f64,
+}
+
+fn arc_candidate(index: usize) -> ArcCandidate {
+    let smoothing = (index + 1) as f64 / 80.;
+    let theta = smoothing * std::f64::consts::FRAC_PI_4;
+    let (sin, cos) = theta.sin_cos();
+    ArcCandidate {
+        smoothing,
+        sin,
+        cos,
+        factor: (1. - sin) - sin * sin / (1. + cos),
+        handle: 4. / 3. * ((std::f64::consts::FRAC_PI_2 - 2. * theta) / 4.).tan(),
+    }
+}
+
+static ARC_CANDIDATES: std::sync::LazyLock<[ArcCandidate; 79]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(arc_candidate));
+
 fn arc_fit(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64)> {
     let chord = d - a;
     let distance = chord.length();
@@ -602,11 +628,15 @@ fn arc_fit(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64)> {
         return Some((0., radius));
     }
     let mut best: Option<(f64, f64, f64)> = None;
-    for step in 1..80 {
-        let smoothing = step as f64 / 80.;
-        let theta = smoothing * std::f64::consts::FRAC_PI_4;
-        let (sin, cos) = theta.sin_cos();
-        let factor = (1. - sin) - sin * sin / (1. + cos);
+    let limit = 2e-3 * distance.max(1.);
+    for &ArcCandidate {
+        smoothing,
+        sin,
+        cos,
+        factor,
+        handle,
+    } in ARC_CANDIDATES.iter()
+    {
         if factor < 1e-4 {
             continue;
         }
@@ -614,13 +644,21 @@ fn arc_fit(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64)> {
         if radius < 0.25 {
             continue;
         }
+        let k = handle * radius;
+        let c1 = Point::new(k * sin, -k * cos);
+        // Every accepted candidate has hypot(b - c1) <= limit. Use a
+        // deliberately loose component bound to reject clear misses before
+        // the three costly software hypots in WASM. Keep the exact ranking,
+        // tie order and final threshold for all plausible matches.
+        let delta = b - c1;
+        if delta.x.abs() > 2. * limit || delta.y.abs() > 2. * limit {
+            continue;
+        }
         let dd = radius * sin * sin / (1. + cos);
         let end = radius * (1. - sin);
-        let k = 4. / 3. * ((std::f64::consts::FRAC_PI_2 - 2. * theta) / 4.).tan() * radius;
-        let c1 = Point::new(k * sin, -k * cos);
         let c2 = Point::new(end - dd - k * cos, dd - end + k * sin);
         let end_point = Point::new(end - dd, dd - end);
-        let error = (b - c1)
+        let error = delta
             .length()
             .max((c - c2).length())
             .max((d - end_point).length());
@@ -630,7 +668,7 @@ fn arc_fit(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64)> {
     }
     let (error, smoothing, radius) = best?;
     // The acceptance radius is the chord length, matching the previous gate.
-    if error > 2e-3 * distance.max(1.) {
+    if error > limit {
         return None;
     }
     Some((smoothing, radius))

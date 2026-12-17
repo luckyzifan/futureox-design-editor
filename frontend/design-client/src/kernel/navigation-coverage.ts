@@ -92,6 +92,17 @@ export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasC
   return tilesCoverBounds([...tiles], navigationCoverageBounds(view, width, height), density)
 }
 
+/** An outward Figma gesture often revisits a wider set of acknowledged
+ * tiles. Only skip optional captures while the entire live camera has
+ * ordinary tiles within the preview enlargement limit. This says nothing
+ * about the dither phase required for final presentation. */
+export function coversOutwardPreview(tiles: readonly RasterTile[],
+  view: CanvasCamera, width: number, height: number, density: number, minimum = 0) {
+  return Number.isFinite(density) && density > 0 &&
+    navigationHasCoverage(tiles.filter(tile => !tile.viewportPreview), view, width, height,
+      Math.max(minimum, density / MAX_PREVIEW_SCALE_RATIO))
+}
+
 export const ZOOM_OUT_DETAIL_MIN_ZOOM = 8
 
 /** A stale, narrower high-zoom sample cannot fill the wider live view.
