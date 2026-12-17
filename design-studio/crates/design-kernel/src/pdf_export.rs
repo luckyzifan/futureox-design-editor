@@ -2126,50 +2126,59 @@ impl Pdf {
         if let Some(name) = self.shadings.get(&key) {
             return Ok((name.clone(), matrix));
         }
-        let stops = unique_stops(settings, paint)?;
-        let component = |c: f32| num(f64::from(c));
-        let first = &stops[0];
-        let last = &stops[stops.len() - 1];
-        // The function domain clamps to the stop span, matching the sampler's
-        // partition behavior outside the authored offsets.
-        let function = if stops.len() == 2 {
-            format!(
-                "<< /FunctionType 2 /Domain [{} {}] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
-                num(first.0)?,
-                num(last.0)?,
-                component(first.1[0])?,
-                component(first.1[1])?,
-                component(first.1[2])?,
-                component(last.1[0])?,
-                component(last.1[1])?,
-                component(last.1[2])?
-            )
+        let sorted = sorted_color_stops(settings, paint)?;
+        let function = if fade::has_lower_endpoint_step(&sorted) {
+            let stops = sorted
+                .into_iter()
+                .map(|(offset, rgb)| (offset, rgb.map(f64::from)))
+                .collect::<Vec<_>>();
+            fade::endpoint_piecewise_function(self, &stops)?
         } else {
-            let bounds = stops[1..stops.len() - 1]
-                .iter()
-                .map(|(offset, _)| num(*offset))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut functions = Vec::with_capacity(stops.len() - 1);
-            for pair in stops.windows(2) {
-                functions.push(format!(
-                    "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
-                    component(pair[0].1[0])?,
-                    component(pair[0].1[1])?,
-                    component(pair[0].1[2])?,
-                    component(pair[1].1[0])?,
-                    component(pair[1].1[1])?,
-                    component(pair[1].1[2])?
-                ));
+            let stops = unique_stops(settings, paint)?;
+            let component = |c: f32| num(f64::from(c));
+            let first = &stops[0];
+            let last = &stops[stops.len() - 1];
+            // The function domain clamps to the stop span, matching the sampler's
+            // partition behavior outside the authored offsets.
+            if stops.len() == 2 {
+                format!(
+                    "<< /FunctionType 2 /Domain [{} {}] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+                    num(first.0)?,
+                    num(last.0)?,
+                    component(first.1[0])?,
+                    component(first.1[1])?,
+                    component(first.1[2])?,
+                    component(last.1[0])?,
+                    component(last.1[1])?,
+                    component(last.1[2])?
+                )
+            } else {
+                let bounds = stops[1..stops.len() - 1]
+                    .iter()
+                    .map(|(offset, _)| num(*offset))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut functions = Vec::with_capacity(stops.len() - 1);
+                for pair in stops.windows(2) {
+                    functions.push(format!(
+                        "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+                        component(pair[0].1[0])?,
+                        component(pair[0].1[1])?,
+                        component(pair[0].1[2])?,
+                        component(pair[1].1[0])?,
+                        component(pair[1].1[1])?,
+                        component(pair[1].1[2])?
+                    ));
+                }
+                let encode = "0 1 ".repeat(stops.len() - 1);
+                format!(
+                    "<< /FunctionType 3 /Domain [{} {}] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+                    num(first.0)?,
+                    num(last.0)?,
+                    functions.join(" "),
+                    bounds.join(" "),
+                    encode.trim_end()
+                )
             }
-            let encode = "0 1 ".repeat(stops.len() - 1);
-            format!(
-                "<< /FunctionType 3 /Domain [{} {}] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
-                num(first.0)?,
-                num(last.0)?,
-                functions.join(" "),
-                bounds.join(" "),
-                encode.trim_end()
-            )
         };
         let space = self.working_color_space()?;
         let body = format!(
@@ -2545,10 +2554,7 @@ fn postscript_name(face: &ttf_parser::Face, id: &str) -> String {
     }
 }
 
-/// Sorted stop list with the final color retained at duplicate offsets; the
-/// CPU sampler's partition selects that color on the open interval after a
-/// step, so the two differ only at the measure-zero offset itself.
-fn unique_stops(
+fn sorted_color_stops(
     settings: Option<ColorSettings>,
     paint: &Paint,
 ) -> Result<Vec<(f64, [f32; 3])>, String> {
@@ -2558,10 +2564,23 @@ fn unique_stops(
         .map(|s| Ok::<_, String>((s.offset, color(settings, &s.color, 1.)?.0)))
         .collect::<Result<_, _>>()?;
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(stops)
+}
+
+/// Sorted stop list retaining the final color at coincident offsets except at
+/// the upper Pad endpoint (offset 1), where the CPU's clamped partition selects
+/// the first stop of the endpoint run.
+fn unique_stops(
+    settings: Option<ColorSettings>,
+    paint: &Paint,
+) -> Result<Vec<(f64, [f32; 3])>, String> {
+    let stops = sorted_color_stops(settings, paint)?;
     let mut unique: Vec<(f64, [f32; 3])> = Vec::with_capacity(stops.len());
     for (offset, rgb) in stops {
         if unique.last().is_some_and(|(last, _)| *last == offset) {
-            unique.last_mut().expect("checked").1 = rgb;
+            if offset != 1. {
+                unique.last_mut().expect("checked").1 = rgb;
+            }
         } else {
             unique.push((offset, rgb));
         }
@@ -3941,6 +3960,76 @@ mod tests {
             content.contains("200 0 0 100 0 0 cm\n/Sh0 sh\n"),
             "{content}"
         );
+    }
+
+    #[test]
+    fn vector_pdf_coincident_endpoint_stops_match_cpu_extension_3916() {
+        fn source(stops: serde_json::Value, interpolation: Option<&str>) -> Document {
+            let mut fill = json!({
+                "kind": "linear", "color": "#000000",
+                "transform": [0.5, 0., 0., 1., 0.25, 0.],
+                "stops": stops
+            });
+            if let Some(interpolation) = interpolation {
+                fill["colorInterpolation"] = json!(interpolation);
+            }
+            document(
+                json!({
+                    "r": {
+                        "id": "r", "kind": "rectangle", "width": 40., "height": 16.,
+                        "fills": [fill]
+                    }
+                }),
+                &["r"],
+            )
+        }
+        let left = json!([
+            {"offset": 0., "color": "#000000"},
+            {"offset": 0., "color": "#ff0000"},
+            {"offset": 1., "color": "#ff0000"}
+        ]);
+        for interpolation in [None, Some("rgb")] {
+            let pdf = encode_pdf_vector(&source(left.clone(), interpolation), "p", 40., 16., None)
+                .unwrap();
+            assert_xref_offsets(&pdf);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(text.contains("/ShadingType 2"), "{text}");
+            assert!(text.contains("/FunctionType 4"), "{text}");
+            assert!(
+                text.contains("dup 0 le { pop 0 0 0 }"),
+                "lower pad must keep the first stop color: {text}"
+            );
+            assert!(
+                text.contains("pop 1 0 0"),
+                "interior must use the following red stop: {text}"
+            );
+            assert!(!text.contains("/Subtype /Image"), "{text}");
+            if interpolation.is_some() {
+                assert!(text.contains("/SMask << /S /Luminosity"), "{text}");
+            }
+        }
+
+        let right = json!([
+            {"offset": 0., "color": "#000000"},
+            {"offset": 0.99, "color": "#000000"},
+            {"offset": 1., "color": "#000000"},
+            {"offset": 1., "color": "#ffffff"}
+        ]);
+        for interpolation in [None, Some("rgb")] {
+            let pdf = encode_pdf_vector(&source(right.clone(), interpolation), "p", 40., 16., None)
+                .unwrap();
+            assert_xref_offsets(&pdf);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(text.contains("/ShadingType 2"), "{text}");
+            assert!(
+                !text.contains("[1 1 1]"),
+                "upper Pad extension must keep the first end-run stop (black): {text}"
+            );
+            assert!(!text.contains("/Subtype /Image"), "{text}");
+            if interpolation.is_some() {
+                assert!(text.contains("/SMask << /S /Luminosity"), "{text}");
+            }
+        }
     }
 
     #[test]

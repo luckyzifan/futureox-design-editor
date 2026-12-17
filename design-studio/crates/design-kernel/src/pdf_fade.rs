@@ -7,16 +7,23 @@ use super::{
 };
 use std::{collections::BTreeSet, fmt::Write};
 
-fn alpha_function(paint: &Paint) -> Result<String, String> {
+fn alpha_function(pdf: &mut Pdf, paint: &Paint) -> Result<String, String> {
     let mut stops = Vec::with_capacity(paint.stops.len() + 2);
     for stop in crate::gradient_color::sorted_stops(&paint.stops) {
         let alpha = crate::color::parse(&stop.color, crate::color::ColorSpace::Srgb)?.2;
         stops.push((stop.offset + 0.0, [alpha]));
     }
-    function(stops)
+    function(pdf, stops)
 }
 
-fn function<const N: usize>(stops: Vec<(f64, [f64; N])>) -> Result<String, String> {
+fn function<const N: usize>(
+    pdf: &mut Pdf,
+    mut stops: Vec<(f64, [f64; N])>,
+) -> Result<String, String> {
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if has_lower_endpoint_step(&stops) {
+        return endpoint_piecewise_function(pdf, &stops);
+    }
     segmented(stops, |lo, hi| {
         if !lo.into_iter().chain(hi).all(|v| (0. ..=1.).contains(&v)) {
             return Err("Invalid PDF gradient stops".into());
@@ -27,6 +34,118 @@ fn function<const N: usize>(stops: Vec<(f64, [f64; N])>) -> Result<String, Strin
             "<< /FunctionType 2 /Domain [0 1] /C0 [{lo}] /C1 [{hi}] /N 1 >>"
         ))
     })
+}
+
+/// The lower pad boundary uses the first stop of a coincident run while the
+/// open interval after it uses the last stop. PDF Type 2/3 subfunctions are
+/// continuous at their domain start, so endpoint steps need a calculator
+/// function branch; callers pass stops already sorted by offset.
+pub(super) fn has_lower_endpoint_step<T: PartialEq>(stops: &[(f64, T)]) -> bool {
+    if stops.len() < 2 {
+        return false;
+    }
+    let first = stops[0].0;
+    let mut end = 1;
+    while end < stops.len() && stops[end].0 == first {
+        end += 1;
+    }
+    end > 1 && stops[0].1 != stops[end - 1].1
+}
+
+/// Build a PDF Type 4 function matching the CPU `GradientCoordinates::locate`
+/// partition: pad outside the stop span, the first stop at the lower pad
+/// endpoint, the last stop at interior coincident offsets, and the first stop
+/// at the upper pad endpoint when it is 1 (the CPU's Pad clamp).
+pub(super) fn endpoint_piecewise_function<const N: usize>(
+    pdf: &mut Pdf,
+    stops: &[(f64, [f64; N])],
+) -> Result<String, String> {
+    if stops.is_empty() {
+        return Err("Missing opacity stop".into());
+    }
+    if stops.iter().any(|(offset, values)| {
+        !(0. ..=1.).contains(offset) || values.iter().any(|v| !v.is_finite())
+    }) {
+        return Err("Invalid PDF gradient stops".into());
+    }
+    let mut runs: Vec<(f64, [f64; N], [f64; N])> = Vec::new();
+    for &(offset, values) in stops {
+        if let Some(last) = runs.last_mut() && last.0 == offset {
+            last.2 = values;
+        } else {
+            runs.push((offset, values, values));
+        }
+    }
+    let mut body = String::from("{ ");
+    write!(body, "dup {} le {{ ", runs[0].0).unwrap();
+    push_constant(&mut body, &runs[0].1);
+    body.push_str("} { ");
+    emit_endpoint_range(&mut body, &runs, 0);
+    body.push_str("} ifelse }");
+
+    let mut range = String::new();
+    for channel in 0..N {
+        if channel != 0 {
+            range.push(' ');
+        }
+        range.push_str("0 1");
+    }
+    let object = pdf.add_object(
+        format!(
+            "<< /FunctionType 4 /Domain [0 1] /Range [{range}] /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    );
+    Ok(format!("{object} 0 R"))
+}
+
+fn push_constant<const N: usize>(body: &mut String, values: &[f64; N]) {
+    body.push_str("pop");
+    for value in values {
+        write!(body, " {value}").unwrap();
+    }
+    body.push(' ');
+}
+
+fn push_ramp<const N: usize>(
+    body: &mut String,
+    left: f64,
+    right: f64,
+    from: &[f64; N],
+    to: &[f64; N],
+) {
+    write!(body, "{} sub {} div", left, right - left).unwrap();
+    for (index, (from, to)) in from.iter().zip(to).enumerate() {
+        write!(body, " {index} index {} mul {} add", to - from, from).unwrap();
+    }
+    write!(body, " {} -1 roll pop ", N + 1).unwrap();
+}
+
+fn emit_endpoint_range<const N: usize>(
+    body: &mut String,
+    runs: &[(f64, [f64; N], [f64; N])],
+    index: usize,
+) {
+    let Some(&(offset, _, last)) = runs.get(index) else {
+        return;
+    };
+    let Some(&(next_offset, next_first, _)) = runs.get(index + 1) else {
+        push_constant(body, &last);
+        return;
+    };
+    write!(body, "dup {} lt {{ ", next_offset).unwrap();
+    push_ramp(body, offset, next_offset, &last, &next_first);
+    write!(body, "}} {{ dup {} eq {{ ", next_offset).unwrap();
+    let exact = if index + 1 == runs.len() - 1 {
+        &next_first
+    } else {
+        &runs[index + 1].2
+    };
+    push_constant(body, exact);
+    body.push_str("} { ");
+    emit_endpoint_range(body, runs, index + 1);
+    body.push_str("} ifelse } ifelse ");
 }
 
 pub(super) fn segmented<T: Copy>(
@@ -112,13 +231,14 @@ pub(super) fn write(
         .transform
         .concat(Transform([mask.width, 0., 0., mask.height, 0., 0.]))
         .concat(paint.transform.ok_or("Missing Fade transform")?);
+    let alpha_function = alpha_function(pdf, paint)?;
     let alpha = shaded_form(
         pdf,
         &bounds,
         "/DeviceGray",
         paint,
         matrix,
-        alpha_function(paint)?,
+        alpha_function,
         String::new(),
     )?;
     let source = capture(pdf, &bounds, |pdf| {
@@ -330,18 +450,11 @@ pub(super) fn write_gradient(
             ))
         })?
     } else {
-        function(colors)?
+        function(pdf, colors)?
     };
+    let alpha = function(pdf, alphas)?;
     let source = shaded_form(pdf, &bounds, &space, paint, matrix, ramp, clip)?;
-    let alpha = shaded_form(
-        pdf,
-        &bounds,
-        "/DeviceGray",
-        paint,
-        matrix,
-        function(alphas)?,
-        prefix,
-    )?;
+    let alpha = shaded_form(pdf, &bounds, "/DeviceGray", paint, matrix, alpha, prefix)?;
     // visit_body already installed the node's transform.
     write_masked(
         pdf,

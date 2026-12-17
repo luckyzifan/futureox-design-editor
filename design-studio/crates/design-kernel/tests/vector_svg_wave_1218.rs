@@ -65,10 +65,11 @@ fn imported_angular(width: f64, height: f64, rotation: f64) -> (Document, Value)
     (import_sketch_source_window(&files).unwrap().document, layer)
 }
 
-/// #3804: Sketch angular gradients sweep in layer pixels. On a non-square
-/// layer the paint transform must map the paint unit circle to a pixel-space
-/// similarity (equal-length perpendicular columns), otherwise the color bands
-/// shear toward a diagonal and diverge from Sketch's preview.
+/// #3804 / #3876: Sketch angular gradients ignore `from`/`to` and sweep
+/// clockwise from three o'clock about the layer center, measured evenly in
+/// layer pixels. On a non-square layer the paint transform must map the paint
+/// unit circle to a pixel-space similarity (equal-length perpendicular
+/// columns), otherwise the color bands shear toward a diagonal.
 #[test]
 fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
     let (doc, _) = imported_angular(200., 100., 90.);
@@ -77,7 +78,7 @@ fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
     let t = node.fills[0].transform.expect("angular paint transform");
     let center = t.point(Point::new(0.5, 0.5));
     assert!(
-        (center.x - 1.).abs() < 1e-9 && center.y.abs() < 1e-9,
+        (center.x - 0.5).abs() < 1e-9 && (center.y - 0.5).abs() < 1e-9,
         "center={center:?}"
     );
     // Paint axes converted to layer pixels: (x,y) normalized times (w,h).
@@ -94,17 +95,41 @@ fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
         dot.abs() <= 1e-9 * u_len * v_len,
         "not perpendicular in pixels: u={u:?} v={v:?} dot={dot}"
     );
-    // The zero-angle ray follows from -> to in pixels: (-200, 100).
-    let cross = u.0 * 100. - u.1 * (-200.);
-    assert!(cross.abs() <= 1e-9 * u_len * 200., "ray rotated: u={u:?}");
-    assert!(u.0 * (-200.) + u.1 * 100. > 0., "ray reversed: u={u:?}");
+    // The zero-angle ray is +x in layer pixels, independent of authored ends.
+    assert!(
+        u.0 > 0. && u.1.abs() <= 1e-9 * u_len,
+        "ray not along layer +x: u={u:?}"
+    );
 
-    // A square layer keeps the existing isotropic mapping (reference control).
+    // A square layer keeps the isotropic mapping (reference control).
     let (square, _) = imported_angular(100., 100., 0.);
     let sq = square.nodes.values().find(|n| n.name == "Angular").unwrap();
     let st = sq.fills[0].transform.expect("square transform");
-    assert!((st.0[0] + 2.).abs() < 1e-12 && (st.0[1] - 2.).abs() < 1e-12);
-    assert!((st.0[2] + 2.).abs() < 1e-12 && (st.0[3] + 2.).abs() < 1e-12);
+    assert_eq!(st.0, [1., 0., 0., 1., 0., 0.]);
+}
+
+/// #3876: the easing-gradient demo card stores `{1,0}` -> `{0,1}` on a
+/// rotation-90 square layer. Sketch still centers the sweep and starts at +x;
+/// the layer rotation then makes the seam vertical (local +x maps to page up).
+#[test]
+fn sketch_angular_gradient_ignores_authored_ends_and_rotates_with_layer() {
+    let (doc, _) = imported_angular(320., 320., 90.);
+    let node = doc.nodes.values().find(|n| n.name == "Angular").unwrap();
+    let t = node.fills[0].transform.expect("angular paint transform");
+    let center = t.point(Point::new(0.5, 0.5));
+    assert!((center.x - 0.5).abs() < 1e-12 && (center.y - 0.5).abs() < 1e-12);
+    // Difference between the +x unit point and center in layer pixels.
+    let edge = t.point(Point::new(1.0, 0.5));
+    let local = [(edge.x - center.x) * 320., (edge.y - center.y) * 320.];
+    let m = node.transform.0;
+    let page = [
+        m[0] * local[0] + m[2] * local[1],
+        m[1] * local[0] + m[3] * local[1],
+    ];
+    assert!(
+        page[0].abs() < 1e-9 && page[1] < -1.,
+        "layer rotation must turn the +x sweep ray vertical: {page:?}"
+    );
 }
 
 #[test]
