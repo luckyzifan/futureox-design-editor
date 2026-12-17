@@ -4256,6 +4256,35 @@ mod wasm {
         interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Export the archive together with the bounded per-layer lossy notices
+    /// (`Sketch: <note>`) the encoder recorded, matching re-import warnings.
+    #[wasm_bindgen]
+    pub fn export_sketch_report_json(json: &str) -> Result<js_sys::Array, JsValue> {
+        crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let (bytes, notes) = interop::export_sketch_report(&document)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        let warnings: js_sys::Array = notes.iter().map(|note| JsValue::from_str(note)).collect();
+        Ok(js_sys::Array::of2(bytes.as_ref(), warnings.as_ref()))
+    }
+
+    /// Explicit vector-baking Sketch export: converts parametric arcs, rounded
+    /// ovals and scaled/sheared/fill-plus-stroke topology to editable vectors.
+    /// The default export keeps refusing; the caller chooses this path.
+    #[wasm_bindgen]
+    pub fn export_sketch_baked_json(json: &str) -> Result<js_sys::Array, JsValue> {
+        crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let (bytes, baked) = interop::export_sketch_baked(&document)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        let count = JsValue::from_f64(baked as f64);
+        Ok(js_sys::Array::of2(bytes.as_ref(), count.as_ref()))
+    }
+
     /// Explicit appearance-preserving export with per-layer rasterization diagnostics.
     #[wasm_bindgen]
     pub fn export_sketch_image_appearance_json(json: &str) -> Result<js_sys::Array, JsValue> {
@@ -4311,6 +4340,43 @@ mod wasm {
             formats.as_ref(),
             fidelity.as_ref(),
         ))
+    }
+
+    /// Explicit compatibility `.fig` export. Returns the archive, omitted
+    /// preset formats, fidelity notes and the discarded-feature notes.
+    #[wasm_bindgen]
+    pub fn export_fig_relaxed_report_json(
+        json: &str,
+        page_id: Option<String>,
+        preview_font: Option<Vec<u8>>,
+    ) -> Result<js_sys::Array, JsValue> {
+        capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+        let document: scene::Document =
+            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let limit = 32 * 1024 * 1024;
+        let font = preview_font.filter(|font| json.len() <= limit && font.len() <= limit);
+        let (bytes, omitted, notes, discarded) =
+            fig::export_fig_relaxed_owned(document, page_id.as_deref(), font.as_deref())
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        let formats = js_sys::Array::new();
+        for format in &omitted {
+            formats.push(&JsValue::from_str(format));
+        }
+        let fidelity = js_sys::Array::new();
+        for note in &notes {
+            fidelity.push(&JsValue::from_str(note));
+        }
+        let discarded_array = js_sys::Array::new();
+        for note in &discarded {
+            discarded_array.push(&JsValue::from_str(note));
+        }
+        let result = js_sys::Array::new();
+        result.push(bytes.as_ref());
+        result.push(formats.as_ref());
+        result.push(fidelity.as_ref());
+        result.push(discarded_array.as_ref());
+        Ok(result)
     }
 
     fn encode_fig_json(

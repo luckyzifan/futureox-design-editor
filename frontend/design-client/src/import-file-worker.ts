@@ -112,6 +112,38 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
   }, signal, undefined, 120_000)
 }
 
+/** Compatibility export that also returns the per-layer lossy notices the
+ * encoder recorded (`Sketch: fill-diamond->radial`), so the desktop export
+ * worker reports the same specific loss the MCP path re-derives on re-import. */
+export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal):
+  Promise<{ bytes: Uint8Array; notices: string[] }> {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return runFileWorker({ format: 'sketch-export-report', document }, [], 'Sketch 导出', (message) => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const notices = message.notices
+    if (!Array.isArray(notices) || notices.length > 64 ||
+        notices.some(notice => typeof notice !== 'string' || notice.length > 256))
+      throw new Error('Sketch 导出损失提示无效')
+    return { bytes: new Uint8Array(message.bytes), notices: notices as string[] }
+  }, signal, undefined, 120_000)
+}
+
+/** Explicit vector-baking export; the default export keeps refusing and the
+ * source document is never mutated. */
+export function exportSketchBakedInWorker(document: DesignDocument, signal?: AbortSignal):
+  Promise<{ bytes: Uint8Array; baked: number }> {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return runFileWorker({ format: 'sketch-export-baked', document }, [], 'Sketch 烘焙导出', (message) => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const baked = message.baked
+    if (typeof baked !== 'number' || !Number.isSafeInteger(baked) || baked < 0)
+      throw new Error('Sketch 烘焙导出诊断无效')
+    return { bytes: new Uint8Array(message.bytes), baked }
+  }, signal, undefined, 120_000)
+}
+
 export type SketchImageAppearanceDiagnostic = Readonly<{
   layerId: string
   layerName: string
@@ -153,6 +185,31 @@ export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal
         !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
       throw new Error('FIG 导出兼容报告无效')
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
+      ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
+  }, signal, undefined, 120_000)
+}
+
+/** Explicit compatibility `.fig` export: the documented unrepresentable
+ * features are discarded from the copy and reported; the source is unchanged. */
+export function exportFigRelaxedInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return runFileWorker({ format: 'fig-export-relaxed', document, pageId }, [], 'FIG 兼容导出', (message) => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const omittedPresetFormats = message.omittedPresetFormats
+    if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
+        omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
+      throw new Error('FIG 导出兼容报告无效')
+    const notes = message.fidelityNotes
+    if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
+        !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
+      throw new Error('FIG 导出兼容报告无效')
+    const discarded = message.discardedFeatures
+    if (!Array.isArray(discarded) || discarded.length > 16 ||
+        discarded.some(note => typeof note !== 'string' || !/^[a-z-]{1,96}$/.test(note)))
+      throw new Error('FIG 导出丢弃报告无效')
+    return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
+      discardedFeatures: discarded as string[],
       ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
   }, signal, undefined, 120_000)
 }

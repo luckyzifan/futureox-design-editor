@@ -14,6 +14,7 @@ import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchImageAppearanceDialog, isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
+import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
@@ -154,8 +155,8 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
-import { sketchExportFailureText } from './sketch-export-failure-text'
-import { figExportFailureText } from './fig-export-failure-text'
+import { sketchExportBakeableRefusal, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
+import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -242,7 +243,7 @@ import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
-import { exportFigInWorker, exportSketchImageAppearanceInWorker, exportSketchInWorker } from './import-file-worker'
+import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { AppDesignToolbar } from './AppDesignToolbar'
 import {
@@ -616,6 +617,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [])
   const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
   const [sketchImageAppearance, setSketchImageAppearance] = useState<SketchImageAppearancePrompt | null>(null)
+  const [exportRefusalChoice, setExportRefusalChoice] = useState<ExportRefusalChoicePrompt | null>(null)
+  const [exportRefusalChoiceBusy, setExportRefusalChoiceBusy] = useState(false)
   const figReview = useFigExportReview(locale)
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
@@ -693,7 +696,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const sketchDocument = library ? {...request.document,id:library.id} : request.document
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const bytes = await exportSketchInWorker(sketchDocument, request.signal)
+      const { bytes, notices } = await exportSketchReportInWorker(sketchDocument, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
@@ -713,6 +716,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
       }
+      if (notices.length) {
+        editor.notify(notices.map(notice => sketchExportNoticeText(notice, locale)).join(' '))
+      }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (request.isCurrent()) {
@@ -728,6 +734,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
           const layer = slot && request.document.nodes[slot[1]]
           const localized = sketchExportFailureText(error, locale)
+          if (sketchExportBakeableRefusal(error)) {
+            setExportRefusalChoice({
+              kind: 'sketch',
+              document: sketchDocument,
+              label: request.document.name,
+              session: editor.sessionGeneration,
+              version: editor.state.version,
+              reason: localized ?? message,
+            })
+            return
+          }
           editor.notify(localized ?? (!layer ? message : locale === 'en'
             ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
             : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
@@ -805,11 +822,75 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request.isCurrent()) { desktopPet.event('error'); editor.notify(figExportFailureText(error, locale) ?? String(error)) }
+      if (request.isCurrent()) {
+        desktopPet.event('error')
+        const localized = figExportFailureText(error, locale)
+        if (figExportDiscardableRefusal(error)) {
+          setExportRefusalChoice({
+            kind: 'fig',
+            document: request.document,
+            label: request.document.name || 'design',
+            session: editor.sessionGeneration,
+            version: editor.state.version,
+            reason: localized ?? String(error),
+          })
+          return
+        }
+        editor.notify(localized ?? String(error))
+      }
       else notifyDiscardedExport(request.signal.aborted)
     }
     finally { exports.finish(request) }
     } finally { trace.finish() }
+  }
+  /** The explicit compatibility copy the user chose after a refusal the kernel
+   * can resolve by discarding the named feature or baking the geometry. */
+  async function generateRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
+    if (exportRefusalChoiceBusy) return
+    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
+      setExportRefusalChoice(null)
+      editor.notify(locale === 'en'
+        ? 'The document changed after the export refusal. Review the current layers and export again.'
+        : '文档在导出拒绝后已修改，请检查当前图层并重新导出。')
+      return
+    }
+    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
+    let request: ExportRequest | null = null
+    setExportRefusalChoiceBusy(true)
+    try {
+      request = exports.begin(editor, 'menu:export-refusal-choice')
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+      if (prompt.kind === 'fig') {
+        const { bytes, discardedFeatures } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        download(`${prompt.label || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setExportRefusalChoice(null)
+        editor.notify(locale === 'en'
+          ? `Compatibility .fig copy exported; ${discardedFeatures.length} feature group(s) were discarded from the copy. The editable source document is unchanged.`
+          : `已导出兼容 .fig 副本，共丢弃 ${discardedFeatures.length} 类内容；可编辑源文档保持不变。`)
+      } else {
+        const { bytes, baked } = await exportSketchBakedInWorker(prompt.document, request.signal)
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        download(`${prompt.label || 'design'}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setExportRefusalChoice(null)
+        editor.notify(locale === 'en'
+          ? `Sketch copy exported with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`
+          : `已导出 Sketch 副本，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`)
+      }
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      if (request?.isCurrent()) {
+        editor.notify((prompt.kind === 'fig' ? figExportFailureText(error, locale) : sketchExportFailureText(error, locale)) ?? String(error))
+      } else if (request) notifyDiscardedExport(request.signal.aborted)
+    } finally {
+      if (request) exports.finish(request)
+      setExportRefusalChoiceBusy(false)
+      trace.finish()
+    }
   }
   function handleRefreshSketchData() {
     if (!commitPendingEdits(editor)) return
@@ -4033,6 +4114,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
         busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
         onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}
+      {exportRefusalChoice && <ExportRefusalChoiceDialog prompt={exportRefusalChoice}
+        busy={exportRefusalChoiceBusy} onCancel={() => setExportRefusalChoice(null)}
+        onConfirm={() => void generateRefusalChoiceExport(exportRefusalChoice)} />}
       {uiMode === 'sketch' && !showHome && !sourceBrowsing && !sketchComponentsVisible &&
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}

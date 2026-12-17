@@ -13,3 +13,6 @@ mod pdf_import;
 
 #[path = "wave_1217_export_err.rs"]
 mod wave_1217_export_err;
+
+#[path = "wave_1218_export_refusal.rs"]
+mod wave_1218_export_refusal;

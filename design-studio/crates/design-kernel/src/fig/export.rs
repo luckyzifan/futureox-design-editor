@@ -5582,6 +5582,13 @@ pub(crate) fn export_fig_owned(
     } else {
         doc
     };
+    finish_fig_owned(scoped, preview_font)
+}
+
+fn finish_fig_owned(
+    scoped: Document,
+    preview_font: Option<&[u8]>,
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas(&scoped)?;
@@ -5593,6 +5600,119 @@ pub(crate) fn export_fig_owned(
         omitted_preset_formats,
         fidelity_notes,
     ))
+}
+
+fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
+    actions.retain_mut(|action| {
+        if action.kind == "set-visibility" {
+            *note = true;
+            return false;
+        }
+        if let Some(then) = action.then_actions.as_mut() {
+            discard_actions(then, note);
+        }
+        if let Some(alternative) = action.else_actions.as_mut() {
+            discard_actions(alternative, note);
+        }
+        true
+    });
+}
+
+/// Explicit compatibility copy: discard only the authored features a caller
+/// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
+/// #3760 set-visibility prototype actions). Every other unsupported feature
+/// still fails closed in `encode_canvas`, and the source is never mutated.
+fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
+    let mut discarded = BTreeSet::new();
+    for node in doc.nodes.values_mut() {
+        let had_motion = node
+            .effects
+            .iter()
+            .any(|effect| effect.kind == "motion-blur");
+        let had_zoom = node
+            .effects
+            .iter()
+            .any(|effect| effect.kind == "zoom-blur");
+        if had_motion || had_zoom {
+            node.effects
+                .retain(|effect| !matches!(effect.kind.as_str(), "motion-blur" | "zoom-blur"));
+        }
+        if had_motion {
+            discarded.insert("discarded-motion-blur-effect".to_owned());
+        }
+        if had_zoom {
+            discarded.insert("discarded-zoom-blur-effect".to_owned());
+        }
+        if node.mask
+            && node.mask_type.as_deref() == Some("shape")
+            && !fig_hidden_sketch_outline(node)
+            && node.visible
+            && (node
+                .fills
+                .iter()
+                .any(|paint| paint.visible && paint.opacity > 0.)
+                || node.strokes.iter().any(|stroke| {
+                    stroke.visible
+                        && stroke.width > 0.
+                        && stroke.paint.visible
+                        && stroke.paint.opacity > 0.
+                })
+                || node.effects.iter().any(|effect| effect.visible))
+        {
+            for paint in &mut node.fills {
+                paint.visible = false;
+            }
+            for stroke in &mut node.strokes {
+                stroke.visible = false;
+            }
+            for effect in &mut node.effects {
+                effect.visible = false;
+            }
+            discarded.insert("discarded-outline-mask-style".to_owned());
+        }
+    }
+    if let Some(prototype) = doc.prototype.as_mut() {
+        let mut found = false;
+        for interactions in prototype.interactions.values_mut() {
+            for interaction in interactions.iter_mut() {
+                discard_actions(&mut interaction.actions, &mut found);
+                if let Some(end) = interaction.end_actions.as_mut() {
+                    discard_actions(end, &mut found);
+                    if end.is_empty() {
+                        interaction.end_actions = None;
+                    }
+                }
+            }
+            interactions.retain(|interaction| {
+                !interaction.actions.is_empty()
+                    || interaction
+                        .end_actions
+                        .as_ref()
+                        .is_some_and(|end| !end.is_empty())
+            });
+        }
+        if found {
+            discarded.insert("discarded-set-visibility-action".to_owned());
+        }
+    }
+    discarded
+}
+
+/// Encode an explicit compatibility `.fig` copy. Returns the archive, preset
+/// formats, fidelity notes and discarded-feature notes, in that order.
+pub(crate) fn export_fig_relaxed_owned(
+    doc: Document,
+    page_id: Option<&str>,
+    preview_font: Option<&[u8]>,
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>), Error> {
+    let mut scoped = if let Some(id) = page_id {
+        scope_page(doc, id)?
+    } else {
+        doc
+    };
+    let discarded = discard_fig_compat_features(&mut scoped);
+    let (bytes, omitted, notes) = finish_fig_owned(scoped, preview_font)?;
+    Ok((bytes, omitted, notes, discarded))
 }
 
 struct FigFiles {

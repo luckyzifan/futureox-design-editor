@@ -5589,6 +5589,59 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     encode_sketch(doc, None)
 }
 
+fn collect_sketch_export_lossy(value: &Value, notes: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(lossy) = map
+                .get("userInfo")
+                .and_then(|info| info.get("com.futureox.design-kernel"))
+                .and_then(|info| info.get("lossy"))
+                .and_then(Value::as_array)
+            {
+                for note in lossy {
+                    if let Some(note) = note.as_str() {
+                        notes.insert(format!(
+                            "Sketch: {}",
+                            note.chars().take(160).collect::<String>()
+                        ));
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_sketch_export_lossy(child, notes);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_sketch_export_lossy(child, notes);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Export the compatibility archive and report the per-layer lossy notes the
+/// encoder recorded in `userInfo`, using the same `Sketch: <note>` form as
+/// re-import warnings. This avoids decoding the whole archive a second time.
+pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
+    let bytes = encode_sketch(doc, None)?;
+    let files = super::archive::read_zip(&bytes)?;
+    let mut notes = BTreeSet::new();
+    for (name, data) in &files {
+        if !(name.starts_with("pages/") && name.ends_with(".json")) {
+            continue;
+        }
+        let page: Value =
+            serde_json::from_slice(data).map_err(|error| Error::MalformedJson(error.to_string()))?;
+        collect_sketch_export_lossy(&page, &mut notes);
+    }
+    let notes = notes
+        .into_iter()
+        .take(super::sketch_symbols::MAX_IMPORT_WARNINGS)
+        .collect();
+    Ok((bytes, notes))
+}
+
 /// Encode the editable page into Sketch layer objects. An admitted link keeps
 /// its original resource name. This returns layer objects only because the
 /// owning archive transaction supplies the referenced bitmap members.

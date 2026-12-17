@@ -9,13 +9,13 @@ const FONT_CONFLICT = /Conflicting embedded fonts share Sketch PostScript name\s
 const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
   {
     match: /Sketch rounded oval export requires an explicit vector conversion/,
-    zh: () => '无法导出 Sketch：这个椭圆带有圆角，而 Sketch 的原生椭圆没有圆角。请先把它转换为矢量路径，或保留 .fd 原生文件。',
-    en: () => 'Cannot export Sketch: this oval carries a corner radius and a native Sketch oval has none. Convert it to a vector path first, or keep the native .fd file.',
+    zh: () => '无法导出 Sketch：这个椭圆带有圆角，而 Sketch 的原生椭圆没有圆角。请先把它转换为矢量路径，或保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。',
+    en: () => 'Cannot export Sketch: this oval carries a corner radius and a native Sketch oval has none. Convert it to a vector path first, or keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.',
   },
   {
     match: /Sketch parametric arc export requires an explicit vector conversion/,
-    zh: () => '无法导出 Sketch：这个图层带有参数圆弧，Sketch 无法无损表示。请先把它转换为矢量路径，或保留 .fd 原生文件。',
-    en: () => 'Cannot export Sketch: this layer carries a parametric arc that Sketch cannot represent losslessly. Convert it to a vector path first, or keep the native .fd file.',
+    zh: () => '无法导出 Sketch：这个图层带有参数圆弧，Sketch 无法无损表示。请先把它转换为矢量路径，或保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。',
+    en: () => 'Cannot export Sketch: this layer carries a parametric arc that Sketch cannot represent losslessly. Convert it to a vector path first, or keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.',
   },
   {
     match: /Sketch cannot preserve image transform\/adjust/,
@@ -24,13 +24,13 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
   {
     match: /Sketch cannot preserve independent fill and stroke paths on layer `([^`]+)`/,
-    zh: m => `无法导出 Sketch：图层 ${m[1]} 的填充路径和描边路径互相独立，Sketch 只能保存一条可编辑路径。请保留 .fd 原生文件，或先烘焙几何。`,
-    en: m => `Cannot export Sketch: layer ${m[1]} has independent fill and stroke paths and Sketch keeps only one editable path. Keep the native .fd file, or bake the geometry first.`,
+    zh: m => `无法导出 Sketch：图层 ${m[1]} 的填充路径和描边路径互相独立，Sketch 只能保存一条可编辑路径。请保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。`,
+    en: m => `Cannot export Sketch: layer ${m[1]} has independent fill and stroke paths and Sketch keeps only one editable path. Keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.`,
   },
   {
     match: /Sketch export cannot represent scaled or sheared affine placement on layer `([^`]+)`/,
-    zh: m => `无法导出 Sketch：图层 ${m[1]} 的放置带有缩放或斜切，Sketch 只能保存刚性放置。请使用原生 .fd 文档。`,
-    en: m => `Cannot export Sketch: layer ${m[1]} uses a scaled or sheared placement and Sketch only keeps rigid placement. Use the native .fd document.`,
+    zh: m => `无法导出 Sketch：图层 ${m[1]} 的放置带有缩放或斜切，Sketch 只能保存刚性放置。请使用原生 .fd 文档；也可以选择「烘焙为矢量并继续导出」。`,
+    en: m => `Cannot export Sketch: layer ${m[1]} uses a scaled or sheared placement and Sketch only keeps rigid placement. Use the native .fd document; you can also choose “Bake to vectors and continue exporting”.`,
   },
   {
     match: /Sketch export cannot preserve the prototype reference to variable `([^`]+)`/,
@@ -48,6 +48,41 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export Sketch: the prototype references more than ${m[1]} variables. Save the native .fd or .fig document, or reduce the variable references first.`,
   },
 ]
+
+/** Refusals the explicit vector-baking Sketch export resolves by converting the
+ * named geometry into editable vectors. Every other refusal has no continue path. */
+const BAKEABLE: readonly RegExp[] = [
+  /Sketch rounded oval export requires an explicit vector conversion/,
+  /Sketch parametric arc export requires an explicit vector conversion/,
+  /Sketch cannot preserve independent fill and stroke paths on layer `[^`]+`/,
+  /Sketch export cannot represent scaled or sheared affine placement on layer `[^`]+`/,
+]
+
+/** True when the caller may offer “bake to vectors and continue exporting” for
+ * this refusal. The default export keeps refusing; the baked copy is explicit. */
+export function sketchExportBakeableRefusal(error: unknown): boolean {
+  const text = errorText(error)
+  return BAKEABLE.some(entry => entry.test(text))
+}
+
+/** Per-layer lossy notices the Sketch encoder recorded, in the same
+ * `Sketch: <note>` form re-import warnings use. */
+const NOTICES: readonly { match: RegExp; zh: () => string; en: () => string }[] = [
+  {
+    match: /fill-diamond->radial/,
+    zh: () => '菱形渐变已近似为径向渐变：Sketch 只支持线性、径向和角度渐变。',
+    en: () => 'A diamond gradient was approximated as a radial gradient: Sketch supports only linear, radial and angular gradients.',
+  },
+]
+
+/** Localized explanation for one export notice, or the raw notice when the
+ * kernel reports a loss this build does not name yet. */
+export function sketchExportNoticeText(notice: string, locale: InterfaceLocale): string {
+  for (const entry of NOTICES) {
+    if (entry.match.test(notice)) return locale === 'en' ? entry.en() : entry.zh()
+  }
+  return notice
+}
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
