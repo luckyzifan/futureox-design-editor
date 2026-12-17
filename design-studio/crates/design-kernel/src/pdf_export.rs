@@ -1715,11 +1715,9 @@ fn gradient_solid(
     if paint.stops.is_empty() {
         return Ok(Some(color(settings, &paint.color, 1.)?.0));
     }
-    let mut offsets: Vec<f64> = paint.stops.iter().map(|s| s.offset).collect();
-    offsets.sort_by(f64::total_cmp);
-    offsets.dedup();
-    if offsets.len() == 1 {
-        // One authored offset is a hard step; export the dominant final stop.
+    let offset = paint.stops[0].offset;
+    if paint.stops.iter().all(|stop| stop.offset == offset) && !has_interior_hard_stop(paint) {
+        // Outside the scoped interior-step representation, retain the old fallback.
         let last = paint.stops.last().expect("stops checked");
         return Ok(Some(color(settings, &last.color, 1.)?.0));
     }
@@ -2126,50 +2124,54 @@ impl Pdf {
         if let Some(name) = self.shadings.get(&key) {
             return Ok((name.clone(), matrix));
         }
-        let stops = unique_stops(settings, paint)?;
-        let component = |c: f32| num(f64::from(c));
-        let first = &stops[0];
-        let last = &stops[stops.len() - 1];
-        // The function domain clamps to the stop span, matching the sampler's
-        // partition behavior outside the authored offsets.
-        let function = if stops.len() == 2 {
-            format!(
-                "<< /FunctionType 2 /Domain [{} {}] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
-                num(first.0)?,
-                num(last.0)?,
-                component(first.1[0])?,
-                component(first.1[1])?,
-                component(first.1[2])?,
-                component(last.1[0])?,
-                component(last.1[1])?,
-                component(last.1[2])?
-            )
+        let function = if has_interior_hard_stop(paint) {
+            plain_hard_stop_function(settings, paint)?
         } else {
-            let bounds = stops[1..stops.len() - 1]
-                .iter()
-                .map(|(offset, _)| num(*offset))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut functions = Vec::with_capacity(stops.len() - 1);
-            for pair in stops.windows(2) {
-                functions.push(format!(
-                    "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
-                    component(pair[0].1[0])?,
-                    component(pair[0].1[1])?,
-                    component(pair[0].1[2])?,
-                    component(pair[1].1[0])?,
-                    component(pair[1].1[1])?,
-                    component(pair[1].1[2])?
-                ));
+            let stops = unique_stops(settings, paint)?;
+            let component = |c: f32| num(f64::from(c));
+            let first = &stops[0];
+            let last = &stops[stops.len() - 1];
+            // The function domain clamps to the stop span, matching the sampler's
+            // partition behavior outside the authored offsets.
+            if stops.len() == 2 {
+                format!(
+                    "<< /FunctionType 2 /Domain [{} {}] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+                    num(first.0)?,
+                    num(last.0)?,
+                    component(first.1[0])?,
+                    component(first.1[1])?,
+                    component(first.1[2])?,
+                    component(last.1[0])?,
+                    component(last.1[1])?,
+                    component(last.1[2])?
+                )
+            } else {
+                let bounds = stops[1..stops.len() - 1]
+                    .iter()
+                    .map(|(offset, _)| num(*offset))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut functions = Vec::with_capacity(stops.len() - 1);
+                for pair in stops.windows(2) {
+                    functions.push(format!(
+                        "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+                        component(pair[0].1[0])?,
+                        component(pair[0].1[1])?,
+                        component(pair[0].1[2])?,
+                        component(pair[1].1[0])?,
+                        component(pair[1].1[1])?,
+                        component(pair[1].1[2])?
+                    ));
+                }
+                let encode = "0 1 ".repeat(stops.len() - 1);
+                format!(
+                    "<< /FunctionType 3 /Domain [{} {}] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+                    num(first.0)?,
+                    num(last.0)?,
+                    functions.join(" "),
+                    bounds.join(" "),
+                    encode.trim_end()
+                )
             }
-            let encode = "0 1 ".repeat(stops.len() - 1);
-            format!(
-                "<< /FunctionType 3 /Domain [{} {}] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
-                num(first.0)?,
-                num(last.0)?,
-                functions.join(" "),
-                bounds.join(" "),
-                encode.trim_end()
-            )
         };
         let space = self.working_color_space()?;
         let body = format!(
@@ -2543,6 +2545,54 @@ fn postscript_name(face: &ttf_parser::Face, id: &str) -> String {
     } else {
         sanitized
     }
+}
+
+/// Scope the sided-limit repair to interior coincident stops. Preserve the
+/// prior path if a 0/1 run has unequal colors: PDF Extend and the CPU pad
+/// endpoint may cover a nonzero exterior area, not merely an exact sample.
+fn has_interior_hard_stop(paint: &Paint) -> bool {
+    if !matches!(paint.kind.as_str(), "linear" | "radial") {
+        return false;
+    }
+    for boundary in [0., 1.] {
+        let mut stops = paint.stops.iter().filter(|s| s.offset == boundary);
+        if let Some(first) = stops.next()
+            && stops.any(|s| s.color != first.color)
+        {
+            return false;
+        }
+    }
+    let is_step = |a: &crate::scene::Stop, b: &crate::scene::Stop| {
+        a.offset > 0. && a.offset < 1. && a.offset == b.offset && a.color != b.color
+    };
+    // Normal ordered ramps take an allocation-free linear scan. For authored
+    // unsorted stops, preserve source order within each run as the CPU does.
+    if paint.stops.is_sorted_by(|a, b| a.offset <= b.offset) {
+        paint.stops.windows(2).any(|pair| is_step(&pair[0], &pair[1]))
+    } else {
+        crate::gradient_color::sorted_stops(&paint.stops)
+            .windows(2)
+            .any(|pair| is_step(pair[0], pair[1]))
+    }
+}
+
+/// A repeated offset changes sided limits: keep both bordering colors.
+fn plain_hard_stop_function(settings: Option<ColorSettings>, paint: &Paint) -> Result<String, String> {
+    let stops = paint.stops.iter()
+        .map(|s| Ok::<_, String>((s.offset + 0.0, color(settings, &s.color, 1.)?.0)))
+        .collect::<Result<Vec<_>, _>>()?;
+    fade::segmented(stops, |lo, hi| {
+        let component = |c: f32| num(f64::from(c));
+        Ok(format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+            component(lo[0])?,
+            component(lo[1])?,
+            component(lo[2])?,
+            component(hi[0])?,
+            component(hi[1])?,
+            component(hi[2])?
+        ))
+    })
 }
 
 /// Sorted stop list with the final color retained at duplicate offsets; the
@@ -3941,6 +3991,60 @@ mod tests {
             content.contains("200 0 0 100 0 0 cm\n/Sh0 sh\n"),
             "{content}"
         );
+    }
+
+    #[test]
+    fn vector_pdf_hard_stop_stitches_two_constant_sides_3911() {
+        fn source(kind: &str, stops: serde_json::Value) -> Document {
+            document(
+                json!({"r": {"id":"r","kind":"rectangle","width":40.,"height":8.,
+                       "fills":[{"kind":kind,"color":"#000000","angle":0.,"stops":stops}]}}),
+                &["r"],
+            )
+        }
+        let stops = json!([
+          {"offset":0.,"color":"#000000"}, {"offset":0.5,"color":"#000000"},
+          {"offset":0.5,"color":"#ffffff"}, {"offset":1.,"color":"#ffffff"}
+        ]);
+        for (kind, shading) in [("linear", "/ShadingType 2"), ("radial", "/ShadingType 3")] {
+            for input in [
+                stops.clone(),
+                json!([stops[1].clone(), stops[2].clone()]),
+                json!([stops[1].clone(), stops[3].clone(), stops[0].clone(), stops[2].clone()]),
+            ] {
+                let bytes = encode_pdf_vector(&source(kind, input), "p", 40., 8., None).unwrap();
+                assert_xref_offsets(&bytes);
+                let pdf = String::from_utf8_lossy(&bytes);
+                assert!(pdf.contains(shading) && pdf.contains("/Bounds [0.5]"), "{pdf}");
+                assert!(pdf.contains("/C0 [0 0 0] /C1 [0 0 0]"), "{pdf}");
+                assert!(pdf.contains("/C0 [1 1 1] /C1 [1 1 1]"), "{pdf}");
+                assert!(!pdf.contains("/Subtype /Image"), "{pdf}");
+            }
+        }
+        let three = source("linear", json!([
+            {"offset":0.3,"color":"#000000"}, {"offset":0.3,"color":"#ff0000"},
+            {"offset":0.7,"color":"#ff0000"}, {"offset":0.7,"color":"#ffffff"}
+        ]));
+        let pdf = encode_pdf_vector(&three, "p", 40., 8., None).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf);
+        assert!(pdf.contains("/Bounds [0.3 0.7]"), "{pdf}");
+        let endpoint = source("linear", json!([
+          {"offset":0.,"color":"#000000"}, {"offset":0.,"color":"#ffffff"},
+          {"offset":1.,"color":"#ffffff"}
+        ]));
+        // Offset 0/1 is outside this repair: keep the existing admitted path.
+        assert!(encode_pdf_vector(&endpoint, "p", 40., 8., None).is_ok());
+
+        // The existing opacity route still owns a varying-alpha step, even
+        // where the old single-offset solid fallback used to short-circuit it.
+        let fade = source("linear", json!([
+            {"offset":0.5,"color":"color(srgb 1 0 0 / 0.25)"},
+            {"offset":0.5,"color":"color(srgb 1 0 0 / 0.75)"}
+        ]));
+        let pdf = encode_pdf_vector(&fade, "p", 40., 8., None).unwrap();
+        let pdf = String::from_utf8_lossy(&pdf);
+        assert!(pdf.contains("/SMask << /S /Luminosity"), "{pdf}");
+        assert!(pdf.contains("/Bounds [0.5]"), "{pdf}");
     }
 
     #[test]
