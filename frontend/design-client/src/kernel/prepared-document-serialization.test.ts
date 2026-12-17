@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank } from '../model'
+import { paperDocument } from '../sketch-appearance'
 import { currentPreparedDocumentJson, prepareDocument, takePreparedDocument } from '../prepared-document'
 import * as picking from './picking'
 import type { KernelClient as KernelClientType } from './client'
@@ -121,6 +122,33 @@ test.each(['versioned-edit', 'replacement-owner', 'nested-session'] as const)(
     await finish(request, message.id)
   },
 )
+
+test('Sketch paper projection reuses authored prepared bytes with only the page background projected', async () => {
+  const owner = editor()
+  owner.load(blank('Glass'))
+  const authored = owner.state.doc, page = authored.pages[0]
+  const authoredExact = JSON.stringify(authored)
+  const projected = paperDocument(authored, page.id, '#121212')
+  expect(projected).not.toBe(authored)
+  const exact = JSON.stringify(projected)
+  expect(exact).not.toBe(authoredExact)
+  expect(currentPreparedDocumentJson(authored)).toBe(authoredExact)
+  expect(currentPreparedDocumentJson(projected)).toBe(exact)
+  const light = paperDocument(authored, page.id, '#ffffff')
+  expect(light).not.toBe(authored)
+  expect(currentPreparedDocumentJson(light)).toBe(JSON.stringify(light))
+
+  const stringify = vi.spyOn(JSON, 'stringify')
+  const request = render(projected), message = await dispatched(request)
+  expect(message.document).toBe(exact)
+  expect(native.request).not.toHaveBeenCalled()
+  expect(stringify.mock.calls.some(([value]) => value === projected)).toBe(false)
+  await finish(request, message.id)
+
+  owner.change('rename', draft => { draft.name = 'Edited' })
+  expect(currentPreparedDocumentJson(authored)).toBeUndefined()
+  expect(currentPreparedDocumentJson(projected)).toBeUndefined()
+})
 
 test('edits, undo and editor disposal retire bytes rather than certifying old history objects', () => {
   const owner = editor()

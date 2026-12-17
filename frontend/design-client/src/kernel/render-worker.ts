@@ -2807,6 +2807,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           channel === 'interaction' ? lanes.get('canvas')?.authoredSnapshot : undefined))
         loadStage(2, snapshotAt, terminalDiagnostics.detail
           ? snapshotResourceFields(derivedSource ? 0 : request.document.length, laneState.interactionDocument.fonts) : {})
+        const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
+          ? laneState.loadedDocumentId : undefined
         laneState.loadedDocumentId = laneState.interactionDocument.id
         laneState.loadedNodeCount = Object.keys(laneState.interactionDocument.nodes).length
         laneState.synchronizedInteractionDocument=laneState.interactionDocument
@@ -2814,6 +2816,14 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
           const loadAt = performance.now(), forks = kernel.documentForks
           if (!derived) {
+            if (replacedDocumentId !== undefined) {
+              // The new document is already parsed. Drop the outgoing lane's
+              // JS mirrors before the asynchronous native load so both full
+              // payloads are not retained together at the switch peak.
+              laneState.loadedDocument = ''
+              laneState.loadedLocalFonts = undefined
+              laneState.compiledScene = undefined
+            }
             await kernel.load_document(request.document, typeof request.localFonts === 'string' ? request.localFonts : undefined)
             nativeImageDecoderFork = kernel.lastDocumentLoadWasForked
           }
