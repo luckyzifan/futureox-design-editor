@@ -136,6 +136,7 @@ export class PluginController {
       const session = createPluginSession(editor, {
         name: bundle.manifest.name,
         pluginId: bundle.manifest.id,
+        sketchCompatibility: bundle.manifest.main === '__sketch_entry__.js',
         storageScope: effectiveStorageScope,
         command: hooks?.command,
         mode: launch.mode,
