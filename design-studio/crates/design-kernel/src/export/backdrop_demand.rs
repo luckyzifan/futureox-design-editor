@@ -1,4 +1,4 @@
-use super::{ExportPadding, backdrop_padding, checked_backdrop_padding};
+use super::{ExportPadding, backdrop_padding, checked_backdrop_padding, visit_backdrops};
 use crate::{
     Engine, RenderOptions,
     fidelity::RasterProfile,
@@ -15,6 +15,7 @@ pub(super) struct BackdropDemand {
     camera: Transform,
     density: i32,
     compatible: bool,
+    analytic_backdrops: Option<Vec<(Rect, f64)>>,
     prepared: Option<HashMap<String, Prepared>>,
 }
 
@@ -38,25 +39,33 @@ impl BackdropDemand {
             1
         };
         let compatible = options.raster_profile != RasterProfile::Analytic;
-        doc.pages
+        let page = doc
+            .pages
             .iter()
             .find(|p| p.id == options.page_id)
             .ok_or("Page not found")?;
-        if !doc.nodes.values().any(|n| {
-            n.visible
-                && n.effects.iter().any(|e| {
-                    e.visible
-                        && matches!(
-                            e.kind.as_str(),
-                            "blur"
-                                | "gaussian-blur"
-                                | "shadow"
-                                | "inner-shadow"
-                                | "background-blur"
-                                | "glass"
-                        )
-                })
-        }) {
+        // Changing the region origin can change byte sampling along a shadow.
+        // Only a visible glass reader on the exported page can justify the
+        // new regional path. Inspect the actual tree, not every document page.
+        let mut stack: Vec<_> = page.children.iter().collect();
+        let mut glass = false;
+        while let Some(id) = stack.pop() {
+            let node = &doc.nodes[id];
+            if !node.visible || node.opacity <= 0. {
+                continue;
+            }
+            if node
+                .effects
+                .iter()
+                .any(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
+            {
+                glass = false;
+                break;
+            }
+            glass |= node.backdrop_effect().is_some_and(|fx| fx.kind == "glass");
+            stack.extend(node.render_children());
+        }
+        if !glass && compatible {
             return Ok(None);
         }
         let view = options.view;
@@ -69,7 +78,22 @@ impl BackdropDemand {
             view.x * f64::from(density),
             view.y * f64::from(density),
         ]);
+        // Retain the original analytic multi-backdrop rule for ordinary
+        // pages. Only retry the tighter dependency proof on a budget miss.
+        let analytic_backdrops = if glass {
+            None
+        } else {
+            let mut entries = Vec::new();
+            visit_backdrops(doc, &page.children, camera, true, |rect, support| {
+                entries.push((rect, support))
+            })?;
+            if entries.len() < 2 {
+                return Ok(None);
+            }
+            Some(entries)
+        };
         Ok(Some(Self {
+            analytic_backdrops,
             camera,
             density,
             compatible,
@@ -83,6 +107,17 @@ impl BackdropDemand {
         options: &RenderOptions,
         tile: Rect,
     ) -> Result<ExportPadding, String> {
+        if let Some(entries) = &self.analytic_backdrops {
+            let search = tile.expand(2048);
+            let total = entries
+                .iter()
+                .filter(|(bounds, _)| !bounds.intersect(search).empty())
+                .map(|(_, support)| support)
+                .sum();
+            if let Ok(padding) = checked_backdrop_padding(total, 1.) {
+                return Ok(ExportPadding::Extra(padding));
+            }
+        }
         let doc = engine
             .doc
             .as_ref()
