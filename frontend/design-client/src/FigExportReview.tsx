@@ -9,6 +9,7 @@ const warnings = {
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
   'text-fixed-width-without-wrap-not-expressible-in-fig': ['固定宽度的不换行文字在 FIG 中可能换行。', 'Text set to a fixed width without wrapping may wrap in FIG.'],
   'stack-line-group-alignment-not-expressible-in-fig': ['换行布局无法保留独立的行组对齐方式，行的位置可能变化。', 'Wrapped rows may shift because FIG cannot keep separate row group alignment.'],
+  'sketch-stack-preserve-space-when-hidden-not-expressible-in-fig': ['Sketch「隐藏时保留空间」无法在 FIG 中保留；隐藏项将不再占位，布局可能变化。', 'Sketch “preserve space when hidden” cannot be kept in FIG; hidden stack items will stop reserving space and the layout may change.'],
   'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],

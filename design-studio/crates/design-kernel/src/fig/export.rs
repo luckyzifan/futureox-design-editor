@@ -1179,6 +1179,13 @@ impl<'a> FigExporter<'a> {
                     .any(|key| key.starts_with("sketch") || key == "currentPageIndex")
             }),
         };
+        if doc
+            .nodes
+            .values()
+            .any(|node| crate::interop::sketch_reserves_space(doc, node))
+        {
+            exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig");
+        }
         let wants_internal_assets = doc
             .design_system
             .as_ref()
