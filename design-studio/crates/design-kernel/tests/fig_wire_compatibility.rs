@@ -81,9 +81,10 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
         "legacy projection changed a field or blob"
     );
     // The projected payload gained the vertex style override table that
-    // `handleMirroring` requires (#3721), so the v106 bytes are no longer the
-    // pre-#3721 `9a757291…`. Everything the legacy chunk can express is still
-    // projected losslessly, which the equality assertion above proves.
+    // `handleMirroring` requires (#3721) and the per-segment paragraph
+    // overrides #3750 now writes, so the v106 bytes are no longer the
+    // pre-#3721/pre-#3750 `9a757291…`. Everything the legacy chunk can express
+    // is still projected losslessly, which the equality assertion above proves.
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
         "01b516dd012ae90362f467fe2e9637891141ac908dffc7dd3a80f98f8b07dbcf"

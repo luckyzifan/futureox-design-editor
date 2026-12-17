@@ -525,6 +525,15 @@ fn write_text_alignment(style: &crate::font::TextStyle, record: &mut Map<String,
     record.insert("textAlignVertical".into(), json!(vertical));
 }
 
+fn fig_paragraph_align(align: &str) -> &'static str {
+    match align {
+        "center" => "CENTER",
+        "end" => "RIGHT",
+        "justify" => "JUSTIFIED",
+        _ => "LEFT",
+    }
+}
+
 fn stack_align_enum(align: Align) -> &'static str {
     match align {
         Align::Baseline => "BASELINE",
@@ -1115,12 +1124,25 @@ struct FigExporter<'a> {
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
     omitted_preset_formats: BTreeSet<String>,
+    /// Content-free names of authored settings this archive cannot carry.
+    /// A FIG reader that ignores them would silently change the layout.
+    fidelity_notes: BTreeSet<String>,
+    /// Source line boxes retained per node guid key (`sessionID:localID`).
+    retained_line_box_baselines: BTreeMap<String, String>,
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
 }
 
 impl<'a> FigExporter<'a> {
+    /// Record one authored setting the archive cannot carry. The note names
+    /// the setting only: no node, layer, path or document content.
+    fn note_fidelity(&mut self, note: &str) {
+        if self.fidelity_notes.len() < 256 {
+            self.fidelity_notes.insert(note.to_owned());
+        }
+    }
+
     fn new(doc: &'a Document) -> Self {
         let mut exp = Self {
             doc,
@@ -1140,6 +1162,8 @@ impl<'a> FigExporter<'a> {
             images: BTreeMap::new(),
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
+            fidelity_notes: BTreeSet::new(),
+            retained_line_box_baselines: BTreeMap::new(),
             legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
                 system
                     .sketch_containers
@@ -3672,6 +3696,27 @@ impl<'a> FigExporter<'a> {
             _ => "NONE",
         };
         m.insert("textAutoResize".into(), json!(auto_resize));
+        // FIG has no Sketch line box. Retain the source metric next to the
+        // archive so our own reader restores the first baseline instead of
+        // re-deriving a Figma pixel line box from the same numbers.
+        if matches!(
+            style.line_box_baseline.as_str(),
+            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+        ) && let Some(&(session, local)) = self.node_guids.get(&n.id)
+        {
+            if self.retained_line_box_baselines.len() >= 512 {
+                self.note_fidelity("text-line-box-retention-truncated");
+            } else {
+                self.retained_line_box_baselines
+                    .insert(format!("{session}:{local}"), style.line_box_baseline.clone());
+            }
+        }
+        // FIG has no fixed-width box that refuses to soft-wrap: every
+        // fixed-size text re-imports wrapping. Name the setting instead of
+        // silently changing the line count.
+        if !style.wrap && auto_resize != "WIDTH_AND_HEIGHT" {
+            self.note_fidelity("text-fixed-width-without-wrap-not-expressible-in-fig");
+        }
         m.insert("lineHeight".into(), fig_line_height(&style));
         m.insert(
             "letterSpacing".into(),
@@ -3827,6 +3872,56 @@ impl<'a> FigExporter<'a> {
                 if let Some(lh) = run.line_height {
                     entry.insert("lineHeight".into(), json!({ "units": "RAW", "value": lh }));
                 }
+                if let Some(paragraph) = run.paragraph.as_ref() {
+                    // FIG keeps paragraph formatting on the same per-segment
+                    // override record. A fixed paragraph line height becomes an
+                    // explicit pixel line box; a min/max range has no
+                    // single-number form and must not be flattened silently.
+                    match paragraph.fixed_line_height() {
+                        Some(pixels) => {
+                            if run.line_height.is_some() {
+                                self.note_fidelity(
+                                    "text-segment-and-paragraph-line-height-not-both-expressible-in-fig",
+                                );
+                            }
+                            entry.insert(
+                                "lineHeight".into(),
+                                json!({ "units": "PIXELS", "value": pixels }),
+                            );
+                            self.note_fidelity(
+                                "text-paragraph-line-height-reexpressed-as-segment-line-height",
+                            );
+                        }
+                        None if paragraph.minimum_line_height > 0.
+                            || paragraph.maximum_line_height > 0. =>
+                        {
+                            self.note_fidelity(
+                                "text-paragraph-line-height-range-not-expressible-in-fig",
+                            );
+                        }
+                        None => {}
+                    }
+                    if paragraph.spacing != 0. {
+                        entry.insert("paragraphSpacing".into(), json!(paragraph.spacing));
+                    }
+                    if paragraph.indent != 0. {
+                        entry.insert("paragraphIndent".into(), json!(paragraph.indent));
+                    }
+                    // Written only when the paragraph differs from the layer
+                    // alignment: an identical value carries no information and
+                    // must not change an otherwise byte-identical archive.
+                    if fig_paragraph_align(&paragraph.align)
+                        != fig_paragraph_align(style.align.as_str())
+                    {
+                        entry.insert(
+                            "textAlignHorizontal".into(),
+                            json!(fig_paragraph_align(&paragraph.align)),
+                        );
+                    }
+                    if !paragraph.list.is_empty() && paragraph.list != "none" {
+                        self.note_fidelity("text-paragraph-list-not-expressible-in-fig");
+                    }
+                }
                 if let Some(tc) = &run.text_case {
                     use crate::font::TextCase;
                     let fcase = match tc {
@@ -3961,6 +4056,23 @@ impl<'a> FigExporter<'a> {
                     );
                     if l.wrap && l.align_content == Some(Align::SpaceBetween) {
                         m.insert("stackCounterAlignContent".into(), json!("SPACE_BETWEEN"));
+                    }
+                    // A wrapping FIG stack keeps one cross alignment, which
+                    // places the line group, and `stackCounterAlignContent` is
+                    // AUTO or SPACE_BETWEEN. An independent line-group
+                    // alignment cannot survive; name it instead of letting the
+                    // reopened stack move every line.
+                    if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment) {
+                        let representable = match alignment {
+                            Align::Start => true,
+                            Align::SpaceBetween => l.wrap,
+                            _ => false,
+                        };
+                        if !representable {
+                            self.note_fidelity(
+                                "stack-line-group-alignment-not-expressible-in-fig",
+                            );
+                        }
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
                         (s.width, s.height)
@@ -5413,7 +5525,7 @@ fn collect_fig_annotation_categories(doc: &Document) -> Vec<Value> {
 /// Export one page from an owned worker snapshot. Keep authored references:
 /// if a dependency lives on another page, validate the scope and report it.
 pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
-    export_fig_owned(doc, Some(page_id), None).map(|(archive, _)| archive)
+    export_fig_owned(doc, Some(page_id), None).map(|(archive, _, _)| archive)
 }
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
@@ -5465,7 +5577,7 @@ pub(crate) fn export_fig_owned(
     doc: Document,
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
-) -> Result<(Vec<u8>, BTreeSet<String>), Error> {
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
     let scoped = if let Some(id) = page_id {
         scope_page(doc, id)?
     } else {
@@ -5475,10 +5587,12 @@ pub(crate) fn export_fig_owned(
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas(&scoped)?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
+    let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
     Ok((
         archive_fig(data, thumbnail.as_deref())?,
         omitted_preset_formats,
+        fidelity_notes,
     ))
 }
 
@@ -5487,6 +5601,8 @@ struct FigFiles {
     images: BTreeMap<String, Vec<u8>>,
     name: String,
     omitted_preset_formats: BTreeSet<String>,
+    fidelity_notes: BTreeSet<String>,
+    retained_line_box_baselines: BTreeMap<String, String>,
 }
 
 fn fig_hidden_sketch_outline(node: &Node) -> bool {
@@ -5813,6 +5929,8 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         images: exporter.images,
         name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
+        fidelity_notes: exporter.fidelity_notes,
+        retained_line_box_baselines: exporter.retained_line_box_baselines,
     })
 }
 
@@ -5859,7 +5977,7 @@ const APP_ICON: &[u8] =
     include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
 
 fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Error> {
-    let meta_bytes = serde_json::to_vec(&json!({
+    let mut meta = json!({
         "file_name": files.name,
         "exported_at": "2026-12-01T00:00:00Z",
         // Native Figma ignores unknown meta.json keys. Our readers use this
@@ -5867,8 +5985,11 @@ fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Err
         // the native derived-text cache that cannot be synthesized safely.
         "generator": "futureox-design",
         "thumbnail_source": if thumbnail.is_some() { "first-page" } else { "application-icon" },
-    }))
-    .map_err(|e| Error::Io(e.to_string()))?;
+    });
+    if !files.retained_line_box_baselines.is_empty() {
+        meta["futureox_text_line_box_baselines"] = json!(files.retained_line_box_baselines);
+    }
+    let meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();

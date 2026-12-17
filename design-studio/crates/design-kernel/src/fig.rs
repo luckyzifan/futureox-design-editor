@@ -112,7 +112,7 @@ pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 /// blobs (zip `images/` entries + kiwi `blobs` payload), keyed by sha1 name.
 #[allow(clippy::type_complexity)]
 pub fn read_fig(bytes: &[u8]) -> Result<(Value, BTreeMap<String, Vec<u8>>, Vec<Vec<u8>>), Error> {
-    let (tree, images, blobs, _, _) = parse_fig_archive(bytes)?;
+    let (tree, images, blobs, _, _, _) = parse_fig_archive(bytes)?;
     Ok((tree, images, blobs))
 }
 
@@ -122,7 +122,32 @@ type FigArchive = (
     Vec<Vec<u8>>,
     Option<String>,
     Option<String>,
+    BTreeMap<String, String>,
 );
+
+/// Sketch-only line boxes a Futureox archive retained per node guid key
+/// (`sessionID:localID`). Bounded and allow-listed: an unknown value or an
+/// oversized map is ignored rather than trusted.
+fn retained_line_box_baselines(meta: &Value) -> BTreeMap<String, String> {
+    let Some(map) = meta
+        .get("futureox_text_line_box_baselines")
+        .and_then(Value::as_object)
+    else {
+        return BTreeMap::new();
+    };
+    map.iter()
+        .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
+        .filter_map(|(key, value)| {
+            let value = value.as_str()?;
+            matches!(
+                value,
+                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+            )
+            .then(|| (key.clone(), value.to_owned()))
+        })
+        .take(512)
+        .collect()
+}
 fn strip_image_ext(name: &str) -> &str {
     for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"] {
         if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
@@ -157,9 +182,15 @@ fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let (tree, images, name, generator) =
+    let (tree, images, name, generator, baselines) =
         if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
-            (decode_canvas(bytes)?, BTreeMap::new(), None, None)
+            (
+                decode_canvas(bytes)?,
+                BTreeMap::new(),
+                None,
+                None,
+                BTreeMap::new(),
+            )
         } else {
             let files =
                 crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
@@ -177,13 +208,20 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
                         })
                         .map(str::to_owned)
                 });
-            let generator = files
+            let meta = files
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
                 .map(|(_, bytes)| bytes)
                 .filter(|bytes| bytes.len() <= 64 * 1024)
-                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+            let generator = meta
+                .as_ref()
                 .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
+            let baselines = if generator.as_deref() == Some("futureox-design") {
+                meta.as_ref().map(retained_line_box_baselines).unwrap_or_default()
+            } else {
+                BTreeMap::new()
+            };
             let canvas = files
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
@@ -194,6 +232,7 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
                 take_archive_images(files),
                 name,
                 generator,
+                baselines,
             )
         };
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
@@ -209,7 +248,7 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
             }
         }
     }
-    Ok((tree, images, kiwi_blobs, name, generator))
+    Ok((tree, images, kiwi_blobs, name, generator, baselines))
 }
 
 // ---------------------------------------------------------------------------
@@ -3674,6 +3713,16 @@ impl FigImporter<'_> {
                 let align_content = (wrap
                     && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN"))
                 .then_some(Align::SpaceBetween);
+                // A wrapping FIG stack has a single cross-axis alignment and it
+                // places the wrapped line group. Sketch keeps line-group and
+                // per-item alignment apart, so the source value must also
+                // reach `sketch_wrap_alignment`; otherwise every exported line
+                // silently collapses to the top edge.
+                let sketch_wrap_alignment = match (wrap, align_content, align) {
+                    (true, None, Align::Center | Align::UnsafeCenter) => Some(Align::Center),
+                    (true, None, Align::End | Align::UnsafeEnd) => Some(Align::End),
+                    _ => None,
+                };
                 let gap = spacing(record, "stackSpacing")?;
                 node.layout = Some(Box::new(Layout {
                     mode,
@@ -3688,6 +3737,7 @@ impl FigImporter<'_> {
                     justify,
                     align,
                     align_content,
+                    sketch_wrap_alignment,
                     borders_affect_layout: bool_of(record, "bordersTakeSpace")
                         .or_else(|| bool_of(record, "strokesIncludedInLayout"))
                         .unwrap_or(false),

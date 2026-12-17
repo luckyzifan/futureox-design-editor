@@ -1588,8 +1588,22 @@ pub(super) fn attach_children(
 
 /// Native `.fig` import into the kernel document model.
 pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
-    let (tree, images, kiwi_blobs, name, generator) = parse_fig_archive(bytes)?;
+    let (tree, images, kiwi_blobs, name, generator, baselines) = parse_fig_archive(bytes)?;
     let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
+    // A Futureox archive retains the source line box of a text layer that FIG
+    // cannot express. Restoring it keeps the first baseline where the source
+    // had it without touching the editable text or the layer position.
+    for (key, baseline) in &baselines {
+        let Some((session, local)) = key.split_once(':') else {
+            continue;
+        };
+        let id = format!("fig-{session}-{local}");
+        if let Some(node) = doc.nodes.get_mut(&id)
+            && let Some(style) = node.text_style.as_deref_mut()
+        {
+            style.line_box_baseline = baseline.clone();
+        }
+    }
     if doc.name == "Document"
         && let Some(name) = name
     {

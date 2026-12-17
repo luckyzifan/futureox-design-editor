@@ -1201,6 +1201,25 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!meta || meta.byteLength > 64 * 1024) return false
     try { return JSON.parse(new TextDecoder().decode(meta))?.generator === 'futureox-design' } catch { return false }
   })()
+  // Source line boxes a Futureox archive retained per node guid key. FIG has
+  // no Sketch line box, so without this the same numbers re-import as a Figma
+  // pixel line box and move the first baseline.
+  const retainedLineBoxes = (() => {
+    const out = new Map<string, 'nearest-point' | 'sketch-font-leading' | 'sketch-fixed-advance'>()
+    const meta = files['meta.json']
+    if (!futureoxArchive || !meta) return out
+    try {
+      const raw = JSON.parse(new TextDecoder().decode(meta))?.futureox_text_line_box_baselines
+      if (!raw || typeof raw !== 'object') return out
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 512)) {
+        if (typeof key !== 'string' || key.length > 40 || !key.includes(':')) continue
+        if (value === 'nearest-point' || value === 'sketch-font-leading' || value === 'sketch-fixed-advance') {
+          out.set(key, value)
+        }
+      }
+    } catch { /* An unreadable retention map keeps the derived line box. */ }
+    return out
+  })()
   assertFigSourceLayerCount(source.length)
   const capEntries: [string, Stroke['cap'], StrokeMarker][] = JSON.parse(fig_stroke_caps_json())
   const strokeCaps = new Map(capEntries.map(([name, cap, marker]) => [name, { cap, marker }]))
@@ -2223,6 +2242,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
       if (rec.letterSpacing?.units === 'PIXELS') targetNode.textStyle.letterSpacing = rec.letterSpacing.value
       if (rec.letterSpacing?.units === 'PERCENT') targetNode.textStyle.letterSpacing = rec.letterSpacing.value * targetNode.fontSize / 100
+      const retainedLineBox = retainedLineBoxes.get(guid(rec.guid))
+      if (retainedLineBox && targetNode.textStyle) targetNode.textStyle.lineBoxBaseline = retainedLineBox
       keepFonts(targetNode, rec, () => {
         importFigTextExtras(targetNode, rec, warnings)
         const listNotes: string[] = []
