@@ -68,7 +68,7 @@ import { localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindo
 import { straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
-import { OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
@@ -131,18 +131,23 @@ export class GpuRenderer {
   private frameCurrent?: () => boolean
   private displayBackpressure = false
   private sliceDraws = 0
+  private slicePixels = 0
   private encodingProgress?: (drawCalls:number)=>void
   private progressDraws=0
   private progressAt=0
   private checkFrameCurrent() {
     if (this.frameCurrent && !this.frameCurrent()) throw new Error('PREVIEW_CANCELLED')
   }
+  private byteRasterSliceFull() {
+    return this.displayBackpressure && this.driver.rasterPacing === true && this.driver.captureDisplay === true &&
+      !this.driver.managed && this.passPixels - this.slicePixels >= BYTE_RASTER_SLICE_PIXELS
+  }
   private yieldEncoding() {
     this.checkFrameCurrent()
     const pendingDraws = this.driver.pendingDrawCalls ?? this.driver.drawCalls - this.sliceDraws
     const limit = this.outputFrame?.coverage ? OVERVIEW_SLICE_DRAWS : RASTER_SLICE_COMMANDS
     const force = this.driver.rasterPacing === true &&
-      (pendingDraws >= limit || this.driver.rasterUniformSliceReady === true)
+      (pendingDraws >= limit || this.driver.rasterUniformSliceReady === true || this.byteRasterSliceFull())
     const pause = this.encodeYield.checkpoint(this.driver.captureDisplay === true || !!this.frameCurrent, force)
     return pause?.then(async () => {
       // Let control messages invalidate this frame before its next GPU submit.
@@ -150,6 +155,9 @@ export class GpuRenderer {
       // abort/fence path; already submitted resources keep that same lifetime.
       this.checkFrameCurrent()
       this.sliceDraws = this.driver.drawCalls
+      // A deadline-only yield may leave the encoder pending. Only start
+      // counting a new pixel slice when issuing a forced checkpoint.
+      if (force) this.slicePixels = this.passPixels
       if (import.meta.env.VITE_DESIGN_ENCODE_SUBMIT !== '0') {
         if (this.displayBackpressure &&
             this.driver.captureDisplay === true && this.driver.yieldRasterQueue) {
@@ -4356,6 +4364,10 @@ export class GpuRenderer {
     return false
   }
   private async reclaimScratch(required = 0) {
+    // A single layer can encode four large sample planes and several
+    // filter passes before returning to the outer node loop. Give the
+    // presenter a turn here, before observing any resource lifetimes.
+    if (this.byteRasterSliceFull()) await this.yieldEncoding()
     this.checkFrameCurrent()
     this.collectDeferredCoordinates()
     // Background GPU completion only certifies storage. Reclaim under one
@@ -8246,6 +8258,7 @@ export class GpuRenderer {
       (n.clip||n.fills.some(p=>p.visible)||n.strokes.some(s=>s.align!=='center')||!!backdropEffect(n.effects))&&
       (n.opaqueCoverage||n.fill.sampleCount===4&&containsRect(n.fill.opaqueRect,n.rect)&&containsRect(n.fill.rect,n.rect)))
     this.passPixels = 0
+    this.slicePixels = 0
     this.fastWork.reset(gpuDiagnosticsEnabled())
     this.checkpointMs = 0
     this.maskHits = 0

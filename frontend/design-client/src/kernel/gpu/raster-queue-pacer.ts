@@ -41,3 +41,7 @@ export const RASTER_SLICE_COMMANDS = 2048
 // Even a small page overview can touch every layer. Bound the draw prefix
 // ahead of a new camera frame without changing the uniform arena or epochs.
 export const OVERVIEW_SLICE_DRAWS = 128
+
+// A few large filtered draws can cover more pixels than thousands of
+// small shapes. This is a submission checkpoint, never a render size cap.
+export const BYTE_RASTER_SLICE_PIXELS = 8 * 1024 * 1024

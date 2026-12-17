@@ -2,7 +2,7 @@
  * The GPU submission endpoint is observed; no GPU or timing claim is made. */
 import { afterEach, expect, test, vi } from 'vitest'
 import { GpuRenderer } from './renderer'
-import { OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import type { EncodeYield } from './encode-yield'
 import type { Driver } from './types'
 
@@ -25,6 +25,9 @@ function fixture(captureDisplay = true) {
   renderers.push(renderer)
   const internal = renderer as unknown as {
     encodeYield: EncodeYield
+    passPixels: number
+    displayBackpressure: boolean
+    reclaimScratch(): Promise<void>
     frameCurrent?: () => boolean
     yieldEncoding(): Promise<void> | undefined
   }
@@ -171,4 +174,42 @@ test.each(['disabled', 'non-display', 'submit-disabled'])('queue pacing retains 
   await f.internal.yieldEncoding()
   expect(f.driver.yieldRasterQueue).not.toHaveBeenCalled()
   expect(f.driver.submitPending).toHaveBeenCalledTimes(boundary === 'submit-disabled' ? 0 : 1)
+})
+
+test('a few large byte passes force a display yield before the command limit', async () => {
+  const f = fixture()
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  f.internal.encodeYield.begin()
+  const submit = vi.fn(async () => {})
+  Object.assign(f.driver, { rasterPacing: true, managed: false, drawCalls: 2, yieldRasterQueue: submit })
+  f.internal.displayBackpressure = true
+  f.internal.passPixels = BYTE_RASTER_SLICE_PIXELS - 1
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.internal.passPixels++
+  const wait = f.internal.yieldEncoding()
+  expect(wait).toBeInstanceOf(Promise)
+  expect(submit).not.toHaveBeenCalled()
+  await wait
+  expect(submit).toHaveBeenCalledExactlyOnceWith(true, expect.any(Function))
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.internal.passPixels *= 2
+  const next = f.internal.reclaimScratch()
+  f.cancel()
+  await expect(next).rejects.toThrow('PREVIEW_CANCELLED')
+  expect(submit).toHaveBeenCalledTimes(1)
+})
+
+test('pixel checkpoints exclude unpaced, managed, noncapture and non-display frames', () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  for (const [capture, display, paced, managed] of [
+    [false, true, true, false], [true, false, true, false], [true, true, false, false], [true, true, true, true],
+  ]) {
+    const f = fixture(capture)
+    f.internal.encodeYield.begin()
+    Object.assign(f.driver, { rasterPacing: paced, managed })
+    f.internal.displayBackpressure = display
+    f.internal.passPixels = BYTE_RASTER_SLICE_PIXELS * 2
+    expect(f.internal.yieldEncoding()).toBeUndefined()
+    expect(f.driver.submitPending).not.toHaveBeenCalled()
+  }
 })
