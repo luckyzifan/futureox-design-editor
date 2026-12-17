@@ -603,6 +603,13 @@ fn visit_siblings(
 /// group alpha off the individual layers and never moves a path by epsilon.
 /// Limit the quadratic partition to small groups. All other content uses the
 /// general isolated Form, including masks and color-managed compositions.
+///
+/// The partition is per overlap-connected cluster: a rectangle that shares no
+/// area with the others contributes no cut lines to them, so adding a disjoint
+/// sibling cannot move pixels outside its own coverage (#3509). Fractional
+/// edges stay admissible for the same reason — rejecting them only because a
+/// sibling sits at a fractional offset used to switch the whole group to the
+/// isolated Form and repaint every pixel of the other clusters.
 fn write_rect_group(
     pdf: &mut Pdf,
     doc: &Document,
@@ -611,7 +618,7 @@ fn write_rect_group(
 ) -> Result<bool, String> {
     fn simple(node: &Node) -> bool {
         node.transform.0[..4] == [1., 0., 0., 1.]
-            && node.transform.0[4..].iter().all(|v| v.fract() == 0.)
+            && node.transform.0[4..].iter().all(|v| v.is_finite())
             && node.strokes.is_empty()
             && node.effects.is_empty()
             && node.sketch_fade.is_none()
@@ -628,9 +635,7 @@ fn write_rect_group(
     {
         return Ok(false);
     }
-    let mut rects = Vec::new();
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
+    let mut rects: Vec<(f64, f64, f64, f64, [f32; 3], f64)> = Vec::new();
     for id in group.render_children() {
         let Some(node) = doc.nodes.get(id) else {
             return Ok(false);
@@ -644,8 +649,8 @@ fn write_rect_group(
             || !node.visible
             || node.radii != [0.; 4]
             || node.corner_radius != 0.
-            || node.width.fract() != 0.
-            || node.height.fract() != 0.
+            || !node.width.is_finite()
+            || !node.height.is_finite()
             || node.width <= 0.
             || node.height <= 0.
             || paint.kind != "solid"
@@ -656,47 +661,111 @@ fn write_rect_group(
         }
         let [_, _, _, _, x, y] = node.transform.0;
         let (right, bottom) = (x + node.width, y + node.height);
+        if ![x, y, right, bottom].iter().all(|v| v.is_finite()) {
+            return Ok(false);
+        }
         let alpha = coverage_alpha(None, node.opacity, paint)?;
         let (rgb, _) = color(None, &paint.color, 1.)?;
-        xs.extend([x, right]);
-        ys.extend([y, bottom]);
         rects.push((x, y, right, bottom, rgb, alpha));
     }
-    for edges in [&mut xs, &mut ys] {
-        edges.sort_by(f64::total_cmp);
-        edges.dedup();
+    // Union-find over shared area. Rectangles that only touch along an edge
+    // share no coverage, so they stay in separate clusters and keep their
+    // single unsplit cell.
+    let mut parent: Vec<usize> = (0..rects.len()).collect();
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            let (a, b) = (rects[i], rects[j]);
+            if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if ri != rj {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+    let owners: Vec<usize> = (0..rects.len())
+        .map(|index| root(&mut parent, index))
+        .collect();
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    for (index, owner) in owners.iter().enumerate() {
+        match clusters
+            .iter_mut()
+            .find(|cluster| owners[cluster[0]] == *owner)
+        {
+            Some(cluster) => cluster.push(index),
+            None => clusters.push(vec![index]),
+        }
+    }
+    // Plan every cell before touching the content stream so a cell that the
+    // 1e-4 writer precision would collapse falls back to the isolated Form
+    // instead of dropping coverage.
+    let mut cells: Vec<(f64, f64, f64, f64, [f32; 3], f64)> = Vec::new();
+    for cluster in &clusters {
+        let mut xs = Vec::with_capacity(cluster.len() * 2);
+        let mut ys = Vec::with_capacity(cluster.len() * 2);
+        for &index in cluster {
+            let (left, top, right, bottom, _, _) = rects[index];
+            xs.extend([left, right]);
+            ys.extend([top, bottom]);
+        }
+        for edges in [&mut xs, &mut ys] {
+            edges.sort_by(f64::total_cmp);
+            edges.dedup();
+        }
+        for row in ys.windows(2) {
+            for col in xs.windows(2) {
+                let mut premul = [0_f64; 3];
+                let mut alpha = 0.;
+                for &index in cluster {
+                    let (left, top, right, bottom, rgb, a) = rects[index];
+                    if col[0] < left || col[1] > right || row[0] < top || row[1] > bottom {
+                        continue;
+                    }
+                    for i in 0..3 {
+                        premul[i] = f64::from(rgb[i]) * a + premul[i] * (1. - a);
+                    }
+                    alpha = a + alpha * (1. - a);
+                }
+                if alpha == 0. {
+                    continue;
+                }
+                let (width, height) = (col[1] - col[0], row[1] - row[0]);
+                if num(width)? == "0" || num(height)? == "0" {
+                    return Ok(false);
+                }
+                cells.push((
+                    col[0],
+                    row[0],
+                    width,
+                    height,
+                    premul.map(|c| (c / alpha) as f32),
+                    alpha,
+                ));
+            }
+        }
     }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, group.transform)?;
-    for row in ys.windows(2) {
-        for col in xs.windows(2) {
-            let mut premul = [0_f64; 3];
-            let mut alpha = 0.;
-            for &(left, top, right, bottom, rgb, a) in &rects {
-                if col[0] < left || col[1] > right || row[0] < top || row[1] > bottom {
-                    continue;
-                }
-                for i in 0..3 {
-                    premul[i] = f64::from(rgb[i]) * a + premul[i] * (1. - a);
-                }
-                alpha = a + alpha * (1. - a);
-            }
-            if alpha == 0. {
-                continue;
-            }
-            let gs = pdf.gstate(opacity * alpha, "normal")?;
-            solid(pdf, &gs, premul.map(|c| (c / alpha) as f32), false, |out| {
-                let _ = write!(
-                    out,
-                    "{} {} {} {} re ",
-                    num(col[0])?,
-                    num(row[0])?,
-                    num(col[1] - col[0])?,
-                    num(row[1] - row[0])?
-                );
-                Ok(())
-            })?;
-        }
+    for (x, y, width, height, rgb, alpha) in cells {
+        let gs = pdf.gstate(opacity * alpha, "normal")?;
+        solid(pdf, &gs, rgb, false, |out| {
+            let _ = write!(
+                out,
+                "{} {} {} {} re ",
+                num(x)?,
+                num(y)?,
+                num(width)?,
+                num(height)?
+            );
+            Ok(())
+        })?;
     }
     pdf.content.push_str("Q\n");
     Ok(true)
@@ -3037,6 +3106,70 @@ mod tests {
         assert!(!hidden.contains("0.9216 0.1216 0.1961 rg"), "{hidden}");
         assert!(!hidden.contains("0.1255 0.3176 0.8824 rg"), "{hidden}");
         assert!(!hidden.contains("/Subtype /Form"), "{hidden}");
+    }
+
+    /// A sibling that shares no area with the others must not cut lines into
+    /// them and must not switch the group to another compositing strategy,
+    /// otherwise its own coverage repaints pixels far away from it (#3509).
+    #[test]
+    fn disjoint_sibling_leaves_other_clusters_byte_identical_3509() {
+        let group_doc = |with_sibling: bool| {
+            let mut nodes = json!({
+                "bg": {"id":"bg","kind":"rectangle","width":84.,"height":80.,
+                       "fills":[{"kind":"solid","color":"#f0f0f0"}]},
+                "g": {"id":"g","kind":"group","width":84.,"height":80.,"opacity":0.5,
+                      "children":["a","b"]},
+                "a": {"id":"a","kind":"rectangle","width":32.,"height":29.,
+                      "transform":[1.,0.,0.,1.,10.,12.],"opacity":0.75,
+                      "fills":[{"kind":"solid","color":"#eb1f32"}]},
+                "b": {"id":"b","kind":"rectangle","width":34.,"height":31.,
+                      "transform":[1.,0.,0.,1.,25.,23.],"opacity":0.65,
+                      "fills":[{"kind":"solid","color":"#2051e1","opacity":0.8}]}
+            });
+            if with_sibling {
+                nodes["g"]["children"] = json!(["a", "b", "c"]);
+                nodes["c"] = json!({"id":"c","kind":"rectangle","width":4.,"height":4.,
+                                    "transform":[1.,0.,0.,1.,13.5,60.],"opacity":0.78,
+                                    "fills":[{"kind":"solid","color":"#0b9c4c"}]});
+            }
+            document(nodes, &["bg", "g"])
+        };
+        let cells = |pdf: &[u8]| -> Vec<String> {
+            content_stream(pdf)
+                .lines()
+                .filter(|line| line.contains(" re f"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let alone = encode_pdf_vector(&group_doc(false), "p", 84., 80., None).unwrap();
+        let sibling = encode_pdf_vector(&group_doc(true), "p", 84., 80., None).unwrap();
+        assert_xref_offsets(&alone);
+        assert_xref_offsets(&sibling);
+        let (alone_text, sibling_text) = (
+            String::from_utf8_lossy(&alone).into_owned(),
+            String::from_utf8_lossy(&sibling).into_owned(),
+        );
+        // The fractional sibling must not push the group onto the isolated
+        // Form path: every other pixel would be recomposited.
+        assert!(!alone_text.contains("/Subtype /Form"), "{alone_text}");
+        assert!(!sibling_text.contains("/Subtype /Form"), "{sibling_text}");
+        // Its own cell is the only addition, and it is painted unsplit.
+        let (a, b) = (cells(&alone), cells(&sibling));
+        assert_eq!(b.len(), a.len() + 1, "{b:?}");
+        assert_eq!(&b[..a.len()], &a[..], "sibling changed unrelated cells");
+        assert!(b.last().unwrap().contains("13.5 60 4 4 re f"), "{b:?}");
+        // Everything the two documents share is emitted byte for byte, so no
+        // reader can see a moved cut line outside the new coverage: the only
+        // difference is one cell inserted before the group closes.
+        let (alone_stream, sibling_stream) = (content_stream(&alone), content_stream(&sibling));
+        let marker = " re f\nQ\n";
+        let cut = alone_stream.rfind(marker).expect("cell") + marker.len();
+        let (alone_cells, alone_tail) = alone_stream.split_at(cut);
+        assert!(sibling_stream.starts_with(alone_cells), "{sibling_stream}");
+        assert!(sibling_stream.ends_with(alone_tail), "{sibling_stream}");
+        let inserted = &sibling_stream[alone_cells.len()..sibling_stream.len() - alone_tail.len()];
+        assert_eq!(inserted.matches(" re f\n").count(), 1, "{inserted}");
+        assert!(inserted.contains("13.5 60 4 4 re f"), "{inserted}");
     }
 
     #[test]
