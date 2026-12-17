@@ -439,6 +439,15 @@ pub(super) fn export_source_paint(
                 "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.), "isProgressive": false}
             }))
         }
+        // Dynamic `kind:"pattern"` paints reference a source subtree that a
+        // Sketch archive cannot keep live. Dropping the fill turns a visible
+        // layer transparent, so refuse instead of exporting an empty style.
+        "pattern" => {
+            return Err(Error::Unsupported(
+                "Sketch export cannot preserve a dynamic pattern fill; export FIG or flatten the pattern first"
+                    .into(),
+            ));
+        }
         _ => None,
     })
 }
