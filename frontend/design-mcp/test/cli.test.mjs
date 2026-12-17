@@ -10,8 +10,8 @@ import { isDirectInvocation, parseOptions } from '../src/cli.mjs'
 const token = 'ephemeral-test-token-1234567890'
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 
-async function helpText(script) {
-  const child = spawn(process.execPath, [script, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] })
+async function helpText(script, env = process.env) {
+  const child = spawn(process.execPath, [script, '--help'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stdout = '', stderr = ''
   child.stdout.on('data', bytes => { stdout += bytes })
   child.stderr.on('data', bytes => { stderr += bytes })
@@ -39,6 +39,13 @@ test('an installed symlink path still starts the adapter', async () => {
     assert.equal(fileLink.code, 0)
     assert.match(fileLink.stderr, /Futureox Design MCP/)
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('Figma CLI help loads without a configured bridge', async () => {
+  const figma = await helpText(fileURLToPath(new URL('../src/figma-cli.mjs', import.meta.url)), {})
+  assert.equal(figma.code, 0, figma.stderr)
+  assert.equal(figma.stdout, '')
+  assert.match(figma.stderr, /Figma-shaped MCP/)
 })
 
 test('Windows packaged paths compare case-insensitively after canonicalization', () => {

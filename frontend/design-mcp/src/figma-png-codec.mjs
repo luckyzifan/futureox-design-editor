@@ -1,4 +1,22 @@
-import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import * as zlib from 'node:zlib'
+
+const { deflateSync, inflateSync } = zlib
+// zlib.crc32 arrived in Node 22.2. Keep Node 22.0/22.1 able to load the
+// Figma CLI, and only allocate the 1 KiB IEEE table on the fallback path.
+const crc32 = zlib.crc32 ?? (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < table.length; i += 1) {
+    let crc = i
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
+    table[i] = crc
+  }
+  return (bytes, previous = 0) => {
+    // The seed is a finalized CRC from the preceding chunk segment.
+    let crc = previous ^ 0xffffffff
+    for (let i = 0; i < bytes.length; i += 1) crc = (crc >>> 8) ^ table[(crc ^ bytes[i]) & 0xff]
+    return (crc ^ 0xffffffff) >>> 0
+  }
+})()
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const IHDR_TAG = Buffer.from('IHDR', 'ascii')
