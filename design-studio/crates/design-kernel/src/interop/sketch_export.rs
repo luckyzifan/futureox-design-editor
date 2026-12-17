@@ -542,6 +542,17 @@ pub(super) fn sketch_blur_with_progressive(
     (blur, progressive)
 }
 
+/// Effects whose authored model differs from what native Sketch fields can
+/// reproduce on reopen. A non-Sketch `background-blur` renders with the Figma
+/// tent model, while a native Sketch backdrop blur replays a wider Gaussian;
+/// without the original receipt the reopened document silently changes blur.
+pub(super) fn effect_needs_legacy_model(effect: &Effect) -> bool {
+    effect.kind == "blur"
+        || effect.glass.is_some()
+        || (effect.kind == "background-blur"
+            && (!effect.sketch_backdrop || effect.gradient_blur.is_some()))
+}
+
 pub(super) struct SketchStyleParts {
     borders: Vec<Value>,
     shadows: Vec<Value>,
@@ -4384,13 +4395,7 @@ pub(super) fn export_prepared_layer(
         }
         let portable_zoom = n.effects.iter().any(|effect| effect.zoom_blur.is_some())
             && !crate::zoom_blur::sketch_sampling(doc, n);
-        if portable_zoom
-            || n.effects.iter().any(|e| {
-                e.kind == "blur"
-                    || e.glass.is_some()
-                    || (e.kind == "background-blur" && e.gradient_blur.is_some())
-            })
-        {
+        if portable_zoom || n.effects.iter().any(effect_needs_legacy_model) {
             let mut receipt =
                 json!({"native":native_effect_projection(&layer["style"]),"effects":n.effects});
             if portable_zoom {
@@ -6321,11 +6326,7 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                 );
             }
             if shared.kind == "paint"
-                && shared.effects.iter().any(|e| {
-                    e.kind == "blur"
-                        || e.glass.is_some()
-                        || (e.kind == "background-blur" && e.gradient_blur.is_some())
-                })
+                && shared.effects.iter().any(effect_needs_legacy_model)
             {
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
                     "native": native_effect_projection(&object["value"]), "effects": shared.effects
