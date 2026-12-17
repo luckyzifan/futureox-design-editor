@@ -5697,83 +5697,243 @@ fn pattern_source_ids(node: &Node) -> Vec<String> {
         .collect()
 }
 
-/// Collect the subtree of every dynamic pattern source referenced by the
-/// exported page that lives on another page. The renderer resolves a pattern
-/// from `sourceNodeId`, so the archive must keep those nodes reachable; all
-/// unrelated layers on the source page stay out.
-fn pattern_dependencies(
+struct ScopeDependencies {
+    nodes: HashSet<String>,
+    pattern_roots: Vec<String>,
+    component_roots: Vec<String>,
+}
+
+fn include_dependency_tree(
     doc: &Document,
-    page_nodes: &HashSet<String>,
-) -> Result<(HashSet<String>, Vec<String>), Error> {
-    let mut page_ids: Vec<&String> = page_nodes.iter().collect();
-    page_ids.sort();
-    let mut pending: Vec<String> = Vec::new();
-    for id in page_ids {
-        if let Some(node) = doc.nodes.get(id) {
-            for source in pattern_source_ids(node) {
-                if !page_nodes.contains(&source) {
-                    pending.push(source);
-                }
-            }
-        }
-    }
-    let mut added: HashSet<String> = HashSet::new();
-    let mut roots: Vec<String> = Vec::new();
-    let mut scanned: HashSet<String> = HashSet::new();
-    while let Some(source_id) = pending.pop() {
-        if page_nodes.contains(&source_id) || added.contains(&source_id) {
+    root: &str,
+    retained: &mut HashSet<String>,
+    added: &mut HashSet<String>,
+    scan: &mut Vec<String>,
+) {
+    let mut stack = vec![root.to_owned()];
+    while let Some(id) = stack.pop() {
+        if !retained.insert(id.clone()) {
             continue;
         }
-        if !doc.nodes.contains_key(&source_id) {
-            return Err(Error::Unsupported(
-                "FIG export cannot preserve a dynamic pattern whose source layer is missing".into(),
-            ));
-        }
-        roots.push(source_id.clone());
-        let mut stack = vec![source_id];
-        while let Some(id) = stack.pop() {
-            if !added.insert(id.clone()) {
-                continue;
-            }
-            let node = doc.nodes.get(&id).ok_or_else(|| {
-                Error::Unsupported(
-                    "FIG export cannot preserve a dynamic pattern whose source layer is missing"
-                        .into(),
-                )
-            })?;
-            if scanned.insert(id.clone()) {
-                for source in pattern_source_ids(node) {
-                    if !page_nodes.contains(&source) && !added.contains(&source) {
-                        pending.push(source);
-                    }
-                }
-            }
+        added.insert(id.clone());
+        scan.push(id.clone());
+        if let Some(node) = doc.nodes.get(&id) {
             stack.extend(node.children.iter().cloned());
         }
     }
-    if !roots.is_empty() {
+}
+
+fn include_dependency_root(
+    doc: &Document,
+    root: &str,
+    retained: &mut HashSet<String>,
+    added: &mut HashSet<String>,
+    scan: &mut Vec<String>,
+    roots: &mut Vec<String>,
+    root_set: &mut HashSet<String>,
+) {
+    if retained.contains(root) || !doc.nodes.contains_key(root) {
+        return;
+    }
+    if root_set.insert(root.to_owned()) {
+        roots.push(root.to_owned());
+        include_dependency_tree(doc, root, retained, added, scan);
+    }
+}
+
+fn add_existing_component_ref(doc: &Document, id: &str, refs: &mut BTreeSet<String>) {
+    if doc
+        .nodes
+        .get(id)
+        .is_some_and(|node| node.component.is_some())
+    {
+        refs.insert(id.to_owned());
+    }
+}
+
+fn collect_component_refs_from_value(doc: &Document, value: &Value, refs: &mut BTreeSet<String>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::String(id) => add_existing_component_ref(doc, id, refs),
+            Value::Array(values) => pending.extend(values),
+            Value::Object(map) => pending.extend(map.values()),
+            _ => {}
+        }
+    }
+}
+
+fn collect_property_component_refs(
+    doc: &Document,
+    property: &crate::components::Property,
+    refs: &mut BTreeSet<String>,
+) {
+    collect_component_refs_from_value(doc, &property.default_value, refs);
+    for id in &property.preferred_values {
+        add_existing_component_ref(doc, id, refs);
+    }
+}
+
+fn collect_node_component_refs(doc: &Document, node: &Node, refs: &mut BTreeSet<String>) {
+    if let Some(instance) = &node.instance {
+        add_existing_component_ref(doc, &instance.component_id, refs);
+        for fields in instance.overrides.values() {
+            if let Some(id) = fields.get("swapComponent").and_then(Value::as_str) {
+                add_existing_component_ref(doc, id, refs);
+            }
+            if let Some(values) = fields.get("propertyValues") {
+                collect_component_refs_from_value(doc, values, refs);
+            }
+        }
+        for value in instance.property_values.values() {
+            collect_component_refs_from_value(doc, value, refs);
+        }
+    }
+    if let Some(component) = &node.component {
+        for property in component.properties.values() {
+            collect_property_component_refs(doc, property, refs);
+        }
+    }
+    if node.component_set {
+        for property in node.component_set_properties.values() {
+            collect_property_component_refs(doc, property, refs);
+        }
+    }
+}
+
+/// Collect every cross-page node required by the exported page: dynamic
+/// pattern sources and the component definitions its instances reference
+/// (including nested swap/property targets, slots, owning component sets and
+/// nested dependencies inside master templates). The traversal is iterative
+/// and de-duplicated; unrelated layers on dependency pages stay out.
+fn scope_dependencies(
+    doc: &Document,
+    page_nodes: &HashSet<String>,
+) -> Result<ScopeDependencies, Error> {
+    let mut retained = page_nodes.clone();
+    let mut added: HashSet<String> = HashSet::new();
+    let mut pattern_roots: Vec<String> = Vec::new();
+    let mut component_roots: Vec<String> = Vec::new();
+    let mut pattern_root_set: HashSet<String> = HashSet::new();
+    let mut component_root_set: HashSet<String> = HashSet::new();
+    let mut scan: Vec<String> = page_nodes.iter().cloned().collect();
+    scan.sort();
+    let mut scanned: HashSet<String> = HashSet::new();
+    let mut cursor = 0usize;
+    while cursor < scan.len() {
+        let id = scan[cursor].clone();
+        cursor += 1;
+        if !scanned.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = doc.nodes.get(&id) else {
+            continue;
+        };
+        for source in pattern_source_ids(node) {
+            if retained.contains(&source) {
+                continue;
+            }
+            if !doc.nodes.contains_key(&source) {
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve a dynamic pattern whose source layer is missing"
+                        .into(),
+                ));
+            }
+            if pattern_root_set.insert(source.clone()) {
+                pattern_roots.push(source.clone());
+                include_dependency_tree(doc, &source, &mut retained, &mut added, &mut scan);
+            }
+        }
+        let mut component_refs = BTreeSet::new();
+        collect_node_component_refs(doc, node, &mut component_refs);
+        for component_id in component_refs {
+            if retained.contains(&component_id) {
+                continue;
+            }
+            let Some(target) = doc.nodes.get(&component_id) else {
+                continue;
+            };
+            if target.component.is_none() {
+                // Let final validation report the missing/removed main component.
+                continue;
+            }
+            let root = crate::components::component_set_of(doc, &component_id)
+                .map(|set| set.id.as_str())
+                .filter(|set_id| !retained.contains(*set_id))
+                .unwrap_or(component_id.as_str());
+            include_dependency_root(
+                doc,
+                root,
+                &mut retained,
+                &mut added,
+                &mut scan,
+                &mut component_roots,
+                &mut component_root_set,
+            );
+        }
+        if let Some(instance) = &node.instance {
+            for roots in instance.slot_contents.values() {
+                for root in roots {
+                    include_dependency_root(
+                        doc,
+                        root,
+                        &mut retained,
+                        &mut added,
+                        &mut scan,
+                        &mut component_roots,
+                        &mut component_root_set,
+                    );
+                }
+            }
+        }
+        if let Some(origin) = &node.instance_origin {
+            include_dependency_root(
+                doc,
+                &origin.source,
+                &mut retained,
+                &mut added,
+                &mut scan,
+                &mut component_roots,
+                &mut component_root_set,
+            );
+        }
+    }
+    if !added.is_empty() {
         let mut parent: HashMap<&str, &str> = HashMap::new();
         for id in &added {
             if let Some(node) = doc.nodes.get(id) {
                 for child in &node.children {
-                    parent.insert(child.as_str(), id.as_str());
+                    if added.contains(child) {
+                        parent.insert(child.as_str(), id.as_str());
+                    }
                 }
             }
         }
-        let root_set: BTreeSet<String> = roots.iter().cloned().collect();
-        roots.retain(|root| {
-            let mut current = root.as_str();
-            while let Some(parent_id) = parent.get(current) {
-                if root_set.contains(*parent_id) {
-                    return false;
+        let all_roots: BTreeSet<String> = pattern_roots
+            .iter()
+            .chain(&component_roots)
+            .cloned()
+            .collect();
+        let nested_root = |root: &str| {
+            let mut current = root;
+            while let Some(&parent_id) = parent.get(current) {
+                if all_roots.contains(parent_id) {
+                    return true;
                 }
                 current = parent_id;
             }
-            true
-        });
-        roots.sort();
+            false
+        };
+        pattern_roots.retain(|root| !nested_root(root));
+        component_roots.retain(|root| !nested_root(root));
+        pattern_roots.sort();
+        component_roots.sort();
     }
-    Ok((added, roots))
+    Ok(ScopeDependencies {
+        nodes: added,
+        pattern_roots,
+        component_roots,
+    })
 }
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
@@ -5784,28 +5944,46 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
         .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
     let nodes = page_frame_set(&doc, page);
-    let (dependencies, dependency_roots) = pattern_dependencies(&doc, &nodes)?;
+    let dependencies = scope_dependencies(&doc, &nodes)?;
     let mut retained = nodes.clone();
-    retained.extend(dependencies);
+    retained.extend(dependencies.nodes);
     doc.name = page.name.clone();
     doc.pages.retain(|page| page.id == page_id);
-    if !dependency_roots.is_empty() {
-        let mut dependency_page_id = format!("{page_id}:pattern-sources");
-        let mut suffix = 1u32;
+    let mut dependency_pages: Vec<String> = Vec::new();
+    for (suffix, name, roots) in [
+        (
+            "pattern-sources",
+            "Pattern sources",
+            dependencies.pattern_roots,
+        ),
+        (
+            "component-sources",
+            "Component sources",
+            dependencies.component_roots,
+        ),
+    ] {
+        if roots.is_empty() {
+            continue;
+        }
+        let mut dependency_page_id = format!("{page_id}:{suffix}");
+        let mut attempt = 1u32;
         while doc.nodes.contains_key(&dependency_page_id)
             || doc.pages.iter().any(|page| page.id == dependency_page_id)
         {
-            suffix = suffix.saturating_add(1);
-            dependency_page_id = format!("{page_id}:pattern-sources-{suffix}");
+            attempt = attempt.saturating_add(1);
+            dependency_page_id = format!("{page_id}:{suffix}-{attempt}");
         }
         doc.pages.push(crate::scene::Page {
             guides: Vec::new(),
             variable_modes: BTreeMap::new(),
             id: dependency_page_id.clone(),
-            name: "Pattern sources".into(),
-            children: dependency_roots,
+            name: name.into(),
+            children: roots,
             background: "#ffffff".into(),
         });
+        dependency_pages.push(dependency_page_id);
+    }
+    if !dependency_pages.is_empty() {
         let mut internal_pages: Vec<String> = doc
             .design_system
             .as_ref()
@@ -5818,7 +5996,7 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
             .filter(|id| *id == page_id)
             .map(str::to_owned)
             .collect();
-        internal_pages.push(dependency_page_id);
+        internal_pages.extend(dependency_pages);
         let system = doc.design_system.get_or_insert_with(Default::default);
         let receipt = system
             .sketch_containers
