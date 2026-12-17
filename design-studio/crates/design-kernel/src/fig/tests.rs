@@ -4436,4 +4436,15 @@ mod wave_1217 {
             "{notes:?}"
         );
     }
+
+    #[test]
+    fn cancelled_fig_export_stops_at_checkpoint() {
+        let doc = base_doc();
+        let error = crate::render_cancellation::with_probe(|| true, || export_fig(&doc))
+            .expect_err("cancelled export must fail closed");
+        assert!(
+            error.to_string().contains("FIG export cancelled"),
+            "{error}"
+        );
+    }
 }

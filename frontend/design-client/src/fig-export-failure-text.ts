@@ -40,8 +40,18 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
   {
     match: /FIG (?:兼容)?导出 处理超过 (\d+) 秒预算/,
-    zh: m => `无法导出原生 .fig：生成超过 ${m[1]} 秒，已停止本次导出。请拆分文档或保留 .fd 原生文件。`,
-    en: m => `Cannot export native .fig: generation exceeded ${m[1]} seconds and was stopped. Split the document or keep the native .fd file.`,
+    zh: m => `无法导出原生 .fig：生成时间超过 ${m[1]} 秒预算，已停止。请拆分文档或页面后重试。`,
+    en: m => `Cannot export native .fig: generation exceeded the ${m[1]}-second budget and was stopped. Split the document or page and try again.`,
+  },
+  {
+    match: /FIG (?:兼容)?导出 (?:工作进程失败|响应无法读取)/,
+    zh: () => '无法导出原生 .fig：导出进程失败或响应无法读取。请重试；如果仍然失败，请保留 .fd 原生文件并拆分文档后再试。',
+    en: () => 'Cannot export native .fig: the export worker failed or its response could not be read. Try again; if it still fails, keep the native .fd file and split the document before retrying.',
+  },
+  {
+    match: /FIG (?:兼容)?导出(?:结果无效或超过 \d+ MB|兼容报告无效|丢弃报告无效)/,
+    zh: () => '无法导出原生 .fig：导出结果或兼容报告无效，未写出任何文件。请重试；如果仍然失败，请保留 .fd 原生文件。',
+    en: () => 'Cannot export native .fig: the export result or compatibility report was invalid, so no file was written. Try again; if it still fails, keep the native .fd file.',
   },
 ]
 
@@ -75,4 +85,15 @@ export function figExportFailureText(error: unknown, locale: InterfaceLocale): s
     if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
   }
   return undefined
+}
+
+/** A native `.fig` export failure must always explain itself, including
+ * worker/validation failures that do not match a kernel refusal token. */
+export function figExportFailureNotice(error: unknown, locale: InterfaceLocale): string {
+  const localized = figExportFailureText(error, locale)
+  if (localized) return localized
+  const detail = errorText(error).trim()
+    .replace(/^(?:Error:\s*)?(?:unsupported:\s*)?/i, '').trim()
+  if (locale === 'en') return detail ? `Cannot export native .fig: ${detail}` : 'Cannot export native .fig.'
+  return detail ? `无法导出原生 .fig：${detail}` : '无法导出原生 .fig。'
 }

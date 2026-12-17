@@ -4354,8 +4354,28 @@ mod wasm {
         page_id: Option<String>,
         preview_font: Option<Vec<u8>>,
     ) -> Result<js_sys::Array, JsValue> {
-        let (bytes, omitted, notes) =
-            encode_fig_json(json, page_id.as_deref(), preview_font.as_deref())?;
+        export_fig_report_array(json, page_id.as_deref(), preview_font.as_deref())
+    }
+
+    /// Same report with cooperative cancellation through a JS probe.
+    #[wasm_bindgen]
+    pub fn export_fig_report_json_cancellable(
+        json: &str,
+        page_id: Option<String>,
+        preview_font: Option<Vec<u8>>,
+        probe: js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        crate::render_cancellation::with_probe(throttled_js_probe(probe), || {
+            export_fig_report_array(json, page_id.as_deref(), preview_font.as_deref())
+        })
+    }
+
+    fn export_fig_report_array(
+        json: &str,
+        page_id: Option<&str>,
+        preview_font: Option<&[u8]>,
+    ) -> Result<js_sys::Array, JsValue> {
+        let (bytes, omitted, notes) = encode_fig_json(json, page_id, preview_font)?;
         let formats: js_sys::Array = omitted
             .iter()
             .map(|format| JsValue::from_str(format))
@@ -4377,13 +4397,34 @@ mod wasm {
         page_id: Option<String>,
         preview_font: Option<Vec<u8>>,
     ) -> Result<js_sys::Array, JsValue> {
+        export_fig_relaxed_report_array(json, page_id.as_deref(), preview_font.as_deref())
+    }
+
+    /// Same compatibility report with cooperative cancellation through a JS probe.
+    #[wasm_bindgen]
+    pub fn export_fig_relaxed_report_json_cancellable(
+        json: &str,
+        page_id: Option<String>,
+        preview_font: Option<Vec<u8>>,
+        probe: js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        crate::render_cancellation::with_probe(throttled_js_probe(probe), || {
+            export_fig_relaxed_report_array(json, page_id.as_deref(), preview_font.as_deref())
+        })
+    }
+
+    fn export_fig_relaxed_report_array(
+        json: &str,
+        page_id: Option<&str>,
+        preview_font: Option<&[u8]>,
+    ) -> Result<js_sys::Array, JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
         let document: scene::Document =
             serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let limit = 32 * 1024 * 1024;
         let font = preview_font.filter(|font| json.len() <= limit && font.len() <= limit);
         let (bytes, omitted, notes, discarded) =
-            fig::export_fig_relaxed_owned(document, page_id.as_deref(), font.as_deref())
+            fig::export_fig_relaxed_owned(document, page_id, font)
                 .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let bytes = js_sys::Uint8Array::from(bytes.as_slice());
         let formats = js_sys::Array::new();

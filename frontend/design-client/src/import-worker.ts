@@ -15,12 +15,18 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
   | { document: DesignDocument; format: 'sketch-export-report' }
   | { document: DesignDocument; format: 'sketch-export-baked' }
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
-  | { document: DesignDocument; format: 'fig-export'; pageId?: string }
-  | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string }
+  | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
+  | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string; cancellation?: SharedArrayBuffer }
   | { document: DesignDocument; format: 'fd-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
+
+function cancellationProbe(value: unknown): (() => boolean) | undefined {
+  if (typeof SharedArrayBuffer === 'undefined' || !(value instanceof SharedArrayBuffer) || value.byteLength !== 4) return undefined
+  const flag = new Int32Array(value)
+  return () => Atomics.load(flag, 0) !== 0
+}
 
 function sketchByteSource(value: unknown): { size: number; read?: () => Promise<ArrayBuffer>; buffer?: ArrayBuffer } {
   if (value instanceof ArrayBuffer) return { size: value.byteLength, buffer: value }
@@ -110,7 +116,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'fig-export') {
       await initializeKernelModule()
-      const { export_fig_report_json } = await import('./generated/design-kernel/design_kernel')
+      const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = JSON.stringify(doc)
       const limit = 32 * 1024 * 1024
@@ -123,14 +129,20 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
           : new Uint8Array()
       }
-      const [archive, omittedPresetFormats, fidelityNotes] = export_fig_report_json(source, event.data.pageId, font)
+      const probe = cancellationProbe(event.data.cancellation)
+      const cancellable = kernel as typeof kernel & {
+        export_fig_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[]]
+      }
+      const [archive, omittedPresetFormats, fidelityNotes] = probe && typeof cancellable.export_fig_report_json_cancellable === 'function'
+        ? cancellable.export_fig_report_json_cancellable(source, event.data.pageId, font, probe)
+        : kernel.export_fig_report_json(source, event.data.pageId, font)
       const bytes = archive.buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'fig-export-relaxed') {
       await initializeKernelModule()
-      const { export_fig_relaxed_report_json } = await import('./generated/design-kernel/design_kernel')
+      const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = JSON.stringify(doc)
       const limit = 32 * 1024 * 1024
@@ -141,8 +153,14 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
           : new Uint8Array()
       }
+      const probe = cancellationProbe(event.data.cancellation)
+      const cancellable = kernel as typeof kernel & {
+        export_fig_relaxed_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[], string[]]
+      }
       const [archive, omittedPresetFormats, fidelityNotes, discardedFeatures] =
-        export_fig_relaxed_report_json(source, event.data.pageId, font)
+        probe && typeof cancellable.export_fig_relaxed_report_json_cancellable === 'function'
+          ? cancellable.export_fig_relaxed_report_json_cancellable(source, event.data.pageId, font, probe)
+          : kernel.export_fig_relaxed_report_json(source, event.data.pageId, font)
       const bytes = archive.buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }, { transfer: [bytes] })
       return

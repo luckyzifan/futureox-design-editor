@@ -27,6 +27,23 @@ export function importWorkerBudgetMs(format: string, inputBytes: number) {
   return Math.min(base + wholeMiB * IMPORT_WORKER_SCALE_STEP_MS, IMPORT_WORKER_MAX_BUDGET_MS)
 }
 
+// Host-owned export worker time policy. Larger documents get a bounded extra
+// allowance; the caller/document can never choose the budget or exceed the cap.
+const EXPORT_WORKER_BASE_BUDGET_MS = 120_000
+const EXPORT_WORKER_NODE_STEP = 1_000
+const EXPORT_WORKER_NODE_STEP_MS = 30_000
+const EXPORT_WORKER_PAGE_STEP = 10
+const EXPORT_WORKER_PAGE_STEP_MS = 10_000
+export const EXPORT_WORKER_MAX_BUDGET_MS = 10 * 60_000
+export function exportWorkerBudgetMs(document: DesignDocument): number {
+  const nodes = document && typeof document === 'object' && document.nodes && typeof document.nodes === 'object'
+    ? Object.keys(document.nodes).length : 0
+  const pages = document && Array.isArray(document.pages) ? document.pages.length : 0
+  const extra = Math.floor(nodes / EXPORT_WORKER_NODE_STEP) * EXPORT_WORKER_NODE_STEP_MS +
+    Math.floor(Math.max(0, pages - 1) / EXPORT_WORKER_PAGE_STEP) * EXPORT_WORKER_PAGE_STEP_MS
+  return Math.min(EXPORT_WORKER_MAX_BUDGET_MS, EXPORT_WORKER_BASE_BUDGET_MS + extra)
+}
+
 export function preparedImportFormat(name: string): PreparedImportFormat | undefined {
   const ext = /\.(fig|jam|deck|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase()
   if (ext === 'jam' || ext === 'deck') return 'fig'
@@ -129,7 +146,7 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     return new Uint8Array(message.bytes)
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Compatibility export that also returns the per-layer lossy notices the
@@ -146,7 +163,7 @@ export function exportSketchReportInWorker(document: DesignDocument, signal?: Ab
         notices.some(notice => typeof notice !== 'string' || notice.length > 256))
       throw new Error('Sketch 导出损失提示无效')
     return { bytes: new Uint8Array(message.bytes), notices: notices as string[] }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Explicit vector-baking export; the default export keeps refusing and the
@@ -161,7 +178,7 @@ export function exportSketchBakedInWorker(document: DesignDocument, signal?: Abo
     if (typeof baked !== 'number' || !Number.isSafeInteger(baked) || baked < 0)
       throw new Error('Sketch 烘焙导出诊断无效')
     return { bytes: new Uint8Array(message.bytes), baked }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 export type SketchImageAppearanceDiagnostic = Readonly<{
@@ -187,13 +204,19 @@ export function exportSketchImageAppearanceInWorker(document: DesignDocument, si
         item.size.some((value: unknown) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8192)))
       throw new Error('Sketch 保留外观导出诊断无效')
     return { bytes: new Uint8Array(message.bytes), affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
+}
+
+function workerCancellationFlag() {
+  if (typeof SharedArrayBuffer === 'undefined') return undefined
+  try { return new SharedArrayBuffer(4) } catch { return undefined }
 }
 
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */
 export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
   const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'fig-export', document, pageId }, [], 'FIG 导出', (message) => {
+  const cancellation = workerCancellationFlag()
+  return runFileWorker({ format: 'fig-export', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 导出', (message) => {
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     const omittedPresetFormats = message.omittedPresetFormats
@@ -206,14 +229,15 @@ export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal
       throw new Error('FIG 导出兼容报告无效')
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
       ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Explicit compatibility `.fig` export: the documented unrepresentable
  * features are discarded from the copy and reported; the source is unchanged. */
 export function exportFigRelaxedInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
   const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'fig-export-relaxed', document, pageId }, [], 'FIG 兼容导出', (message) => {
+  const cancellation = workerCancellationFlag()
+  return runFileWorker({ format: 'fig-export-relaxed', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 兼容导出', (message) => {
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     const omittedPresetFormats = message.omittedPresetFormats
@@ -231,7 +255,7 @@ export function exportFigRelaxedInWorker(document: DesignDocument, signal?: Abor
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
       discardedFeatures: discarded as string[],
       ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Native `.fd` binary export runs off the UI thread with host-owned capacity. */
@@ -241,7 +265,7 @@ export function exportFdInWorker(document: DesignDocument, signal?: AbortSignal)
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FD 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     return new Uint8Array(message.bytes)
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 function runFileWorker<T>(
@@ -257,18 +281,30 @@ function runFileWorker<T>(
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./import-worker.ts', import.meta.url), { type: 'module' })
+    const rawCancellation = payload && typeof payload === 'object' && 'cancellation' in payload
+      ? (payload as { cancellation?: unknown }).cancellation : undefined
+    const cancellation = typeof SharedArrayBuffer !== 'undefined' && rawCancellation instanceof SharedArrayBuffer &&
+      rawCancellation.byteLength === 4 ? new Int32Array(rawCancellation) : undefined
     let settled = false
     let timeout: ReturnType<typeof setTimeout> | undefined
     const startedAt = Date.now()
     const maximumDeadline = startedAt + Math.max(timeoutMs, IMPORT_WORKER_MAX_BUDGET_MS)
     let deadline = Math.min(startedAt + timeoutMs, maximumDeadline)
     const timeoutError = () => new Error(`${label} 处理超过 ${Math.max(1, Math.ceil((deadline - startedAt) / 1000))} 秒预算；请拆分文件`)
+    const signalCancellation = () => {
+      if (!cancellation) return
+      try {
+        Atomics.store(cancellation, 0, 1)
+        Atomics.notify(cancellation, 0)
+      } catch { /* Termination remains the fail-closed boundary. */ }
+    }
     const finish = (error?: unknown, result?: T) => {
       if (settled) return
       settled = true
+      if (error) signalCancellation()
       clearTimeout(timeout)
       signal?.removeEventListener('abort', abort)
-      worker.terminate()
+      try { worker.terminate() } catch { /* Promise settlement must not depend on terminate. */ }
       if (error) reject(error)
       else resolve(result!)
     }
@@ -290,8 +326,8 @@ function runFileWorker<T>(
       diagnostic?.stage(ImportStage.worker)
       finish(error)
     }
-    worker.onerror = (event) => failWorker(new Error(event.message || '文件导入进程失败'))
-    worker.onmessageerror = () => failWorker(new Error('文件导入响应无法读取'))
+    worker.onerror = (event) => failWorker(new Error(event?.message || `${label} 工作进程失败`))
+    worker.onmessageerror = () => failWorker(new Error(`${label} 响应无法读取`))
     worker.onmessage = (event) => {
       if (settled) return
       try {

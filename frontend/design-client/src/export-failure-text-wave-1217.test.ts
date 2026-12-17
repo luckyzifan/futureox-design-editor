@@ -2,8 +2,8 @@
 // zh-CN interface must surface as localized explanations. Pure text mapping;
 // no Electron, Linux GUI or real-GPU result is claimed here.
 import { expect, test } from 'vitest'
-import { figExportFailureText } from './fig-export-failure-text'
-import { sketchExportFailureText } from './sketch-export-failure-text'
+import { figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { sketchExportFailureNotice, sketchExportFailureText } from './sketch-export-failure-text'
 
 const SKETCH_REFUSALS: [string, RegExp][] = [
   ['unsupported lossless conversion: Sketch rounded oval export requires an explicit vector conversion', /圆角/],
@@ -56,13 +56,31 @@ test('FIG worker timeout reports a persistent localized failure instead of stayi
   ]) {
     for (const error of [raw, new Error(raw.replace(/^Error: /, ''))]) {
       const zh = figExportFailureText(error, 'zh-CN')!
-      expect(zh).toMatch(/^无法导出原生 \.fig：生成超过 120 秒/)
+      expect(zh).toMatch(/^无法导出原生 \.fig：生成时间超过 120 秒预算/)
       expect(zh).toMatch(/无法/)
       const en = figExportFailureText(error, 'en')!
-      expect(en).toMatch(/^Cannot export native \.fig: generation exceeded 120 seconds/)
+      expect(en).toMatch(/^Cannot export native \.fig: generation exceeded the 120-second budget/)
     }
   }
   expect(figExportFailureText('FIG 导出 处理超过 3 秒预算；请拆分文件', 'zh-CN')).toMatch(/3 秒/)
+})
+
+test('FIG export worker timeouts and process failures localize', () => {
+  for (const raw of [
+    'FIG 导出 处理超过 120 秒预算；请拆分文件',
+    'FIG 兼容导出 处理超过 120 秒预算；请拆分文件',
+  ]) {
+    expect(figExportFailureText(new Error(raw), 'zh-CN')).toMatch(/^无法导出原生 \.fig：生成时间超过 120 秒预算/)
+    expect(figExportFailureText(new Error(raw), 'en')).toMatch(/^Cannot export native \.fig: generation exceeded the 120-second budget/)
+  }
+  for (const raw of [
+    'FIG 导出 工作进程失败',
+    'FIG 导出 响应无法读取',
+    'FIG 兼容导出 工作进程失败',
+  ]) {
+    expect(figExportFailureText(new Error(raw), 'zh-CN')).toContain('无法导出原生 .fig')
+    expect(figExportFailureText(new Error(raw), 'en')).toContain('Cannot export native .fig')
+  }
 })
 
 test('unrelated failures keep their existing handling', () => {
@@ -83,4 +101,52 @@ test('unrelated failures keep their existing handling', () => {
     expect(figExportFailureText(error, 'zh-CN')).toBeUndefined()
     expect(figExportFailureText(error, 'en')).toBeUndefined()
   }
+})
+
+test('Sketch export worker timeouts and process failures localize', () => {
+  for (const raw of [
+    'Sketch 导出 处理超过 120 秒预算；请拆分文件',
+    'Sketch 烘焙导出 处理超过 180 秒预算；请拆分文件',
+    'Sketch 保留外观导出 处理超过 120 秒预算；请拆分文件',
+  ]) {
+    const zh = sketchExportFailureText(new Error(raw), 'zh-CN')
+    const en = sketchExportFailureText(new Error(raw), 'en')
+    expect(zh).toMatch(/^无法导出 Sketch：生成时间超过 \d+ 秒预算/)
+    expect(en).toMatch(/^Cannot export Sketch: generation exceeded the \d+-second budget/)
+    expect(zh).not.toContain('工作进程失败')
+    expect(en).not.toContain('Error:')
+  }
+  for (const raw of [
+    'Sketch 导出 工作进程失败',
+    'Sketch 导出 响应无法读取',
+    'Sketch 烘焙导出 工作进程失败',
+    'Sketch 保留外观导出 响应无法读取',
+  ]) {
+    expect(sketchExportFailureText(new Error(raw), 'zh-CN')).toContain('无法导出 Sketch')
+    expect(sketchExportFailureText(new Error(raw), 'en')).toContain('Cannot export Sketch')
+  }
+})
+
+test('#3890/#3919 export notices always localize and strip raw Error prefixes', () => {
+  for (const error of [
+    new Error('Error: unexpected transport failure'),
+    'Error: unexpected transport failure',
+  ]) {
+    const sketchZh = sketchExportFailureNotice(error, 'zh-CN')
+    const sketchEn = sketchExportFailureNotice(error, 'en')
+    expect(sketchZh).toBe('无法导出 Sketch：unexpected transport failure')
+    expect(sketchEn).toBe('Cannot export Sketch: unexpected transport failure')
+    const figZh = figExportFailureNotice(error, 'zh-CN')
+    const figEn = figExportFailureNotice(error, 'en')
+    expect(figZh).toBe('无法导出原生 .fig：unexpected transport failure')
+    expect(figEn).toBe('Cannot export native .fig: unexpected transport failure')
+  }
+  expect(sketchExportFailureNotice(new Error('Error: unsupported lossless conversion: new refusal'), 'zh-CN'))
+    .toBe('无法导出 Sketch：new refusal')
+  expect(figExportFailureNotice(new Error('Error: unsupported: new refusal'), 'en'))
+    .toBe('Cannot export native .fig: new refusal')
+  const raw = 'Error: FIG 导出 处理超过 120 秒预算，请拆分文件'
+  expect(figExportFailureText(new Error(raw), 'zh-CN')).toMatch(/^无法导出原生 \.fig：生成时间超过 120 秒预算/)
+  expect(figExportFailureText(new Error(raw), 'en')).toMatch(/^Cannot export native \.fig: generation exceeded the 120-second budget/)
+  expect(figExportFailureNotice(new Error(raw), 'zh-CN')).not.toContain('Error:')
 })
