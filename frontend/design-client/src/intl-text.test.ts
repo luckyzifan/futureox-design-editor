@@ -5,7 +5,9 @@ import {
   getNumberFormat,
   getWordSegmenter,
   graphemeBoundaries,
+  graphemeBoundaryChecker,
   graphemeBoundarySet,
+  graphemeBoundarySnapDown,
   graphemeEndAt,
   isGraphemeBoundaryAt,
   isPrintableAscii,
@@ -68,14 +70,43 @@ test('printable ASCII fast-path helpers preserve exact grapheme boundaries', () 
   expect(graphemeBoundaries('你好，世界')).toEqual([0, 1, 2, 3, 4, 5])
 })
 
-test('graphemeEndAt and isGraphemeBoundaryAt match Intl.Segmenter on all offsets', () => {
+test('grapheme point helpers match Intl.Segmenter on all offsets', () => {
   for (const { name, text } of samples) {
+    const onBoundary = graphemeBoundaryChecker(text)
+    const snapDown = graphemeBoundarySnapDown(text)
+    const boundaries = referenceBoundaries(text)
     const offsets = [-1, -Infinity, 0.5, 1.5, NaN, Infinity, text.length - 0.5, text.length, text.length + 1]
     for (let i = 0; i <= text.length; i++) offsets.push(i)
     for (const index of offsets) {
+      const clamped = Math.min(index, text.length)
+      const expectedSnap = clamped !== clamped ? 0 : [...boundaries].reverse().find(boundary => boundary <= clamped) ?? 0
       expect(graphemeEndAt(text, index), `${name} end ${index}`).toEqual(referenceGraphemeEnd(text, index))
       expect(isGraphemeBoundaryAt(text, index), `${name} boundary ${index}`).toEqual(referenceOnGrapheme(text, index))
+      expect(onBoundary(index), `${name} checker ${index}`).toBe(referenceOnGrapheme(text, index))
+      expect(snapDown(index), `${name} snap ${index}`).toBe(expectedSnap)
     }
+    for (const value of ['0', null, undefined, false, {}, []]) {
+      expect(onBoundary(value), `${name} checker non-number ${String(value)}`).toBe(false)
+    }
+  }
+})
+
+test('grapheme helpers retain oversized-document and no-Segmenter fallbacks', () => {
+  const longText = `e\u0301x${'a'.repeat(99998)}`
+  expect(longText.length).toBe(100001)
+  const onBoundary = graphemeBoundaryChecker(longText)
+  for (const offset of [0, 2, 3, 100000, 100001]) expect(onBoundary(offset)).toBe(true)
+  for (const offset of [1, 2.5, 100000.5, 100002]) expect(onBoundary(offset)).toBe(false)
+
+  const descriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')
+  expect(descriptor).toBeDefined()
+  expect(Reflect.deleteProperty(Intl, 'Segmenter')).toBe(true)
+  try {
+    const snapDown = graphemeBoundarySnapDown('e\u0301x')
+    expect([snapDown(-1), snapDown(1), snapDown(1.9), snapDown(2), snapDown(Infinity), snapDown(NaN)])
+      .toEqual([0, 1, 1, 2, 3, 0])
+  } finally {
+    Object.defineProperty(Intl, 'Segmenter', descriptor!)
   }
 })
 
@@ -146,6 +177,15 @@ test('validateDocument accepts textRuns on grapheme boundaries and rejects non-b
   expect(() => validateDocument(textDocument('e\u0301x', [{ start: 0, end: 2, fontSize: 16 }]))).not.toThrow()
   expect(() => validateDocument(textDocument('', [{ start: 0, end: 1, fontSize: 16 }]))).toThrow(/完整字素边界/)
   expect(() => validateDocument(textDocument('', []))).not.toThrow()
+})
+
+test('validateDocument keeps text-case error priority over grapheme run validation', () => {
+  const invalidCase = textDocument('e\u0301x', [{ start: 0, end: 1, textCase: 'invalid' }])
+  invalidCase.schemaVersion = 42
+  expect(() => validateDocument(invalidCase)).toThrow('文字大小写属性无效')
+  const legacyCase = textDocument('e\u0301x', [{ start: 0, end: 1, textCase: 'upper' }])
+  legacyCase.schemaVersion = 14
+  expect(() => validateDocument(legacyCase)).toThrow('此设计功能需要设计文件版本 15')
 })
 
 test('SVG text import checks text-run offsets against shared grapheme boundaries', () => {

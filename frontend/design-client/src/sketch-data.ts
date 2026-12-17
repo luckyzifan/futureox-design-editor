@@ -5,7 +5,7 @@ import { emptySystem } from './design-system'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
-import { graphemeBoundaries, hasIntlSegmenter, isPrintableAscii } from './intl-text'
+import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64 } from './shared/encoding'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
@@ -504,27 +504,9 @@ function isImageDataUri(value: string | undefined): value is string {
 function clampTextRuns(node: DesignNode) {
   if (!node.textRuns?.length) return
   const text = node.text
-  const boundaries = isPrintableAscii(text) || !hasIntlSegmenter()
-    ? Array.from({ length: text.length + 1 }, (_, i) => i)
-    : graphemeBoundaries(text)
-  const snapDown = (pos: number) => {
-    if (pos !== pos) return 0
-    let low = 0
-    let high = boundaries.length - 1
-    let best = 0
-    while (low <= high) {
-      const mid = (low + high) >> 1
-      if (boundaries[mid] <= pos) {
-        best = boundaries[mid]
-        low = mid + 1
-      } else {
-        high = mid - 1
-      }
-    }
-    return best
-  }
+  const snapDown = graphemeBoundarySnapDown(text)
   node.textRuns = node.textRuns
-    .map(r => ({ ...r, start: snapDown(Math.min(r.start, text.length)), end: snapDown(Math.min(r.end, text.length)) }))
+    .map(r => ({ ...r, start: snapDown(r.start), end: snapDown(r.end) }))
     .filter(r => r.start < r.end)
   if (!node.textRuns.length) delete node.textRuns
 }
