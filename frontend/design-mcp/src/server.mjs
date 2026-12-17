@@ -346,8 +346,13 @@ export class DesignMcpServer {
       const projected = this.artifacts.project(value)
       value = projected.value
       const artifacts = projected.links
-      const modelText = value.ok && isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
-      if (modelText !== undefined) delete value.result.modelText
+      const modelText = value.ok
+        ? isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
+        : isRecord(value.error) && typeof value.error.modelText === 'string' ? value.error.modelText : undefined
+      if (modelText !== undefined) {
+        if (value.ok) delete value.result.modelText
+        else delete value.error.modelText
+      }
       let text
       if (modelText !== undefined && Buffer.byteLength(modelText) <= 65536) text = modelText
       else {

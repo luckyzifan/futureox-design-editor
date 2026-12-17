@@ -536,18 +536,17 @@ export class FigmaFacade {
     const resolved = await this.resolveNode(args.nodeId, context, bound.identity, { pattern: 'metadata' })
     if (resolved.error) return failure('get_metadata', 'invalid_params', resolved.error, bound.identity)
     if (!resolved.ok) return resolved
-    if (resolved.missing) {
+    const nodeNotFound = unresolvedNodeId => {
       const xml = this.pageXml(pages.pages)
-      return done('get_metadata', bound.identity, {
-        scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: normalizeNodeId(args.nodeId), modelText: xml,
-      })
+      const message = `Node ${unresolvedNodeId} is not in this document.`
+      return failure('get_metadata', 'not_found', message, bound.identity, {
+        unresolvedNodeId, pages: pageRecords, xml,
+      }, `${message}\n${xml}`)
     }
+    if (resolved.missing) return nodeNotFound(normalizeNodeId(args.nodeId))
     const query = resolved.kind === 'page' ? { pageId: resolved.localId } : { rootId: resolved.localId }
     const found = await this.collectNodes(query, context, bound.identity)
-    if (!found.ok && found.error?.code === 'not_found') {
-      const xml = this.pageXml(pages.pages)
-      return done('get_metadata', bound.identity, { scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: resolved.figmaId, modelText: xml })
-    }
+    if (!found.ok && found.error?.code === 'not_found') return nodeNotFound(resolved.figmaId)
     if (!found.ok) return found
     const source = found.nodes ?? []
     const spoken = source.map(node => ({

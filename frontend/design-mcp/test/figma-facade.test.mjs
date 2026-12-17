@@ -153,23 +153,34 @@ test('get_metadata lists pages as Figma ids and requires fileKey', async () => {
   assert.equal(mismatch.error.details.fileKey, FILE_KEY)
 })
 
-test('get_metadata returns the page list for an unknown Figma node id', async () => {
+test('get_metadata returns a not_found tool error with the page list for an unknown Figma node id', async () => {
   const { api } = facade({
     'node.find': () => { const error = new Error('missing'); error.code = 'not_found'; throw error },
   })
   // The default node.find returns an empty list, so an unknown id is unresolved.
   const empty = facade({})
-  const urlForm = ok(await empty.api.callTool('get_metadata', { nodeId: '1-23', fileKey: FILE_KEY })).result
-  assert.equal(urlForm.scope, 'pages')
-  assert.equal(urlForm.unresolvedNodeId, '1:23')
-  assert.match(urlForm.modelText, /<canvas id="0:1" name="Cover" \/>/)
-  assert.equal(urlForm.nextCursor, undefined)
+  const urlForm = await empty.api.callTool('get_metadata', { nodeId: '1-23', fileKey: FILE_KEY })
+  assert.equal(urlForm.ok, false)
+  assert.equal(urlForm.error.code, 'not_found')
+  assert.equal(urlForm.error.details.unresolvedNodeId, '1:23')
+  assert.deepEqual(urlForm.error.details.pages, [{ id: '0:1', name: 'Cover' }])
+  assert.equal(urlForm.error.details.xml, '<canvas id="0:1" name="Cover" />')
+  assert.equal(urlForm.error.modelText, 'Node 1:23 is not in this document.\n<canvas id="0:1" name="Cover" />')
+  assert.equal(urlForm.result, undefined)
   assert.equal((await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'missing-local-id' })).error.code, 'invalid_params')
-  const instance = ok(await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'I1:2' })).result
-  assert.equal(instance.scope, 'pages')
-  assert.equal(instance.unresolvedNodeId, 'I1:2')
-  const triple = ok(await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T1:2;3:4;5:6' })).result
-  assert.equal(triple.unresolvedNodeId, 'T1:2;3:4;5:6')
+  const mismatch = await empty.api.callTool('get_metadata', { nodeId: '1-23', fileKey: 'a'.repeat(22) })
+  assert.equal(mismatch.error.code, 'file_key_mismatch')
+  assert.equal(mismatch.error.details.fileKey, FILE_KEY)
+  const instance = await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'I1:2' })
+  assert.equal(instance.ok, false)
+  assert.equal(instance.error.code, 'not_found')
+  assert.equal(instance.error.details.unresolvedNodeId, 'I1:2')
+  assert.equal(instance.error.modelText, 'Node I1:2 is not in this document.\n<canvas id="0:1" name="Cover" />')
+  const triple = await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T1:2;3:4;5:6' })
+  assert.equal(triple.ok, false)
+  assert.equal(triple.error.code, 'not_found')
+  assert.equal(triple.error.details.unresolvedNodeId, 'T1:2;3:4;5:6')
+  assert.match(triple.error.modelText, /<canvas id="0:1" name="Cover" \/>/)
 })
 
 test('get_metadata byte budget counts exact UTF-8 bytes for multibyte names', async () => {
@@ -239,10 +250,13 @@ test('get_metadata accepts connected instance and three-part T ids and speaks th
     const rejected = await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId })
     assert.equal(rejected.error.code, 'invalid_params', nodeId)
   }
-  const unknown = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T9:9;8:8;7:7' })).result
-  assert.equal(unknown.scope, 'pages')
-  assert.equal(unknown.unresolvedNodeId, 'T9:9;8:8;7:7')
-  assert.equal(unknown.nextCursor, undefined)
+  const unknown = await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T9:9;8:8;7:7' })
+  assert.equal(unknown.ok, false)
+  assert.equal(unknown.error.code, 'not_found')
+  assert.equal(unknown.error.details.unresolvedNodeId, 'T9:9;8:8;7:7')
+  assert.deepEqual(unknown.error.details.pages, [{ id: '0:1', name: 'Cover' }])
+  assert.match(unknown.error.details.xml, /<canvas id="0:1" name="Cover" \/>/)
+  assert.match(unknown.error.modelText, /<canvas id="0:1" name="Cover" \/>/)
 })
 
 test('get_design_context accepts connected and legacy IDs while rejecting malformed T IDs', async () => {
@@ -910,6 +924,16 @@ test('stdio tool text for get_metadata is the XML outline', async t => {
   assert.equal(call.result.isError, false)
   assert.match(call.result.content[0].text, /^<canvas /)
   assert.equal(call.result.structuredContent.result.modelText, undefined)
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_metadata', arguments: { fileKey: FILE_KEY, nodeId: '9:9' } } })
+  const missing = await wait(3)
+  assert.equal(missing.result.isError, true)
+  assert.equal(missing.result.structuredContent.ok, false)
+  assert.equal(missing.result.structuredContent.error.code, 'not_found')
+  assert.equal(missing.result.structuredContent.error.modelText, undefined)
+  assert.equal(missing.result.structuredContent.error.details.unresolvedNodeId, '9:9')
+  assert.deepEqual(missing.result.structuredContent.error.details.pages, [{ id: '0:1', name: 'Cover' }])
+  assert.equal(missing.result.structuredContent.error.details.xml, '<canvas id="0:1" name="Cover" />')
+  assert.equal(missing.result.content[0].text, 'Node 9:9 is not in this document.\n<canvas id="0:1" name="Cover" />')
 })
 
 test('standalone facade resolves local node ids, computes screenshot scale, and refuses unauthenticated auto-spawn in read-only mode', async t => {
