@@ -1610,6 +1610,30 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         .filter(|n|selected.is_none_or(|ids|ids.contains(&n.id)))
         .map(|n| n.id.clone())
         .collect();
+    // A malformed foreign archive can put a symbolInstance inside another
+    // symbolInstance without origin receipts. Only the outermost instance is
+    // an authored placement; its expansion owns all nested layers.
+    let root_set: BTreeSet<_> = roots.iter().cloned().collect();
+    let mut nested_roots = BTreeSet::new();
+    for id in &roots {
+        let mut stack = source.nodes[id].children.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(child) = stack.pop() {
+            if !seen.insert(child.clone()) {
+                continue;
+            }
+            if root_set.contains(&child) {
+                nested_roots.insert(child.clone());
+            }
+            if let Some(node) = source.nodes.get(&child) {
+                stack.extend(node.children.iter().cloned());
+            }
+        }
+    }
+    let roots: Vec<_> = roots
+        .into_iter()
+        .filter(|id| !nested_roots.contains(id))
+        .collect();
     let inherited_modes = crate::design_system::node_mode_contexts(&source)?;
     let byte_limit=(!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
     let known_bytes=source_bytes.filter(|_|selected.is_some()&&matches!(source,Cow::Borrowed(_)));
@@ -1620,14 +1644,25 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
     let mut result: BTreeMap<_, _> = source.nodes.iter()
         .map(|(id, node)| (id.clone(), Cow::Borrowed(node))).collect();
     for id in roots {
+        if !result.contains_key(&id) {
+            continue;
+        }
         let mut removed = Vec::new();
-        fn descendants(nodes: &BTreeMap<String, Cow<'_, Node>>, id: &str, out: &mut Vec<String>) {
-            for child in &nodes[id].children {
-                descendants(nodes, child, out);
+        fn descendants(
+            nodes: &BTreeMap<String, Cow<'_, Node>>,
+            id: &str,
+            out: &mut Vec<String>,
+        ) -> Result<(), String> {
+            let Some(node) = nodes.get(id) else {
+                return Err("Instance tree references a missing layer".into());
+            };
+            for child in &node.children {
+                descendants(nodes, child, out)?;
                 out.push(child.clone());
             }
+            Ok(())
         }
-        descendants(&result, &id, &mut removed);
+        descendants(&result, &id, &mut removed)?;
         for child in removed {
             if let Some(n) = result.remove(&child) {
                 if let Some(limit)=byte_limit {bytes=bytes.saturating_sub(encoded_len(&n,limit)?+child.len()+4);}

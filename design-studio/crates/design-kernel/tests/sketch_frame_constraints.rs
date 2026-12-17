@@ -1264,3 +1264,113 @@ fn resized_unpinned_smart_layout_symbol_instance_keeps_its_placement_size() {
     assert_box(&doc, &children[0], [0., 0., 56., 40.]);
     assert_box(&doc, &children[1], [56., 0., 84., 40.]);
 }
+
+
+fn nested_symbol_archive(outer_instance_id: &str, nested_layers: Option<Value>) -> Vec<u8> {
+    let inner_master = json!({
+        "_class": "symbolMaster", "do_objectID": "inner-master", "name": "Inner",
+        "symbolID": "sym-inner", "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "inner-bg", "name": "Inner BG",
+            "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+            "resizingConstraint": 63
+        }]
+    });
+    let outer_master = json!({
+        "_class": "symbolMaster", "do_objectID": "outer-master", "name": "Outer",
+        "symbolID": "sym-outer", "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "outer-bg", "name": "Outer BG",
+            "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+            "resizingConstraint": 63
+        }, {
+            "_class": "symbolInstance", "do_objectID": "outer-inner", "name": "Inner",
+            "symbolID": "sym-inner", "scale": 1, "resizingConstraint": 63,
+            "frame": {"x": 10, "y": 10, "width": 20, "height": 20}
+        }]
+    });
+    let mut instance = json!({
+        "_class": "symbolInstance", "do_objectID": outer_instance_id, "name": "Outer Instance",
+        "symbolID": "sym-outer", "scale": 1, "resizingConstraint": 63,
+        "frame": {"x": 20, "y": 20, "width": 100, "height": 40}
+    });
+    if let Some(layers) = nested_layers {
+        instance["layers"] = layers;
+    }
+    sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 300, "height": 200},
+            "layers": [inner_master, outer_master, instance]
+        }),
+    )
+}
+
+#[test]
+fn resolved_instance_without_native_receipt_exports_no_nested_layers_and_reopens() {
+    let mut doc = import_sketch_report(&nested_symbol_archive("outer-instance", None))
+        .unwrap()
+        .document;
+    components::resolve(&mut doc).unwrap();
+    assert!(doc.nodes["outer-instance"].children.len() >= 2);
+    // selectedSketchDocument preserves only export bindings, not `instanceOf`,
+    // while the resolved instance keeps its materialized component children.
+    for node in doc.nodes.values_mut() {
+        node.bindings.remove("instanceOf");
+    }
+    if let Some(metadata) = doc
+        .design_system
+        .as_mut()
+        .and_then(|system| system.sketch_containers.get_mut("nodeMetadata"))
+        .and_then(Value::as_object_mut)
+    {
+        for entry in metadata.values_mut() {
+            if let Some(bindings) = entry.get_mut("bindings").and_then(Value::as_object_mut) {
+                bindings.remove("instanceOf");
+            }
+        }
+    }
+    let bytes = export_sketch(&doc).unwrap();
+    let fields = export_sketch_layer_fields(&doc, "outer-instance").unwrap();
+    assert_eq!(fields["_class"], "symbolInstance");
+    assert!(
+        fields.get("layers").is_none(),
+        "materialized children must not be written inside symbolInstance"
+    );
+    let mut reopened = import_sketch_report(&bytes).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    assert_box(&reopened, "outer-instance", [20., 20., 100., 40.]);
+    assert_eq!(reopened.nodes["outer-instance"].children.len(), 2);
+    let inner = &reopened.nodes[&reopened.nodes["outer-instance"].children[1]];
+    assert_box(&reopened, &inner.id, [10., 10., 20., 20.]);
+    assert_eq!(inner.children.len(), 1);
+}
+
+#[test]
+fn imported_symbol_instance_with_nested_instance_layers_resolves_outermost_only() {
+    let nested = json!([{
+        "_class": "rectangle", "do_objectID": "a-bg", "name": "BG",
+        "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+        "resizingConstraint": 63
+    }, {
+        "_class": "symbolInstance", "do_objectID": "z-inner", "name": "Nested Inner",
+        "symbolID": "sym-inner", "scale": 1, "resizingConstraint": 63,
+        "frame": {"x": 10, "y": 10, "width": 20, "height": 20},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "z-rect", "name": "Nested Rect",
+            "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+            "resizingConstraint": 63
+        }]
+    }]);
+    let mut doc = import_sketch_report(&nested_symbol_archive("a-outer", Some(nested)))
+        .unwrap()
+        .document;
+    components::resolve(&mut doc).unwrap();
+    assert_box(&doc, "a-outer", [20., 20., 100., 40.]);
+    assert_eq!(doc.nodes["a-outer"].children.len(), 2);
+    let nested_instance = &doc.nodes[&doc.nodes["a-outer"].children[1]];
+    assert_eq!(nested_instance.children.len(), 1);
+}

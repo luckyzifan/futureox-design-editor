@@ -4332,25 +4332,20 @@ pub(super) fn export_prepared_layer(
                 n.id
             )));
         }
-        // Sketch reconstructs a symbol's generated layers from its master and
+        // Sketch reconstructs a symbol instance's layers from its master and
         // overrides, including the scale used to display a resized instance.
-        let references_native_master = n
+        // Never serialize materialized instance children inside symbolInstance:
+        // selection exports can omit the imported `instanceOf` receipt while
+        // retaining the resolved component children, and re-importing those
+        // nested layer records would treat generated instances as authored roots.
+        let has_instance = n
             .instance
             .as_ref()
-            .is_some_and(|instance| instance.slot_contents.is_empty())
-            && sketch_binding(doc, n, "instanceOf").is_some();
+            .is_some_and(|instance| instance.slot_contents.is_empty());
         let mut children: Vec<Value> = n
             .children
             .iter()
-            .filter(|id| {
-                descendants
-                    && !responsive_sketch_instance
-                    && !(references_native_master
-                        && doc
-                            .nodes
-                            .get(id)
-                            .is_some_and(|child| child.instance_origin.is_some()))
-            })
+            .filter(|_| descendants && !responsive_sketch_instance && !has_instance)
             .map(|c| export_layer_with_parent(doc, c, world, images, true))
             .collect::<Result<Vec<_>>>()?;
         if class == "shapeGroup"
