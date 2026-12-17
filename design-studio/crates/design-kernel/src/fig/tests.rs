@@ -4294,6 +4294,44 @@ mod wave_1217 {
     }
 
     #[test]
+    fn fig_export_names_sketch_preserve_space_when_hidden_loss() {
+        // #3764: FIG cannot keep Sketch's hidden stack-item reservation, so
+        // the export must warn instead of silently shrinking the stack.
+        for (preserve, expected) in [(true, true), (false, false)] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.width = 55.;
+            stack.height = 30.;
+            stack.children = vec!["hidden".into(), "next".into()];
+            let mut hidden = sample_node("hidden", "rectangle");
+            hidden.visible = false;
+            hidden.width = 20.;
+            hidden.height = 20.;
+            if preserve {
+                hidden.bindings.insert(
+                    "sketchModernLayout".into(),
+                    r#"{"flexItem":{"_class":"MSImmutableFlexItem","alignSelf":5,"preserveSpaceWhenHidden":true}}"#.into(),
+                );
+            }
+            let mut next = sample_node("next", "rectangle");
+            next.width = 16.;
+            next.height = 20.;
+            next.transform.0[4] = 33.;
+            doc.nodes.insert("stack".into(), stack);
+            doc.nodes.insert("hidden".into(), hidden);
+            doc.nodes.insert("next".into(), next);
+            doc.pages[0].children.push("stack".into());
+            doc.validate().expect("fixture document must validate");
+            let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+            assert_eq!(
+                notes.contains("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig"),
+                expected,
+                "{notes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn sketch_line_box_baseline_survives_a_fig_round_trip() {
         // #3693: the archive retains the source line box so the first
         // baseline does not move on the first cross-format migration.

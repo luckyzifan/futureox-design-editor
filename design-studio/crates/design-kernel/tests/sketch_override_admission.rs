@@ -1809,3 +1809,63 @@ fn public_carbon_white_and_tailwind_fill_color_archives_admit() {
     let reopened = interop::import_sketch_report(&exported).expect("Tailwind export reopens");
     reopened.document.validate().unwrap();
 }
+
+#[test]
+fn bootstrap_ui_kit_image_override_paints_above_the_shape_default_fill() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/sketch-public-20261105/free-sketch-bootstrap-ui-kit/free-sketch-bootstrap5-ui-kit.sketch");
+    let bytes = std::fs::read(&fixture).expect("Bootstrap 5 UI kit fixture present");
+    let report = interop::import_sketch_report(&bytes)
+        .expect("Bootstrap 5 UI kit admits into shared editable model");
+    let mut resolved = report.document.clone();
+    components::resolve(&mut resolved).unwrap();
+    let example = resolved
+        .pages
+        .iter()
+        .find(|page| page.name.contains("Example"))
+        .expect("Example page");
+    fn walk<'a>(
+        doc: &'a futureox_design_kernel::scene::Document,
+        ids: &[String],
+        out: &mut Vec<&'a futureox_design_kernel::scene::Node>,
+    ) {
+        for id in ids {
+            if let Some(node) = doc.nodes.get(id) {
+                out.push(node);
+                walk(doc, &node.children, out);
+            }
+        }
+    }
+    let mut nodes = Vec::new();
+    walk(&resolved, &example.children, &mut nodes);
+    let overridden: Vec<_> = nodes
+        .iter()
+        .filter(|node| {
+            node.fills.iter().any(|paint| {
+                paint.kind == "image"
+                    && paint
+                        .image
+                        .as_deref()
+                        .is_some_and(|uri| uri.starts_with("data:image/png;base64,"))
+            }) && node.fills.iter().any(|paint| paint.kind == "solid")
+        })
+        .collect();
+    assert!(
+        !overridden.is_empty(),
+        "expected resolved card image overrides layered over the solid fill"
+    );
+    for node in overridden {
+        let kinds: Vec<_> = node.fills.iter().map(|paint| paint.kind.as_str()).collect();
+        assert_eq!(
+            kinds.last(),
+            Some(&"image"),
+            "image override must paint above the shape fill on `{}`: {kinds:?}",
+            node.name
+        );
+        assert!(
+            kinds[..kinds.len() - 1].contains(&"solid"),
+            "shape fill must remain below the override image on `{}`: {kinds:?}",
+            node.name
+        );
+    }
+}

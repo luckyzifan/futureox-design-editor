@@ -1409,7 +1409,15 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                             } else {
                                 "cover".into()
                             };
-                            fills.insert(0, p);
+                            // Bitmap layers keep style overlays above the
+                            // bitmap (index 0); an image override on a shape
+                            // paints the replacement photo over its authored
+                            // fill instead of being hidden underneath it.
+                            if target_node.kind == "image" {
+                                fills.insert(0, p);
+                            } else {
+                                fills.push(p);
+                            }
                         }
                         let fills_json = serde_json::to_value(fills)
                             .map_err(|e| Error::MalformedJson(e.to_string()))?;

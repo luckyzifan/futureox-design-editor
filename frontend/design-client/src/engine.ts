@@ -605,6 +605,8 @@ export class Editor {
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
   private pageViewsScope = ''
+  private readonly pageSelections = new Map<string, string[]>()
+  private pageSelectionsScope = ''
   private currentPageViewsScope(docId = this.state.doc.id) { return `${this.sessionEpoch}:${docId}` }
   /** Session-scoped per-page camera (Figma parity). Returns a defensive copy. */
   pageView(pageId: string): View | undefined {
@@ -659,6 +661,7 @@ export class Editor {
     }
     this.pageViewsScope = this.currentPageViewsScope(doc.id)
     this.pageViews.set(this.state.page, { ...this.state.view })
+    this.pageSelectionsScope = this.pageViewsScope
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' &&
         typeof window.removeEventListener === 'function') {
       const remove = window.removeEventListener.bind(window)
@@ -1051,6 +1054,13 @@ export class Editor {
     } else if (patch.doc !== undefined) {
       const validPages = new Set(next.doc.pages.map(p => p.id))
       for (const id of this.pageViews.keys()) if (!validPages.has(id)) this.pageViews.delete(id)
+    }
+    if (nextScope !== this.pageSelectionsScope) {
+      this.pageSelections.clear()
+      this.pageSelectionsScope = nextScope
+    } else if (patch.doc !== undefined) {
+      const validPages = new Set(next.doc.pages.map(p => p.id))
+      for (const id of this.pageSelections.keys()) if (!validPages.has(id)) this.pageSelections.delete(id)
     }
     if (patch.view !== undefined || navigationChanged) {
       const activeView = this.temporaryZoom?.view ?? next.view
@@ -2291,6 +2301,7 @@ export class Editor {
       this.pageViewsScope = this.currentPageViewsScope(doc.id)
     } else {
       this.pageViews.clear()
+      this.pageSelections.clear()
     }
     this.set({
       doc,
@@ -3315,6 +3326,29 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  /** Filter a selection to ids that still live under `pageId` in `doc`. */
+  private selectionOnPage(doc: DesignDocument, pageId: string, ids: readonly string[]): string[] {
+    if (!ids.length) return []
+    const parents = this.parentMap(doc)
+    const pageIds = new Set(doc.pages.map(item => item.id))
+    const seen = new Set<string>()
+    return ids.filter(id => {
+      if (seen.has(id) || !doc.nodes[id]) return false
+      let current = id
+      for (let depth = 0; depth < 256; depth++) {
+        const parent = parents.get(current)
+        if (!parent) return false
+        if (pageIds.has(parent)) {
+          if (parent !== pageId) return false
+          seen.add(id)
+          return true
+        }
+        if (!doc.nodes[parent]) return false
+        current = parent
+      }
+      return false
+    })
+  }
   switchPage(page: string) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 214)
     try {
@@ -3337,14 +3371,22 @@ export class Editor {
         this.pageViews.clear()
         this.pageViewsScope = scope
       }
+      if (this.pageSelectionsScope !== scope) {
+        this.pageSelections.clear()
+        this.pageSelectionsScope = scope
+      }
       this.pageViews.set(this.state.page, { ...outgoing })
+      const outgoingSelection = this.selectionOnPage(this.state.doc, this.state.page, this.state.selection)
+      if (outgoingSelection.length) this.pageSelections.set(this.state.page, outgoingSelection)
+      else this.pageSelections.delete(this.state.page)
+      const restoredSelection = this.selectionOnPage(this.state.doc, page, this.pageSelections.get(page) ?? [])
       const restored = this.pageViews.get(page) ??
         (interfacePreference.getSnapshot().rememberViewport
           ? this.cameraState.recall(this.state.doc.id, this.state.doc.pages.map(p => p.id), page, true)?.view
           : undefined)
-      this.set({ page, selection: [], editingVertex: null, view: restored ? { ...restored } : { x: 40, y: 40, zoom: 1 } })
+      this.set({ page, selection: restoredSelection, editingVertex: null, view: restored ? { ...restored } : { x: 40, y: 40, zoom: 1 } })
     } else {
-      this.set({ page, selection: [], editingVertex: null })
+      this.set({ page, selection: this.selectionOnPage(this.state.doc, page, this.state.selection), editingVertex: null })
     }
     return ownsDocument() && this.state.page === page
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

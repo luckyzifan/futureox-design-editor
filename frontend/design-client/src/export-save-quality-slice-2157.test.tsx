@@ -122,6 +122,9 @@ test('ExportPanel routes desktop single/folder saves to native dialogs, shows ma
     expect(document.querySelectorAll('.export-preview-checkerboard[data-checkerboard="true"]').length).toBe(2)
     // Desktop preview uses native Save button, NOT bare <a download>
     expect(document.querySelectorAll('.export-assets-grid a[download]').length).toBe(0)
+    const assetNames = [...document.querySelectorAll('.export-assets-grid button .export-asset-name')]
+    expect(assetNames).toHaveLength(2)
+    expect(assetNames.map(node => node.textContent)).toEqual(['保存… Banner@1x.jpg', '保存… Banner@2x.jpg'])
 
     // Click Reveal in folder
     const revealBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '在文件夹中显示')!
