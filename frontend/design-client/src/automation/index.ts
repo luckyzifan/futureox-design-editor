@@ -1,7 +1,7 @@
 import { clipboardExtensions } from './clipboard'
 import type { Editor } from '../engine'
 import type { AutomationPermissionPolicy } from './permissions'
-import { createDesignAutomation } from './core'
+import { createDesignAutomation, type AutomationUndoPolicy } from './core'
 import { designSystemExtensions, validateDesignSystemDocument } from './design-system'
 import { contextExtensions } from './context'
 import { exportExtensions } from './export'
@@ -13,12 +13,13 @@ import { shapeBuilderExtensions } from './shape-builder'
 import type { AutomationExtension } from './types'
 /** Single shared registry for live editor, embedded UI and MCP.
  * `extra` stays on this editor instance. The plugin host uses it for document plugin data and does not register that method in the end-user UI. */
-export function createEditorDesignAutomation(editor: Editor, permissions?: AutomationPermissionPolicy, extra: readonly AutomationExtension[] = []) {
+export function createEditorDesignAutomation(editor: Editor, permissions?: AutomationPermissionPolicy, extra: readonly AutomationExtension[] = [], undoPolicy?: AutomationUndoPolicy) {
   return createDesignAutomation(editor, [
     ...designSystemExtensions, ...contextExtensions, ...exportExtensions, ...interactionExtensions, ...sketchExtensions, ...appExportExtensions, ...bulkExtensions, ...shapeBuilderExtensions, ...clipboardExtensions,
     ...extra,
-  ], [validateDesignSystemDocument], permissions)
+  ], [validateDesignSystemDocument], permissions, undoPolicy)
 }
+export type { AutomationUndoPolicy } from './core'
 export * from './types'
 
 export * from './permissions'

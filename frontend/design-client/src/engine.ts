@@ -1216,7 +1216,8 @@ export class Editor {
   }
   private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast = false): EditResult | undefined {
     if (!this.historyCore) this.historyCore = createEditingHistory(h.doc)
-    const revision = this.historyCore.revision, amend = amendLast && this.undoStack.length > 0
+    const previous = amendLast && this.undoStack.length > 0 ? this.undoStack.at(-1) : undefined
+    const revision = this.historyCore.revision, amend = previous !== undefined
     // Provenance is supplied by the trusted editor route, never document data.
     // Rust calls the automation source "ai"; the UI/audit contract calls it
     // "automation". Do not change undo policy or grant authority from this tag.
@@ -1227,7 +1228,9 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: h.page, selection: h.undoSelection ?? h.selection, label: h.label, pointEdit: h.pointEdit,
+    this.undoStack.push({ page: previous ? previous.page : h.page,
+      selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
+      label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
       afterPage: this.state.page, afterSelection: [...this.state.selection] })
     this.undoStack = this.undoStack.slice(-result.undoDepth)
     this.redoStack = []
