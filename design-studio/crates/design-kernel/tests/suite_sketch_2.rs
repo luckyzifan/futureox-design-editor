@@ -85,3 +85,6 @@ mod sketch_export_fidelity_3728_3712;
 
 #[path = "vector_net_wave_1217.rs"]
 mod vector_net_wave_1217;
+
+#[path = "vector_svg_wave_1218.rs"]
+mod vector_svg_wave_1218;

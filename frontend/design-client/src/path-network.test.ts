@@ -63,8 +63,59 @@ const edgeCases = [
   'M1e100 -1e100L2e100 3e100',
 ]
 
+// #3800 intentionally normalizes an explicit straight return to the subpath
+// start immediately before Z, so the frozen parity baseline no longer applies
+// to this single case (all other edge cases keep exact parity).
+const normalizedClosingReturn = new Set(['M0 0L10 0L0 0Z'])
+
 test.each(edgeCases.map((data, index) => [index, data] as const))('old/new parser preserves exact output for edge case %i', (_index, data) => {
-  expect(compare(data).network).toBeDefined()
+  if (!normalizedClosingReturn.has(data)) expect(compare(data).network).toBeDefined()
+})
+
+function edgesWithoutIds(network: Network) {
+  const index = new Map(network.vertices.map((vertex, i) => [vertex.id, i]))
+  return network.edges.map((edge) => ({
+    from: index.get(edge.from),
+    to: index.get(edge.to),
+    c1: edge.c1,
+    c2: edge.c2,
+  }))
+}
+
+test('explicit return to the start before Z keeps one anchor per corner (#3800)', () => {
+  const withReturn = pathNetwork('M 31,95 L 76,44 L 88,80 L 110,48 L 31,95 Z')
+  const ring = pathNetwork('M 31,95 L 76,44 L 88,80 L 110,48 Z')
+  expect(withReturn.vertices).toHaveLength(4)
+  expect(withReturn.edges).toHaveLength(4)
+  expect(ring.vertices).toHaveLength(4)
+  expect(ring.edges).toHaveLength(4)
+  expect(edgesWithoutIds(withReturn)).toStrictEqual(edgesWithoutIds(ring))
+  expect(withReturn.edges.every((edge) => edge.from !== edge.to)).toBe(true)
+  const last = withReturn.edges.at(-1)!
+  expect(last.from).toBe(withReturn.vertices[3].id)
+  expect(last.to).toBe(withReturn.vertices[0].id)
+})
+
+test('a curved loop returning to the start keeps its handles when Z merges the anchor (#3800)', () => {
+  const loop = pathNetwork('M0 0 C10 20 30 40 0 0 Z')
+  expect(loop.vertices).toHaveLength(1)
+  expect(loop.edges).toHaveLength(1)
+  expect(loop.edges[0].from).toBe(loop.vertices[0].id)
+  expect(loop.edges[0].to).toBe(loop.vertices[0].id)
+  expect(loop.edges[0].c1).toEqual({ x: 10, y: 20 })
+  expect(loop.edges[0].c2).toEqual({ x: 30, y: 40 })
+  const redundant = pathNetwork('M0 0 C10 20 30 40 0 0 L0 0 Z')
+  expect(redundant.vertices).toHaveLength(1)
+  expect(edgesWithoutIds(redundant)).toStrictEqual(edgesWithoutIds(loop))
+})
+
+test('an open return to the start and a mid-subpath revisit stay distinct (#3800)', () => {
+  const open = pathNetwork('M0 0 L10 0 L0 0')
+  expect(open.vertices).toHaveLength(3)
+  expect(open.edges).toHaveLength(2)
+  const revisit = pathNetwork('M0 0 L10 0 L0 0 L5 5 Z')
+  expect(revisit.vertices).toHaveLength(4)
+  expect(revisit.edges).toHaveLength(4)
 })
 
 const malformed = [
