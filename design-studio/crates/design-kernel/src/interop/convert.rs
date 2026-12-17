@@ -3076,6 +3076,13 @@ impl<'a> Importer<'a> {
                         node.bindings
                             .insert(SKETCH_RESPONSIVE_INSTANCE.into(), "true".into());
                     }
+                    if self.futureox_archive
+                        && user_ns.get("instance").is_none()
+                        && !node.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
+                    {
+                        node.bindings
+                            .insert(SKETCH_FUTUREOX_SYMBOL_PLACEMENT.into(), "true".into());
+                    }
                     // override values: "ancestorID/layerID_field" → Overrides BTreeMap
                     let mut overrides = crate::components::Overrides::new();
                     match layer.get("overrideValues") {
@@ -3335,6 +3342,16 @@ impl<'a> Importer<'a> {
             {
                 node.instance = Some((instance).into());
             }
+        }
+        if user_ns
+            .get("materializedInstanceGeometry")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            node.bindings.insert(
+                SKETCH_MATERIALIZED_INSTANCE_GEOMETRY.into(),
+                "true".into(),
+            );
         }
         if let Some(stale_val) = user_ns.get("staleOverrides").filter(|v| v.is_array()) {
             let mut stale_rehydrated = stale_val.clone();

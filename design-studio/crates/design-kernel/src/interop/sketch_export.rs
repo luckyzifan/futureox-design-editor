@@ -239,6 +239,214 @@ pub(super) fn sketch_id(id: &str) -> String {
     .to_uppercase()
 }
 
+const MATERIALIZED_OVERRIDE_FIELDS: &[&str] = &[
+    "width",
+    "height",
+    "transform",
+    "fontSize",
+    "textStyle",
+    "textRuns",
+    "text",
+    "radii",
+    "cornerRadius",
+    "strokes",
+    "strokeWeights",
+    "effects",
+    "layout",
+    "sizing",
+];
+
+fn materialized_path(prefix: &str, template: &crate::scene::Node) -> String {
+    let key = template
+        .component_key
+        .as_deref()
+        .unwrap_or(&template.id);
+    if prefix.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{prefix}/{key}")
+    }
+}
+
+fn derive_materialized_children(
+    doc: &Document,
+    children: &[String],
+    template_children: &[String],
+    prefix: &str,
+    existing: &crate::components::Overrides,
+    out: &mut crate::components::Overrides,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let mut used = std::collections::BTreeSet::new();
+    for (index, child_id) in children.iter().enumerate() {
+        let Some(child) = doc.nodes.get(child_id) else {
+            continue;
+        };
+        let (path, template_id) = if let Some(origin) = &child.instance_origin {
+            (
+                origin.key.clone(),
+                doc.nodes
+                    .get(&origin.source)
+                    .map(|_| origin.source.clone()),
+            )
+        } else {
+            let child_key = child.component_key.as_deref().unwrap_or(&child.id);
+            let mut matched = None;
+            for (i, template_id) in template_children.iter().enumerate() {
+                if used.contains(&i) {
+                    continue;
+                }
+                let Some(template) = doc.nodes.get(template_id) else {
+                    continue;
+                };
+                let template_key = template
+                    .component_key
+                    .as_deref()
+                    .unwrap_or(&template.id);
+                if template_key == child_key
+                    || template.id == child.id
+                    || template_key == child.id
+                {
+                    matched = Some(i);
+                    break;
+                }
+            }
+            if matched.is_none() {
+                for (i, template_id) in template_children.iter().enumerate() {
+                    if used.contains(&i) {
+                        continue;
+                    }
+                    if doc
+                        .nodes
+                        .get(template_id)
+                        .is_some_and(|template| template.name == child.name)
+                    {
+                        matched = Some(i);
+                        break;
+                    }
+                }
+            }
+            if matched.is_none()
+                && index < template_children.len()
+                && !used.contains(&index)
+            {
+                matched = Some(index);
+            }
+            if let Some(i) = matched {
+                used.insert(i);
+                let template_id = template_children[i].clone();
+                let path = doc
+                    .nodes
+                    .get(&template_id)
+                    .map(|template| materialized_path(prefix, template))
+                    .unwrap_or_default();
+                (path, Some(template_id))
+            } else {
+                (String::new(), None)
+            }
+        };
+        let template = template_id.as_deref().and_then(|id| doc.nodes.get(id));
+        if let Some(template) = template {
+            if !path.is_empty() {
+                let child_fields = serde_json::to_value(child)
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+                let template_fields = serde_json::to_value(template)
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+                for field in MATERIALIZED_OVERRIDE_FIELDS {
+                    let (Some(child_value), Some(template_value)) =
+                        (child_fields.get(*field), template_fields.get(*field))
+                    else {
+                        continue;
+                    };
+                    if child_value == template_value
+                        || existing
+                            .get(&path)
+                            .is_some_and(|fields| fields.contains_key(*field))
+                        || out
+                            .get(&path)
+                            .is_some_and(|fields| fields.contains_key(*field))
+                    {
+                        continue;
+                    }
+                    out.entry(path.clone())
+                        .or_default()
+                        .insert((*field).to_owned(), child_value.clone());
+                }
+            }
+            if !child.children.is_empty() {
+                derive_materialized_children(
+                    doc,
+                    &child.children,
+                    &template.children,
+                    &path,
+                    existing,
+                    out,
+                    depth + 1,
+                );
+            }
+        } else if !child.children.is_empty() {
+            derive_materialized_children(
+                doc,
+                &child.children,
+                &[],
+                &path,
+                existing,
+                out,
+                depth + 1,
+            );
+        }
+    }
+}
+
+fn derive_materialized_instance_overrides(
+    doc: &Document,
+    instance_node: &crate::scene::Node,
+    master_id: &str,
+    existing: &crate::components::Overrides,
+) -> crate::components::Overrides {
+    let mut out = crate::components::Overrides::new();
+    let Some(master) = doc.nodes.get(master_id) else {
+        return out;
+    };
+    if (instance_node.width - master.width).abs() > 1e-6
+        || (instance_node.height - master.height).abs() > 1e-6
+    {
+        let root = out.entry("$root".to_owned()).or_default();
+        if (instance_node.width - master.width).abs() > 1e-6
+            && !existing
+                .get("$root")
+                .is_some_and(|fields| fields.contains_key("width"))
+        {
+            root.insert("width".into(), json!(instance_node.width));
+        }
+        if (instance_node.height - master.height).abs() > 1e-6
+            && !existing
+                .get("$root")
+                .is_some_and(|fields| fields.contains_key("height"))
+        {
+            root.insert("height".into(), json!(instance_node.height));
+        }
+    }
+    derive_materialized_children(
+        doc,
+        &instance_node.children,
+        &master.children,
+        "",
+        existing,
+        &mut out,
+        0,
+    );
+    out.retain(|_, fields| !fields.is_empty());
+    out
+}
+
 pub(super) fn export_paint(
     paint: &Paint,
     images: &mut ExportedImages,
@@ -4254,25 +4462,19 @@ pub(super) fn export_prepared_layer(
                 n.id
             )));
         }
-        // Sketch reconstructs a symbol's generated layers from its master and
-        // overrides, including the scale used to display a resized instance.
-        let references_native_master = n
+        // Sketch reconstructs a symbol instance's layers from its master and
+        // overrides. Never serialize materialized instance children inside
+        // symbolInstance: reopen rebuilds from the master, while authored
+        // child-frame differences are persisted as canonical overrides in
+        // userInfo below.
+        let has_instance = n
             .instance
             .as_ref()
-            .is_some_and(|instance| instance.slot_contents.is_empty())
-            && sketch_binding(doc, n, "instanceOf").is_some();
+            .is_some_and(|instance| instance.slot_contents.is_empty());
         let mut children: Vec<Value> = n
             .children
             .iter()
-            .filter(|id| {
-                descendants
-                    && !responsive_sketch_instance
-                    && !(references_native_master
-                        && doc
-                            .nodes
-                            .get(id)
-                            .is_some_and(|child| child.instance_origin.is_some()))
-            })
+            .filter(|_| descendants && !responsive_sketch_instance && !has_instance)
             .map(|c| export_layer_with_parent(doc, c, world, images, true))
             .collect::<Result<Vec<_>>>()?;
         if class == "shapeGroup"
@@ -4458,7 +4660,30 @@ pub(super) fn export_prepared_layer(
             );
         }
         if let Some(instance) = &n.instance {
-            let mut instance_val = serde_json::to_value(instance).unwrap_or(Value::Null);
+            let mut exported_instance = (**instance).clone();
+            let mut materialized_geometry = false;
+            if n.children.iter().any(|id| {
+                doc.nodes
+                    .get(id)
+                    .is_some_and(|child| child.instance_origin.is_none())
+            }) {
+                let derived = derive_materialized_instance_overrides(
+                    doc,
+                    n,
+                    &instance.component_id,
+                    &instance.overrides,
+                );
+                if !derived.is_empty() {
+                    for (path, fields) in derived {
+                        let entry = exported_instance.overrides.entry(path).or_default();
+                        for (field, value) in fields {
+                            entry.entry(field).or_insert(value);
+                        }
+                    }
+                    materialized_geometry = true;
+                }
+            }
+            let mut instance_val = serde_json::to_value(&exported_instance).unwrap_or(Value::Null);
             if doc
                 .nodes
                 .get(&instance.component_id)
@@ -4469,6 +4694,9 @@ pub(super) fn export_prepared_layer(
                     json!(exported_symbol_id(doc, &instance.component_id));
             }
             externalize_userinfo_data_images(&mut instance_val, images);
+            if materialized_geometry {
+                user_info.insert("materializedInstanceGeometry".into(), json!(true));
+            }
             user_info.insert("instance".into(), instance_val);
             if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
                 && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)

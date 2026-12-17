@@ -105,6 +105,8 @@ impl LegacyConstraintReceipt {
 pub(crate) const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
 
 pub(crate) const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
+pub(crate) const SKETCH_FUTUREOX_SYMBOL_PLACEMENT: &str = "sketchFutureoxSymbolPlacement";
+pub(crate) const SKETCH_MATERIALIZED_INSTANCE_GEOMETRY: &str = "sketchMaterializedInstanceGeometry";
 
 pub(crate) fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
     !node.constrain_proportions && node.transform.0[..4] == [1., 0., 0., 1.]

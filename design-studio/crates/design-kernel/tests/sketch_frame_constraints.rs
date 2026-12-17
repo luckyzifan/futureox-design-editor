@@ -1335,3 +1335,209 @@ fn bootstrap5_example_card_instance_propagates_placement_and_nested_constraints(
         "body {body:?} overlaps button {button:?}"
     );
 }
+
+#[test]
+fn resized_native_constrained_symbol_scales_nested_fill_and_shadow_groups() {
+    let shape_group = |id: &str, name: &str, path: &str| {
+        json!({
+            "_class": "shapeGroup", "do_objectID": id, "name": name,
+            "frame": {"x": 0, "y": 0, "width": 127, "height": 48},
+            "resizingConstraint": 18,
+            "layers": [{
+                "_class": "rectangle", "do_objectID": path, "name": "Path",
+                "frame": {"x": 0, "y": 0, "width": 127, "height": 48}
+            }]
+        })
+    };
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "button-master",
+        "name": "Buttons/base-rounded", "symbolID": "sym-button",
+        "frame": {"x": 0, "y": 0, "width": 127, "height": 48},
+        "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "layers": [
+            shape_group("fill", "Fill", "fill-path"),
+            shape_group("shadow", "Shadow", "shadow-path")
+        ]
+    });
+    let instance = |id: &str, x: f64, width: f64| {
+        json!({
+            "_class": "symbolInstance", "do_objectID": id, "name": id,
+            "symbolID": "sym-button", "scale": 1,
+            "frame": {"x": x, "y": 20, "width": width, "height": 48},
+            "resizingConstraint": 63
+        })
+    };
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 200},
+            "layers": [master, instance("simple", 20., 84.), instance("wide", 140., 155.)]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    for (id, x, width) in [("simple", 20., 84.), ("wide", 140., 155.)] {
+        assert_box(&doc, id, [x, 20., width, 48.]);
+        let fill = doc.nodes[id]
+            .children
+            .iter()
+            .find(|child| doc.nodes[*child].name == "Fill")
+            .unwrap();
+        assert_box(&doc, fill, [0., 0., width, 48.]);
+        let fill_path = &doc.nodes[fill].children[0];
+        assert_box(&doc, fill_path, [0., 0., width, 48.]);
+        let shadow = doc.nodes[id]
+            .children
+            .iter()
+            .find(|child| doc.nodes[*child].name == "Shadow")
+            .unwrap();
+        assert_box(&doc, shadow, [0., 0., width, 48.]);
+        let shadow_path = &doc.nodes[shadow].children[0];
+        assert_box(&doc, shadow_path, [0., 0., width, 48.]);
+    }
+}
+
+#[test]
+fn exported_materialized_child_geometry_survives_sketch_reopen() {
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "person-master", "name": "Person",
+        "symbolID": "sym-person",
+        "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 818, "height": 733},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "body", "name": "BODY",
+            "frame": {"x": 0, "y": 0, "width": 818, "height": 733},
+            "resizingConstraint": 63
+        }]
+    });
+    let exported_child = json!({
+        "_class": "rectangle", "do_objectID": "serialized-body", "name": "BODY",
+        "frame": {"x": 12, "y": 18, "width": 368.68, "height": 330.40},
+        "resizingConstraint": 63
+    });
+    let instance = json!({
+        "_class": "symbolInstance", "do_objectID": "person-instance", "name": "Person",
+        "symbolID": "sym-person", "scale": 1,
+        "frame": {"x": 40, "y": 50, "width": 512, "height": 691},
+        "resizingConstraint": 63,
+        "layers": [exported_child]
+    });
+    let source = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 700, "height": 800},
+            "layers": [master, instance]
+        }),
+    );
+    let doc = import_sketch_report(&source).unwrap().document;
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    let page: Value =
+        serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1)
+            .unwrap();
+    let wire_instance = page
+        .get("layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|layer| {
+            std::iter::once(layer).chain(
+                layer
+                    .get("layers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
+        })
+        .find(|layer| {
+            layer
+                .pointer("/userInfo/com.futureox.design-kernel/originalId")
+                .and_then(Value::as_str)
+                == Some("person-instance")
+        })
+        .expect("exported person instance");
+    assert_eq!(wire_instance["_class"], "symbolInstance");
+    assert!(
+        wire_instance.get("layers").is_none(),
+        "materialized child layers must not be serialized inside symbolInstance"
+    );
+    let mut reopened = import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    assert_box(&reopened, "person-instance", [40., 50., 512., 691.]);
+    let body = reopened.nodes["person-instance"]
+        .children
+        .iter()
+        .find(|id| reopened.nodes[*id].name == "BODY")
+        .expect("BODY child");
+    assert_box(&reopened, body, [12., 18., 368.68, 330.40]);
+}
+
+#[test]
+fn prototyping_swaps_fig_card_instances_survive_sketch_export_roundtrip() {
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping_swaps_and_instances.fig"
+    ));
+    let mut doc = futureox_design_kernel::fig::import_fig_native(source).unwrap();
+    components::resolve(&mut doc).unwrap();
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    for (_, bytes) in files.iter().filter(|(name, _)| name.starts_with("pages/")) {
+        let page: Value = serde_json::from_slice(bytes).unwrap();
+        let mut stack = vec![page];
+        while let Some(value) = stack.pop() {
+            if value.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
+                assert!(
+                    value.get("layers").is_none(),
+                    "generated children must be omitted from exported symbolInstance"
+                );
+            }
+            if let Some(children) = value.get("layers").and_then(Value::as_array) {
+                stack.extend(children.iter().cloned());
+            }
+        }
+    }
+    let mut reopened = import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    let frame3 = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Frame 3")
+        .expect("Frame 3");
+    let cards: Vec<&String> = frame3
+        .children
+        .iter()
+        .filter(|id| {
+            let node = &reopened.nodes[*id];
+            node.name == "Card" && node.instance.is_some()
+        })
+        .collect();
+    assert_eq!(cards.len(), 3, "three Card instances in Frame 3");
+    for card_id in cards {
+        let card = &reopened.nodes[card_id];
+        assert_box(&reopened, card_id, [card.transform.0[4], card.transform.0[5], 200., 300.]);
+        let names: Vec<&str> = card
+            .children
+            .iter()
+            .map(|id| reopened.nodes[id].name.as_str())
+            .collect();
+        for expected in ["Card", "Item description", "$9.99", "Card image"] {
+            assert!(
+                names.contains(&expected),
+                "Card instance is missing {expected}: {names:?}"
+            );
+        }
+        let title = card
+            .children
+            .iter()
+            .map(|id| &reopened.nodes[id])
+            .find(|node| node.name == "Card")
+            .unwrap();
+        assert_eq!(title.kind, "text");
+        assert_eq!(title.text, "Card");
+        assert!(title.width > 0. && title.height > 0.);
+    }
+}

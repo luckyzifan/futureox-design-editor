@@ -1189,6 +1189,19 @@ impl Builder<'_> {
             .get(&spec.component_id)
             .ok_or("Missing main component")?;
         let sketch_symbol = crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some();
+        let materialized_geometry = crate::interop::sketch_binding(
+            self.source,
+            placement,
+            crate::interop::SKETCH_MATERIALIZED_INSTANCE_GEOMETRY,
+        )
+        .is_some();
+        let futureox_compat = crate::interop::sketch_binding(
+            self.source,
+            placement,
+            crate::interop::SKETCH_FUTUREOX_SYMBOL_PLACEMENT,
+        )
+        .is_some();
+        let legacy_scaled = crate::interop::sketch_symbol_scale(self.source, placement).is_some();
         let sketch_master_placement = !template.graphic
             && template
                 .layout
@@ -1200,10 +1213,12 @@ impl Builder<'_> {
             && placement.height > 0.;
         let placement_differs = (placement.width - template.width).abs() > 1e-6
             || (placement.height - template.height).abs() > 1e-6;
-        let responsive_sketch = crate::interop::sketch_responsive_instance(self.source, placement)
+        let responsive_sketch = !materialized_geometry
+            && crate::interop::sketch_responsive_instance(self.source, placement)
             && sketch_master_placement;
         let inherited_sketch_constraints = sketch_symbol && inherited_sketch_constraints;
-        let unpinned_scaled_sketch = !responsive_sketch
+        let unpinned_scaled_sketch = !materialized_geometry
+            && !responsive_sketch
             && !inherited_sketch_constraints
             && crate::interop::sketch_unpinned_scale_instance(self.source, placement, template);
         let smart_master = crate::interop::sketch_binding(
@@ -1219,12 +1234,14 @@ impl Builder<'_> {
             )
             .is_some();
         let constrained_sketch = sketch_symbol
+            && !materialized_geometry
             && !responsive_sketch
             && !unpinned_scaled_sketch
             && sketch_master_placement
             && placement_dims_valid
             && (inherited_sketch_constraints
-                || ((origin.is_some() || smart_master) && placement_differs));
+                || (placement_differs
+                    && (origin.is_some() || smart_master || (!futureox_compat && !legacy_scaled))));
         let propagate_sketch_constraints = sketch_symbol
             && (constrained_sketch || inherited_sketch_constraints);
         let component = template
