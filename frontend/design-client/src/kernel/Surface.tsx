@@ -1,5 +1,6 @@
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { isPreviewCancelledError } from './error-codes'
+import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
@@ -351,8 +352,17 @@ export function ReferenceSurface(
         if (!acceptFrame()) continue
         const el = canvases.current[slot]
         if (!el) break
-        el.width = request.options.width
-        el.height = request.options.height
+        // A complete CPU byte frame replaces every pixel synchronously. Keep
+        // an equal-sized backing store only for that path. A bitmap may blend
+        // with old pixels, and managed presenters own their own surfaces.
+        const frameBytes = result.backend === 'cpu' && !request.requireManaged &&
+          !request.document.colorManagement && !result.bitmap
+          ? referenceFrameBytes(result.bytes, request.options.width, request.options.height)
+          : undefined
+        if (!frameBytes || el.width !== request.options.width || el.height !== request.options.height) {
+          el.width = request.options.width
+          el.height = request.options.height
+        }
         let colorDisplay = false
         if (
           request.requireManaged &&
@@ -406,7 +416,7 @@ export function ReferenceSurface(
           if (!colorDisplay) context.drawImage(result.bitmap, 0, 0)
         } else if (!colorDisplay)
           context.putImageData(
-            new ImageData(new Uint8ClampedArray(result.bytes), el.width, el.height, {
+            new ImageData(frameBytes ?? new Uint8ClampedArray(result.bytes), el.width, el.height, {
               colorSpace: 'srgb',
             }),
             0,
