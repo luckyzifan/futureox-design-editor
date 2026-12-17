@@ -1326,6 +1326,19 @@ pub struct LoadedDocumentSummary {
     pub first_page_id: Option<String>,
 }
 
+struct PageProjection {
+    key: PageProjectionKey,
+    engine: Engine,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PageProjectionKey {
+    page_id: String,
+    revision: u64,
+    quantized: bool,
+    image_mips: bool,
+}
+
 pub struct Engine {
     pub(crate) source_doc: Option<SharedDocument>,
     source_doc_bytes: Option<usize>,
@@ -1339,6 +1352,9 @@ pub struct Engine {
     animation_sample: Option<crate::animation::Sample>,
     layout_dirty: bool,
     layout_noop_verified: bool,
+    /// Cold, unmanaged single-page render projection. The authoritative
+    /// authored/source documents stay untouched; this is derived render state.
+    page_projection: Option<Box<PageProjection>>,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
     images: Images,
@@ -1460,6 +1476,7 @@ impl Engine {
             animation_sample: None,
             layout_dirty: true,
             layout_noop_verified: false,
+            page_projection: None,
             doc: None,
             fonts,
             images: Images::default(),
@@ -1515,6 +1532,7 @@ impl Engine {
         }
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.page_projection = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1540,6 +1558,7 @@ impl Engine {
         self.text_base = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.page_projection = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1598,6 +1617,7 @@ impl Engine {
             self.pending_cpu_geometry = None;
             self.world_support = None;
             self.page_support = None;
+            self.page_projection = None;
         }
         self.fonts.set_glyph_origin_quantization(on);
     }
@@ -1662,6 +1682,7 @@ impl Engine {
             self.pan_tiles.clear();
             self.settled_off_bucket_exact = None;
             self.tiled = None;
+            self.page_projection = None;
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
         self.images.set_mip_enabled(mips);
@@ -1727,6 +1748,7 @@ impl Engine {
         self.pending_layout = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.page_projection = None;
         self.render_index = None;
         self.interaction_transform_revision = None;
         self.degrade_frame = None;
@@ -1823,6 +1845,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.page_projection = None;
         self.pending_camera = None;
         self.pending_layout = None;
         self.render_index = None;
@@ -4204,6 +4227,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.page_projection = None;
         self.geo_revision += 1;
         self.camera_prepare = None;
         self.camera_residency.clear();
@@ -4564,6 +4588,104 @@ impl Engine {
         self.render_index
             .as_ref()
             .is_some_and(|index| !index.sketch_mask_owners.is_empty())
+    }
+    pub(crate) fn page_projection_scope_allowed(&self) -> bool {
+        self.layout_dirty
+            && !self.layout_noop_verified
+            && self.pending_layout.is_none()
+            && self.pending_camera.is_none()
+            && self.animation_base.is_none()
+            && self.animation_sample.is_none()
+            && !self.display_degrade
+            && !self.rendering_png_region
+            && self.color_settings().is_none()
+            && self.source_doc.is_some()
+            && self.doc.is_some()
+            && !self.has_sketch_masks()
+    }
+    pub(crate) fn source_has_page(&self, page_id: &str) -> bool {
+        self.source_doc
+            .as_ref()
+            .or(self.doc.as_ref())
+            .is_some_and(|doc| doc.pages.iter().any(|page| page.id == page_id))
+    }
+    fn page_projection_options_allowed(&self, options: &RenderOptions) -> bool {
+        self.page_projection_scope_allowed()
+            && options.raster_profile == crate::fidelity::RasterProfile::Analytic
+            && options.animation.is_none()
+            && options.pixel_preview.is_none()
+            && !options.interactive_effects
+    }
+    /// Build or reuse the closed cold projection for `page_id`. Returns `false`
+    /// when the document needs the complete resolver; the caller then takes
+    /// the authoritative whole-document path unchanged.
+    pub(crate) fn ensure_page_projection(&mut self, page_id: &str) -> Result<bool, String> {
+        if !self.page_projection_scope_allowed() || !self.source_has_page(page_id) {
+            return Ok(false);
+        }
+        let key = PageProjectionKey {
+            page_id: page_id.to_owned(),
+            revision: self.geo_revision,
+            quantized: self.fonts.glyph_origin_quantization(),
+            image_mips: self.image_mips(),
+        };
+        if self
+            .page_projection
+            .as_ref()
+            .is_some_and(|projection| projection.key == key)
+        {
+            return Ok(true);
+        }
+        let Some(source) = self.source_doc.clone() else {
+            return Ok(false);
+        };
+        let Some(document) = crate::page_projection::build(&source, page_id)? else {
+            return Ok(false);
+        };
+        crate::render_cancellation::checkpoint()?;
+        let mut engine = Engine::with_fonts(self.fonts.clone());
+        engine.set_image_mips(self.image_mips());
+        if engine.install_document(document).is_err() {
+            crate::render_cancellation::checkpoint()?;
+            return Ok(false);
+        }
+        if engine.resolve_layout().is_err() {
+            crate::render_cancellation::checkpoint()?;
+            return Ok(false);
+        }
+        self.page_projection = Some(Box::new(PageProjection { key, engine }));
+        Ok(true)
+    }
+    pub(crate) fn projected_engine(&self) -> Option<&Engine> {
+        self.page_projection
+            .as_ref()
+            .map(|projection| &projection.engine)
+    }
+    #[cfg(test)]
+    pub(crate) fn projected_page(&self) -> Option<&str> {
+        self.page_projection
+            .as_ref()
+            .map(|projection| projection.key.page_id.as_str())
+    }
+    fn render_unretained_via_projection(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !self.page_projection_options_allowed(options)
+            || !self.ensure_page_projection(&options.page_id)?
+        {
+            return Ok(None);
+        }
+        let mut projection = self
+            .page_projection
+            .take()
+            .ok_or("Missing page projection after resolution")?;
+        let result = projection.engine.render_unretained(options);
+        let stats = projection.engine.stats.clone();
+        self.page_projection = Some(projection);
+        let bytes = result?;
+        self.stats = stats;
+        Ok(Some(bytes))
     }
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
         if !self.layout_dirty {
@@ -5548,7 +5670,7 @@ impl Engine {
     }
 
     fn shift_exact_pan(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
-        if options.grid {
+        if options.grid || self.layout_dirty {
             return Ok(None);
         }
         let revision = self.content_revision();
@@ -5721,6 +5843,9 @@ impl Engine {
                         .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
                 })
                 .collect());
+        }
+        if let Some(bytes) = self.render_unretained_via_projection(options)? {
+            return Ok(bytes);
         }
         self.prepare_frame(options)?;
         self.resolve_layout()?;
@@ -7734,6 +7859,7 @@ impl Engine {
             animation_sample: self.animation_sample.clone(),
             layout_dirty: self.layout_dirty,
             layout_noop_verified: self.layout_noop_verified,
+            page_projection: None,
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
             images: self.images.clone(),

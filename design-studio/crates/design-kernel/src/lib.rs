@@ -107,6 +107,7 @@ pub mod gpu;
 pub mod gradient_blur;
 pub mod graph_api;
 mod margin_index;
+mod page_projection;
 mod render_index;
 mod resident_strokes;
 #[cfg(test)]
@@ -702,27 +703,22 @@ pub fn apply_interaction_transforms_slice(
 /// Build a Two-Level Morton Z-Order `TwoLevelLbvh` (`NodeId(u32)` interned IDs +
 /// 64-byte-aligned `SceneHotSoA` columns + SIMD leaf culling) for `page_id`
 /// using certified conservative `WorldSupport` optical bounds.
-pub fn build_page_two_level_lbvh(
-    engine: &mut Engine,
+fn build_page_two_level_lbvh_from_document(
+    doc: &crate::scene::Document,
     page_id: &str,
+    fonts: &crate::font::Fonts,
 ) -> Result<scene_hot_soa::TwoLevelLbvh, String> {
     use scene_hot_soa::{
         ArtboardClusterBlas, FlatLbvh, HotNodeInput, NodeId, NodeInterner, SceneHotSoA,
         TwoLevelLbvh, node_hot_flags,
     };
 
-    engine.resolve_layout()?;
-    let doc = engine
-        .doc
-        .as_deref()
-        .ok_or_else(|| "Load document before building spatial index".to_string())?;
     let page = doc
         .pages
         .iter()
         .find(|p| p.id == page_id)
         .ok_or_else(|| "Unknown page id for spatial index".to_string())?;
-    let support =
-        world_support::WorldSupport::build(doc, &page.children, &engine.fonts, 64 * 1024 * 1024)?;
+    let support = world_support::WorldSupport::build(doc, &page.children, fonts, 64 * 1024 * 1024)?;
 
     let mut interner = NodeInterner::with_capacity(doc.nodes.len().min(65536));
     let mut clusters = Vec::with_capacity(page.children.len());
@@ -838,6 +834,31 @@ pub fn build_page_two_level_lbvh(
     }
 
     Ok(TwoLevelLbvh::new(interner, clusters))
+}
+
+pub fn build_page_two_level_lbvh(
+    engine: &mut Engine,
+    page_id: &str,
+) -> Result<scene_hot_soa::TwoLevelLbvh, String> {
+    if engine.page_projection_scope_allowed() && !engine.source_has_page(page_id) {
+        return Err("Unknown page id for spatial index".into());
+    }
+    if engine.ensure_page_projection(page_id)? {
+        let projection = engine
+            .projected_engine()
+            .ok_or_else(|| "Load document before building spatial index".to_string())?;
+        let doc = projection
+            .doc
+            .as_deref()
+            .ok_or_else(|| "Load document before building spatial index".to_string())?;
+        return build_page_two_level_lbvh_from_document(doc, page_id, &projection.fonts);
+    }
+    engine.resolve_layout()?;
+    let doc = engine
+        .doc
+        .as_deref()
+        .ok_or_else(|| "Load document before building spatial index".to_string())?;
+    build_page_two_level_lbvh_from_document(doc, page_id, &engine.fonts)
 }
 
 /// Query painter-ordered node IDs intersecting world rectangle `[min_x, min_y, max_x, max_y]`
