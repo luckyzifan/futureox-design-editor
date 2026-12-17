@@ -176,11 +176,11 @@ fn resolve_scoped_model(doc:&mut Document,fonts:&Fonts,plan:&Plan,source_bytes:O
  // components. Avoid their global validation/maps and two JSON budget walks.
  if !plan.instances.is_empty(){components::resolve_roots_budgeted(doc,Some(&plan.instances),source_bytes)?;}
  layout::resolve_roots(doc,fonts,Some(&plan.roots))?;
- curve_boolean::resolve_roots(doc,Some(&plan.roots))?;
+ curve_boolean::resolve_roots(doc,fonts,Some(&plan.roots))?;
  if source_bytes.is_none(){components::check_budget(doc)?;}Ok(())
 }
 fn resolve_full(doc:&mut Document,fonts:&Fonts)->Result<(),String>{
- design_system::resolve_authored(doc)?;components::resolve(doc)?;layout::resolve(doc,fonts)?;curve_boolean::resolve(doc)?;components::check_budget(doc)?;doc.validate()
+ design_system::resolve_authored(doc)?;components::resolve(doc)?;layout::resolve(doc,fonts)?;curve_boolean::resolve_with_fonts(doc,fonts)?;components::check_budget(doc)?;doc.validate()
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]

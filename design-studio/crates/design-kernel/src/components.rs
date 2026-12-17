@@ -1643,7 +1643,7 @@ pub(crate) fn changes_with_smart_layout(json: &str, fonts: &Fonts, reflow_smart:
     resolve(&mut doc)?;
     let fonts = fonts.with_resources(&doc.fonts)?;
     layout::resolve_with_smart_layout(&mut doc, &fonts, None, reflow_smart)?;
-    crate::curve_boolean::resolve(&mut doc)?;
+    crate::curve_boolean::resolve_with_fonts(&mut doc, &fonts)?;
     check_budget(&doc)?;
     doc.validate()?;
     let changes = Changes {
