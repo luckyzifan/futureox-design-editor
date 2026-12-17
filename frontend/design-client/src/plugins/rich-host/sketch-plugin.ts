@@ -333,13 +333,20 @@ function __createSketchRuntime(figma) {
 
   function makeFrameProxy(node) {
     return new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
-      get: function (_t, prop) {
+      get: function (_t, prop, frame) {
         if (prop === 'x') return node.x
         if (prop === 'y') return node.y
         if (prop === 'width') return node.width
         if (prop === 'height') return node.height
-        if (prop === 'offset') return function (dx, dy) { node.x = node.x + dx; node.y = node.y + dy }
-        if (prop === 'scale') return function (sx, sy) { node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy))) }
+        if (prop === 'offset') return function (dx, dy) {
+          node.x = node.x + dx
+          node.y = node.y + dy
+          return frame
+        }
+        if (prop === 'scale') return function (sx, sy) {
+          node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy)))
+          return frame
+        }
         return undefined
       },
       set: function (_t, prop, value) {
