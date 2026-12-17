@@ -5612,6 +5612,103 @@ pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> 
         .ok_or_else(|| Error::MissingPart("working layers".into()))
 }
 
+fn collect_prototype_expr(e: &crate::prototype_logic::Expr, out: &mut BTreeSet<String>) {
+    use crate::prototype_logic::Expr;
+    match e {
+        Expr::Literal { .. } => {}
+        Expr::Variable { id } => {
+            out.insert(id.clone());
+        }
+        Expr::Unary { arg, .. } => collect_prototype_expr(arg, out),
+        Expr::Binary { left, right, .. } => {
+            collect_prototype_expr(left, out);
+            collect_prototype_expr(right, out);
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_prototype_expr(cond, out);
+            collect_prototype_expr(then_expr, out);
+            collect_prototype_expr(else_expr, out);
+        }
+    }
+}
+
+fn collect_prototype_action(a: &crate::prototype::Action, out: &mut BTreeSet<String>) {
+    if let Some(expression) = &a.expression {
+        collect_prototype_expr(expression, out);
+    }
+    for id in [
+        a.target_variable.as_deref(),
+        a.transition_duration_var.as_deref(),
+        a.transition_easing_var.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.insert(id.to_string());
+    }
+    if let Some(id) = a
+        .target_variable_data
+        .as_ref()
+        .and_then(|data| data.get("id"))
+        .and_then(Value::as_str)
+    {
+        out.insert(id.to_string());
+    }
+    // `set-variable` also resolves its variable through the plain target slot.
+    if a.kind == "set-variable"
+        && let Some(id) = a.target.as_deref()
+    {
+        out.insert(id.to_string());
+    }
+    for list in [a.then_actions.as_ref(), a.else_actions.as_ref()] {
+        if let Some(items) = list {
+            for item in items {
+                collect_prototype_action(item, out);
+            }
+        }
+    }
+}
+
+/// The first prototype-referenced variable a Sketch archive cannot carry, in
+/// deterministic order. Only native colour swatches round-trip as variables.
+fn uncarried_prototype_variable(doc: &Document) -> Option<String> {
+    let proto = doc.prototype.as_ref()?;
+    let mut refs = BTreeSet::new();
+    for interactions in proto.interactions.values() {
+        for interaction in interactions {
+            if let Some(condition) = &interaction.condition {
+                refs.insert(condition.variable.clone());
+            }
+            for action in &interaction.actions {
+                collect_prototype_action(action, &mut refs);
+            }
+            if let Some(actions) = &interaction.end_actions {
+                for action in actions {
+                    collect_prototype_action(action, &mut refs);
+                }
+            }
+        }
+    }
+    let carried = doc
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get(swatches::IDS))
+        .and_then(Value::as_object);
+    refs.into_iter().find(|id| {
+        let native_swatch = carried.is_some_and(|ids| ids.contains_key(id.as_str()));
+        let colour = doc
+            .design_system
+            .as_ref()
+            .and_then(|system| system.variables.get(id.as_str()))
+            .is_some_and(|variable| variable.kind == "color");
+        !(native_swatch && colour)
+    })
+}
+
 fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported(
@@ -5662,6 +5759,14 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
         )));
     }
     settings.validate().map_err(Error::InvalidDocument)?;
+    // A Sketch archive carries variables only as native colour swatches. A
+    // prototype reference to any other variable would survive in `userInfo`
+    // while its variable does not, and this editor could not reopen the file.
+    if let Some(id) = uncarried_prototype_variable(doc) {
+        return Err(Error::Unsupported(format!(
+            "Sketch export cannot preserve the prototype reference to variable `{id}`; a Sketch archive carries only native colour swatches. Save the native FD or FIG document, or remove the variable reference before exporting"
+        )));
+    }
     // A symbol can omit generated display children. Authored placements,
     // including content assigned to a slot inside a symbol, keep their guard.
     for node in doc

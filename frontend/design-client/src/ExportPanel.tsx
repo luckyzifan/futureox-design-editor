@@ -27,6 +27,8 @@ import { commitExportEdits } from './export-ownership'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportFailureText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
+import { figExportFailureText } from './fig-export-failure-text'
+import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { desktopBridge } from './desktop'
 import { createSvgArtifact } from './svg-artifact'
 import { reportDesktopProgress } from './desktop-progress'
@@ -216,10 +218,12 @@ function HtmlPreviewFrame({ title, srcDoc, width, height }: { title: string; src
   )
 }
 
-export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget, onOpenFramesPdf }: {
+export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget, onOpenFramesPdf, onSketchImageAppearanceRefusal }: {
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
   initialTarget?: 'assets' | 'selection-presets'
   onOpenFramesPdf?: () => void
+  /** Selection export parity with the File menu: offer the appearance-baking choice. */
+  onSketchImageAppearanceRefusal?: (prompt: SketchImageAppearancePrompt) => void
 }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
   const { locale, uiMode } = useInterfacePreferences()
@@ -302,6 +306,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))
   }
   const request = useRef<AbortController | null>(null)
+  const sketchAppearancePrompt = useRef<SketchImageAppearancePrompt | null>(null)
   const urls = useRef<string[]>([])
   const dialog = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -560,6 +565,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           ])
           const label=selection.length===1?committed.doc.nodes[selection[0]].name:tx('选区','Selection')
           const document=selectedSketchDocument(committed.doc,selection,label)
+          sketchAppearancePrompt.current = onSketchImageAppearanceRefusal
+            ? { document, session: editor.sessionGeneration, version: committed.version }
+            : null
           const bytes=await exportSketchInWorker(document,controller.signal)
           if(controller.signal.aborted||request.current!==controller)return
           name=filename(label)+'.sketch'
@@ -792,7 +800,15 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (!controller.signal.aborted && request.current === controller) {
         desktopPet.event('error')
         release()
+        if (sketchAppearancePrompt.current && isSketchImageAppearanceRefusal(error) && onSketchImageAppearanceRefusal) {
+          const prompt = sketchAppearancePrompt.current
+          sketchAppearancePrompt.current = null
+          setStatus(tx('Sketch 无法无损保留图片调整，请选择处理方式。', 'Sketch cannot keep the image adjustments losslessly. Choose how to continue.'))
+          onSketchImageAppearanceRefusal(prompt)
+          return
+        }
         setStatus(sketchExportFailureText(error, locale) ??
+          figExportFailureText(error, locale) ??
           kernelBudgetFailureText(error instanceof Error ? error.message : String(error), locale) ??
           (error instanceof Error ? error.message : String(error)))
       }

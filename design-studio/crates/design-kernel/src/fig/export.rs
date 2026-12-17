@@ -4637,14 +4637,11 @@ impl<'a> FigExporter<'a> {
             let Some(id) = refs.get(field) else {
                 if target.style_refs.contains_key(field) {
                     // A removed style reference detaches the template style.
-                    let detached = json!({ "guid": guid_json((0, 0)) });
-                    out.insert(id_key.into(), detached.clone());
-                    out.insert(link_key.into(), detached);
+                    // `styleIdFor*` is a StyleId record; `inherit*` is a bare GUID.
+                    out.insert(id_key.into(), json!({ "guid": guid_json((0, 0)) }));
+                    out.insert(link_key.into(), guid_json((0, 0)));
                     if field == "strokes" {
-                        out.insert(
-                            "inheritFillStyleIDForStroke".into(),
-                            json!({ "guid": guid_json((0, 0)) }),
-                        );
+                        out.insert("inheritFillStyleIDForStroke".into(), guid_json((0, 0)));
                     }
                 }
                 continue;
@@ -4667,19 +4664,13 @@ impl<'a> FigExporter<'a> {
                 ))
             })?;
             out.insert(id_key.into(), json!({ "guid": guid_json(gid) }));
-            out.insert(link_key.into(), json!({ "guid": guid_json(gid) }));
+            out.insert(link_key.into(), guid_json(gid));
             if field == "strokes" {
-                out.insert(
-                    "inheritFillStyleIDForStroke".into(),
-                    json!({ "guid": guid_json(gid) }),
-                );
+                out.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
             }
             if field == "fills" && !refs.contains_key("effects") {
                 if let Some(effect) = parts.effect {
-                    out.insert(
-                        "inheritEffectStyleID".into(),
-                        json!({ "guid": guid_json(effect) }),
-                    );
+                    out.insert("inheritEffectStyleID".into(), guid_json(effect));
                     out.insert(
                         "styleIdForEffect".into(),
                         json!({ "guid": guid_json(effect) }),
@@ -5392,6 +5383,36 @@ fn fig_hidden_sketch_outline(node: &Node) -> bool {
         && node.effects.iter().all(|e| !e.visible)
 }
 
+/// `Ignore Underlying Mask` only changes rendering when a mask actually clips
+/// the layer. With no mask below it in any enclosing scope the flag is inert,
+/// so nothing in the exported FIG would differ from the authored appearance.
+fn mask_chain_break_is_inert(
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    id: &str,
+) -> bool {
+    if doc.nodes.get(id).is_none_or(|node| node.mask) {
+        return false;
+    }
+    let mut child = id;
+    for ancestor in parents.ancestors(id) {
+        let Some(parent) = doc.nodes.get(ancestor) else {
+            return false;
+        };
+        let Some(position) = parent.children.iter().position(|c| c == child) else {
+            return false;
+        };
+        if parent.children[..position]
+            .iter()
+            .any(|sibling| doc.nodes.get(sibling).is_some_and(|node| node.mask))
+        {
+            return false;
+        }
+        child = ancestor;
+    }
+    true
+}
+
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     doc.validate().map_err(Error::Unsupported)?;
     if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
@@ -5404,9 +5425,15 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         .values()
         .any(|n| n.mask_chain == Some(crate::scene::MaskChain::Break))
     {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
-        ));
+        let parents = crate::render_index::Parents::new(doc);
+        if doc.nodes.values().any(|n| {
+            n.mask_chain == Some(crate::scene::MaskChain::Break)
+                && !mask_chain_break_is_inert(doc, &parents, &n.id)
+        }) {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
+            ));
+        }
     }
     if doc.nodes.values().any(|n| {
         n.mask
