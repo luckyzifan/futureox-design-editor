@@ -1,32 +1,8 @@
 use std::env;
 
 fn main() {
-    for file in [
-        "csrc/simd_scan.c",
-        "csrc/sha256_hw.h",
-        "csrc/sha256_hw.c",
-        "csrc/platform_shm.h",
-        "csrc/platform_shm.c",
-        "csrc/pixel_simd.hpp",
-        "csrc/pixel_simd.cpp",
-        "csrc/gpu_buffer_simd.hpp",
-        "csrc/gpu_buffer_simd.cpp",
-        "csrc/spatial_simd.hpp",
-        "csrc/spatial_simd.cpp",
-        "csrc/android_font_ndk.h",
-        "csrc/android_font_ndk.c",
-        "csrc/apple_iosurface.h",
-        "csrc/apple_iosurface.c",
-        "csrc/linux_dmabuf.h",
-        "csrc/linux_dmabuf.c",
-        "csrc/win_dxgi_shared.hpp",
-        "csrc/win_dxgi_shared.cpp",
-        "csrc/coretext_outline.c",
-        "csrc/dwrite_outline.cpp",
-    ] {
-        println!("cargo::rerun-if-changed={file}");
-    }
-
+    // Keep an explicit trigger even on wasm32, where no native file is read.
+    println!("cargo::rerun-if-changed=build.rs");
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_arch == "wasm32" {
         return;
@@ -34,6 +10,41 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+
+    // Mirror the files actually selected for the target below, including
+    // every checked-in header referenced by the active translation units.
+    for file in [
+        "csrc/simd_scan.c",
+        "csrc/sha256_hw.h",
+        "csrc/sha256_hw.c",
+        "csrc/platform_shm.h",
+        "csrc/platform_shm.c",
+        "csrc/android_font_ndk.h",
+        "csrc/android_font_ndk.c",
+        "csrc/pixel_simd.hpp",
+        "csrc/pixel_simd.cpp",
+        "csrc/gpu_buffer_simd.hpp",
+        "csrc/gpu_buffer_simd.cpp",
+        "csrc/spatial_simd.hpp",
+        "csrc/spatial_simd.cpp",
+    ] {
+        println!("cargo::rerun-if-changed={file}");
+    }
+    if target_os == "macos" || target_os == "ios" {
+        for file in ["csrc/coretext_outline.c", "csrc/apple_iosurface.h", "csrc/apple_iosurface.c"] {
+            println!("cargo::rerun-if-changed={file}");
+        }
+    }
+    if target_os == "linux" || target_os == "android" {
+        for file in ["csrc/linux_dmabuf.h", "csrc/linux_dmabuf.c"] {
+            println!("cargo::rerun-if-changed={file}");
+        }
+    }
+    if target_os == "windows" {
+        for file in ["csrc/dwrite_outline.cpp", "csrc/win_dxgi_shared.hpp", "csrc/win_dxgi_shared.cpp"] {
+            println!("cargo::rerun-if-changed={file}");
+        }
+    }
 
     let mut c_build = cc::Build::new();
     c_build

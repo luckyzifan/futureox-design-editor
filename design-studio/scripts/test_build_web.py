@@ -30,6 +30,35 @@ def custom(name, payload):
 
 
 class BuildWebTests(unittest.TestCase):
+    def test_wasm_fingerprint_ignores_native_only_csrc_but_not_contract_inputs(self):
+        args = build_web.argument_parser().parse_args([])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            csrc = root / 'design-studio/crates/design-native-accel/csrc/pixel_simd.hpp'
+            csrc.parent.mkdir(parents=True)
+            csrc.write_text('native only', encoding='utf8')
+            key = build_web.kernel_input_fingerprint(args, root)
+            csrc.write_text('native only edit', encoding='utf8')
+            self.assertEqual(key, build_web.kernel_input_fingerprint(args, root))
+            for relative in (
+                'design-studio/crates/design-native-accel/build.rs',
+                'design-studio/crates/design-native-accel/Cargo.toml',
+                'design-studio/crates/design-native-accel/src/pixel_simd.rs',
+                'design-studio/Cargo.lock',
+                '.cargo/config.toml',
+                'rust-toolchain.toml',
+            ):
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'original')
+                    before = build_web.kernel_input_fingerprint(args, root)
+                    path.write_bytes(b'edited')
+                    self.assertNotEqual(before, build_web.kernel_input_fingerprint(args, root))
+            toggled = build_web.argument_parser().parse_args(['--no-simd'])
+            self.assertNotEqual(build_web.kernel_input_fingerprint(args, root),
+                                build_web.kernel_input_fingerprint(toggled, root))
+
     def test_external_and_gpu_packet_inputs_invalidate_the_reuse_key(self):
         args = build_web.argument_parser().parse_args([])
         with tempfile.TemporaryDirectory() as directory:
