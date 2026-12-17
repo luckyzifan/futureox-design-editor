@@ -167,7 +167,7 @@ struct FileStamp {
     modified_nanos: u32,
     file_id: String,
 }
-fn file_stamp(metadata: &fs::Metadata) -> FileStamp {
+fn file_stamp(path: &Path, metadata: &fs::Metadata) -> FileStamp {
     let modified = metadata
         .modified()
         .ok()
@@ -179,26 +179,35 @@ fn file_stamp(metadata: &fs::Metadata) -> FileStamp {
         len: metadata.len(),
         modified_secs,
         modified_nanos,
-        file_id: file_identity(metadata),
+        file_id: file_identity(path, metadata),
     }
 }
-fn file_identity(metadata: &fs::Metadata) -> String {
+fn file_identity(path: &Path, metadata: &fs::Metadata) -> String {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
         format!("{}:{}", metadata.dev(), metadata.ino())
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        match (metadata.volume_serial_number(), metadata.file_index()) {
-            (Some(volume), Some(index)) => format!("{volume}:{index}"),
-            _ => String::new(),
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let _ = metadata;
+        // `same_file::Handle` hashes its Windows volume serial number and file
+        // index (never the path). Stable Rust does not expose those fields.
+        match same_file::Handle::from_path(path) {
+            Ok(handle) => {
+                let mut hasher = DefaultHasher::new();
+                handle.hash(&mut hasher);
+                format!("{:016x}", hasher.finish())
+            }
+            Err(_) => String::new(),
         }
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = metadata;
+        let _ = (path, metadata);
         String::new()
     }
 }
@@ -958,7 +967,7 @@ impl ScanSession {
                 let (stamp, file_len) = if linked {
                     match fs::metadata(&file_path) {
                         Ok(metadata) if metadata.is_file() => {
-                            let stamp = file_stamp(&metadata);
+                            let stamp = file_stamp(&file_path, &metadata);
                             (stamp, metadata.len())
                         }
                         _ => {
@@ -967,7 +976,7 @@ impl ScanSession {
                         }
                     }
                 } else {
-                    (file_stamp(&metadata), metadata.len())
+                    (file_stamp(&file_path, &metadata), metadata.len())
                 };
                 files += 1;
                 page_bytes = page_bytes.saturating_add(file_len.min(usize::MAX as u64) as usize);
@@ -1065,7 +1074,7 @@ impl ScanSession {
             catalog,
             &candidate,
             &path,
-            file_stamp(&metadata),
+            file_stamp(&path, &metadata),
             metadata.len(),
             &extension,
         );
