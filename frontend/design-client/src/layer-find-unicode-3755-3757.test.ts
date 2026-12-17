@@ -88,3 +88,19 @@ test('#3757: cross-edge grapheme protection stays and its reason is reported', (
   const lockedOutcome = replaceLayerFindTextDetailed(editor, [locked], 'X', '', true, false)
   expect(lockedOutcome).toEqual({ changed: 0 })
 })
+
+test('a partial flag match cannot hide a complete overlapping flag in this or the next layer', () => {
+  const doc = blank('Overlapping clusters')
+  const first = textNode(doc, '🇧🇦🇦🇦', 'first')
+  const next = textNode(doc, '🇦🇦', 'next')
+  const query = '🇦🇦'
+  expect(layerFindTextSpans(first.text, query, true, false)).toEqual([[4, 8]])
+  const hits = layerFindResults(doc, options(doc, { query }))
+  expect(new Set(hits.map(hit => hit.id))).toEqual(new Set([first.id, next.id]))
+  const editor = editorFor(doc)
+  expect(replaceLayerFindText(editor, [first, next], query, 'X', true, false)).toBe(2)
+  expect(editor.state.doc.nodes[first.id].text).toBe('🇧🇦X')
+  expect(editor.state.doc.nodes[next.id].text).toBe('X')
+  editor.undo()
+  expect(editor.state.doc.nodes[first.id].text).toBe(first.text)
+})

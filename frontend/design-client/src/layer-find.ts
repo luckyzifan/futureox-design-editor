@@ -3,7 +3,7 @@ import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
 import { isEffectivelyLocked } from './layer-lock'
 import { replaceTextRange } from './text'
-import { graphemeBoundarySet } from './intl-text'
+import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { templateMap } from './components'
@@ -64,27 +64,35 @@ function findPattern(query: string, matchCase: boolean, wholeWords: boolean): Re
   return new RegExp(body, matchCase ? 'gu' : 'giu')
 }
 
-/** Spans of a compiled pattern that keep whole grapheme clusters. `matchAll`
- * clones the pattern, so one compiled regex is safe to reuse across nodes. */
-function spansFromPattern(text: string, pattern: RegExp): Array<[number, number]> {
-  if (!text) return []
-  const raw: Array<[number, number]> = []
-  for (const found of text.matchAll(pattern)) {
-    if (found.index === undefined || !found[0]) continue
-    raw.push([found.index, found.index + found[0].length])
-  }
-  if (!raw.length) return []
-  const boundaries = graphemeBoundarySet(text)
-  return raw.filter(([start, end]) => boundaries.has(start) && boundaries.has(end))
+/** A rejected partial match must not consume a later complete grapheme.
+ * Reset the shared expression on every layer, including after a first hit. */
+function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  pattern.lastIndex = 0
+  let match = pattern.exec(text)
+  if (!match) return spans
+  const boundaries = isPrintableAscii(text) ? null : graphemeBoundarySet(text)
+  do {
+    const start = match.index, end = pattern.lastIndex
+    if (!boundaries || (boundaries.has(start) && boundaries.has(end))) {
+      spans.push([start, end])
+      if (firstOnly) break
+    } else {
+      // The next cluster can start inside this rejected span. Advancing to
+      // its boundary also prevents re-entering a surrogate pair with /u.
+      let next = start + 1
+      while (next < end && !boundaries.has(next)) next++
+      pattern.lastIndex = next
+    }
+    match = pattern.exec(text)
+  } while (match)
+  return spans
 }
 
-/** The list and the replace path must agree on one deterministic rule. Delegate
- * to the same compiled pattern and grapheme filter as layerFindTextSpans instead
- * of a separate `toLocaleLowerCase` + includes path. */
 function matcher(query: string, matchCase: boolean, wholeWords: boolean): Matcher | null {
   const pattern = findPattern(query, matchCase, wholeWords)
   if (!pattern) return null
-  return value => spansFromPattern(value, pattern).length > 0
+  return value => spansFromPattern(value, pattern, true).length > 0
 }
 
 function nodeMatches(node: DesignNode, match: Matcher, textOnly = false) {
@@ -332,8 +340,8 @@ export function replaceLayerFindTextDetailed(
   wholeWords: boolean,
   mode: 'one' | 'all' = 'all',
 ): LayerFindReplaceOutcome {
-  const needle = query.trim()
-  if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0 }
+  const pattern = findPattern(query, matchCase, wholeWords)
+  if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0 }
   if (replacement.length > 100000) return { changed: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
@@ -345,9 +353,9 @@ export function replaceLayerFindTextDetailed(
     if (node?.kind !== 'text' || libraryNodes.has(id)) continue
     const ownerPage = owningPageId(before, id, parents)
     if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
-    const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
+    const spans = spansFromPattern(node.text, pattern, mode === 'one')
     if (!spans.length) continue
-    replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
+    replacements.set(id, spans)
     if (mode === 'one') break
   }
   if (!replacements.size) return { changed: 0 }
