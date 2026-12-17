@@ -32,6 +32,7 @@ import {
   parseFigmaRangeTextCase,
   readTextRangeProperty,
   styledTextSegments,
+  validateRangeOffsets,
   type TextSegmentHelpers,
 } from './text-segments'
 import { readNavigationReactions } from './prototype-reactions'
@@ -52,7 +53,7 @@ type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
-  | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textRuns: TextRun[] }
+  | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
   | { type: 'move'; id: string; parentId: string; index?: number }
@@ -874,7 +875,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const key = axis === 'primary' ? (horizontal ? 'width' : 'height') : (horizontal ? 'height' : 'width')
     return (sizing?.[key] || 'fixed') === 'hug' ? 'AUTO' : 'FIXED'
   }
-  function lineHeightOf(value: unknown, fontSize: number): { auto: boolean; multiplier: number } {
+  function lineHeightOf(value: unknown, fontSize: number): { auto: boolean; multiplier: number; pixels?: number } {
     const spec = record(value, 'lineHeight')
     const unit = String(spec.unit)
     if (unit === 'AUTO') return { auto: true, multiplier: 1.35 }
@@ -882,7 +883,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const multiplier = unit === 'PERCENT' ? amount / 100 : unit === 'PIXELS' ? amount / Math.max(fontSize, 1) : NaN
     if (!Number.isFinite(multiplier) || multiplier < 0.1 || multiplier > 10)
       throw new PluginApiError('invalid_value', 'lineHeight must be PERCENT, PIXELS, or AUTO within the document range')
-    return { auto: false, multiplier }
+    return { auto: false, multiplier, ...(unit === 'PIXELS' ? { pixels: amount } : {}) }
   }
   function applyLineHeightStyle(style: TextStyle, value: unknown, fontSize: number) {
     const parsed = lineHeightOf(value, fontSize)
@@ -893,8 +894,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     } else {
       style.lineHeightAuto = false
       style.lineHeight = parsed.multiplier
-      delete style.lineHeightPixels
+      if (parsed.pixels !== undefined) style.lineHeightPixels = parsed.pixels
+      else delete style.lineHeightPixels
     }
+  }
+  function figmaLineHeight(style: TextStyle | null | undefined) {
+    const resolved = style ?? defaultTextStyle()
+    if (resolved.lineHeightAuto) return { unit: 'AUTO' as const }
+    if (resolved.lineHeightPixels !== undefined)
+      return { unit: 'PIXELS' as const, value: Math.round(resolved.lineHeightPixels * 1000) / 1000 }
+    return { unit: 'PERCENT' as const, value: Math.round((resolved.lineHeight ?? 1.35) * 1000) / 10 }
   }
   function letterSpacingOf(value: unknown, fontSize: number): number {
     const spec = record(value, 'letterSpacing')
@@ -1285,10 +1294,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         working.text = command.text
         working.textRuns = structuredClone(command.textRuns)
+        if (command.textStyleChanged) working.textStyle = command.textStyle ? structuredClone(command.textStyle) : null
         synthetic.set(command.id, working)
+        const patch: Record<string, unknown> = { text: command.text, textRuns: command.textRuns }
+        if (command.textStyleChanged) patch.textStyle = command.textStyle
         ops.push({
           method: 'node.update',
-          params: { ids: [command.id], patch: { text: command.text, textRuns: command.textRuns } },
+          params: { ids: [command.id], patch },
         })
       } else if (command.type === 'vectorNetwork') {
         const patch: Record<string, unknown> = { network: command.network, vectorGeometry: null }
@@ -1539,9 +1551,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontName: node.kind === 'text' ? { family, style: formatFontStyle(node.textStyle?.weight ?? 400, wholeItalic) } : null,
       textAlignHorizontal: node.kind === 'text' ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[node.textStyle?.align || 'start'] || 'LEFT' : null,
       textAlignVertical: node.kind === 'text' ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[node.textStyle?.verticalAlign || 'top'] || 'TOP' : null,
-      lineHeight: node.kind === 'text'
-        ? (node.textStyle?.lineHeightAuto ? { unit: 'AUTO' } : { unit: 'PERCENT', value: Math.round((node.textStyle?.lineHeight ?? 1.35) * 1000) / 10 })
-        : null,
+      lineHeight: node.kind === 'text' ? figmaLineHeight(node.textStyle) : null,
       letterSpacing: node.kind === 'text' ? { unit: 'PIXELS', value: node.textStyle?.letterSpacing ?? 0 } : null,
       textCase: node.kind === 'text' ? (node.textStyle?.textCase === 'upper' ? 'UPPER' : node.textStyle?.textCase === 'lower' ? 'LOWER' : node.textStyle?.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
       textDecoration: node.kind === 'text' ? (node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE') : null,
@@ -1645,7 +1655,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontName: text ? { family, style: styleName(text.weight) } : null,
       fontSize: text ? resolveTextStyleFontSize(style.id) : 16,
       letterSpacing: text ? { unit: 'PIXELS', value: text.letterSpacing } : null,
-      lineHeight: text ? (text.lineHeightAuto ? { unit: 'AUTO' } : { unit: 'PERCENT', value: Math.round(text.lineHeight * 1000) / 10 }) : null,
+      lineHeight: text ? figmaLineHeight(text) : null,
       textCase: text ? (text.textCase === 'upper' ? 'UPPER' : text.textCase === 'lower' ? 'LOWER' : text.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
       textDecoration: textMeta?.textDecoration ?? 'NONE',
       textAlignHorizontal: text ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[text.align] || 'LEFT' : null,
@@ -2038,6 +2048,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (docNode.locked) {
           throw new PluginApiError('locked', 'Locked text nodes cannot be edited')
         }
+        let styleChanged = false
         if (op === 'textEdit') {
           const editMode = body.mode === 'delete' ? 'delete' : 'insert'
           applyPluginTextEdit(
@@ -2051,6 +2062,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           const field = String(body.field)
           const value = body.value
           const patch: Partial<Omit<TextRun, 'start' | 'end'>> = {}
+          let skipRangeStyle = false
           if (field === 'fontSize') {
             patch.fontSize = finite(value, 'fontSize', 1, 4096)
           } else if (field === 'fontName') {
@@ -2081,17 +2093,61 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             patch.letterSpacing = letterSpacingOf(value, docNode.fontSize || 16)
           } else if (field === 'lineHeight') {
             const parsed = lineHeightOf(value, docNode.fontSize || 16)
-            patch.lineHeight = parsed.auto ? undefined : parsed.multiplier
+            const [start, end] = validateRangeOffsets(docNode.text.length, body.start, body.end)
+            const fullRange = start < end && start === 0 && end === docNode.text.length
+            const clearRunLineHeights = () => {
+              if (docNode.textRuns?.length)
+                docNode.textRuns = docNode.textRuns.map(({ lineHeight: _lineHeight, ...run }) => run)
+            }
+            if (parsed.pixels !== undefined) {
+              if (start === end) {
+                skipRangeStyle = true
+              } else {
+                if (!fullRange)
+                  throw new PluginApiError('unsupported_api', 'PIXELS lineHeight is only supported on the entire text range')
+                if (docNode.textRuns?.some(run => run.paragraph !== undefined))
+                  throw new PluginApiError('unsupported_api', 'PIXELS lineHeight cannot override paragraph line styles')
+                const style = { ...defaultTextStyle(), ...(docNode.textStyle ?? {}) }
+                style.lineHeightAuto = false
+                style.lineHeight = parsed.multiplier
+                style.lineHeightPixels = parsed.pixels
+                docNode.textStyle = style
+                clearRunLineHeights()
+                styleChanged = true
+                skipRangeStyle = true
+              }
+            } else if (parsed.auto && fullRange) {
+              const style = { ...defaultTextStyle(), ...(docNode.textStyle ?? {}) }
+              style.lineHeightAuto = true
+              style.lineHeight = style.lineHeight || 1.35
+              delete style.lineHeightPixels
+              docNode.textStyle = style
+              clearRunLineHeights()
+              styleChanged = true
+              skipRangeStyle = true
+            } else {
+              patch.lineHeight = parsed.auto ? undefined : parsed.multiplier
+              if (!parsed.auto && fullRange) {
+                const style = { ...defaultTextStyle(), ...(docNode.textStyle ?? {}) }
+                style.lineHeightAuto = false
+                style.lineHeight = parsed.multiplier
+                delete style.lineHeightPixels
+                docNode.textStyle = style
+                styleChanged = true
+              }
+            }
           } else if (field === 'hyperlink') {
             patch.link = parseFigmaHyperlink(value)
           } else {
             throw new PluginApiError('unsupported_api', `Range property ${field} is not available`)
           }
-          applyPluginTextRangeStyle(docNode, body.start, body.end, patch)
+          if (!skipRangeStyle) applyPluginTextRangeStyle(docNode, body.start, body.end, patch)
         }
         if (latestQueued) {
           latestQueued.text = docNode.text
           latestQueued.textRuns = docNode.textRuns ?? []
+          latestQueued.textStyle = docNode.textStyle ? structuredClone(docNode.textStyle) : null
+          latestQueued.textStyleChanged = Boolean(latestQueued.textStyleChanged || styleChanged)
         } else {
           commands.push({
             type: 'textRange',
@@ -2099,6 +2155,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             text: docNode.text,
             fontSize: docNode.fontSize,
             textStyle: docNode.textStyle ? structuredClone(docNode.textStyle) : null,
+            ...(styleChanged ? { textStyleChanged: true } : {}),
             textRuns: docNode.textRuns ?? [],
           })
         }

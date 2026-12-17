@@ -62,7 +62,7 @@ test('ambiguous warning preserves colon-containing author name and raw API warni
 test('locale retains preview, apply still rejects stale revision without mutation',async()=>{
  fixture();await mountLayout();await click(button('建议自动布局…'));const apply=button('应用此方案')
  await act(async()=>editor.change('作者历史',draft=>{draft.name='用户新名称'}));const before=editor.state.doc
- await click(apply);expect(document.querySelector('[role="alert"]')!.textContent).toBe('Error: 布局预览已过期，请重新预览后应用')
+ await click(apply);expect(document.querySelector('[role="alert"]')!.textContent).toBe('布局预览已过期，请重新预览后应用')
  await locale('en');expect(button('Apply proposal')).toBe(apply);expect(document.querySelector('[role="alert"]')!.textContent).toBe('Error: Layout preview is stale; preview again before applying')
  expect(editor.state.doc).toBe(before)
 })
@@ -131,4 +131,24 @@ test('nested explanation order and frame parameters remain authored through loca
  await locale('en');expect(region.querySelector('strong')!.textContent).toBe('Nested layouts · 100%');expect([...region.querySelectorAll('p')].map(p=>p.textContent).slice(1)).toEqual(preview.suggestions[0].explanation)
  await locale('zh-CN');expect([...region.querySelectorAll('p')].map(p=>p.textContent).slice(3)).toEqual(summaries)
  expect(spy).toHaveBeenCalledTimes(1);expect(JSON.stringify(preview)).toBe(snapshot);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
+})
+for (const [uiMode, label] of [['figma', '建议自动布局…'], ['sketch', '建议层叠…']] as const) {
+ test(`${uiMode} known 8 MiB suggestion failure localizes without an English Error prefix`, async () => {
+  fixture();vi.spyOn(editor,'previewSuggestedLayout').mockImplementation(()=>{throw new Error('Layout preview exceeds the 8 MiB fingerprint budget')})
+  const before=editor.state.doc
+  await act(async()=>root.render(<LayoutPanel editor={editor} node={editor.state.doc.nodes[frameId]} ids={[frameId]} uiMode={uiMode}/>))
+  await click(button(label))
+  expect(document.querySelector('[role="alert"]')!.textContent).toBe('布局预览超出 8 MiB 指纹预算')
+  await locale('en')
+  expect(document.querySelector('[role="alert"]')!.textContent).toBe('Error: Layout preview exceeds the 8 MiB fingerprint budget')
+  expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
+ })
+}
+test('unknown prefixed suggestion diagnostics keep exact text in zh-CN and English', async () => {
+ fixture();vi.spyOn(editor,'previewSuggestedLayout').mockImplementation(()=>{throw new Error('Unexpected layout diagnostic')})
+ await mountLayout();await click(button('建议自动布局…'))
+ expect(document.querySelector('[role="alert"]')!.textContent).toBe('Error: Unexpected layout diagnostic')
+ await locale('en')
+ expect(document.querySelector('[role="alert"]')!.textContent).toBe('Error: Unexpected layout diagnostic')
+ expect(editor.canUndo).toBe(false)
 })
