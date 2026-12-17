@@ -275,3 +275,20 @@ fn projection_keeps_component_set_owners_and_closed_dependencies() {
         full_reference(&json, "other")
     );
 }
+
+#[test]
+fn single_page_draw_resolves_on_the_authoritative_engine() {
+    let json = json!({
+        "schemaVersion": 1, "id": "one", "name": "One",
+        "pages": [{"id":"start", "name":"Only page", "children":["a"], "background":"#ffffff"}],
+        "nodes": {"a":{"id":"a","kind":"rectangle","width":30,"height":24,
+            "transform":[1,0,0,1,5,8],"fills":[{"kind":"solid","color":"#123456"}]}}
+    })
+    .to_string();
+    let mut engine = Engine::new();
+    engine.load_document(&json).unwrap();
+    assert!(!engine.page_projection_scope_allowed());
+    let image = engine.render_unretained(&options("start")).unwrap();
+    assert_eq!(image, full_reference(&json, "start"));
+    assert_eq!(engine.projected_page(), None);
+}

@@ -4593,6 +4593,12 @@ impl Engine {
             .is_some_and(|index| !index.sketch_mask_owners.is_empty())
     }
     pub(crate) fn page_projection_scope_allowed(&self) -> bool {
+        // A projected engine does not own the host's file-backed bitmaps.
+        // Keep their access and lifetime on the original engine.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.images.source.is_some() {
+            return false;
+        }
         self.layout_dirty
             && !self.layout_noop_verified
             && self.pending_layout.is_none()
@@ -4602,7 +4608,9 @@ impl Engine {
             && !self.display_degrade
             && !self.rendering_png_region
             && self.color_settings().is_none()
-            && self.source_doc.is_some()
+            // One page has no cross-page layout cost to avoid. Resolving it
+            // here also installs the edit, path and paint caches on its owner.
+            && self.source_doc.as_ref().is_some_and(|doc| doc.pages.len() > 1)
             && self.doc.is_some()
             && !self.has_sketch_masks()
     }
