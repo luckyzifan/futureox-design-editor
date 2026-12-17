@@ -1012,6 +1012,7 @@ fn visit_body(
                 layer_opacity,
                 node_blend,
                 evenodd,
+                true,
                 |ops| write_path(ops, &fill),
             )?;
         }
@@ -1306,6 +1307,7 @@ fn write_fill(
     layer_opacity: f64,
     node_blend: &str,
     evenodd: bool,
+    allow_endpoint_pad: bool,
     ops: impl FnOnce(&mut String) -> Result<(), String>,
 ) -> Result<(), String> {
     if paint
@@ -1314,18 +1316,29 @@ fn write_fill(
     {
         return Err("Use a raster PDF to preserve gradient spreadMethod".into());
     }
+    let blend = effective_blend(node_blend, paint);
+    let endpoint_pad = allow_endpoint_pad
+        && settings.is_none()
+        && !node.mask
+        && !pdf.in_mask
+        && blend == "normal"
+        && has_ordinary_axial_endpoint_pad(paint)?;
     let alpha = coverage_alpha(settings, layer_opacity, paint)?;
-    let gs = pdf.gstate(alpha, effective_blend(node_blend, paint))?;
+    let gs = pdf.gstate(alpha, blend)?;
     let clip = if evenodd { "W* n " } else { "W n " };
     match paint.kind.as_str() {
         "solid" => {
             let (rgb, _) = color(settings, &paint.color, 1.)?;
             solid(pdf, &gs, rgb, evenodd, ops)
         }
-        "linear" | "radial" => match gradient_solid(settings, paint)? {
+        "linear" | "radial" => match if endpoint_pad {
+            None
+        } else {
+            gradient_solid(settings, paint)?
+        } {
             Some(rgb) => solid(pdf, &gs, rgb, evenodd, ops),
             None => {
-                let (name, matrix) = pdf.shading(settings, paint, node)?;
+                let (name, matrix) = pdf.shading(settings, paint, node, endpoint_pad)?;
                 pdf.content.push_str("q\n");
                 emit_gs(&mut pdf.content, &gs);
                 ops(&mut pdf.content)?;
@@ -1529,6 +1542,7 @@ fn write_stroke(
             &s.paint,
             layer_opacity,
             node_blend,
+            false,
             false,
             |ops| write_contours(ops, outlines),
         )
@@ -2074,6 +2088,7 @@ impl Pdf {
         settings: Option<ColorSettings>,
         paint: &Paint,
         node: &Node,
+        endpoint_pad: bool,
     ) -> Result<(String, Transform), String> {
         let angle = paint.angle.to_radians();
         let scale = Transform([node.width, 0., 0., node.height, 0., 0.]);
@@ -2099,7 +2114,10 @@ impl Pdf {
                         scale,
                     )
                 }
-                Some(transform) => (2, "0 0 1 0".into(), scale.concat(transform)),
+                Some(transform) => {
+                    let coords = if endpoint_pad { "-1 0 2 0" } else { "0 0 1 0" };
+                    (2, coords.into(), scale.concat(transform))
+                }
             }
         } else {
             (
@@ -2124,7 +2142,9 @@ impl Pdf {
         if let Some(name) = self.shadings.get(&key) {
             return Ok((name.clone(), matrix));
         }
-        let function = if has_interior_hard_stop(paint) {
+        let function = if endpoint_pad {
+            ordinary_axial_endpoint_function(paint)?
+        } else if has_interior_hard_stop(paint) {
             plain_hard_stop_function(settings, paint)?
         } else {
             let stops = unique_stops(settings, paint)?;
@@ -2174,8 +2194,9 @@ impl Pdf {
             }
         };
         let space = self.working_color_space()?;
+        let domain = if endpoint_pad { " /Domain [-1 2]" } else { "" };
         let body = format!(
-            "<< /ShadingType {shading_type} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] >>"
+            "<< /ShadingType {shading_type} /ColorSpace {space} /Coords [{coords}]{domain} /Function {function} /Extend [true true] >>"
         );
         let number = self.add_object(body.into_bytes());
         let name = format!("/Sh{}", self.shading_list.len());
@@ -2576,28 +2597,76 @@ fn has_interior_hard_stop(paint: &Paint) -> bool {
     }
 }
 
+// Only this ordinary transformed linear fill path is known to share its
+// axial t=local x with the CPU sampler. Other callers keep existing admission.
+fn has_ordinary_axial_endpoint_pad(paint: &Paint) -> Result<bool, String> {
+    if paint.kind != "linear"
+        || paint.transform.is_none()
+        || paint.color_interpolation.is_some()
+    {
+        return Ok(false);
+    }
+    let changing_endpoint = [0., 1.].into_iter().any(|offset| {
+        let mut run = paint.stops.iter().filter(|s| s.offset == offset);
+        run.next().is_some_and(|first| run.any(|s| s.color != first.color))
+    });
+    if !changing_endpoint {
+        return Ok(false);
+    }
+    let Some(first) = paint.stops.first() else { return Ok(false) };
+    let alpha = crate::color::unmanaged_straight(&first.color)?[3];
+    for stop in &paint.stops[1..] {
+        if crate::color::unmanaged_straight(&stop.color)?[3] != alpha {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn ordinary_axial_endpoint_function(paint: &Paint) -> Result<String, String> {
+    let sorted = crate::gradient_color::sorted_stops(&paint.stops);
+    let mut stops = Vec::with_capacity(sorted.len() + 4);
+    let first = sorted[0];
+    let last = sorted.iter().find(|s| s.offset == 1.).copied().unwrap_or(sorted[sorted.len() - 1]);
+    let lower = color(None, &first.color, 1.)?.0;
+    let upper = color(None, &last.color, 1.)?.0;
+    // Outside the authored range the CPU clamps its parameter, then selects
+    // the first stop at an exact endpoint (not the final authored 1 stop).
+    stops.push((-1., lower));
+    if first.offset > 0. {
+        stops.push((0., lower));
+    }
+    for stop in sorted.into_iter().take_while(|s| s.offset < 1.) {
+        stops.push((stop.offset + 0.0, color(None, &stop.color, 1.)?.0));
+    }
+    stops.extend([(1., upper), (2., upper)]);
+    fade::segmented_domain(stops, [-1., 2.], plain_rgb_segment)
+}
+
+fn plain_rgb_segment(lo: [f32; 3], hi: [f32; 3]) -> Result<String, String> {
+    let component = |c: f32| num(f64::from(c));
+    Ok(format!(
+        "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
+        component(lo[0])?,
+        component(lo[1])?,
+        component(lo[2])?,
+        component(hi[0])?,
+        component(hi[1])?,
+        component(hi[2])?
+    ))
+}
+
 /// A repeated offset changes sided limits: keep both bordering colors.
 fn plain_hard_stop_function(settings: Option<ColorSettings>, paint: &Paint) -> Result<String, String> {
     let stops = paint.stops.iter()
         .map(|s| Ok::<_, String>((s.offset + 0.0, color(settings, &s.color, 1.)?.0)))
         .collect::<Result<Vec<_>, _>>()?;
-    fade::segmented(stops, |lo, hi| {
-        let component = |c: f32| num(f64::from(c));
-        Ok(format!(
-            "<< /FunctionType 2 /Domain [0 1] /C0 [{} {} {}] /C1 [{} {} {}] /N 1 >>",
-            component(lo[0])?,
-            component(lo[1])?,
-            component(lo[2])?,
-            component(hi[0])?,
-            component(hi[1])?,
-            component(hi[2])?
-        ))
-    })
+    fade::segmented(stops, plain_rgb_segment)
 }
 
 /// Sorted stop list with the final color retained at duplicate offsets; the
-/// CPU sampler's partition selects that color on the open interval after a
-/// step, so the two differ only at the measure-zero offset itself.
+/// This legacy fallback keeps PDF output stable outside the extended axial
+/// endpoint and interior hard-stop paths.
 fn unique_stops(
     settings: Option<ColorSettings>,
     paint: &Paint,
@@ -4043,6 +4112,49 @@ mod tests {
         let pdf = String::from_utf8_lossy(&pdf);
         assert!(pdf.contains("/SMask << /S /Luminosity"), "{pdf}");
         assert!(pdf.contains("/Bounds [0.5]"), "{pdf}");
+    }
+
+    #[test]
+    fn vector_pdf_ordinary_axial_endpoint_padding_3916() {
+        let make = |transform: serde_json::Value, stops: serde_json::Value, explicit|
+            document(json!({
+                "r": {"id":"r","kind":"rectangle","width":40.,"height":16.,"opacity":0.5,
+                    "fills":[{"kind":"linear","color":"#000000","transform":transform,
+                              "colorInterpolation":explicit,"stops":stops}]}
+            }), &["r"]);
+        let both = json!([
+            {"offset":0.,"color":"#000000"},{"offset":0.,"color":"#ff0000"},
+            {"offset":0.5,"color":"#ff0000"},{"offset":0.5,"color":"#000000"},
+            {"offset":1.,"color":"#000000"},{"offset":1.,"color":"#ffffff"}
+        ]);
+        let default_interpolation = serde_json::Value::Null;
+        for matrix in [json!([0.5,0.,0.,1.,0.25,0.]), json!([-0.5,0.15,0.1,1.,0.7,0.])] {
+            let data = encode_pdf_vector(
+                &make(matrix.clone(), both.clone(), default_interpolation.clone()), "p", 40., 16., None
+            ).unwrap();
+            assert_xref_offsets(&data);
+            let text = String::from_utf8_lossy(&data);
+            assert!(text.contains("/Coords [-1 0 2 0] /Domain [-1 2]"), "{text}");
+            assert!(text.contains("/Bounds [0 0.5 1]"), "{text}");
+            assert!(text.contains("/ca 0.5"), "{text}");
+            assert!(!text.contains("/SMask") && !text.contains("/Subtype /Image"), "{text}");
+            let explicit = encode_pdf_vector(
+                &make(matrix, both.clone(), json!("rgb")), "p", 40., 16., None
+            ).unwrap();
+            let explicit = String::from_utf8_lossy(&explicit);
+            assert!(!explicit.contains("/Domain [-1 2]"), "{explicit}");
+            assert!(explicit.contains("/SMask << /S /Luminosity"), "{explicit}");
+        }
+        for stops in [
+            json!([{"offset":0.,"color":"#000000"},{"offset":1.,"color":"#ffffff"}]),
+            json!([{"offset":0.,"color":"#ff0000"},{"offset":0.,"color":"#ff0000"}]),
+        ] {
+            let data = encode_pdf_vector(
+                &make(json!([0.5,0.,0.,1.,0.25,0.]), stops, default_interpolation.clone()),
+                "p", 40., 16., None
+            ).unwrap();
+            assert!(!String::from_utf8_lossy(&data).contains("/Domain [-1 2]"));
+        }
     }
 
     #[test]

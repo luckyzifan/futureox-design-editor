@@ -30,23 +30,35 @@ fn function<const N: usize>(stops: Vec<(f64, [f64; N])>) -> Result<String, Strin
 }
 
 pub(super) fn segmented<T: Copy>(
+    stops: Vec<(f64, T)>,
+    segment: impl FnMut(T, T) -> Result<String, String>,
+) -> Result<String, String> {
+    segmented_domain(stops, [0., 1.], segment)
+}
+
+pub(super) fn segmented_domain<T: Copy>(
     mut stops: Vec<(f64, T)>,
+    [lo_bound, hi_bound]: [f64; 2],
     mut segment: impl FnMut(T, T) -> Result<String, String>,
 ) -> Result<String, String> {
+    if !lo_bound.is_finite() || !hi_bound.is_finite() || lo_bound >= hi_bound {
+        return Err("Invalid PDF gradient domain".into());
+    }
+    let domain = lo_bound..=hi_bound;
     if stops.is_empty() {
         return Err("Missing opacity stop".into());
     }
-    if !stops.iter().all(|(o, _)| (0. ..=1.).contains(o)) {
+    if !stops.iter().all(|(o, _)| domain.contains(o)) {
         return Err("Invalid PDF gradient stops".into());
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let first = stops[0];
     let last = *stops.last().unwrap();
-    if first.0 > 0. {
-        stops.insert(0, (0., first.1));
+    if first.0 > lo_bound {
+        stops.insert(0, (lo_bound, first.1));
     }
-    if last.0 < 1. {
-        stops.push((1., last.1));
+    if last.0 < hi_bound {
+        stops.push((hi_bound, last.1));
     }
     let mut functions = Vec::new();
     let mut bounds = Vec::new();
@@ -57,7 +69,7 @@ pub(super) fn segmented<T: Copy>(
         if a == b {
             continue;
         }
-        if a > b || ![a, b].into_iter().all(|v| (0. ..=1.).contains(&v)) {
+        if a > b || ![a, b].into_iter().all(|v| domain.contains(&v)) {
             return Err("Invalid PDF gradient stops".into());
         }
         if !functions.is_empty() {
@@ -68,11 +80,11 @@ pub(super) fn segmented<T: Copy>(
     if functions.is_empty() {
         return segment(first.1, last.1);
     }
-    if functions.len() == 1 {
+    if functions.len() == 1 && lo_bound == 0. && hi_bound == 1. {
         return Ok(functions.pop().unwrap());
     }
     Ok(format!(
-        "<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+        "<< /FunctionType 3 /Domain [{lo_bound} {hi_bound}] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
         functions.join(" "),
         bounds.join(" "),
         "0 1 ".repeat(functions.len())
