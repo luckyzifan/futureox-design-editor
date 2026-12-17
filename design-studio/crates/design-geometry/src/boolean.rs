@@ -1,6 +1,6 @@
 use crate::{
     math::Point,
-    path::{Contour, area, winding},
+    path::{Contour, area},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,6 +142,7 @@ pub fn boolean_with_rules(
             any.then_some((min_x, min_y, max_x, max_y))
         })
         .collect();
+    let winding_indices: Vec<WindingIndex> = inputs.iter().map(|cs| WindingIndex::new(cs)).collect();
     let input_winding = |i: usize, p: Point| -> i32 {
         let Some((min_x, min_y, max_x, max_y)) = input_bounds[i] else {
             return 0;
@@ -149,7 +150,7 @@ pub fn boolean_with_rules(
         if p.x < min_x || p.x > max_x || p.y < min_y || p.y > max_y {
             return 0;
         }
-        winding(p, &inputs[i])
+        winding_indices[i].winding(p)
     };
     let input_filled = |i: usize, p: Point| -> bool {
         let w = input_winding(i, p);
@@ -369,6 +370,100 @@ pub fn boolean_with_rules(
     Ok(out)
 }
 
+/// Closed-contour edges of one operand with a segment tree over their maximum
+/// `y`, so a probe visits only the edges whose vertical span can contain
+/// `point.y` instead of every edge of the operand.
+///
+/// `path::winding` accumulates a signed integer over exactly these edges. Both
+/// of its per-edge terms require `min(a.y, b.y) <= point.y < max(a.y, b.y)`,
+/// so the visited set is a superset of the contributing set and re-applying the
+/// same per-edge predicate yields the same sum, which is order-independent.
+struct WindingIndex {
+    a: Vec<Point>,
+    b: Vec<Point>,
+    /// Edge indices sorted by `min_y`.
+    order: Vec<u32>,
+    /// `min_y` in that sorted order.
+    left: Vec<f64>,
+    /// Segment tree of the maximum `max_y` per subtree.
+    tree: Vec<f64>,
+    pad: usize,
+}
+
+impl WindingIndex {
+    fn new(contours: &[Contour]) -> Self {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for c in contours {
+            let n = c.points.len();
+            if !c.closed || n == 0 {
+                continue;
+            }
+            for i in 0..n {
+                a.push(c.points[i]);
+                b.push(c.points[(i + 1) % n]);
+            }
+        }
+        let count = a.len();
+        let mut order: Vec<u32> = (0..count as u32).collect();
+        order.sort_by(|x, y| {
+            let (x, y) = (*x as usize, *y as usize);
+            a[x].y.min(b[x].y).total_cmp(&a[y].y.min(b[y].y))
+        });
+        let left: Vec<f64> = order
+            .iter()
+            .map(|i| a[*i as usize].y.min(b[*i as usize].y))
+            .collect();
+        let pad = count.next_power_of_two().max(1);
+        let mut tree = vec![f64::NEG_INFINITY; 2 * pad];
+        for (slot, edge) in order.iter().enumerate() {
+            let i = *edge as usize;
+            tree[pad + slot] = a[i].y.max(b[i].y);
+        }
+        for node in (1..pad).rev() {
+            tree[node] = tree[2 * node].max(tree[2 * node + 1]);
+        }
+        Self {
+            a,
+            b,
+            order,
+            left,
+            tree,
+            pad,
+        }
+    }
+
+    fn winding(&self, point: Point) -> i32 {
+        let limit = self.left.partition_point(|min_y| *min_y <= point.y);
+        let mut total = 0i32;
+        if limit > 0 {
+            self.walk(1, 0, self.pad, limit, point, &mut total);
+        }
+        total
+    }
+
+    fn walk(&self, node: usize, start: usize, end: usize, limit: usize, point: Point, total: &mut i32) {
+        if start >= limit || self.tree[node] <= point.y {
+            return;
+        }
+        if end - start == 1 {
+            let i = self.order[start] as usize;
+            let (a, b) = (self.a[i], self.b[i]);
+            if a.y <= point.y && b.y > point.y {
+                if (b - a).cross(point - a) > 0. {
+                    *total += 1;
+                }
+            } else if a.y > point.y && b.y <= point.y && (b - a).cross(point - a) < 0. {
+                *total -= 1;
+            }
+            return;
+        }
+        let mid = (start + end) / 2;
+        self.walk(2 * node, start, mid, limit, point, total);
+        self.walk(2 * node + 1, mid, end, limit, point, total);
+    }
+}
+
 /// Source lines sorted by their left bound, with a segment tree of right
 /// bounds, so the clearance probe visits only lines whose bounding box can
 /// meet its `mid ± reach` window instead of scanning every line. The visited
@@ -452,6 +547,58 @@ impl<'a> LineIndex<'a> {
         let mid = (start + end) / 2;
         self.walk(2 * node, start, mid, limit, lo, &mut *visit);
         self.walk(2 * node + 1, mid, end, limit, lo, &mut *visit);
+    }
+}
+
+#[cfg(test)]
+mod winding_index_tests {
+    use super::WindingIndex;
+    use crate::path::{Contour, winding};
+    use crate::math::Point;
+
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+    fn unit(state: &mut u64) -> f64 {
+        (next(state) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn indexed_winding_matches_the_linear_scan() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for round in 0..48 {
+            let contours: Vec<Contour> = (0..[0usize, 1, 2, 5][round % 4])
+                .map(|_| {
+                    let count = [0usize, 1, 2, 3, 7, 64, 257][(round / 4) % 7];
+                    let points = (0..count)
+                        .map(|i| {
+                            // Repeated vertices and horizontal edges exercise
+                            // the half-open straddle rule and NaN-free ties.
+                            if i % 11 == 10 {
+                                Point::new(0., 0.)
+                            } else {
+                                Point::new(
+                                    unit(&mut state) * 200. - 100.,
+                                    unit(&mut state) * 200. - 100.,
+                                )
+                            }
+                        })
+                        .collect();
+                    Contour {
+                        points,
+                        closed: round % 5 != 4,
+                    }
+                })
+                .collect();
+            let index = WindingIndex::new(&contours);
+            for _ in 0..400 {
+                let point = Point::new(unit(&mut state) * 240. - 120., unit(&mut state) * 240. - 120.);
+                assert_eq!(index.winding(point), winding(point, &contours));
+            }
+        }
     }
 }
 
