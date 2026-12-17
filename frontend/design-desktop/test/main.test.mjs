@@ -3123,7 +3123,10 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
   try {
     const outDir = path.join(state.root, 'exports')
     await mkdir(outDir, { recursive: true })
-    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+    // Cross the bounded staging readback boundary with a non-empty tail.
+    const pngBytes = new Uint8Array(1024 * 1024 + 37).fill(17)
+    pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    pngBytes[pngBytes.length - 1] = 33
     const jpgBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 4, 5])
 
     // Single-file cancelled dialog
