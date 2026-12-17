@@ -220,6 +220,8 @@ export function applySketchTextOverride(
   }
   const source = instanceDescendantSource(d, childId)
   const sourceText = source?.text ?? ''
+  // The kernel rematerializes the child and reconciles inherited text runs
+  // against the authored replacement; editing only its text leaves stale runs.
   const shouldClear = (!options?.explicitBlank && value === '') || value === sourceText
   const key = origin.key
   const props = effectiveComponentProperties(d, ownerNode.instance.componentId)
@@ -235,10 +237,8 @@ export function applySketchTextOverride(
         }
       }
     })
-    child.text = sourceText
     return
   }
-  child.text = value
   editInstance(d, origin.owner, i => {
     let handledByProp = false
     for (const [propId, p] of Object.entries(props)) {
